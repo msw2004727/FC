@@ -170,7 +170,11 @@ export function stampScoreInviteIssuer(primary: boolean, callerRoles: readonly s
   return !primary && callerRoles.includes('coHost');
 }
 
-/** 移除共同主辦時要撤的邀請：仍 open、而且是他以共同主辦身分發的（issuer 'coHost'）。已用、已撤的不動。 */
+/**
+ * 移除共同主辦時要撤的邀請：仍 open、而且是他以共同主辦身分發的（issuer 'coHost'）。已用、已撤的不動。
+ * open 但已過期的也一起改 revoked（本來就接受不了；改成非 open 後，資料移除流程可直接改假名）。
+ * 他後來若成了俱樂部代表，以前以共同主辦身分發的仍照 issuer 撤；以代表身分發的不記 createdBy，不受影響。
+ */
 export function revocableOnCoHostRemoval(iv: { get(field: string): unknown }): boolean {
   return iv.get('status') === 'open' && iv.get('issuer') === 'coHost';
 }
@@ -404,7 +408,7 @@ export async function removeStaff(deps: CpDeps, caller: Caller, gate: GateResult
       target: actorHash(cid, uid),
       roles: requested,
       matchCount,
-      ...(removingCoHost ? { revokedInvites: revokeRefs.length } : {})
+      ...(removingCoHost ? { revokedInvites: revokeRefs.length, revokedIvIds: revokeRefs.map(r => r.id) } : {})
     });
     // revokedInviteIds：前端可直接從「尚未使用的邀請」清單拿掉，不必重讀。
     return { roles: decision.roles, deleted: decision.roles.length === 0, matchCount, revokedInviteIds: revokeRefs.map(r => r.id) };

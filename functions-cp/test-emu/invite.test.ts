@@ -662,6 +662,27 @@ describe('顧問 §3.799 政策②：移除共同主辦時撤銷他發的未用�
 
     const audits = await adminDb().collection(`competitions/${cid}/audits`).where('action', '==', 'removeStaff').get();
     expect(audits.docs.map(x => x.get('details').revokedInvites)).toEqual([2]);
+    expect([...audits.docs[0]!.get('details').revokedIvIds].sort()).toEqual([a.ivId, c.ivId].sort());
+  });
+
+  it('俱樂部賽事：代表（沒有 staff 文件）移除共同主辦，他發的未用邀請撤銷；代表發的不受影響', async () => {
+    const created = await ok<{ cid: string; dvIds: string[] }>(call(handleCpHost, TESTER, createInput({ hostType: 'club', hostTeamId: 'club_a', name: '【測試】俱樂部盃' })));
+    const ccid = created.cid;
+    await ok(call(handleCpHost, TESTER, { action: 'publish', cid: ccid }));
+    await adminDb().doc(`competitions/${ccid}/matches/${MT}`).set(matchBody(MT, created.dvIds[0]!));
+    const co = await ok<Created>(call(handleCpHost, TESTER, { action: 'createInvite', cid: ccid, roles: ['coHost'] }));
+    await ok(accept(ccid, co, TESTER2));
+    const coIv = await ok<Created>(create(ccid, {}, TESTER2));
+    expect((await ivDoc(ccid, coIv.ivId)).issuer).toBe('coHost');
+    const repIv = await ok<Created>(create(ccid));
+    expect((await ivDoc(ccid, repIv.ivId)).createdBy).toBeUndefined();
+
+    const r = await ok<{ revokedInviteIds: string[] }>(
+      call(handleCpHost, TESTER, { action: 'removeStaff', cid: ccid, uid: 'tester2', roles: ['coHost'] })
+    );
+    expect(r.revokedInviteIds).toEqual([coIv.ivId]);
+    await fails(accept(ccid, coIv, EXTRA), 'INVITE_REVOKED', 'failed-precondition');
+    await ok(accept(ccid, repIv, EXTRA));
   });
 
   it('只拿掉記分角色（coHost 保留）不撤；沒有發過邀請時移除共同主辦回空清單', async () => {

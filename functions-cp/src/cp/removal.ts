@@ -559,6 +559,8 @@ export async function pseudonymizeAudits(
 
   // （Opus 審 P2-7／複審 P2-D）invites.createdBy 也是主辦讀得到的雜湊。開放中且未到期的邀請保留：
   // participant.ts 接受邀請仍用 createdBy 驗發行者；不是 open、或已過期（過期後狀態仍可能是 open）的才改假名。
+  // 共同主辦發的記分員邀請（issuer 'coHost'）也有 createdBy：staff-host.ts removeStaff 移除他時用它找回撤銷，
+  // 所以開放中也要保留（本流程每輪都會跑到這裡，包括 host_active 等待中），否則移除時就撤不到（顧問 §3.799 政策②）。
   // 仍有開放未到期的邀請時回 inviteOpenRemaining，呼叫端讓這場進入等待（invite_open），到期後再處理。
   const invitesColl = deps.db.collection(`competitions/${cid}/invites`);
   const inviteSnap = await readQuery(deps, null, invitesColl.where('createdBy', '==', oldHash).limit(400));
