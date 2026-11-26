@@ -602,3 +602,90 @@ describe('CP-PO-04 共同主辦邀請', () => {
     expect((await compDoc(cid)).coHostCount).toBe(3);
   });
 });
+
+describe('顧問 §3.799 政策②：移除共同主辦時撤銷他發的未用邀請', () => {
+  let cid = '';
+  const EXTRA: Who = { uid: 'extra1' };
+
+  beforeEach(async () => {
+    await resetAll();
+    cid = await setup();
+    await adminDb().doc('cpConfig/launch/testers/extra1').set({ addedAt: new Date() });
+    await adminDb(MAIN).doc('users/extra1').set({ displayName: '額外一' });
+    // TESTER2 經由主辦的邀請成為共同主辦
+    const co = await ok<Created>(call(handleCpHost, TESTER, { action: 'createInvite', cid, roles: ['coHost'] }));
+    await ok(accept(cid, co, TESTER2));
+  });
+  afterEach(() => closeClients());
+
+  const removeCoHost = (uid: string, deps = makeDeps()) =>
+    call(handleCpHost, TESTER, { action: 'removeStaff', cid, uid, roles: ['coHost'] }, deps);
+
+  it('共同主辦發的記分員邀請記 createdBy＋issuer coHost；主辦發的維持原形狀', async () => {
+    const coIv = await ok<Created>(create(cid, {}, TESTER2));
+    const d = await ivDoc(cid, coIv.ivId);
+    expect(Object.keys(d).sort()).toEqual(['codeHash', 'createdAt', 'createdBy', 'expiresAt', 'issuer', 'matchIds', 'roles', 'status', 'updatedAt']);
+    expect(d.createdBy).toBe(actorHash(cid, 'tester2'));
+    expect(d.issuer).toBe('coHost');
+    const hostIv = await ok<Created>(create(cid));
+    expect(Object.keys(await ivDoc(cid, hostIv.ivId)).sort()).toEqual(['codeHash', 'createdAt', 'expiresAt', 'matchIds', 'roles', 'status', 'updatedAt']);
+  });
+
+  it('多張一次撤銷：被移除者的未用邀請不能接受；已用、已撤、主辦本人發的不受影響', async () => {
+    const a = await ok<Created>(create(cid, {}, TESTER2));
+    const used = await ok<Created>(create(cid, { roles: ['referee'] }, TESTER2));
+    const c = await ok<Created>(create(cid, { matchIds: [MT2] }, TESTER2));
+    const gone = await ok<Created>(create(cid, {}, TESTER2));
+    const host = await ok<Created>(create(cid, { matchIds: [MT2] }));
+    await ok(accept(cid, used, TESTER3));
+    await ok(revoke(cid, gone.ivId, TESTER2));
+    const goneBefore = (await ivDoc(cid, gone.ivId)).updatedAt.toMillis();
+
+    const r = await ok<{ deleted: boolean; revokedInviteIds: string[] }>(removeCoHost('tester2'));
+    expect(r.deleted).toBe(true);
+    expect([...r.revokedInviteIds].sort()).toEqual([a.ivId, c.ivId].sort());
+    expect((await ivDoc(cid, a.ivId)).status).toBe('revoked');
+    expect((await ivDoc(cid, c.ivId)).status).toBe('revoked');
+    expect((await ivDoc(cid, used.ivId)).status).toBe('used');
+    expect((await ivDoc(cid, gone.ivId)).updatedAt.toMillis()).toBe(goneBefore);
+    expect((await ivDoc(cid, host.ivId)).status).toBe('open');
+    expect((await compDoc(cid)).coHostCount).toBe(0);
+
+    await fails(accept(cid, a, EXTRA), 'INVITE_REVOKED', 'failed-precondition');
+    await fails(accept(cid, c, EXTRA), 'INVITE_REVOKED', 'failed-precondition');
+    expect((await staffSnap(cid, 'extra1')).exists).toBe(false);
+    // 已用邀請接受的人照舊是記分員
+    expect((await staffSnap(cid, 'tester3')).get('roles')).toEqual(['referee']);
+    // 主辦本人發的照樣能接受
+    await ok(accept(cid, host, EXTRA));
+    expect((await staffSnap(cid, 'extra1')).get('roles')).toEqual(['scorer']);
+
+    const audits = await adminDb().collection(`competitions/${cid}/audits`).where('action', '==', 'removeStaff').get();
+    expect(audits.docs.map(x => x.get('details').revokedInvites)).toEqual([2]);
+  });
+
+  it('只拿掉記分角色（coHost 保留）不撤；沒有發過邀請時移除共同主辦回空清單', async () => {
+    await adminDb().doc(`competitions/${cid}/staff/tester2`).update({ roles: ['coHost', 'scorer'], matchIds: [MT] });
+    const a = await ok<Created>(create(cid, {}, TESTER2));
+    const kept = await ok<{ revokedInviteIds: string[] }>(
+      call(handleCpHost, TESTER, { action: 'removeStaff', cid, uid: 'tester2', roles: ['scorer'] })
+    );
+    expect(kept.revokedInviteIds).toEqual([]);
+    expect((await ivDoc(cid, a.ivId)).status).toBe('open');
+
+    // 另一位共同主辦沒發過邀請：查詢空、不寫邀請
+    await ok(accept(cid, await ok<Created>(call(handleCpHost, TESTER, { action: 'createInvite', cid, roles: ['coHost'] })), TESTER3));
+    const none = await ok<{ revokedInviteIds: string[] }>(removeCoHost('tester3'));
+    expect(none.revokedInviteIds).toEqual([]);
+    expect((await ivDoc(cid, a.ivId)).status).toBe('open');
+  });
+
+  it('ReadMeter：移除共同主辦只多「他發的邀請」查詢 max(1, n) 讀', async () => {
+    await ok(create(cid, {}, TESTER2));
+    await ok(create(cid, {}, TESTER2));
+    const m = new ReadMeter();
+    await ok(removeCoHost('tester2', makeDeps(0, m)));
+    // 閘門 2＋賽事 1＋主辦判斷 1＋對象 staff 1＋cpMine 1＋邀請查詢 2
+    expect(m.reads).toBe(8);
+  });
+});

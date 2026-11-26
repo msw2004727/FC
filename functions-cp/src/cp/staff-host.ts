@@ -9,7 +9,8 @@
  *
  * cpMine 一律在交易內用 prepareMine(..., { scoreRoles }) 讀取後整份重算；記分角色空了且沒有其他索引角色就刪文件。
  * 讀取預算：assignStaff ≤ 閘門 2＋賽事 1＋主辦判斷 ≤2＋對象 staff 1＋cpMine 1＋場次 ≤100；
- * removeStaff ≤ 閘門 2＋賽事 1＋主辦判斷 ≤2＋對象 staff 1＋cpMine 1。
+ * removeStaff ≤ 閘門 2＋賽事 1＋主辦判斷 ≤2＋對象 staff 1＋cpMine 1；
+ * 拿掉 coHost 時另加「他發出的邀請」查詢 max(1, n) 讀（n ≤ INVITE_MAX），open 的改 revoked（+n 寫）。
  * 共同主辦改動他人時，俱樂部代表判斷另 +1 讀（cpClubs/{teamId}）；動自己或主辦時 +0。
  * K10 成員編號用這次已讀的賽事文件 staffSeq，+0 讀。只有新建 staff 才多寫 1 次賽事文件。
  * 呼叫者就是對象、而且主辦判斷已經讀過那份 staff 時直接重用，省 1 讀。
@@ -32,6 +33,7 @@ import {
   loadComp,
   newId,
   readDoc,
+  readQuery,
   requireId,
   writeAudit,
   type Caller,
@@ -158,6 +160,19 @@ export function issuerOf(caller: Caller, comp: CompDoc): 'admin' | 'clubRep' | '
   if (isAdmin(caller)) return 'admin';
   if (comp.hostType === 'club') return 'clubRep';
   return 'host';
+}
+
+/**
+ * 記分員邀請要不要記發邀請者（顧問 §3.799 政策②）：只有共同主辦（非主辦、staff 含 coHost）發的才記，
+ * 移除他的共同主辦時才能找回並撤銷。主辦、俱樂部代表、管理員發的不記，維持原本形狀。
+ */
+export function stampScoreInviteIssuer(primary: boolean, callerRoles: readonly string[]): boolean {
+  return !primary && callerRoles.includes('coHost');
+}
+
+/** 移除共同主辦時要撤的邀請：仍 open、而且是他以共同主辦身分發的（issuer 'coHost'）。已用、已撤的不動。 */
+export function revocableOnCoHostRemoval(iv: { get(field: string): unknown }): boolean {
+  return iv.get('status') === 'open' && iv.get('issuer') === 'coHost';
 }
 
 /** 有給就用（不得早於現在）；沒給則 lastMatchAt + 7 天，算出來早於現在也拒。 */
@@ -356,6 +371,14 @@ export async function removeStaff(deps: CpDeps, caller: Caller, gate: GateResult
       scoreRoles: decision.scoreRoles,
       coHost: decision.roles.includes('coHost')
     });
+    // 拿掉共同主辦：他以共同主辦身分發出、還沒用的邀請一起撤銷（讀在所有寫入之前）。
+    // 每場邀請總數 ≤ INVITE_MAX（inviteSeq 只增不減），只用 createdBy 單欄等值查，不需複合索引。
+    const removingCoHost = current.includes('coHost') && !decision.roles.includes('coHost');
+    const revokeRefs = removingCoHost
+      ? (await readQuery(deps, tx, deps.db.collection(`competitions/${cid}/invites`)
+          .where('createdBy', '==', actorHash(cid, uid)).limit(INVITE_MAX)))
+          .docs.filter(revocableOnCoHostRemoval).map(d => d.ref)
+      : [];
 
     const ref = deps.db.doc(`competitions/${cid}/staff/${uid}`);
     const now = FieldValue.serverTimestamp();
@@ -369,25 +392,29 @@ export async function removeStaff(deps: CpDeps, caller: Caller, gate: GateResult
       }, { merge: true });
     }
     // 移除共同主辦時同步下修賽事計數器（寫在所有讀取之後）
-    if (current.includes('coHost') && !decision.roles.includes('coHost')) {
+    if (removingCoHost) {
       tx.update(deps.db.doc(`competitions/${cid}`), {
         coHostCount: Math.max(0, coHostCountOf(comp.coHostCount) - 1)
       });
     }
+    for (const r of revokeRefs) tx.update(r, { status: 'revoked', updatedAt: now });
     writeMine();
     const matchCount = decision.clearMatches ? 0 : prevMatches.length;
     writeAudit(deps, tx, cid, caller, 'removeStaff', {
       target: actorHash(cid, uid),
       roles: requested,
-      matchCount
+      matchCount,
+      ...(removingCoHost ? { revokedInvites: revokeRefs.length } : {})
     });
-    return { roles: decision.roles, deleted: decision.roles.length === 0, matchCount };
+    // revokedInviteIds：前端可直接從「尚未使用的邀請」清單拿掉，不必重讀。
+    return { roles: decision.roles, deleted: decision.roles.length === 0, matchCount, revokedInviteIds: revokeRefs.map(r => r.id) };
   });
 }
 
 // ── 邀請記分員（§5.5、§6.1）────────────────────────────────────────────
 // competitions/{cid}/invites/{ivId}：codeHash、roles、matchIds、expiresAt、status、createdAt、updatedAt；
 // 共同主辦邀請（roles 恰為 ['coHost']、matchIds 空）另存 createdBy（發邀請者雜湊）與 issuer（admin／clubRep／host）；
+// 共同主辦發的記分員邀請也存 createdBy 與 issuer 'coHost'，移除他的共同主辦時一併撤銷（主辦等發的記分員邀請不存）；
 // 接受後加 usedAt、usedMemberNo。主辦與共同主辦可讀 invites，所以文件不放任何 uid，也不放代碼原文。
 // 代碼只在 createInvite 回傳一次。稽核只記雜湊與 ivId。
 
@@ -551,6 +578,10 @@ export async function createInvite(deps: CpDeps, caller: Caller, gate: GateResul
           matchIds,
           expiresAt: Timestamp.fromMillis(exp),
           status: 'open',
+          // 共同主辦發的才記發邀請者，移除他時 removeStaff 用 createdBy 找回撤銷（顧問 §3.799 政策②）
+          ...(stampScoreInviteIssuer(access.primary, access.callerStaff ? stringList(access.callerStaff, 'roles') : [])
+            ? { createdBy: actorHash(cid, caller.uid), issuer: 'coHost' }
+            : {}),
           createdAt: now,
           updatedAt: now
         };
