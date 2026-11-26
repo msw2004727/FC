@@ -30,6 +30,8 @@ import {
   AUTO_END_SCAN_PAGE,
   PHASE5_BUDGET_MS,
   emptySkipped,
+  errCode,
+  markAutoEndError,
   phase5AutoEnd,
   type AutoEndSkip
 } from './auto-end.js';
@@ -144,7 +146,8 @@ export async function runDaily(deps: CpDeps, opts: DailyOptions): Promise<DailyR
       max: autoMax, checkMax: AUTO_END_CHECK_MAX, scanPage: AUTO_END_SCAN_PAGE, budgetMs: PHASE5_BUDGET_MS
     });
   } catch (e) {
-    logger.error('cpDaily phase5 outer', { error: (e as Error)?.name ?? 'Error' });
+    logger.error('cpDaily phase5 outer', { error: (e as Error)?.name ?? 'Error', code: errCode(e) });
+    markAutoEndError(report);
   }
   report.autoEndDryRun = !autoWrite;
   return report;

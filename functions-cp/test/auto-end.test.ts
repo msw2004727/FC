@@ -2,7 +2,7 @@
  * 純函式單元測試：unresolvedBlock、dailyOptionsFromEnv（CP_AUTO_END_* 解析）。不連 Firestore。
  */
 import { describe, expect, test } from 'vitest';
-import { unresolvedBlock } from '../src/cp/auto-end.js';
+import { errCode, markAutoEndError, unresolvedBlock } from '../src/cp/auto-end.js';
 import { dailyOptionsFromEnv } from '../src/cp/daily.js';
 
 const DAY = 86400_000;
@@ -74,5 +74,25 @@ describe('dailyOptionsFromEnv — autoEnd*', () => {
     expect(dailyOptionsFromEnv({ CP_DAILY_DRY_RUN: '1' }).dryRun).toBe(true);
     expect(dailyOptionsFromEnv({ CP_DAILY_DRY_RUN: 'false' }).dryRun).toBe(true);
     expect(dailyOptionsFromEnv({}).dryRun).toBe(true);
+  });
+});
+
+describe('§3.837 errCode', () => {
+  test('數字與字串代碼照回，其他回 null', () => {
+    expect(errCode(Object.assign(new Error('x'), { code: 9 }))).toBe(9);
+    expect(errCode(Object.assign(new Error('x'), { code: 'failed-precondition' }))).toBe('failed-precondition');
+    expect(errCode(new Error('x'))).toBeNull();
+    expect(errCode({ code: { a: 1 } })).toBeNull();
+    expect(errCode(null)).toBeNull();
+    expect(errCode(undefined)).toBeNull();
+  });
+});
+
+describe('§3.837 markAutoEndError', () => {
+  test('同一份報告標兩次只出現一次，不動其他項目', () => {
+    const r = { stoppedEarly: ['reportPurge'] } as unknown as Parameters<typeof markAutoEndError>[0];
+    markAutoEndError(r);
+    markAutoEndError(r);
+    expect(r.stoppedEarly).toEqual(['reportPurge', 'autoEndError']);
   });
 });

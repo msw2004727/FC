@@ -38,6 +38,20 @@ export type AutoEndOutcome = 'ended' | 'wouldEnd' | AutoEndSkip;
 
 export interface AutoEndLimits { max: number; checkMax: number; scanPage: number; budgetMs: number }
 
+/**
+ * 錯誤代碼（§3.837）：Firestore 錯誤的 code（gRPC 數字，或 'failed-precondition' 之類字串），其他型別回 null。
+ * 只記代碼、不記 message：缺索引時 name 只會是 Error，看不出原因；message 可能帶查詢內容。
+ */
+export function errCode(e: unknown): string | number | null {
+  const code = (e as { code?: unknown } | null)?.code;
+  return typeof code === 'string' || typeof code === 'number' ? code : null;
+}
+
+/** 掃描失敗或第 5 項外層丟錯時標記在 stoppedEarly（§3.837），不重複。 */
+export function markAutoEndError(report: DailyReport): void {
+  if (!report.stoppedEarly.includes('autoEndError')) report.stoppedEarly.push('autoEndError');
+}
+
 /** 空白的 autoEndSkipped（每個 key 都是 0）。 */
 export function emptySkipped(): Record<AutoEndSkip, number> {
   return {
@@ -153,7 +167,7 @@ export async function phase5AutoEnd(
       const raw = cursorSnap.exists ? cursorSnap.get('after') : null;
       if (typeof raw === 'string') after = raw;
     } catch (e) {
-      logger.error('cpDaily phase5 cursor', { error: (e as Error)?.name ?? 'Error' });
+      logger.error('cpDaily phase5 cursor', { error: (e as Error)?.name ?? 'Error', code: errCode(e) });
     }
 
     // 掃描
@@ -167,7 +181,8 @@ export async function phase5AutoEnd(
       if (after) q = q.startAfter(after);
       snap = await readQuery(deps, null, q.limit(limits.scanPage));
     } catch (e) {
-      logger.error('cpDaily phase5 scan', { error: (e as Error)?.name ?? 'Error' });
+      logger.error('cpDaily phase5 scan', { error: (e as Error)?.name ?? 'Error', code: errCode(e) });
+      markAutoEndError(report);
       return;
     }
     report.autoEndScanned = snap.size;
@@ -221,7 +236,8 @@ export async function phase5AutoEnd(
       } catch (e) {
         logger.error('cpDaily phase5 comp', {
           cid: c.id.slice(0, 10),
-          error: (e as Error)?.name ?? 'Error'
+          error: (e as Error)?.name ?? 'Error',
+          code: errCode(e)
         });
         result = { outcome: 'error', unresolved: 0 };
       }
@@ -251,10 +267,11 @@ export async function phase5AutoEnd(
           await cursorRef.set({ after: last.id }, { merge: true });
         }
       } catch (e) {
-        logger.error('cpDaily phase5 cursor', { error: (e as Error)?.name ?? 'Error' });
+        logger.error('cpDaily phase5 cursor', { error: (e as Error)?.name ?? 'Error', code: errCode(e) });
       }
     }
   } catch (e) {
-    logger.error('cpDaily phase5 outer', { error: (e as Error)?.name ?? 'Error' });
+    logger.error('cpDaily phase5 outer', { error: (e as Error)?.name ?? 'Error', code: errCode(e) });
+    markAutoEndError(report);
   }
 }

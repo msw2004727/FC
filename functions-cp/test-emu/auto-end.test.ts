@@ -520,7 +520,7 @@ describe('CP-AUTO-END 自動結束', () => {
         if (prop === 'collection') {
           return (path: string) => {
             if (path === 'competitions') {
-              throw Object.assign(new Error('x'), { name: 'FailedPrecondition' });
+              throw Object.assign(new Error('x'), { name: 'FailedPrecondition', code: 9 });
             }
             return target.collection(path);
           };
@@ -537,6 +537,10 @@ describe('CP-AUTO-END 自動結束', () => {
     // 錯誤是在 phase5 內層掃描被接住（不是外層）
     expect(spy.mock.calls.map(c => c[0])).toContain('cpDaily phase5 scan');
     expect(spy.mock.calls.map(c => c[0])).not.toContain('cpDaily phase5 outer');
+    // §3.837：log 帶錯誤代碼、不帶 message；stoppedEarly 標 autoEndError
+    const scanCall = spy.mock.calls.find(c => c[0] === 'cpDaily phase5 scan')!;
+    expect(scanCall[1]).toEqual({ error: 'FailedPrecondition', code: 9 });
+    expect(report.stoppedEarly).toContain('autoEndError');
     expect(report.autoEndScanned).toBe(0);
     expect(report.autoEndDue).toBe(0);
     expect(report.removalWaiting).toBe(1);
@@ -555,6 +559,7 @@ describe('CP-AUTO-END 自動結束', () => {
     const keys = ['removalQueued', 'removalWaiting', 'removalProcessed', 'removalError', 'reportPurged',
       'reportQueueDropped', 'auditBackfillComps', 'auditBackfillDocs', 'reportBackfillDocs', 'dryRun'] as const;
     for (const k of keys) expect(report[k], k).toEqual(base[k]);
+    expect(base.stoppedEarly).not.toContain('autoEndError');
   });
 
   it('24. 恢復暫停中的賽事在掃描時就濾掉：不算到期、不佔檢查名額、計 hold', async () => {
