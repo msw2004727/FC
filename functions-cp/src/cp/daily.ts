@@ -1,7 +1,10 @@
 /**
  * 個資移除與保存期限每日排程（設計 §4.4）：續跑移除工作、等待項目到期、檢舉 180 天清除、
- * 稽核 expireAt 回填（含 cpAudits/del_、檢舉佇列）。全部唯讀或計數模式由 opts 控制；
- * log 只記數量與 cid，不記 uid。所有讀取經 readDoc／readQuery。
+ * 稽核 expireAt 回填（含 cpAudits/del_、檢舉佇列）、賽事自動結束（§3.835）。
+ * 全部唯讀或計數模式由 opts 控制；log 只記數量與 cid，不記 uid。所有讀取經 readDoc／readQuery。
+ *
+ * 第 5 項（§3.835）：published／live／autoEndDue 且無未解決場次 → endedBy:'auto'。
+ * 預設只試算；正式寫入要 CP_DAILY_DRY_RUN='0' 且 CP_AUTO_END_DRY_RUN='0'。
  */
 import { FieldPath, type DocumentReference } from 'firebase-admin/firestore';
 import { logger } from 'firebase-functions/v2';
@@ -21,6 +24,15 @@ import {
   deleteAuditExpireAtMs,
   reportPurgeAtMs
 } from './removal-plan.js';
+import {
+  AUTO_END_MAX,
+  AUTO_END_CHECK_MAX,
+  AUTO_END_SCAN_PAGE,
+  PHASE5_BUDGET_MS,
+  emptySkipped,
+  phase5AutoEnd,
+  type AutoEndSkip
+} from './auto-end.js';
 
 // ── 預算與分頁常數（§4.4：1、2 合計 250 秒；3 60 秒；4 90 秒）───────────
 const PHASE12_BUDGET_MS = 250_000;
@@ -40,6 +52,10 @@ export interface DailyOptions {
   auditBackfill: boolean;
   /** 檢舉佇列回填（D5）；false 時只計數 */
   reportBackfill: boolean;
+  /** 自動結束專用試算（§3.835）；未給視為 true。正式寫入要 autoEndDryRun=false 且 dryRun=false。 */
+  autoEndDryRun?: boolean;
+  /** 自動結束每次上限；未給或不合法用 AUTO_END_MAX，最多 AUTO_END_MAX。 */
+  autoEndMax?: number;
 }
 
 export interface DailyReport {
@@ -53,6 +69,18 @@ export interface DailyReport {
   auditBackfillComps: number;
   auditBackfillDocs: number;
   reportBackfillDocs: number;
+  /** CP-DAILY-DRYRUN-FIELD：本次 cpDaily 的 opts.dryRun */
+  dryRun: boolean;
+  /** 自動結束實際是否只試算（autoEndDryRun 未給視為 true，或 dryRun 為 true） */
+  autoEndDryRun: boolean;
+  autoEndScanned: number;
+  autoEndDue: number;
+  autoEndWould: number;
+  autoEnded: number;
+  autoEndRemaining: number;
+  autoEndSkipped: Record<AutoEndSkip, number>;
+  /** 會結束／已結束的 cid（最多 AUTO_END_MAX 個） */
+  autoEndCids: string[];
   /** 哪幾項因時間預算用完提早停 */
   stoppedEarly: string[];
 }
@@ -62,17 +90,25 @@ export interface DailyReport {
  * - CP_DAILY_DRY_RUN 不是字串 '0' → dryRun=true
  * - CP_DAILY_MAX 正整數才採用，否則 DAILY_MAX_JOBS
  * - CP_AUDIT_BACKFILL／CP_REPORT_BACKFILL === '1' 才 true
+ * - CP_AUTO_END_DRY_RUN 不是字串 '0' → autoEndDryRun=true
+ * - CP_AUTO_END_MAX 正整數才採用，否則 AUTO_END_MAX（最多 AUTO_END_MAX）
  */
 export function dailyOptionsFromEnv(env: Record<string, string | undefined>): DailyOptions {
   const dryRun = env.CP_DAILY_DRY_RUN !== '0';
   const maxRaw = env.CP_DAILY_MAX;
   const n = maxRaw !== undefined && /^\d+$/.test(maxRaw) ? Number(maxRaw) : NaN;
   const max = Number.isInteger(n) && n > 0 ? n : DAILY_MAX_JOBS;
+  const autoEndDryRun = env.CP_AUTO_END_DRY_RUN !== '0';
+  const autoMaxRaw = env.CP_AUTO_END_MAX;
+  const an = autoMaxRaw !== undefined && /^\d+$/.test(autoMaxRaw) ? Number(autoMaxRaw) : NaN;
+  const autoEndMax = Number.isInteger(an) && an > 0 ? Math.min(an, AUTO_END_MAX) : AUTO_END_MAX;
   return {
     dryRun,
     max,
     auditBackfill: env.CP_AUDIT_BACKFILL === '1',
-    reportBackfill: env.CP_REPORT_BACKFILL === '1'
+    reportBackfill: env.CP_REPORT_BACKFILL === '1',
+    autoEndDryRun,
+    autoEndMax
   };
 }
 
@@ -87,11 +123,30 @@ export async function runDaily(deps: CpDeps, opts: DailyOptions): Promise<DailyR
     auditBackfillComps: 0,
     auditBackfillDocs: 0,
     reportBackfillDocs: 0,
+    dryRun: opts.dryRun,
+    autoEndDryRun: true,
+    autoEndScanned: 0,
+    autoEndDue: 0,
+    autoEndWould: 0,
+    autoEnded: 0,
+    autoEndRemaining: 0,
+    autoEndSkipped: emptySkipped(),
+    autoEndCids: [],
     stoppedEarly: []
   };
   await phase12RemovalJobs(deps, opts, report);
   await phase3ReportPurge(deps, opts, report);
   await phase4Backfill(deps, opts, report);
+  const autoWrite = !(opts.autoEndDryRun ?? true) && !opts.dryRun;
+  const autoMax = Math.min(opts.autoEndMax ?? AUTO_END_MAX, AUTO_END_MAX);
+  try {
+    await phase5AutoEnd(deps, autoWrite, report, {
+      max: autoMax, checkMax: AUTO_END_CHECK_MAX, scanPage: AUTO_END_SCAN_PAGE, budgetMs: PHASE5_BUDGET_MS
+    });
+  } catch (e) {
+    logger.error('cpDaily phase5 outer', { error: (e as Error)?.name ?? 'Error' });
+  }
+  report.autoEndDryRun = !autoWrite;
   return report;
 }
 

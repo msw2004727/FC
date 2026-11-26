@@ -131,10 +131,12 @@ export interface CompDoc {
    */
   lastMatchOriginAt?: Timestamp | null;
   endedAt: Timestamp | null;
-  /** confirm＝末場已解決；host＝主辦手動結束；auto＝每日自動結束（本步只恢復、不寫入） */
+  /** confirm＝末場已解決；host＝主辦手動結束；auto＝每日自動結束（cpDaily 第 5 項寫入） */
   endedBy?: 'confirm' | 'host' | 'auto' | null;
   /** 手動結束原因。確認結束不寫。 */
   endReason?: string | null;
+  /** 恢復後暫停自動結束到這個時間（restoreCompetition 寫，§3.835）。 */
+  autoEndHoldUntil?: Timestamp | null;
   /** 末場確認結束時各組第 1 名。手動結束不寫。解除確認結束時刪除。 */
   champions?: Array<{ dv: string; n: string }> | null;
   rostersLockedAt: Timestamp | null;
@@ -331,6 +333,24 @@ export function writeAudit(
     at: FieldValue.serverTimestamp(),
     // 方案 T：只有同一個交易內有記到 lastMatchAt 才帶 expireAt；沒記到就交給 daily.ts 回填
     // （TTL 不會刪沒有 expireAt 的文件，所以安全）。
+    ...(hasLast ? { expireAt: Timestamp.fromMillis(auditExpireAtMs(deps.now().getTime(), last)) } : {})
+  });
+}
+
+/** 系統（排程）寫的稽核：actor 固定 'system'，不是任何人的雜湊；expireAt 規則與 writeAudit 相同。 */
+export function writeSystemAudit(
+  deps: CpDeps, tx: Transaction, cid: string, action: string, details: Record<string, unknown> = {}
+): void {
+  const ref = deps.db.collection(`competitions/${cid}/audits`).doc();
+  const map = compLastMatchByTx.get(tx);
+  const hasLast = map?.has(cid) ?? false;
+  const last = hasLast ? (map!.get(cid) ?? null) : null;
+  tx.create(ref, {
+    action,
+    actor: 'system',
+    actorIsAdmin: false,
+    details,
+    at: FieldValue.serverTimestamp(),
     ...(hasLast ? { expireAt: Timestamp.fromMillis(auditExpireAtMs(deps.now().getTime(), last)) } : {})
   });
 }

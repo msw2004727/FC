@@ -21,6 +21,7 @@ import {
   matchResult, matchesPendingTie, resolveRules, scheduleDayWindow, tieDecisionView,
   type ManualOverride, type MatchLike, type MatchResult, type StandingDoc, type StandingRow
 } from '../engine/index.js';
+import { AUTO_END_AFTER_MS } from '../engine/phase.js';
 import { CpError, bad, deny, pre } from './errors.js';
 import {
   CID_RE,
@@ -1058,6 +1059,8 @@ export async function restoreCompetition(deps: CpDeps, caller: Caller, gate: Gat
     const now = FieldValue.serverTimestamp();
     tx.update(deps.db.doc(`competitions/${cid}`), {
       endedAt: null, endedBy: null, endReason: null,
+      // 恢復後暫停自動結束 14 天，否則隔天 cpDaily 會馬上再結束（§3.835 裁定 3；host 與 auto 恢復都寫）
+      autoEndHoldUntil: Timestamp.fromMillis(deps.now().getTime() + AUTO_END_AFTER_MS),
       stateVersion: FieldValue.increment(1), updatedAt: now
     });
     writeAudit(deps, tx, cid, caller, 'restoreCompetition', { reason, from: endedBy });
