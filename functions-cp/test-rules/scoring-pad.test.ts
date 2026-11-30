@@ -22,6 +22,7 @@ export const PAD_FLOOR = 25;
 // 下列為 LEVELS 內的級數：批次類 52 全過；54 半場（改時鐘）、球隊暫停（停錶）預算耗盡；60 共 8 案；70 起批次類全部耗盡；接手 75 過、100 耗盡。
 // （另以暫存細分級數量過：58 共 7 案；接手 80 過、85 耗盡。）S1 改前（accb4ed40）同樣 52 全過，54 只有半場 1 案。
 // 門檻 25 ⇒ 約剩 27 個 pad 單位（約 80～100 個運算式）。
+// TAKEOVER-LWW（2026-11-30，暫存細分級數實測）：接手舊格式 80→79 過、新格式（帶 prevSid／baseRev）75 過；批次類不經 takeoverOk、不變。
 const LEVELS = [0, 25, 50, 52, 54, 60, 70, 75, 100];
 
 // pad 單位與第 1 步 V5 量測相同：`request.resource.data.get('pX', i) == i`（約 3～4 個運算式，
@@ -169,7 +170,10 @@ const PROBES: [string, () => Promise<unknown>][] = [
     await scoreBatch(as('s1'), { type: 'pk', side: 'away', scored: false }, {}, { fromRev: 4 });
     return scoreBatch(as('s1'), { type: 'void', targetSeq: 5 }, {}, { fromRev: 5, withVoid: 5 });
   }],
-  ['帶 sid 接手', () => setDoc(doc(as('s2'), 'competitions/cp_pub/matches/mt_1/control/scorer'), { uid: 's2', takenAt: serverTimestamp(), sid: SID_S2 })]
+  ['帶 sid 接手', () => setDoc(doc(as('s2'), 'competitions/cp_pub/matches/mt_1/control/scorer'), { uid: 's2', takenAt: serverTimestamp(), sid: SID_S2 })],
+  // TAKEOVER-LWW：帶看到的 control.sid 與場次 rev（新格式，比舊格式多走 takeoverSeenOk）
+  ['帶 prevSid／baseRev 接手', () => setDoc(doc(as('s2'), 'competitions/cp_pub/matches/mt_1/control/scorer'),
+    { uid: 's2', takenAt: serverTimestamp(), sid: SID_S2, prevSid: SID_S1, baseRev: 3 })]
 ];
 
 describe('pad 量測：記分路徑（第 4 步 K1 基準）', () => {

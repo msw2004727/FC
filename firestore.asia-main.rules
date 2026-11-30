@@ -457,15 +457,26 @@ service cloud.firestore {
         && ev.cardType == 'second_yellow'
         && ev.refSeq == int(ySeq);
     }
+    // 接手前提（TAKEOVER-LWW 乙案）：prevSid／baseRev 要嘛都不帶（舊版前端，照舊放行；這不是安全控制，
+    // 被指派者本來就能用最新值接手），要嘛兩個都帶且等於伺服器現值：prevSid＝目前 control.sid（文件不存在時是空字串）、
+    // baseRev＝場次 rev。離線排隊的接手在恢復連線時若別台已接手或場次已記分，就被拒，不再後寫贏。
+    function takeoverSeenOk(t, m) {
+      return !t.keys().hasAny(['prevSid', 'baseRev'])
+        || (t.keys().hasAll(['prevSid', 'baseRev'])
+          && t.baseRev is int && t.baseRev == m.rev
+          && t.prevSid is string
+          && (resource == null ? t.prevSid == '' : t.prevSid == resource.data.sid));
+    }
     // 接手（control/scorer）：本場指派者寫自己的 uid；自撤回窗口內不得接手
     function takeoverOk(cid, mt) {
       let t = request.resource.data;
       let m = get(matchPath(cid, mt)).data;
-      return t.keys().hasOnly(['uid', 'takenAt', 'sid'])
+      return t.keys().hasOnly(['uid', 'takenAt', 'sid', 'prevSid', 'baseRev'])
         && t.keys().hasAll(['uid', 'takenAt', 'sid'])
         && t.uid == uid()
         && t.takenAt == request.time
         && sidOk(t.sid)
+        && takeoverSeenOk(t, m)
         && m.status != 'confirmed'
         && !(m.status == 'finished' && request.time < m.finishedAt + duration.value(180, 's'))
         && compScorableData(get(compPath(cid)).data)
