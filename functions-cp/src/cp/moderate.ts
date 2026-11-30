@@ -80,7 +80,9 @@ export async function syncMineHidden(deps: CpDeps, cid: string, hide: boolean): 
     }
   } catch (e) {
     sync = { targets: sync.targets, failed: sync.failed + 1 };
-    logger.warn('cp moderate mine sync error', { cid, error: (e as Error)?.name ?? 'Error' });
+    // 只記一筆（Opus 審 P3-4）：cid、數量、錯誤類型；不記訊息（可能含帶 uid 的路徑）
+    logger.warn('cp moderate mine sync', { cid, targets: sync.targets, failed: sync.failed, error: (e as Error)?.name ?? 'Error' });
+    return sync;
   }
   if (sync.failed > 0) logger.warn('cp moderate mine sync', { cid, targets: sync.targets, failed: sync.failed });
   return sync;

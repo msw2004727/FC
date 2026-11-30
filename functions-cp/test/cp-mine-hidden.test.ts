@@ -340,7 +340,9 @@ describe('moderate：下架／恢復後扇出 hidden 到 cpMine', () => {
     expect(out).toEqual({ cid: CID, hidden: true, mineSync: { targets: 0, failed: 1 } });
     expect(db.docs.get(`competitions/${CID}`)!.hidden).toBe(true);
     expect(mineOps(db)).toHaveLength(0);
-    expect(warn).toHaveBeenCalled();
+    // 只記一筆（Opus 審 P3-4）
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith('cp moderate mine sync', { cid: CID, targets: 0, failed: 1, error: 'Error' });
     const logged = JSON.stringify(warn.mock.calls);
     for (const u of [...HOLDERS_WITH_INDEX, 'uNoIndex', ADMIN.uid]) expect(logged).not.toContain(u);
   });
@@ -375,6 +377,38 @@ describe('moderate：下架／恢復後扇出 hidden 到 cpMine', () => {
     await moderate(depsOf(db), ADMIN, GATE, hideInput);
     expect(pass).toBe(2);
     expect(mineOps(db)).toHaveLength(10);
+  });
+
+  it('扇出期間根文件被改兩次、最後回到本次值：不重扇（重扇與否、重扇值都只看根文件現值；Opus 審 P3-1）', async () => {
+    const db = new FakeDb();
+    seedComp(db);
+    let n = 0;
+    db.beforeUpdate = () => {
+      n++;
+      const cur = db.docs.get(`competitions/${CID}`)!;
+      // 第 1 筆：另一位管理員恢復；第 2 筆：又被下架 → 最後值等於本次的 hide
+      if (n === 1 || n === 2) db.docs.set(`competitions/${CID}`, { ...cur, hidden: n === 2 });
+    };
+    const out = await moderate(depsOf(db), ADMIN, GATE, hideInput);
+    expect(out.mineSync).toEqual({ targets: 5, failed: 0 });
+    expect(mineOps(db)).toHaveLength(5);
+    for (const u of HOLDERS_WITH_INDEX) expect(db.docs.get(minePath(u))!.hidden).toBe(true);
+  });
+
+  it('重扇值取收斂讀取當下的根文件值（恢復請求遇到並行下架 → 重扇 true）', async () => {
+    const db = new FakeDb();
+    seedComp(db, { hidden: true, hiddenReason: '冒用俱樂部名稱' });
+    let flipped = false;
+    db.beforeUpdate = () => {
+      if (flipped) return;
+      flipped = true;
+      db.docs.set(`competitions/${CID}`, { ...db.docs.get(`competitions/${CID}`)!, hidden: true });
+    };
+    const out = await moderate(depsOf(db), ADMIN, GATE, restoreInput);
+    expect(out).toEqual({ cid: CID, hidden: false, mineSync: { targets: 5, failed: 0 } });
+    expect(mineOps(db).slice(0, 5).every(o => JSON.stringify(o.data) === '{"hidden":false}')).toBe(true);
+    expect(mineOps(db).slice(5).every(o => JSON.stringify(o.data) === '{"hidden":true}')).toBe(true);
+    for (const u of HOLDERS_WITH_INDEX) expect(db.docs.get(minePath(u))!.hidden).toBe(true);
   });
 
   it('根文件沒被改：不重扇（只一輪）', async () => {
