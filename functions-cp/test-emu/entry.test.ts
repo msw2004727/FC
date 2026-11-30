@@ -636,6 +636,14 @@ describe('取消確認名單（unconfirmRoster，賽事回饋 ⑤）', () => {
     await fails(unconfirm(TESTER, { enId: 'a/b' }), 'BAD_ID');
     await fails(unconfirm(TESTER, { rosterConfirmed: false }), 'UNKNOWN_FIELD');
   });
+  it('開放後：內部賽事中已不是測試者的代表被拒（INTERNAL_COMPETITION），名單維持已確認', async () => {
+    await adminDb().doc('cpConfig/launch').set({ isPublic: true }, { merge: true });
+    await adminDb().doc('cpConfig/launch/testers/tester').delete();
+    expect((await adminDb().doc(`competitions/${cid}`).get()).get('visibility')).toBe('internal');
+    await fails(unconfirm(), 'INTERNAL_COMPETITION', 'permission-denied');
+    expect((await entry(enId)).rosterConfirmed).toBe(true);
+    expect(await auditsOf('unconfirmRoster')).toHaveLength(0);
+  });
   it('賽事與隊伍狀態檢查同 confirmRoster：首場後、下架、未核准都被拒', async () => {
     await fails(unconfirm(TESTER, {}, makeDeps(25 * DAY)), 'COMPETITION_STARTED');
     await ok(call(handleCpEntry, ADMIN, { action: 'reviewEntry', cid, enId, decision: 'reject', reason: '資格不符' }));
