@@ -1,6 +1,6 @@
 /**
  * cpEntry 第 2 步動作（§6.1）：registerEntry、reviewEntry、withdrawEntry、joinRoster、addRosterByRep、
- * leaveRoster、confirmRoster、lockRosters、updateRosterNickname、syncRosterName。
+ * leaveRoster、confirmRoster、unconfirmRoster、lockRosters、updateRosterNickname、syncRosterName。
  * 流程：代表報隊 → 成員登錄（或代表代填）→ 代表確認 → 主辦審核與鎖定（檢錄）。
  *
  * 個資（§4.3、§4.4、§15）：生日只用來算 isMinor／ageEligible，不寫進賽事庫；真名只在 rosterPrivate；
@@ -664,6 +664,34 @@ export async function confirmRoster(deps: CpDeps, caller: Caller, gate: GateResu
   return { cid, enId, rosterConfirmed: true };
 }
 
+// ── unconfirmRoster（代表取消確認名單；站長按鈕文字「名單取消確認」，賽事回饋 ⑤，顧問 §3.997、§3.1003）──
+// 守門與 confirmRoster 相同：同一組賽事前提（assertRosterPhase，含名單已鎖定拒絕）、同一個代表判斷、同樣要已核准。
+// 不檢查人數：取消確認不會讓名單變得不合格。
+// 冪等：已是未確認就回 changed:false、不寫入、不寫稽核（照 syncRosterName／updateRosterNickname 的慣例；
+// confirmRoster 重複呼叫會重寫並重記稽核，取消確認若照做會在畫面重送時灌稽核，故不沿用）。
+// rosterConfirmedAt 不動：與 joinRoster／leaveRoster 等既有取消確認路徑一致，讀者一律以 rosterConfirmed 為準。
+export async function unconfirmRoster(deps: CpDeps, caller: Caller, gate: GateResult, input: Record<string, unknown>) {
+  onlyKeys(input, ['action', 'cid', 'enId']);
+  const cid = requireId(input.cid, CID_RE, 'cid');
+  const enId = requireId(input.enId, ENID_RE, 'enId');
+  const nowMs = nowMsOf(deps);
+  let changed = false;
+  await deps.db.runTransaction(async tx => {
+    changed = false;
+    const comp = await loadComp(deps, tx, cid);
+    assertCompVisible(comp, gate);
+    assertRosterPhase(comp, nowMs);
+    const entry = await loadEntry(deps, tx, cid, enId);
+    if (!(await isClubRep(deps, tx, entry.data.teamId, caller.uid)).ok) throw deny('NOT_CLUB_REP');
+    if (entry.data.status !== 'approved') throw pre('ENTRY_NOT_APPROVED');
+    if (entry.data.rosterConfirmed !== true) return;
+    tx.update(entry.ref, { rosterConfirmed: false, updatedAt: FieldValue.serverTimestamp() });
+    writeAudit(deps, tx, cid, caller, 'unconfirmRoster', { enId, players: entry.data.rosterCount ?? 0 });
+    changed = true;
+  });
+  return { cid, enId, rosterConfirmed: false, changed };
+}
+
 // ── lockRosters（主辦檢錄完成，鎖定全部名單）──────────────────────────
 export async function lockRosters(deps: CpDeps, caller: Caller, gate: GateResult, input: Record<string, unknown>) {
   onlyKeys(input, ['action', 'cid']);
@@ -778,7 +806,7 @@ export async function setPaymentStatus(deps: CpDeps, caller: Caller, gate: GateR
 }
 
 export const ENTRY_ACTIONS = {
-  registerEntry, reviewEntry, withdrawEntry, joinRoster, addRosterByRep, leaveRoster, confirmRoster, lockRosters, unlockRosters,
+  registerEntry, reviewEntry, withdrawEntry, joinRoster, addRosterByRep, leaveRoster, confirmRoster, unconfirmRoster, lockRosters, unlockRosters,
   updateRosterNickname, syncRosterName,
   setPaymentStatus,
   removeProxyPlayerData

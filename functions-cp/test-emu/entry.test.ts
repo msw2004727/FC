@@ -3,6 +3,7 @@
  */
 import { beforeEach, describe, expect, it } from 'vitest';
 import { adminDb } from '../test-rules/_harness.js';
+import { actorHash } from '../src/cp/context.js';
 import { handleCpEntry } from '../src/cp/entry.js';
 import { handleCpHost } from '../src/cp/host.js';
 import {
@@ -569,5 +570,77 @@ describe('顧問 §3.254 B3：主辦方成功路徑與拒絕案例', () => {
     await fails(call(handleCpEntry, TESTER, { action: 'reviewEntry', cid: c.cid, enId, decision: 'approve' }), 'NOT_HOST');
     await fails(call(handleCpEntry, TESTER, { action: 'lockRosters', cid: c.cid }), 'NOT_HOST');
     await fails(call(handleCpEntry, TESTER, { action: 'setPaymentStatus', cid: c.cid, enId, paymentStatus: 'paid' }), 'NOT_HOST');
+  });
+});
+
+describe('取消確認名單（unconfirmRoster，賽事回饋 ⑤）', () => {
+  let enId = '';
+  const unconfirm = (who: Parameters<typeof call>[1] = TESTER, extra: Record<string, unknown> = {}, deps = makeDeps()) =>
+    call(handleCpEntry, who, { action: 'unconfirmRoster', cid, enId, ...extra }, deps);
+  const auditsOf = (action: string) =>
+    adminDb().collection(`competitions/${cid}/audits`).where('action', '==', action).get().then(s => s.docs.map(d => d.data()));
+  beforeEach(async () => {
+    await resetAll();
+    await setupComp();
+    enId = (await ok<{ enId: string }>(register())).enId;
+    await ok(call(handleCpEntry, ADMIN, { action: 'reviewEntry', cid, enId, decision: 'approve' }));
+    await ok(call(handleCpEntry, TESTER2, { action: 'joinRoster', cid, enId, number: 9, privacyAck: true }));
+    await ok(call(handleCpEntry, TESTER, { action: 'joinRoster', cid, enId, number: 1, privacyAck: true }));
+    await ok(call(handleCpEntry, TESTER, { action: 'confirmRoster', cid, enId }));
+  });
+
+  it('成功：代表取消確認，rosterConfirmed 回 false；稽核格式與 confirmRoster 相同；之後可再確認', async () => {
+    expect((await entry(enId)).rosterConfirmed).toBe(true);
+    const r = await ok(unconfirm());
+    expect(r).toEqual({ cid, enId, rosterConfirmed: false, changed: true });
+    const e = await entry(enId);
+    expect(e.rosterConfirmed).toBe(false);
+    expect(e.rosterCount).toBe(2);
+    const [confirmAudit] = await auditsOf('confirmRoster');
+    const audits = await auditsOf('unconfirmRoster');
+    expect(audits).toHaveLength(1);
+    const a = audits[0];
+    expect(Object.keys(a).sort()).toEqual(Object.keys(confirmAudit).sort());
+    expect(a).toMatchObject({ action: 'unconfirmRoster', actor: actorHash(cid, 'tester'), actorIsAdmin: false, details: { enId, players: 2 } });
+    expect(JSON.stringify(a)).not.toMatch(/tester/);
+    await ok(call(handleCpEntry, TESTER, { action: 'confirmRoster', cid, enId }));
+    expect((await entry(enId)).rosterConfirmed).toBe(true);
+  });
+  it('重複呼叫：已是未確認時回 changed:false，不寫入、不重複寫稽核', async () => {
+    await ok(unconfirm());
+    const before = (await adminDb().doc(`competitions/${cid}/entries/${enId}`).get()).updateTime;
+    const r = await ok(unconfirm());
+    expect(r).toEqual({ cid, enId, rosterConfirmed: false, changed: false });
+    expect((await adminDb().doc(`competitions/${cid}/entries/${enId}`).get()).updateTime?.isEqual(before!)).toBe(true);
+    expect(await auditsOf('unconfirmRoster')).toHaveLength(1);
+  });
+  it('未登入被拒', async () => {
+    await fails(unconfirm(null), 'SIGN_IN_REQUIRED', 'unauthenticated');
+  });
+  it('無權限：隊員（非代表）、主辦／管理員、非測試者都不能取消確認，名單維持已確認', async () => {
+    await fails(unconfirm(TESTER2), 'NOT_CLUB_REP', 'permission-denied');
+    await fails(unconfirm(ADMIN), 'NOT_CLUB_REP', 'permission-denied');
+    await fails(unconfirm(STRANGER), 'INTERNAL_PERIOD');
+    await fails(unconfirm(TESTER3), 'NOT_CLUB_REP');
+    expect((await entry(enId)).rosterConfirmed).toBe(true);
+    expect(await auditsOf('unconfirmRoster')).toHaveLength(0);
+  });
+  it('名單已鎖定時拒絕（ROSTERS_LOCKED），名單維持已確認', async () => {
+    await ok(call(handleCpEntry, ADMIN, { action: 'lockRosters', cid }));
+    await fails(unconfirm(), 'ROSTERS_LOCKED', 'failed-precondition');
+    expect((await entry(enId)).rosterConfirmed).toBe(true);
+    expect(await auditsOf('unconfirmRoster')).toHaveLength(0);
+  });
+  it('隊伍不存在、id 形狀錯、多帶鍵被拒', async () => {
+    await fails(unconfirm(TESTER, { enId: `en_${'z'.repeat(20)}` }), 'ENTRY_NOT_FOUND', 'not-found');
+    await fails(unconfirm(TESTER, { enId: 'a/b' }), 'BAD_ID');
+    await fails(unconfirm(TESTER, { rosterConfirmed: false }), 'UNKNOWN_FIELD');
+  });
+  it('賽事與隊伍狀態檢查同 confirmRoster：首場後、下架、未核准都被拒', async () => {
+    await fails(unconfirm(TESTER, {}, makeDeps(25 * DAY)), 'COMPETITION_STARTED');
+    await ok(call(handleCpEntry, ADMIN, { action: 'reviewEntry', cid, enId, decision: 'reject', reason: '資格不符' }));
+    await fails(unconfirm(), 'ENTRY_NOT_APPROVED');
+    await adminDb().doc(`competitions/${cid}`).update({ hidden: true });
+    await fails(unconfirm(), 'COMPETITION_HIDDEN');
   });
 });

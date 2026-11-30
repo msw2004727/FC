@@ -22,6 +22,8 @@ const SERVER_BUDGET: Record<string, number> = {
   create: 4, publish: 4,
   // registerEntry：隊徽用同一次 cpClubs 讀取，上限維持 8（§3.264）
   registerEntry: 8, reviewEntry: 5, joinRoster: 11, confirmRoster: 7,
+  // unconfirmRoster：閘門 2（launch＋testers）＋賽事 1＋報隊 1＋代表 cpClubs 1＝5（不讀組別）
+  unconfirmRoster: 5,
   // lockRosters：本劇本管理員、1 組 maxTeams 4。
   // 上限＝閘門 1＋賽事 1＋主辦 0＋已核准查詢 ≤ 4＋每隊 cpClubs ≤ 4＝10
   lockRosters: 10
@@ -140,16 +142,19 @@ describe('§12.4 第 2 步最小驗收劇本', () => {
     expect(pageTotal('mine')).toBeLessThanOrEqual(CLIENT_BUDGET.mine);
   });
 
-  it('7. 代表確認名單、管理員鎖定名單', async () => {
+  it('7. 代表確認名單、取消確認再確認、管理員鎖定名單；鎖定後不能取消確認', async () => {
+    await serverCall(handleCpEntry, TESTER, { action: 'confirmRoster', cid, enId });
+    await serverCall(handleCpEntry, TESTER, { action: 'unconfirmRoster', cid, enId });
     await serverCall(handleCpEntry, TESTER, { action: 'confirmRoster', cid, enId });
     await serverCall(handleCpEntry, ADMIN, { action: 'lockRosters', cid });
     await fails(call(handleCpEntry, TESTER, { action: 'joinRoster', cid, enId, number: 11, privacyAck: true }), 'ROSTERS_LOCKED');
+    await fails(call(handleCpEntry, TESTER, { action: 'unconfirmRoster', cid, enId }), 'ROSTERS_LOCKED');
   });
 
   it('8. 伺服器讀取預算：每個動作不超過上限', () => {
     for (const s of server) {
       expect(s.reads, `${s.action} 讀取 ${s.reads} 超過上限 ${SERVER_BUDGET[s.action]}`).toBeLessThanOrEqual(SERVER_BUDGET[s.action]);
     }
-    expect(server.map(s => s.action)).toEqual(['create', 'publish', 'registerEntry', 'reviewEntry', 'joinRoster', 'confirmRoster', 'lockRosters']);
+    expect(server.map(s => s.action)).toEqual(['create', 'publish', 'registerEntry', 'reviewEntry', 'joinRoster', 'confirmRoster', 'unconfirmRoster', 'confirmRoster', 'lockRosters']);
   });
 });
