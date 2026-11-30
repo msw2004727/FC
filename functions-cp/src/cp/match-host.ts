@@ -145,9 +145,13 @@ function hostReasonOf(v: unknown, bannedWords: readonly string[]): string {
   return reason;
 }
 
-function assertScheduleEditable(comp: CompDoc): void {
+/**
+ * 排賽程與清除賽程的前提。
+ * 試算（generateSchedule 的 dryRun）不寫入，名單未鎖也可預覽（排賽程 1a）；正式產生與清除仍要鎖定。
+ */
+function assertScheduleEditable(comp: CompDoc, opts: { preview?: boolean } = {}): void {
   if (!['draft', 'published'].includes(comp.status)) throw pre('STATUS_NOT_EDITABLE', { status: comp.status });
-  if (!comp.rostersLockedAt) throw pre('ROSTERS_NOT_LOCKED');
+  if (!opts.preview && !comp.rostersLockedAt) throw pre('ROSTERS_NOT_LOCKED');
 }
 
 function assertResultEditable(comp: CompDoc): void {
@@ -248,7 +252,7 @@ export async function generateSchedule(deps: CpDeps, caller: Caller, gate: GateR
   return deps.db.runTransaction(async tx => {
     const comp = await hostComp(deps, tx, caller, gate, cid);
     assertNotEnded(deps, comp, caller);
-    assertScheduleEditable(comp);
+    assertScheduleEditable(comp, { preview: dryRun });
     const venues = Array.isArray(comp.venues) ? (comp.venues as Array<{ name?: unknown }>) : [];
     const venueIdx = venueIdxOf(input.venueIdx, venues.length);
     const firstYmd = taipeiYmd(comp.firstMatchAt.toMillis());

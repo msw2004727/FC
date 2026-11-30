@@ -69,10 +69,39 @@ describe('排賽程 generateSchedule／clearSchedule', () => {
     expect((await matchesOf(c)).length).toBe(0);
   });
 
-  it('名單未鎖不能排；已排賽程時不能解鎖名單；有結果後不能重排或清除', async () => {
+  it('名單未鎖：可試算不寫入、非主辦仍擋；正式產生與清除仍要鎖定', async () => {
     await ok(call(handleCpEntry, ADMIN, { action: 'unlockRosters', cid: c.cid, reason: '補登球員' }));
+    const p = await ok<Record<string, unknown>>(call(handleCpHost, ADMIN, scheduleInput(c, { dryRun: true })));
+    expect(p).toMatchObject({ dryRun: true, matchCount: 6, unplacedCount: 0, perTeam: 3, teamCount: 4, seed: 7 });
+    await fails(call(handleCpHost, TESTER2, scheduleInput(c, { dryRun: true })), 'NOT_HOST');
+    await fails(call(handleCpHost, STRANGER, scheduleInput(c, { dryRun: true })), 'INTERNAL_PERIOD');
     await fails(call(handleCpHost, ADMIN, scheduleInput(c)), 'ROSTERS_NOT_LOCKED');
+    await fails(call(handleCpHost, ADMIN, scheduleInput(c, { dryRun: false })), 'ROSTERS_NOT_LOCKED');
+    await fails(call(handleCpHost, ADMIN, { action: 'clearSchedule', cid: c.cid, dvId: c.dvId }), 'ROSTERS_NOT_LOCKED');
+    // 試算不寫任何東西：場次、摘要片、積分榜、組別設定、稽核都沒有
+    expect((await matchesOf(c)).length).toBe(0);
+    expect((await adminDb().collection(`competitions/${c.cid}/summary`).get()).size).toBe(0);
+    expect(await standingOf(c)).toBeUndefined();
+    expect((await adminDb().doc(`competitions/${c.cid}/divisions/${c.dvId}`).get()).get('schedule')).toBeUndefined();
+    const audits = await adminDb().collection(`competitions/${c.cid}/audits`).where('action', '==', 'generateSchedule').get();
+    expect(audits.size).toBe(0);
+    expect((await adminDb().doc(`competitions/${c.cid}`).get()).get('rostersLockedAt')).toBeNull();
+    // 重新鎖定後可正式產生
     await ok(call(handleCpEntry, ADMIN, { action: 'lockRosters', cid: c.cid }));
+    expect(await generate(c)).toMatchObject({ dryRun: false, matchCount: 6 });
+  });
+
+  it('名單未鎖：非管理員的主辦本人也可試算、不能正式產生', async () => {
+    await resetAll();
+    const cc = await setupComp(TEAMS4, { host: TESTER });
+    await ok(call(handleCpEntry, TESTER, { action: 'unlockRosters', cid: cc.cid, reason: '補登球員' }));
+    await ok(call(handleCpHost, TESTER, scheduleInput(cc, { dryRun: true })));
+    await fails(call(handleCpHost, TESTER2, scheduleInput(cc, { dryRun: true })), 'NOT_HOST');
+    await fails(call(handleCpHost, TESTER, scheduleInput(cc)), 'ROSTERS_NOT_LOCKED');
+    expect((await matchesOf(cc)).length).toBe(0);
+  });
+
+  it('已排賽程時不能解鎖名單；有結果後不能重排或清除', async () => {
     await generate(c);
     await fails(call(handleCpEntry, ADMIN, { action: 'unlockRosters', cid: c.cid, reason: '補登球員' }), 'SCHEDULE_EXISTS');
     await record(c, '甲', '乙', 1, 0);
