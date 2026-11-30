@@ -359,7 +359,8 @@ export async function generateSchedule(deps: CpDeps, caller: Caller, gate: GateR
     });
     writeAudit(deps, tx, cid, caller, 'generateSchedule', { dvId, matchCount: plan.matchCount, replaced: old.length, seed });
     return { ...preview, dryRun: false };
-  });
+    // 試算用唯讀交易（同 auto-end.ts）：報名期間也能試算，不對組別與報隊文件上寫鎖，結構上也保證不寫入（Opus 審 P3-1）
+  }, dryRun ? { readOnly: true } : {});
 }
 
 export async function clearSchedule(deps: CpDeps, caller: Caller, gate: GateResult, input: Record<string, unknown>) {

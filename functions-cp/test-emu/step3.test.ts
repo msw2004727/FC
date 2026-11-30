@@ -77,6 +77,10 @@ describe('排賽程 generateSchedule／clearSchedule', () => {
     await fails(call(handleCpHost, STRANGER, scheduleInput(c, { dryRun: true })), 'INTERNAL_PERIOD');
     await fails(call(handleCpHost, ADMIN, scheduleInput(c)), 'ROSTERS_NOT_LOCKED');
     await fails(call(handleCpHost, ADMIN, scheduleInput(c, { dryRun: false })), 'ROSTERS_NOT_LOCKED');
+    // dryRun 只認 boolean true：字串、數字回 FIELD_TYPE，null 當正式產生（Opus 審 P3-2）
+    await fails(call(handleCpHost, ADMIN, scheduleInput(c, { dryRun: 'true' })), 'FIELD_TYPE');
+    await fails(call(handleCpHost, ADMIN, scheduleInput(c, { dryRun: 1 })), 'FIELD_TYPE');
+    await fails(call(handleCpHost, ADMIN, scheduleInput(c, { dryRun: null })), 'ROSTERS_NOT_LOCKED');
     await fails(call(handleCpHost, ADMIN, { action: 'clearSchedule', cid: c.cid, dvId: c.dvId }), 'ROSTERS_NOT_LOCKED');
     // 試算不寫任何東西：場次、摘要片、積分榜、組別設定、稽核都沒有
     expect((await matchesOf(c)).length).toBe(0);
