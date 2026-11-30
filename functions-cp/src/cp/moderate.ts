@@ -10,6 +10,10 @@
  *     （asia-main.rules isPubLike 要求 hidden == false），主辦、共同主辦、俱樂部代表與管理員讀得到。恢復時清成 null。
  *   - stateVersion +1（分享卡與 OG 依此失效）。稽核記下架原因全文（管理員寫給主辦看的說明，不含 uid）；恢復的稽核 details 為空。
  *   - 讀取：閘門（管理員 1）＋賽事 1。
+ *   - 交易成功後（交易外）把 hidden 布林扇出到持有者的 cpMine（第 6 項設計書 §2.2 (c)）：只寫 hidden，不寫原因與時間；
+ *     只 update 不建文件；扇出完再讀一次根文件，若已被並行的反向操作改掉，照根文件現值再扇一次（只重扇一次）。
+ *     扇出錯誤不回錯給管理員（根文件已改好），只記 cid 與數量（不記 uid）。回傳多一個 mineSync: { targets, failed }。
+ *     多出的讀取：staff＋rosterPrivate＋entryPrivate 查詢＋根文件 1（重扇時再加一輪查詢）。
  * reviewReport：{ cid, reportId, status: 'resolved' | 'dismissed' | 'open' } 管理員標記檢舉處理狀態，清掉 reopened。
  *   - 讀取：閘門 1＋賽事 1＋檢舉 1。檢舉文件 id 形狀 rp_＋雜湊；不存在回 REPORT_NOT_FOUND；刪除中的賽事回 COMPETITION_DELETING
  *     （recursiveDelete 不保證順序，避免在已刪的 audits 留孤兒稽核；Opus 審 P3-2）。
@@ -19,6 +23,8 @@ import { bad, deny, notFound, pre } from './errors.js';
 import { CID_RE, FieldValue, Timestamp, isAdmin, loadComp, readDoc, requireId, writeAudit, type Caller, type CpDeps, type GateResult } from './context.js';
 import { onlyKeys, requireEnum, statusReasonOf } from './validate.js';
 import { reportPurgeAtMs } from './removal-plan.js';
+import { patchMineHolders } from './mine.js';
+import { logger } from 'firebase-functions/v2';
 
 const REPORT_ID_RE = /^rp_[A-Za-z0-9_-]{8,64}$/;
 const REVIEW_STATUSES = ['open', 'resolved', 'dismissed'] as const;
@@ -37,7 +43,7 @@ export async function moderate(deps: CpDeps, caller: Caller, _gate: GateResult, 
   if (hide) reason = statusReasonOf(input.reason);
   else if (input.reason != null) throw bad('UNKNOWN_FIELD', { field: 'reason' });
 
-  return deps.db.runTransaction(async (tx: Transaction) => {
+  const result = await deps.db.runTransaction(async (tx: Transaction) => {
     const comp = await loadComp(deps, tx, cid);
     if (comp.deletingAt) throw pre('COMPETITION_DELETING');
     // 舊文件可能沒有 hidden 欄位：先轉布林（缺值＝未下架）再比，避免恢復時誤寫一筆稽核（顧問 11-20）
@@ -53,6 +59,31 @@ export async function moderate(deps: CpDeps, caller: Caller, _gate: GateResult, 
     writeAudit(deps, tx, cid, caller, hide ? 'moderateHide' : 'moderateRestore', hide ? { reason } : {});
     return { cid, hidden: hide };
   });
+  const mineSync = await syncMineHidden(deps, cid, hide);
+  return { ...result, mineSync };
+}
+
+/**
+ * 交易外扇出 hidden 到 cpMine，並做一次收斂檢查。永不拋錯。
+ * targets／failed 取最後一輪（決定最終狀態的那一輪）；收集持有者或讀根文件拋錯時記 failed 1。
+ */
+export async function syncMineHidden(deps: CpDeps, cid: string, hide: boolean): Promise<{ targets: number; failed: number }> {
+  let sync = { targets: 0, failed: 0 };
+  try {
+    let r = await patchMineHolders(deps, cid, { hidden: hide });
+    sync = { targets: r.targets, failed: r.failed };
+    // 收斂檢查：期間另一位管理員按了反向操作，兩支扇出可能交錯；照根文件現值重扇一次（最多一次）
+    const root = await readDoc(deps, null, deps.db.doc(`competitions/${cid}`));
+    if (root.exists && (root.get('hidden') === true) !== hide) {
+      r = await patchMineHolders(deps, cid, { hidden: root.get('hidden') === true });
+      sync = { targets: r.targets, failed: r.failed };
+    }
+  } catch (e) {
+    sync = { targets: sync.targets, failed: sync.failed + 1 };
+    logger.warn('cp moderate mine sync error', { cid, error: (e as Error)?.name ?? 'Error' });
+  }
+  if (sync.failed > 0) logger.warn('cp moderate mine sync', { cid, targets: sync.targets, failed: sync.failed });
+  return sync;
 }
 
 export async function reviewReport(deps: CpDeps, caller: Caller, _gate: GateResult, input: Record<string, unknown>) {

@@ -5,7 +5,7 @@
  * 全部移除時刪文件。沒有帶 scoreRoles 時保留文件上既有的記分角色，避免報隊、登錄把指派抹掉。
  */
 import type { DocumentSnapshot, Transaction } from 'firebase-admin/firestore';
-import { FieldValue, readDoc, type CompDoc, type CpDeps } from './context.js';
+import { FieldValue, readDoc, readQuery, type CompDoc, type CpDeps } from './context.js';
 import { categoryOf } from './validate.js';
 
 const SCORE_ORDER = ['scorer', 'referee'] as const;
@@ -33,10 +33,14 @@ function scoreRolesOn(snap: DocumentSnapshot): ScoreRole[] {
   return SCORE_ORDER.filter(r => found.has(r));
 }
 
-/** 讀（交易讀階段呼叫）→ 回傳寫入函式（寫階段呼叫）。comp 只取 name、firstMatchAt、category（缺值視為 league）。 */
+/**
+ * 讀（交易讀階段呼叫）→ 回傳寫入函式（寫階段呼叫）。comp 只取 name、firstMatchAt、category（缺值視為 league）、
+ * hidden（只有 true 才算下架；缺值＝未下架）。整份覆寫時帶 hidden，避免把下架扇出寫好的旗標洗掉（第 6 項設計書 §2.2 (a)）。
+ * cpMine 只存 hidden 布林，不存下架原因與時間。
+ */
 export async function prepareMine(
   deps: CpDeps, tx: Transaction, uid: string, cid: string,
-  comp: Pick<CompDoc, 'name' | 'firstMatchAt'> & { category?: unknown }, ch: MineChange
+  comp: Pick<CompDoc, 'name' | 'firstMatchAt'> & { category?: unknown; hidden?: unknown }, ch: MineChange
 ): Promise<() => void> {
   const ref = deps.db.doc(`cpMine/${uid}/items/${cid}`);
   const snap: DocumentSnapshot = await readDoc(deps, tx, ref);
@@ -68,7 +72,66 @@ export async function prepareMine(
     }
     tx.set(ref, {
       cid, name: comp.name, firstMatchAt: comp.firstMatchAt, category: categoryOf(comp), roles, host,
-      entryIds: [...entryIds], plIds: [...plIds], updatedAt: FieldValue.serverTimestamp()
+      entryIds: [...entryIds], plIds: [...plIds], hidden: comp.hidden === true, updatedAt: FieldValue.serverTimestamp()
     });
   };
+}
+
+/** 扇出每批筆數（與原 host.ts syncMineIndex 相同）。 */
+export const MINE_PATCH_BATCH = 50;
+
+/**
+ * 依伺服器資料推導可能持有本賽事 cpMine 索引的人：全部 staff（主辦、共同主辦、記分員、裁判）、
+ * rosterPrivate.uid（球員）、entryPrivate.registeredByUid（報隊者）。去重。
+ * 從 host.ts syncMineIndex 原樣搬來（第 6 項設計書 §2.2 (b)）；交易外讀，讀取錯誤照拋。
+ */
+export async function collectMineHolders(deps: CpDeps, cid: string): Promise<string[]> {
+  const uids = new Set<string>();
+  // 全部 staff（主辦，以及被指派或接受邀請的記分員／裁判都有 cpMine 索引）。原本只抓 roles 含 host，
+  // 記分員的 cpMine 名稱與首場不會跟著改（與刪除時的孤兒同一原因，顧問 11-20 一起修）。
+  const hs = await readQuery(deps, null, deps.db.collection(`competitions/${cid}/staff`).select());
+  hs.docs.forEach(d => uids.add(d.id));
+  const rp = await readQuery(deps, null, deps.db.collection(`competitions/${cid}/rosterPrivate`).select('uid'));
+  rp.docs.forEach(d => { const u = d.get('uid'); if (typeof u === 'string' && u) uids.add(u); });
+  const ep = await readQuery(deps, null, deps.db.collection(`competitions/${cid}/entryPrivate`).select('registeredByUid'));
+  ep.docs.forEach(d => { const u = d.get('registeredByUid'); if (typeof u === 'string' && u) uids.add(u); });
+  return [...uids];
+}
+
+export interface MinePatchResult {
+  targets: number;
+  updated: number;
+  /** 沒有索引文件（NOT_FOUND）：不建文件，略過 */
+  skipped: number;
+  /** 其他錯誤：不中斷其餘批次 */
+  failed: number;
+}
+
+function isNotFound(e: unknown): boolean {
+  const code = (e as { code?: unknown } | null)?.code;
+  return code === 5 || code === 'not-found';
+}
+
+/**
+ * 把 patch 寫進每位持有者的 cpMine/{uid}/items/{cid}。每 MINE_PATCH_BATCH 筆平行一批、批與批依序。
+ * 只用 update（文件不存在就失敗→算 skipped），絕不 set／create，不會替沒有索引的人建出文件。
+ * 個別寫入錯誤不拋；收集持有者的讀取錯誤照拋（與原 syncMineIndex 相同）。
+ */
+export async function patchMineHolders(
+  deps: CpDeps, cid: string, patch: Record<string, unknown>
+): Promise<MinePatchResult> {
+  const list = await collectMineHolders(deps, cid);
+  const out: MinePatchResult = { targets: list.length, updated: 0, skipped: 0, failed: 0 };
+  for (let i = 0; i < list.length; i += MINE_PATCH_BATCH) {
+    await Promise.all(list.slice(i, i + MINE_PATCH_BATCH).map(async u => {
+      try {
+        await deps.db.doc(`cpMine/${u}/items/${cid}`).update(patch);
+        out.updated++;
+      } catch (e) {
+        if (isNotFound(e)) out.skipped++;
+        else out.failed++;
+      }
+    }));
+  }
+  return out;
 }

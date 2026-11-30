@@ -54,7 +54,7 @@ import {
   type DivisionInput
 } from './validate.js';
 import { cleanLine, findBannedWord } from './text.js';
-import { prepareMine } from './mine.js';
+import { patchMineHolders, prepareMine } from './mine.js';
 import { MATCH_HOST_ACTIONS } from './match-host.js';
 import { setDivisionRules } from './rules-host.js';
 import { HOST_MEMBER_NO, STAFF_ACTIONS } from './staff-host.js';
@@ -447,24 +447,10 @@ export async function updateCompetition(deps: CpDeps, caller: Caller, gate: Gate
   return { cid };
 }
 
-/** 依伺服器資料推導持有本賽事 cpMine 索引的人（全部 staff、球員、報隊者），更新名稱、首場、分類。 */
-async function syncMineIndex(deps: CpDeps, cid: string, fields: { name: string; firstMatchAt: Timestamp; category: string }): Promise<void> {
-  const uids = new Set<string>();
-  // 全部 staff（主辦，以及被指派或接受邀請的記分員／裁判都有 cpMine 索引）。原本只抓 roles 含 host，
-  // 記分員的 cpMine 名稱與首場不會跟著改（與刪除時的孤兒同一原因，顧問 11-20 一起修）。沒有索引的 update 失敗會被略過。
-  const hs = await readQuery(deps, null, deps.db.collection(`competitions/${cid}/staff`).select());
-  hs.docs.forEach(d => uids.add(d.id));
-  const rp = await readQuery(deps, null, deps.db.collection(`competitions/${cid}/rosterPrivate`).select('uid'));
-  rp.docs.forEach(d => { const u = d.get('uid'); if (typeof u === 'string' && u) uids.add(u); });
-  const ep = await readQuery(deps, null, deps.db.collection(`competitions/${cid}/entryPrivate`).select('registeredByUid'));
-  ep.docs.forEach(d => { const u = d.get('registeredByUid'); if (typeof u === 'string' && u) uids.add(u); });
-  const list = [...uids];
-  for (let i = 0; i < list.length; i += 50) {
-    await Promise.all(list.slice(i, i + 50).map(u =>
-      deps.db.doc(`cpMine/${u}/items/${cid}`).update({
-        name: fields.name, firstMatchAt: fields.firstMatchAt, category: fields.category
-      }).catch(() => undefined)));
-  }
+/** 依伺服器資料推導持有本賽事 cpMine 索引的人（全部 staff、球員、報隊者），更新名稱、首場、分類。
+ * 收集與扇出改走 mine.ts 共用函式（第 6 項設計書 §2.2 (b)）；行為不變：只 update、找不到索引的略過、寫入錯誤不回錯給主辦。 */
+export async function syncMineIndex(deps: CpDeps, cid: string, fields: { name: string; firstMatchAt: Timestamp; category: string }): Promise<void> {
+  await patchMineHolders(deps, cid, { name: fields.name, firstMatchAt: fields.firstMatchAt, category: fields.category });
 }
 
 // ── publish ────────────────────────────────────────────────────────────

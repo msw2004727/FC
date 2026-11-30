@@ -31,11 +31,12 @@ describe('管理員下架與恢復', () => {
   const restore = (who = ADMIN) => call(handleCpHost, who, { action: 'moderate', cid, hidden: false });
   const root = async () => (await adminDb().doc(`competitions/${cid}`).get()).data()!;
 
-  it('管理員下架：寫 hidden、原因、時間、stateVersion+1、稽核；讀取 閘門 1＋賽事 1', async () => {
+  it('管理員下架：寫 hidden、原因、時間、stateVersion+1、稽核；讀取 閘門 1＋賽事 1＋cpMine 扇出 4', async () => {
     const before = await root();
     const meter = new ReadMeter();
-    expect(await ok(hide(ADMIN, {}, makeDeps(0, meter)))).toEqual({ cid, hidden: true });
-    expect(meter.reads).toBe(2);
+    // 第 6 項：回傳多 mineSync；讀取多 staff、rosterPrivate、entryPrivate 查詢（空集合各算 1）＋收斂檢查讀根文件 1
+    expect(await ok(hide(ADMIN, {}, makeDeps(0, meter)))).toEqual({ cid, hidden: true, mineSync: { targets: 1, failed: 0 } });
+    expect(meter.reads).toBe(6);
     const d = await root();
     expect(d.hidden).toBe(true);
     expect(d.hiddenReason).toBe('冒用俱樂部名稱');
@@ -185,6 +186,86 @@ describe('管理員下架與恢復', () => {
     expect(restored.size).toBe(1);
     expect(restored.docs[0].get('details')).toEqual({});
     await ok(call(handleCpHost, TESTER, { action: 'update', cid, name: '恢復後改名盃' }));
+  });
+});
+
+describe('第 6 項：下架／恢復同步 hidden 到 cpMine 索引', () => {
+  let cid = '';
+  const mine = async (u: string) => (await adminDb().doc(`cpMine/${u}/items/${cid}`).get());
+  const hide = () => call(handleCpHost, ADMIN, { action: 'moderate', cid, hidden: true, reason: '冒用俱樂部名稱' });
+  const restore = () => call(handleCpHost, ADMIN, { action: 'moderate', cid, hidden: false });
+  // 主辦 tester（建賽寫的 cpMine）；共同主辦 tester2、記分員 tester3、報隊者 stranger、球員 player1 直接種；
+  // noindex 在名單裡但沒有 cpMine（扇出不得替他建文件）
+  const WITH_INDEX = ['tester', 'tester2', 'tester3', 'stranger', 'player1'];
+  beforeEach(async () => {
+    await resetAll();
+    cid = (await ok<{ cid: string }>(call(handleCpHost, TESTER, createInput()))).cid;
+    await ok(call(handleCpHost, TESTER, { action: 'publish', cid }));
+    const db = adminDb();
+    const base = { cid, name: '【測試】週末盃', firstMatchAt: new Date(), category: 'league', entryIds: [], plIds: [], host: false, hidden: false };
+    await db.doc(`competitions/${cid}/staff/tester2`).set({ roles: ['coHost'], matchIds: [] });
+    await db.doc(`cpMine/tester2/items/${cid}`).set({ ...base, roles: ['coHost'] });
+    await db.doc(`competitions/${cid}/staff/tester3`).set({ roles: ['scorer'], matchIds: [] });
+    await db.doc(`cpMine/tester3/items/${cid}`).set({ ...base, roles: ['scorer'] });
+    await db.doc(`competitions/${cid}/entryPrivate/en_${'a'.repeat(20)}`).set({ registeredByUid: 'stranger' });
+    await db.doc(`cpMine/stranger/items/${cid}`).set({ ...base, roles: ['rep'], entryIds: [`en_${'a'.repeat(20)}`] });
+    await db.doc(`competitions/${cid}/rosterPrivate/pl_${'a'.repeat(20)}`).set({ uid: 'player1' });
+    await db.doc(`cpMine/player1/items/${cid}`).set({ ...base, roles: ['player'], plIds: [`pl_${'a'.repeat(20)}`] });
+    await db.doc(`competitions/${cid}/rosterPrivate/pl_${'b'.repeat(20)}`).set({ uid: 'noindex' });
+  });
+
+  it('建賽寫的主辦索引帶 hidden:false；下架後五份都是 true、沒有索引的沒被建；恢復後都是 false', async () => {
+    expect((await mine('tester')).get('hidden')).toBe(false);
+    expect(await ok(hide())).toEqual({ cid, hidden: true, mineSync: { targets: 6, failed: 0 } });
+    for (const u of WITH_INDEX) expect((await mine(u)).get('hidden'), u).toBe(true);
+    expect((await mine('noindex')).exists).toBe(false);
+    // cpMine 只多 hidden 布林，不帶原因與時間
+    for (const u of WITH_INDEX) {
+      const keys = Object.keys((await mine(u)).data()!);
+      expect(keys).not.toContain('hiddenReason');
+      expect(keys).not.toContain('hiddenAt');
+    }
+    expect(await ok(restore())).toEqual({ cid, hidden: false, mineSync: { targets: 6, failed: 0 } });
+    for (const u of WITH_INDEX) expect((await mine(u)).get('hidden'), u).toBe(false);
+    expect((await mine('noindex')).exists).toBe(false);
+    // 其他索引欄位沒被動到
+    expect((await mine('stranger')).get('roles')).toEqual(['rep']);
+    expect((await mine('tester')).get('roles')).toEqual(['host']);
+  });
+
+  it('下架期間管理員指派記分員：新寫的 cpMine 也是 hidden:true（prepareMine 帶根文件旗標）', async () => {
+    await ok(hide());
+    expect((await mine('admin')).exists).toBe(false);
+    await ok(call(handleCpHost, ADMIN, { action: 'assignStaff', cid, uid: 'admin', roles: ['scorer'], matchIds: [] }));
+    const m = await mine('admin');
+    expect(m.get('roles')).toEqual(['scorer']);
+    expect(m.get('hidden')).toBe(true);
+    // 恢復後也跟著回 false（新記分員在 staff 裡，扇出涵蓋）
+    expect(await ok(restore())).toEqual({ cid, hidden: false, mineSync: { targets: 7, failed: 0 } });
+    expect((await mine('admin')).get('hidden')).toBe(false);
+  });
+
+  it('重送下架：NO_CHANGE、稽核仍一筆、cpMine 維持 true', async () => {
+    await ok(hide());
+    await fails(hide(), 'NO_CHANGE', 'failed-precondition');
+    const audits = await adminDb().collection(`competitions/${cid}/audits`).where('action', '==', 'moderateHide').get();
+    expect(audits.size).toBe(1);
+    for (const u of WITH_INDEX) expect((await mine(u)).get('hidden'), u).toBe(true);
+  });
+
+  it('刪除中的賽事下架：仍是 COMPETITION_DELETING，cpMine 不動', async () => {
+    await adminDb().doc(`competitions/${cid}`).update({ deletingAt: new Date() });
+    await fails(hide(), 'COMPETITION_DELETING');
+    for (const u of WITH_INDEX) expect((await mine(u)).get('hidden'), u).toBe(false);
+    expect((await mine('noindex')).exists).toBe(false);
+  });
+
+  it('俱樂部主辦賽事：代表沒有 cpMine，扇出 targets 不含他、不報錯、不建文件', async () => {
+    const clubCid = (await ok<{ cid: string }>(call(handleCpHost, TESTER, createInput({ hostType: 'club', hostTeamId: 'club_a' })))).cid;
+    await ok(call(handleCpHost, TESTER, { action: 'publish', cid: clubCid }));
+    expect(await ok(call(handleCpHost, ADMIN, { action: 'moderate', cid: clubCid, hidden: true, reason: '冒用俱樂部名稱' })))
+      .toEqual({ cid: clubCid, hidden: true, mineSync: { targets: 0, failed: 0 } });
+    expect((await adminDb().doc(`cpMine/tester/items/${clubCid}`).get()).exists).toBe(false);
   });
 });
 
