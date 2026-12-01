@@ -2188,7 +2188,7 @@ async function shouldAutoUnbindLineRecipient(client, recipientUid, pushErr) {
 }
 
 // 本站 LINE channel（Mini App／LIFF 與舊 LIFF）；第一步只用來記錄是否相符，觀察至少 3 天再決定第二步。
-const LINE_LOGIN_ALLOWED_CHANNEL_IDS = Object.freeze(["2009525300", "2009084941"]);
+const LINE_LOGIN_ALLOWED_CHANNEL_IDS = Object.freeze(["2009525300", "2009084941", "2009525298", "2009525299"]);
 
 // 授權強化第二步（顧問 §3.310）：LINE verify 暫時性錯誤時是否放行。true＝放行並記錄（預設）；改 false＝一律拒絕，需重部署 createCustomToken。
 const LINE_CHANNEL_VERIFY_FAIL_OPEN = true;

@@ -186,3 +186,62 @@ describe("createCustomToken 呼叫順序契約（Opus 終審 F1）", () => {
     expect(block).not.toMatch(/console\.[a-z]+\([^)]*accessToken/);
   });
 });
+
+describe("decideLineChannelCheck 白名單（MINI App 內部頻道，顧問 §3.1059／§3.1078）", () => {
+  function loadDecide() {
+    const source = fs.readFileSync(path.join(__dirname, "../../functions/index.js"), "utf8");
+    const constLine = (name) => {
+      const match = source.match(new RegExp(`^const ${name} = .*;$`, "m"));
+      if (!match) throw new Error(`找不到常數 ${name}`);
+      return match[0];
+    };
+    const sandbox = { String };
+    vm.createContext(sandbox);
+    vm.runInContext(
+      [
+        constLine("LINE_LOGIN_ALLOWED_CHANNEL_IDS"),
+        constLine("LINE_CHANNEL_VERIFY_FAIL_OPEN"),
+        constLine("LINE_CHANNEL_VERIFY_INVALID_TOKEN_ERRORS"),
+        extractFunctionSource(source, "decideLineChannelCheck"),
+        "this.decide = decideLineChannelCheck; this.allowed = LINE_LOGIN_ALLOWED_CHANNEL_IDS; this.failOpenDefault = LINE_CHANNEL_VERIFY_FAIL_OPEN;",
+      ].join("\n"),
+      sandbox
+    );
+    return sandbox;
+  }
+
+  test("白名單剛好是 Published、舊 LIFF、Developing、Review 四個頻道", () => {
+    const { allowed } = loadDecide();
+    expect([...allowed].sort()).toEqual(["2009084941", "2009525298", "2009525299", "2009525300"]);
+    expect(Object.isFrozen(allowed)).toBe(true);
+  });
+
+  test.each(["2009525298", "2009525299", "2009525300", "2009084941"])("client_id %s 判定 allow", (clientId) => {
+    const { decide } = loadDecide();
+    expect(decide({ clientId })).toEqual({ decision: "allow", reject: false });
+  });
+
+  test.each(["9999999999", "2009525297", "2009525301", "2004847335", " 2009525298", "2009525298-q6GkZrky"])(
+    "其他 client_id %s 仍判定 reject_mismatch",
+    (clientId) => {
+      const { decide } = loadDecide();
+      expect(decide({ clientId })).toEqual({ decision: "reject_mismatch", reject: true });
+    }
+  );
+
+  test("fail-open 行為不變：預設開啟；LINE 端異常放行、token 無效拒絕、無 client_id 依放行設定", () => {
+    const { decide, failOpenDefault } = loadDecide();
+    expect(failOpenDefault).toBe(true);
+    for (const error of ["timeout", "network", "parse", "http_500", "http_429"]) {
+      expect(decide({ clientId: "", error })).toEqual({ decision: "allow_verify_error", reject: false });
+      expect(decide({ clientId: "", error }, false)).toEqual({ decision: "reject_verify_error", reject: true });
+    }
+    for (const error of ["http_400", "http_401", "http_403", "skipped"]) {
+      expect(decide({ clientId: "", error })).toEqual({ decision: "reject_verify_error", reject: true });
+    }
+    expect(decide({ clientId: "" })).toEqual({ decision: "allow_verify_error", reject: false });
+    expect(decide({ clientId: "" }, false)).toEqual({ decision: "reject_verify_error", reject: true });
+    // 新加的內部頻道也不繞過錯誤判斷：有 error 時照錯誤分流。
+    expect(decide({ clientId: "2009525298", error: "http_401" })).toEqual({ decision: "reject_verify_error", reject: true });
+  });
+});
