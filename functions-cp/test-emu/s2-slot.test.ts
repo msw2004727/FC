@@ -12,7 +12,7 @@ import { handleCpHost } from '../src/cp/host.js';
 import { pre } from '../src/cp/errors.js';
 import type { CpDeps } from '../src/cp/context.js';
 import { ADMIN, TESTER, call, createInput, fails, makeDeps, ok, resetAll, type Who } from './_cp.js';
-import { scheduleInput, taipeiYmd, type Comp } from './_step3.js';
+import { act, later, scheduleInput, taipeiYmd, type Comp } from './_step3.js';
 
 const REASON = '補登球員';
 const db = () => adminDb();
@@ -208,6 +208,37 @@ describe('籤位模型 S2：產生、鎖定（抽籤補位）', () => {
     await ok(lock(s));
     expect(await ok(gen(s, s.byIdx[1]))).toMatchObject({ filled: true });
     expect(await expectI1(s, s.byIdx[1])).toBe('filled');
+  });
+
+  it('S2-A3e 末場確認：鎖定中的空組（0 隊、沒有賽程）略過，滿組打完就結束並有冠軍；未鎖定時不略過（三方審 P2-1）', async () => {
+    const s = await setupS2([{ max: 3, approve: 3 }, { max: 2, approve: 0 }]);
+    const full = s.byIdx[0];
+    await ok(gen(s, full));
+    await ok(lock(s));
+    const ms = await matchesIn(s, full);
+    const confirmAll = async (list: typeof ms) => {
+      for (const m of list) {
+        const fresh = (await db().doc(`competitions/${s.cid}/matches/${m.id}`).get()).data()!;
+        // 籤位小的一方獲勝：籤位 1 全勝，冠軍唯一（全部主隊勝會三隊同分、冠軍待定）
+        const homeWins = fresh.home.slot < fresh.away.slot;
+        await act(asComp(s, full), ADMIN, { action: 'recordResult', mtId: m.id, expectedRev: fresh.rev, score: homeWins ? { home: 1, away: 0 } : { home: 0, away: 1 }, confirm: true });
+      }
+    };
+    // 反例：最後一場確認前把名單改成未鎖定（模擬狀態），空組不略過 → 不結束
+    await confirmAll(ms.slice(0, -1));
+    await db().doc(`competitions/${s.cid}`).update({ rostersLockedAt: null });
+    await confirmAll(ms.slice(-1));
+    expect((await compData(s.cid)).endedAt ?? null).toBeNull();
+    // 正例：重新鎖定（直接寫回）後重置再確認最後一場 → 結束、endedBy confirm、有冠軍
+    await db().doc(`competitions/${s.cid}`).update({ rostersLockedAt: FieldValue.serverTimestamp() });
+    const last = ms[ms.length - 1]!;
+    const before = (await db().doc(`competitions/${s.cid}/matches/${last.id}`).get()).data()!;
+    await act(asComp(s, full), ADMIN, { action: 'resetMatch', mtId: last.id, expectedRev: before.rev, reason: '重新登錄' });
+    await confirmAll([last]);
+    const comp = await compData(s.cid);
+    expect(comp.endedAt).not.toBeNull();
+    expect(comp.endedBy).toBe('confirm');
+    expect(Array.isArray(comp.champions) && comp.champions.length).toBe(1);
   });
 
   it('S2-A3c 空組有賽程不能鎖；核准 1 隊不能鎖（只放行「0 隊而且沒有賽程」）', async () => {

@@ -558,7 +558,7 @@ describe('Opus 終審補測：多組別結束、棄權結束、寬限內主辦�
     const db = adminDb();
     const dv2 = 'dv_' + 'B'.repeat(20);
     // 籤位模型 S2：鎖定中產生要求核准數＝報隊上限（籤位數），直接種的 2 隊組別上限改 2（原 4）
-    await db.doc(`competitions/${c.cid}/divisions/${dv2}`).set({ name: '青年組', playersOnField: 5, maxTeams: 2, rosterMin: 1, rosterMax: 10, order: 1 });
+    await db.doc(`competitions/${c.cid}/divisions/${dv2}`).set({ name: '青年組', playersOnField: 5, maxTeams: 2, rosterMin: 1, rosterMax: 10, order: 1, approvedCount: 2, entryCount: 2 }); // 直接種的組要帶核准計數（S2 末場結束略過鎖定中 0 隊且沒有賽程的組）
     for (const [i, name] of ['子', '丑'].entries()) {
       await db.doc(`competitions/${c.cid}/entries/en_${String(i).repeat(20)}`).set({ dvId: dv2, teamId: `club_x${i}`, name, status: 'approved', rosterCount: 1, rosterConfirmed: true });
     }

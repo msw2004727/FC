@@ -489,7 +489,8 @@ describe('K3 確認、重置、再確認與冠軍名', () => {
     const dv2 = 'dv_' + 'B'.repeat(20);
     // 籤位模型 S2：鎖定中產生要求核准數＝報隊上限（籤位數），直接種的 2 隊組別上限改 2（原 4）
     await db.doc(`competitions/${c.cid}/divisions/${dv2}`).set({
-      name: '青年組', playersOnField: 5, maxTeams: 2, rosterMin: 1, rosterMax: 10, order: 1
+      // 直接種的組要帶核准計數（正式資料由審核維護）；S2 末場結束會略過「鎖定中 0 隊且沒有賽程」的組
+      name: '青年組', playersOnField: 5, maxTeams: 2, rosterMin: 1, rosterMax: 10, order: 1, approvedCount: 2, entryCount: 2
     });
     for (const [i, name] of ['子', '丑'].entries()) {
       await db.doc(`competitions/${c.cid}/entries/en_${String(i).repeat(20)}`).set({
@@ -523,7 +524,7 @@ describe('K3 確認、重置、再確認與冠軍名', () => {
     const again = await setupComp(['甲', '乙']);
     const dvB = 'dv_' + 'C'.repeat(20);
     await db.doc(`competitions/${again.cid}/divisions/${dvB}`).set({
-      name: '少年組', playersOnField: 5, maxTeams: 2, rosterMin: 1, rosterMax: 10, order: 1
+      name: '少年組', playersOnField: 5, maxTeams: 2, rosterMin: 1, rosterMax: 10, order: 1, approvedCount: 2, entryCount: 2
     });
     for (const [i, name] of ['寅', '卯'].entries()) {
       await db.doc(`competitions/${again.cid}/entries/en_${String(i + 2).repeat(20)}`).set({

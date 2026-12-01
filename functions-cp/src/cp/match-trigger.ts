@@ -276,14 +276,19 @@ async function syncEnded(deps: CpDeps, cid: string, wasResolved: boolean, isReso
       // 先打完的組別會讓整場賽事被判結束）。沒排賽程的組別（隊數不足等）交給每日自動結束（§7）。
       // 已解決＝confirmed／walkover／cancelled。最後一場是被取消的，也會走到這裡。
       const divs = await readQuery(deps, tx, deps.db.collection(`competitions/${cid}/divisions`).limit(LIMITS.divisionsMax));
-      if (divs.empty || divs.docs.some(d => !d.get('schedule'))) return null;
+      // 籤位模型 S2（顧問 §3.1132 採 A 的配套，三方審 P2-1）：名單已鎖定時，「核准 0 隊而且沒有賽程」的組
+      // 鎖定時被放行、之後也補不了隊，視為不參賽、略過；否則這類賽事永遠不會因末場確認而結束、也沒有冠軍。
+      // 未鎖定時不略過（空組還在報名，可能之後才排賽程）。
+      const locked = !!comp.get('rostersLockedAt');
+      const playing = divs.docs.filter(d => !(locked && (Number(d.get('approvedCount')) || 0) === 0 && !d.get('schedule')));
+      if (playing.length === 0 || playing.some(d => !d.get('schedule'))) return null;
       const remaining = await readCount(deps, tx, matches.where('status', 'not-in', [...RESOLVED_STATUSES]).count());
       if (remaining > 0) return null;
       const total = await readCount(deps, tx, matches.count());
       if (total === 0) return null;
       // 尚未確定會結束之前不讀積分榜（還有未解決場次的取消必須維持原讀數）。
       // 只取小組第 1 名。淘汰賽冠軍不在這一步。
-      const champions = await loadChampions(deps, tx, cid, divs.docs);
+      const champions = await loadChampions(deps, tx, cid, playing);
       tx.update(compRef, {
         endedAt: FieldValue.serverTimestamp(), endedBy: 'confirm', champions,
         stateVersion: FieldValue.increment(1), updatedAt: FieldValue.serverTimestamp()
