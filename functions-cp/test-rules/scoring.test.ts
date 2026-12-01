@@ -167,6 +167,42 @@ describe('通過案例（【P-1】既有記分事件都帶 sid／op）', () => {
     await adminDb().recursiveDelete(adminDb().collection('competitions/cp_pub/matches/mt_1/timeline'));
     await assertSucceeds(scoreBatch(as('s1'), { fromRev: 0, ev: { type: 'kickoff' }, patch: { status: 'live' } }));
   });
+  // 籤位模型 S1（設計書 §5.1）：待定場次（有 slots、隊伍未補）不能開賽；已補位照常。帶不帶 clockBase 兩條路徑都測。
+  const kickoffCb = () => ({ startedAt: CTimestamp.now(), pausedSec: 0, running: true, period: 'h1' });
+  async function asScheduled(slotPatch: Record<string, unknown>) {
+    await patchMatch('cp_pub', { status: 'scheduled', score: { home: 0, away: 0 }, rev: 0, ...slotPatch });
+    await adminDb().recursiveDelete(adminDb().collection('competitions/cp_pub/matches/mt_1/timeline'));
+  }
+  const PENDING = {
+    slots: [1, 2], teamIds: [],
+    home: { teamId: null, name: null, logo: null, slot: 1 }, away: { teamId: null, name: null, logo: null, slot: 2 }
+  };
+  const FILLED = {
+    slots: [1, 2], teamIds: ['en_h', 'en_a'],
+    home: { teamId: 'en_h', name: '主隊', logo: null, slot: 1 }, away: { teamId: 'en_a', name: '客隊', logo: null, slot: 2 }
+  };
+  it('【S1】待定場次開賽被拒（不帶 clockBase）', async () => {
+    await asScheduled(PENDING);
+    await assertFails(scoreBatch(as('s1'), { fromRev: 0, ev: { type: 'kickoff' }, patch: { status: 'live' } }));
+  });
+  it('【S1】待定場次開賽被拒（帶 clockBase）', async () => {
+    await asScheduled(PENDING);
+    await assertFails(scoreBatch(as('s1'), { fromRev: 0, ev: { type: 'kickoff' }, patch: { status: 'live', clockBase: kickoffCb() } }));
+  });
+  it('【S1】只補了一邊（teamIds 1 筆）也不能開賽', async () => {
+    await asScheduled({ ...PENDING, teamIds: ['en_h'] });
+    await assertFails(scoreBatch(as('s1'), { fromRev: 0, ev: { type: 'kickoff' }, patch: { status: 'live', clockBase: kickoffCb() } }));
+  });
+  it('【S1】已補位場次照常開賽（兩條路徑）', async () => {
+    await asScheduled(FILLED);
+    await assertSucceeds(scoreBatch(as('s1'), { fromRev: 0, ev: { type: 'kickoff' }, patch: { status: 'live' } }));
+    await asScheduled(FILLED);
+    await assertSucceeds(scoreBatch(as('s1'), { fromRev: 0, ev: { type: 'kickoff' }, patch: { status: 'live', clockBase: kickoffCb() } }));
+  });
+  it('【S1】舊場次（沒有 slots、也沒有 teamIds）照常開賽（帶 clockBase）', async () => {
+    await asScheduled({});
+    await assertSucceeds(scoreBatch(as('s1'), { fromRev: 0, ev: { type: 'kickoff' }, patch: { status: 'live', clockBase: kickoffCb() } }));
+  });
   it('終場：finished＋上鎖＋finishedAt＝伺服器時間', async () => {
     await assertSucceeds(scoreBatch(as('s1'), {
       ev: { type: 'fulltime' }, patch: { status: 'finished', lock: { locked: true }, finishedAt: serverTimestamp() }

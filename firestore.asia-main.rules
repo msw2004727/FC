@@ -399,7 +399,11 @@ service cloud.firestore {
         // ② 與接手文件的 sid 相等（R-42）。格式已由 evShapeOk／sidOk 擋下，這裡不再重驗。
         && ev.sid == get(scorerCtlPath(cid, mt)).data.sid
         && (ev.type != 'void' || voidTargetOk(cid, mt, ev, before))
-        && (!(ev.type == 'card' && ev.cardType == 'second_yellow') || secondYellowOk(cid, mt, ev, before));
+        && (!(ev.type == 'card' && ev.cardType == 'second_yellow') || secondYellowOk(cid, mt, ev, before))
+        // 籤位模型 S1（設計書 §5.1）：待定場次（有 slots、隊伍未補）不能開賽。開賽的場次 update 一定要同批建立這筆事件
+        // （matchUpdateOk 的 existsAfter、clockChangeUpdateOk 的 ev.createdAt），所以擋在這裡就涵蓋兩條開賽路徑。
+        // 不放進場次 update：那邊拒絕時三條 allow 全部要算，會耗盡 1000 運算式。舊場次沒有 slots，不讀 teamIds。
+        && (ev.type != 'kickoff' || before.get('slots', null) == null || before.teamIds.size() == 2);
     }
     // ⑥ 舊連結指向的第二黃已作廢。第一張黃牌沒有連結時不讀 voids。
     function linkedYellowVoided(cid, mt, seq) {

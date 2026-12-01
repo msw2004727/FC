@@ -14,7 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it, afterAll, afterEach, expect } from 'vitest';
 import { doc, writeBatch, serverTimestamp, setDoc, Timestamp as CTimestamp, type Firestore } from 'firebase/firestore';
-import { loadRules, clearDb, clientDb, closeClients, ago, RULES_FILE } from './_harness.js';
+import { loadRules, clearDb, clientDb, closeClients, ago, adminDb, RULES_FILE } from './_harness.js';
 import { seedBase, patchMatch, SID_S1, SID_S2, OP_OK, Timestamp } from './_fixtures.js';
 
 export const PAD_FLOOR = 25;
@@ -23,6 +23,8 @@ export const PAD_FLOOR = 25;
 // （另以暫存細分級數量過：58 共 7 案；接手 80 過、85 耗盡。）S1 改前（accb4ed40）同樣 52 全過，54 只有半場 1 案。
 // 門檻 25 ⇒ 約剩 27 個 pad 單位（約 80～100 個運算式）。
 // TAKEOVER-LWW（2026-11-30，暫存細分級數實測）：接手舊格式 80→79 過、新格式（帶 prevSid／baseRev）75 過；批次類不經 takeoverOk、不變。
+// 籤位模型 S1（2026-12-01 實測，新增開賽三個探針）：改前（origin/main 4b022f312）與改後各級耗盡條數完全相同；
+// 開賽帶時鐘（舊場次、已補位）52 過、54 耗盡，與半場同級；開賽不帶時鐘 60 過、70 耗盡。
 const LEVELS = [0, 25, 50, 52, 54, 60, 70, 75, 100];
 
 // pad 單位與第 1 步 V5 量測相同：`request.resource.data.get('pX', i) == i`（約 3～4 個運算式，
@@ -89,6 +91,16 @@ const sy = (fromRev = 3, update = false) => scoreBatch(as('s1'),
   {}, { fromRev, cardLink: '3', cardLinkUpdate: update });
 const as = (uid: string) => clientDb({ uid });
 
+const FILLED_SLOTS = {
+  slots: [1, 2], teamIds: ['en_h', 'en_a'],
+  home: { teamId: 'en_h', name: '主隊', logo: null, slot: 1 }, away: { teamId: 'en_a', name: '客隊', logo: null, slot: 2 }
+};
+const kickoffClock = () => ({ startedAt: CTimestamp.now(), pausedSec: 0, running: true, period: 'h1' });
+async function kickoffReady(slotPatch: Record<string, unknown>) {
+  await patchMatch('cp_pub', { status: 'scheduled', score: { home: 0, away: 0 }, rev: 0, ...slotPatch });
+  await adminDb().recursiveDelete(adminDb().collection('competitions/cp_pub/matches/mt_1/timeline'));
+}
+
 // 基準（_fixtures seedBase）：cp_pub/mt_1 進行中 1:0、rev 3；e2 主隊進球、e3 客隊黃牌；目前記分者 s1；s2 也被指派。
 const PROBES: [string, () => Promise<unknown>][] = [
   ['進球', () => scoreBatch(as('s1'), { type: 'goal', side: 'home', plId: 'pl_1', goalKind: 'normal' }, { score: { home: 2, away: 0 } })],
@@ -131,6 +143,19 @@ const PROBES: [string, () => Promise<unknown>][] = [
     });
   }],
   ['球隊暫停（不停錶）', () => scoreBatch(as('s1'), { type: 'timeout', side: 'away' })],
+  // 籤位模型 S1（§5.1）：開賽多一條「待定不能開賽」條件（在 eventCreateOk），量開賽路徑的餘裕。
+  ['開賽（舊場次，帶時鐘）', async () => {
+    await kickoffReady({});
+    return scoreBatch(as('s1'), { type: 'kickoff' }, { status: 'live', clockBase: kickoffClock() }, { fromRev: 0 });
+  }],
+  ['開賽（已補位，帶時鐘）', async () => {
+    await kickoffReady(FILLED_SLOTS);
+    return scoreBatch(as('s1'), { type: 'kickoff' }, { status: 'live', clockBase: kickoffClock() }, { fromRev: 0 });
+  }],
+  ['開賽（已補位，不帶時鐘）', async () => {
+    await kickoffReady(FILLED_SLOTS);
+    return scoreBatch(as('s1'), { type: 'kickoff' }, { status: 'live' }, { fromRev: 0 });
+  }],
   ['PK 開始', async () => {
     await patchMatch('cp_pub', { score: { home: 1, away: 1 }, penaltyScore: null });
     return scoreBatch(as('s1'), { type: 'pkStart' }, {
