@@ -184,6 +184,32 @@ describe('籤位模型 S2：產生、鎖定（抽籤補位）', () => {
     expect(await expectI1(s, s.byIdx[0])).toBe('pending');
   });
 
+  it('S2-A3b 顧問 §3.1132：核准 0 隊而且沒有賽程的組放行；空組＋滿組可鎖、鎖定後空組產生回 SLOTS_UNFILLED', async () => {
+    const s = await setupS2([{ max: 3, approve: 3 }, { max: 2, approve: 0 }]);
+    await ok(gen(s, s.byIdx[0]));
+    expect(await ok(lock(s))).toMatchObject({ locked: true, filled: [s.byIdx[0]] });
+    expect(await expectI1(s, s.byIdx[0])).toBe('filled');
+    expect((await dvData(s, s.byIdx[1])).schedule ?? null).toBeNull();
+    const out = await gen(s, s.byIdx[1]);
+    expect(out.ok).toBe(false);
+    if (!out.ok) expect(out.error).toMatchObject({ reason: 'SLOTS_UNFILLED', params: { dvId: s.byIdx[1], approved: 0, slots: 2 } });
+  });
+
+  it('S2-A3c 空組有賽程不能鎖；核准 1 隊不能鎖（只放行「0 隊而且沒有賽程」）', async () => {
+    const withSched = await setupS2([{ max: 3, approve: 3 }, { max: 2, approve: 0 }]);
+    await ok(gen(withSched, withSched.byIdx[0]));
+    await ok(gen(withSched, withSched.byIdx[1]));  // 未鎖定可以替空組產生待定賽程
+    const a = await lock(withSched);
+    expect(a.ok).toBe(false);
+    if (!a.ok) expect(a.error).toMatchObject({ reason: 'SLOTS_UNFILLED', params: { dvId: withSched.byIdx[1], approved: 0, slots: 2 } });
+    expect((await compData(withSched.cid)).rostersLockedAt).toBeNull();
+    const one = await setupS2([{ max: 3, approve: 3 }, { max: 2, approve: 1 }]);
+    const b = await lock(one);
+    expect(b.ok).toBe(false);
+    if (!b.ok) expect(b.error).toMatchObject({ reason: 'SLOTS_UNFILLED', params: { dvId: one.byIdx[1], approved: 1, slots: 2 } });
+    expect((await compData(one.cid)).rostersLockedAt).toBeNull();
+  });
+
   it('S2-A4 鎖定後每組都補好：draw＝核准集合、摘要與場次一致、有積分榜；沒排賽程的組不動', async () => {
     const s = await setupS2([{ max: 4, approve: 4 }, { max: 3, approve: 3 }, { max: 2, approve: 2 }]);
     await ok(gen(s, s.byIdx[0]));

@@ -713,7 +713,7 @@ export async function lockRosters(deps: CpDeps, caller: Caller, gate: GateResult
     // 已發布、下架只限管理員（roster-lock.ts）
     assertRostersLockable(comp, caller);
     const dvs = await readQuery(deps, tx, deps.db.collection(`competitions/${cid}/divisions`)
-      .select('maxTeams', 'approvedCount', 'schedule.mode', 'schedule.draw').limit(LIMITS.divisionsMax));
+      .select('maxTeams', 'approvedCount', 'schedule.mode', 'schedule.draw', 'schedule.generatedAt', 'schedule.version').limit(LIMITS.divisionsMax));
     const sorted = [...dvs.docs].sort((x, y) => (x.id < y.id ? -1 : 1));
     const todo = sorted.filter(slotPending).map(d => d.id);
     if (comp.rostersLockedAt) return { lockedNow: false, todo };
@@ -721,11 +721,13 @@ export async function lockRosters(deps: CpDeps, caller: Caller, gate: GateResult
     const pending = await readQuery(deps, tx, deps.db.collection(`competitions/${cid}/entries`)
       .where('status', '==', 'pending').select().limit(1));
     if (!pending.empty) throw pre('ENTRIES_PENDING');
-    // Q2／D2：每一組核准數都要等於報隊上限（沒排賽程的組也一樣，否則鎖定後產生不了、又改不了上限）
+    // Q2／D2：每一組核准數都要等於報隊上限（沒排賽程的組也一樣，否則鎖定後產生不了、又改不了上限）。
+    // 顧問 §3.1132 採 A：「核准 0 隊而且沒有賽程」的組放行（招不滿又刪不掉的組不再卡住整個賽事；鎖定後這組產生賽程仍回 SLOTS_UNFILLED）。
     for (const d of sorted) {
       const approved = intOr0(d.get('approvedCount'));
       const slots = intOr0(d.get('maxTeams'));
-      if (approved !== slots) throw pre('SLOTS_UNFILLED', { dvId: d.id, approved, slots });
+      const emptyUnscheduled = approved === 0 && d.get('schedule.generatedAt') == null && d.get('schedule.version') == null;
+      if (approved !== slots && !emptyUnscheduled) throw pre('SLOTS_UNFILLED', { dvId: d.id, approved, slots });
     }
     const now = FieldValue.serverTimestamp();
     tx.update(deps.db.doc(`competitions/${cid}`), {
