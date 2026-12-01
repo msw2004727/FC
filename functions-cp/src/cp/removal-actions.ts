@@ -780,7 +780,8 @@ export async function buildDryRunSummary(
     competitions,
     collections,
     totals: { competitions: competitions.length, writesNow, writesLater },
-    irreversible: ['真名', '報隊聯絡資料', '記分員顯示名', '稽核雜湊改假名', '邀請建立者雜湊改假名'],
+    // 站長看得懂的說法（顧問 §3.817：取代「稽核雜湊改假名」「邀請建立者雜湊改假名」等工程用語）
+    irreversible: ['真名', '報隊聯絡資料', '記分員顯示名', '操作紀錄上的代碼換成無法對回本人的假名', '邀請紀錄上的發出人代碼換成無法對回本人的假名'],
     notTouched: ['比賽紀錄（timeline）', '檢舉紀錄（依 180 天規則另行處理）', '主站會員資料'],
     estimatedReads: (deps.meter?.reads ?? 0) - readsStart,
     warnings,
