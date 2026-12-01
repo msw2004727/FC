@@ -14,8 +14,9 @@ export interface SummaryEntry {
   v: string | null;
   /** 場次 venueIdx。非整數（含缺欄）為 null。新寫入一律帶此鍵。 */
   vi: number | null;
-  h: { id: string; n: string; l: string | null };
-  a: { id: string; n: string; l: string | null };
+  /** sl：籤位號（籤位模型；舊場次沒有） */
+  h: { id: string; n: string; l: string | null; sl?: number };
+  a: { id: string; n: string; l: string | null; sl?: number };
   s: [number, number];
   st: string;
   wo: string | null;
@@ -65,12 +66,15 @@ function logoOf(raw: unknown): string | null {
   return typeof raw === 'string' && raw.length > 0 ? raw : null;
 }
 
-function sideOf(raw: unknown): { id: string; n: string; l: string | null } {
+function sideOf(raw: unknown): { id: string; n: string; l: string | null; sl?: number } {
   const o = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
+  const slot = typeof o.slot === 'number' && Number.isInteger(o.slot) && o.slot >= 1 ? o.slot : null;
   return {
     id: typeof o.teamId === 'string' ? o.teamId : '',
     n: clipName(o.name),
-    l: logoOf(o.logo)
+    l: logoOf(o.logo),
+    // 籤位模型 §1.3：有籤位才帶 sl（舊場次不帶，摘要與舊格式逐字相同、觸發器不重寫）
+    ...(slot != null ? { sl: slot } : {})
   };
 }
 

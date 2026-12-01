@@ -526,6 +526,24 @@ function teamIdsOf(snap: DocumentSnapshot): string[] {
   return ids.filter((id): id is string => typeof id === 'string' && id.length > 0);
 }
 
+/**
+ * 撞場鍵（籤位模型 §2.6）：場次有 slots 時一律用「組別#籤位」，沒有 slots（舊場次）才用 teamIds。
+ * 籤位和隊伍在組內一對一，所以補位前後結果一樣；待定場次（teamIds 空）也照樣擋同籤位連場。
+ */
+function clashKeysOf(snap: DocumentSnapshot): string[] {
+  const slots = snap.get('slots');
+  if (Array.isArray(slots) && slots.length === 2 && slots.every(n => typeof n === 'number' && Number.isInteger(n) && n >= 1)) {
+    const dv = divisionIdOf(snap);
+    return slots.map(n => `${dv}#${n}`);
+  }
+  return teamIdsOf(snap);
+}
+
+/** 記結果、棄權、確認、取消只收兩邊都有隊伍的場次；待定場次（籤位未補）回 TEAMS_PENDING（籤位模型 §2.7）。 */
+function assertTeamsSet(snap: DocumentSnapshot): void {
+  if (teamIdsOf(snap).length !== 2) throw pre('TEAMS_PENDING');
+}
+
 function venueIdxOfSnap(snap: DocumentSnapshot): number | null {
   const v = snap.get('venueIdx');
   return typeof v === 'number' && Number.isInteger(v) ? v : null;
@@ -608,7 +626,7 @@ function slotsOf(docs: readonly DocumentSnapshot[], durations: Map<string, SlotM
     const start = kickoffMsOf(doc);
     if (start == null) continue;
     seen.add(doc.id);
-    out.push(occupySlot(doc.id, start, divisionIdOf(doc), teamIdsOf(doc), venueIdxOfSnap(doc), durations));
+    out.push(occupySlot(doc.id, start, divisionIdOf(doc), clashKeysOf(doc), venueIdxOfSnap(doc), durations));
   }
   return out;
 }
@@ -637,7 +655,7 @@ export async function rescheduleMatch(deps: CpDeps, caller: Caller, gate: GateRe
       const durations = await divisionMinutes(deps, tx, cid);
       const win = conflictWindowOfKickoff(kickoffAt);
       const docs = await matchesInWindow(deps, tx, cid, win.start, win.end);
-      const candidate = occupySlot(mtId, kickoffAt, divisionIdOf(m.snap), teamIdsOf(m.snap), venueIdx, durations);
+      const candidate = occupySlot(mtId, kickoffAt, divisionIdOf(m.snap), clashKeysOf(m.snap), venueIdx, durations);
       hit = findSlotConflict(candidate, slotsOf(docs, durations, new Set([mtId])));
       rejectConflict(hit, force);
     }
@@ -700,7 +718,7 @@ export async function shiftMatchDay(deps: CpDeps, caller: Caller, gate: GateResu
     const target = { start: Math.min(...wins.map(w => w.start)), end: Math.max(...wins.map(w => w.end)) };
     const movedIds = new Set(movable.map(m => m.id));
     const targetDocs = await matchesInWindow(deps, tx, cid, target.start, target.end);
-    const moves = movable.map(m => occupySlot(m.id, m.next, divisionIdOf(m.snap), teamIdsOf(m.snap), venueIdxOfSnap(m.snap), durations));
+    const moves = movable.map(m => occupySlot(m.id, m.next, divisionIdOf(m.snap), clashKeysOf(m.snap), venueIdxOfSnap(m.snap), durations));
     const hit = firstMoveConflict(moves, slotsOf(targetDocs, durations, movedIds));
     rejectConflict(hit, force);
     const now = FieldValue.serverTimestamp();
@@ -752,8 +770,8 @@ export async function swapMatches(deps: CpDeps, caller: Caller, gate: GateResult
         found.push(...await matchesInWindow(deps, tx, cid, win.start, win.end));
       }
       const moves: SlotView[] = [];
-      if (kickA != null) moves.push(occupySlot(mtIdA, kickA, divisionIdOf(a.snap), teamIdsOf(a.snap), venueIdxOfSnap(b.snap), durations));
-      if (kickB != null) moves.push(occupySlot(mtIdB, kickB, divisionIdOf(b.snap), teamIdsOf(b.snap), venueIdxOfSnap(a.snap), durations));
+      if (kickA != null) moves.push(occupySlot(mtIdA, kickA, divisionIdOf(a.snap), clashKeysOf(a.snap), venueIdxOfSnap(b.snap), durations));
+      if (kickB != null) moves.push(occupySlot(mtIdB, kickB, divisionIdOf(b.snap), clashKeysOf(b.snap), venueIdxOfSnap(a.snap), durations));
       const others = slotsOf(found, durations, new Set([mtIdA, mtIdB]));
       hit = firstMoveConflict(moves, [...others, ...moves]);
       rejectConflict(hit, force);
@@ -880,6 +898,7 @@ export async function recordResult(deps: CpDeps, caller: Caller, gate: GateResul
     assertNotEnded(deps, comp, caller);
     assertResultEditable(comp);
     const m = await loadMatch(deps, tx, cid, mtId, expectedRev);
+    assertTeamsSet(m.snap);
     if (!['scheduled', 'finished'].includes(m.status)) throw pre('MATCH_STATE', { status: m.status });
     if (m.kickoffMs == null) throw pre('MATCH_NOT_SCHEDULED');
     if (deps.now().getTime() < m.kickoffMs) throw pre('MATCH_NOT_STARTED');
@@ -916,6 +935,7 @@ export async function confirmMatchResult(deps: CpDeps, caller: Caller, gate: Gat
     assertNotEnded(deps, comp, caller);
     assertResultEditable(comp);
     const m = await loadMatch(deps, tx, cid, mtId, expectedRev);
+    assertTeamsSet(m.snap);
     if (m.status !== 'finished') throw pre('MATCH_STATE', { status: m.status });
     // §6.3-7 比分對帳：事件明細是真相。主辦親自登錄（resultSource=host）時以主辦裁定為準。
     // 讀全部事件才能對帳；超過上限時失敗關閉，不用截斷的明細確認（Grok 審查 P2-2）
@@ -968,6 +988,7 @@ export async function setWalkover(deps: CpDeps, caller: Caller, gate: GateResult
     assertNotEnded(deps, comp, caller);
     assertResultEditable(comp);
     const m = await loadMatch(deps, tx, cid, mtId, expectedRev);
+    assertTeamsSet(m.snap);
     if (!['scheduled', 'postponed', 'finished'].includes(m.status)) throw pre('MATCH_STATE', { status: m.status });
     const wo = resolveRules(await divisionRecord(deps, tx, cid, m.snap)).walkover;
     const winSide = forfeitSide === 'home' ? 'away' : 'home';
@@ -1032,6 +1053,7 @@ export async function cancelMatch(deps: CpDeps, caller: Caller, gate: GateResult
     // Flash 初審 P2：與登錄比分、重置同一套賽事狀態檢查（只有 published 可改場次結果）
     assertResultEditable(comp);
     const m = await loadMatch(deps, tx, cid, mtId, expectedRev);
+    assertTeamsSet(m.snap);
     if (!canCancelMatch(m.status)) throw pre('MATCH_STATE', { status: m.status });
     const rev = m.rev + 1;
     const now = FieldValue.serverTimestamp();
@@ -1063,6 +1085,11 @@ function sideName(raw: unknown, fallback: string): string {
   if (raw && typeof raw === 'object' && typeof (raw as { name?: unknown }).name === 'string') {
     const name = (raw as { name: string }).name.trim();
     if (name) return name;
+  }
+  // 籤位模型：待定場次（有籤位、沒有隊伍）寫「待定」，不寫主隊／客隊
+  if (raw && typeof raw === 'object') {
+    const o = raw as { teamId?: unknown; slot?: unknown };
+    if ((o.teamId == null || o.teamId === '') && typeof o.slot === 'number') return '待定';
   }
   return fallback;
 }

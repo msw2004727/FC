@@ -616,6 +616,20 @@ describe('summary', () => {
     expect('cr' in summaryEntryOf({ ...base, status: 'scheduled', cancelReason: '舊原因' }, null)).toBe(false);
   });
 
+  it('summaryEntryOf：籤位模型 S1——待定場次 id／n 空字串並帶 sl；已補位帶 sl；舊場次不帶 sl、非正整數籤位不帶', () => {
+    const base = { divisionId: 'dv1', round: 1, matchNo: 1, score: { home: 0, away: 0 }, status: 'scheduled' };
+    const pending = summaryEntryOf({ ...base, home: { teamId: null, name: null, logo: null, slot: 3 }, away: { teamId: null, name: null, logo: null, slot: 5 } }, null);
+    expect(pending.h).toEqual({ id: '', n: '', l: null, sl: 3 });
+    expect(pending.a).toEqual({ id: '', n: '', l: null, sl: 5 });
+    const filled = summaryEntryOf({ ...base, home: { teamId: 'a', name: '甲', slot: 3 }, away: { teamId: 'b', name: '乙', slot: 5 } }, null);
+    expect(filled.h).toMatchObject({ id: 'a', n: '甲', sl: 3 });
+    const legacy = summaryEntryOf({ ...base, home: { teamId: 'a', name: '甲' }, away: { teamId: 'b', name: '乙' } }, null);
+    expect('sl' in legacy.h).toBe(false);
+    for (const bad of [0, -1, 1.5, '2', null]) {
+      expect('sl' in summaryEntryOf({ ...base, home: { teamId: 'a', name: '甲', slot: bad }, away: { teamId: 'b', name: '乙' } }, null).h).toBe(false);
+    }
+  });
+
   it('summaryEntryOf 只留契約欄位，非整數比分當 0，名字截 30 字', () => {
     const long = '名'.repeat(31);
     const claps = '👍'.repeat(31);
