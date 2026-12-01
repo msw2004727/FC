@@ -13,7 +13,7 @@ import { evaluateAge } from './age.js';
 import { readMainProfileForAge, readMainTeamKeys } from './main-profile.js';
 import { prepareMine, type MineChange } from './mine.js';
 import { removeProxyPlayerData } from './removal-actions.js';
-import { assertNotEnded, clearDivisionInTx } from './match-host.js';
+import { assertNotEnded, clearDivisionInTx, fillDivisionInTx, newDrawSeed, unfillDivisionInTx } from './match-host.js';
 import { assertRostersLockable, refreshTeamLogos } from './roster-lock.js';
 import { CpError, bad, deny, notFound, pre } from './errors.js';
 import {
@@ -694,36 +694,79 @@ export async function unconfirmRoster(deps: CpDeps, caller: Caller, gate: GateRe
   return { cid, enId, rosterConfirmed: false, changed };
 }
 
-// ── lockRosters（主辦檢錄完成，鎖定全部名單）──────────────────────────
+// ── lockRosters（籤位模型 S2：鎖定＝抽籤補位，設計書 sched-slot §2.3；D1 先鎖再逐組補位）──────────
+const intOr0 = (v: unknown): number => (typeof v === 'number' && Number.isInteger(v) ? v : 0);
+
+/** slot 模式而且還沒有 draw（待補位）的組。 */
+function slotPending(d: { get(field: string): unknown }): boolean {
+  return d.get('schedule.mode') === 'slot' && d.get('schedule.draw') == null;
+}
+
 export async function lockRosters(deps: CpDeps, caller: Caller, gate: GateResult, input: Record<string, unknown>) {
   onlyKeys(input, ['action', 'cid']);
   const cid = requireId(input.cid, CID_RE, 'cid');
-  await deps.db.runTransaction(async tx => {
+  // 階段 A：鎖定交易（未鎖定時才寫）。已鎖定＝接續補位，不再回 ROSTERS_LOCKED
+  const a = await deps.db.runTransaction(async tx => {
     const comp = await loadComp(deps, tx, cid);
     assertCompVisible(comp, gate);
     if (!(await isHostOrCo(deps, tx, cid, comp, caller))) throw deny('NOT_HOST');
-    // 已發布、下架只限管理員：與 generateSchedule 一併鎖定共用（roster-lock.ts）
+    // 已發布、下架只限管理員（roster-lock.ts）
     assertRostersLockable(comp, caller);
-    if (comp.rostersLockedAt) throw pre('ROSTERS_LOCKED');
+    const dvs = await readQuery(deps, tx, deps.db.collection(`competitions/${cid}/divisions`)
+      .select('maxTeams', 'approvedCount', 'schedule.mode', 'schedule.draw').limit(LIMITS.divisionsMax));
+    const sorted = [...dvs.docs].sort((x, y) => (x.id < y.id ? -1 : 1));
+    const todo = sorted.filter(slotPending).map(d => d.id);
+    if (comp.rostersLockedAt) return { lockedNow: false, todo };
+    // Q4：還有待審報隊就不能鎖定（鎖定後審核被 assertRosterPhase 擋掉，會留下永遠待審的報隊）
+    const pending = await readQuery(deps, tx, deps.db.collection(`competitions/${cid}/entries`)
+      .where('status', '==', 'pending').select().limit(1));
+    if (!pending.empty) throw pre('ENTRIES_PENDING');
+    // Q2／D2：每一組核准數都要等於報隊上限（沒排賽程的組也一樣，否則鎖定後產生不了、又改不了上限）
+    for (const d of sorted) {
+      const approved = intOr0(d.get('approvedCount'));
+      const slots = intOr0(d.get('maxTeams'));
+      if (approved !== slots) throw pre('SLOTS_UNFILLED', { dvId: d.id, approved, slots });
+    }
     const now = FieldValue.serverTimestamp();
     tx.update(deps.db.doc(`competitions/${cid}`), {
       rostersLockedAt: now,
       stateVersion: FieldValue.increment(1), updatedAt: now
     });
     writeAudit(deps, tx, cid, caller, 'lockRosters');
+    return { lockedNow: true, todo };
   });
-  // 鎖定成功後刷新已核准隊伍的 teamLogo（顧問 §3.264④）。放在交易外分批寫：
+
+  // 階段 B：逐組補位（每組一筆交易，依 dvId 排序）。某組失敗就丟錯：前面的組已補好、賽事已鎖定，重按會接續
+  const filled: string[] = [];
+  for (const dvId of a.todo) {
+    await deps.testHooks?.lockFill?.(dvId);
+    // 抽籤 seed 在交易外取：交易重試時這組抽籤結果不變
+    const seed = newDrawSeed();
+    const r = await deps.db.runTransaction(async tx => {
+      const comp = await loadComp(deps, tx, cid);
+      if (!comp.rostersLockedAt) throw pre('ROSTERS_NOT_LOCKED');
+      if (comp.deletingAt) throw pre('COMPETITION_DELETING');
+      // 已不是 slot 模式或已有 draw（被別人補完）→ fillDivisionInTx 不寫、回 filled:false
+      return fillDivisionInTx(deps, tx, cid, dvId, caller, seed);
+    });
+    if (r.filled) filled.push(dvId);
+  }
+
+  // 階段 C：刷新已核准隊伍的 teamLogo（顧問 §3.264④）。放在交易外分批寫：
   // 已核准上限＝組別 8 × 每組 64＝512 筆，放進鎖名單交易會超過單交易 500 寫入（Flash 初審 P2）。
-  // 隊徽只是顯示用，刷新失敗不影響鎖定結果，與 syncMineIndex 同樣盡力而為。
-  await refreshTeamLogos(deps, cid).catch((e: unknown) => {
-    // Opus 終審 P3：不要靜默吞掉，留紀錄（只帶 cid 與錯誤類型，不帶個資）
-    logger.warn('lockRosters refreshTeamLogos failed', { cid, error: (e as Error)?.name ?? 'Error', code: (e as { code?: unknown })?.code ?? null });
-  });
-  return { cid, locked: true };
+  // 隊徽只是顯示用，刷新失敗不影響鎖定結果，與 syncMineIndex 同樣盡力而為。接續呼叫沒有補任何組時不刷新。
+  if (a.lockedNow || filled.length > 0) {
+    await refreshTeamLogos(deps, cid).catch((e: unknown) => {
+      // Opus 終審 P3：不要靜默吞掉，留紀錄（只帶 cid 與錯誤類型，不帶個資）
+      logger.warn('lockRosters refreshTeamLogos failed', { cid, error: (e as Error)?.name ?? 'Error', code: (e as { code?: unknown })?.code ?? null });
+    });
+  }
+  // 走到這裡＝待補位的組都處理完（自己補好，或已被別人補好）；中途失敗會丟錯，前端看組別文件顯示「繼續抽籤」
+  return { cid, locked: true, filled, pending: [] as string[] };
 }
 
-// ── unlockRosters（顧問 §3.251 F3：首場前主辦或管理員可解鎖，寫稽核）──────────
-/** 解鎖前提（現行 unlockRosters 閘門）；清空賽程的預檢與逐組交易也重跑同一組。 */
+// ── unlockRosters（籤位模型 S2：解鎖＝只清隊伍，設計書 sched-slot §2.4；舊賽程照排賽程 1L 清空）──────────
+/** 解鎖前提（現行 unlockRosters 閘門）；預檢、逐組交易、最後解鎖交易都重跑同一組。 */
 async function assertUnlockGate(
   deps: CpDeps, tx: Tx | null, cid: string, comp: CompDoc, caller: Caller, gate: GateResult, nowMs: number
 ): Promise<void> {
@@ -744,62 +787,87 @@ function assertScheduleClearable(deps: CpDeps, comp: CompDoc, caller: Caller): v
 
 const EDITABLE_MATCH_STATUSES = ['scheduled', 'postponed'];
 
+/** 讀全部組別的 schedule.mode／schedule.draw（≤8）。 */
+async function divisionModes(deps: CpDeps, tx: Tx | null, cid: string) {
+  const dvs = await readQuery(deps, tx, deps.db.collection(`competitions/${cid}/divisions`)
+    .select('schedule.mode', 'schedule.draw').limit(LIMITS.divisionsMax));
+  const docs = [...dvs.docs].sort((x, y) => (x.id < y.id ? -1 : 1));
+  return {
+    dvIds: docs.map(d => d.id),
+    slotIds: docs.filter(d => d.get('schedule.mode') === 'slot').map(d => d.id),
+    drawn: docs.filter(d => d.get('schedule.mode') === 'slot' && d.get('schedule.draw') != null).map(d => d.id)
+  };
+}
+
+/** 舊模式（非 slot）的組還有沒有場次：not-in slot 組別（≤8，未超過 not-in 上限 10），limit 1。 */
+async function legacyMatchExists(deps: CpDeps, tx: Tx | null, cid: string, slotIds: string[]): Promise<boolean> {
+  const col = deps.db.collection(`competitions/${cid}/matches`);
+  const q = slotIds.length === 0 ? col.select().limit(1) : col.where('divisionId', 'not-in', slotIds).select().limit(1);
+  return !(await readQuery(deps, tx, q)).empty;
+}
+
 export async function unlockRosters(deps: CpDeps, caller: Caller, gate: GateResult, input: Record<string, unknown>) {
   onlyKeys(input, ['action', 'cid', 'reason', 'clearSchedule']);
   const cid = requireId(input.cid, CID_RE, 'cid');
   const reason = statusReasonOf(input.reason);
-  // 排賽程 1L：clearSchedule:true＝有賽程時先清空再解鎖（前端確認後才帶）；沒帶照舊 SCHEDULE_EXISTS
+  // clearSchedule:true 只對舊賽程有意義（設計書 §2.4、§6）：舊模式組有場次時要帶才清空；slot 組一律只清隊伍
   if (input.clearSchedule != null && typeof input.clearSchedule !== 'boolean') throw bad('FIELD_TYPE', { field: 'clearSchedule' });
   const nowMs = nowMsOf(deps);
-  let cleared: { removed: number } | null = null;
+  let stage1: { unfilled: number; cleared: number } | null = null;
 
-  if (input.clearSchedule === true) {
-    // 一個賽事最多 8 組 × 200 場，超過單一交易 500 筆寫入，所以分段：先逐組清完、最後才解鎖。
-    // 解鎖只在最後一筆交易，而它仍查「整個賽事沒有任何場次」，任何失敗都停在「仍鎖定」（可能部分組已清，重按可接續）。
-    // 階段 0：交易外唯讀預檢，擋掉最常見的失敗（已有結果），什麼都不刪
-    const comp0 = await loadComp(deps, null, cid);
-    await assertUnlockGate(deps, null, cid, comp0, caller, gate, nowMs);
-    // 沒有賽程時直接走階段 2（＝現行解鎖）；代價是比不帶旗標多讀 2～4 次（賽事、主辦判斷 0～2、這個 limit(1)）
-    const any = await readQuery(deps, null, deps.db.collection(`competitions/${cid}/matches`).select().limit(1));
-    if (!any.empty) {
-      assertScheduleClearable(deps, comp0, caller);
-      const done = await readQuery(deps, null, deps.db.collection(`competitions/${cid}/matches`)
-        .where('status', 'not-in', EDITABLE_MATCH_STATUSES).select().limit(1));
-      if (!done.empty) throw pre('RESULTS_EXIST');
-      const dvs = await readQuery(deps, null, deps.db.collection(`competitions/${cid}/divisions`)
-        .select().limit(LIMITS.divisionsMax));
-      const dvIds = dvs.docs.map(d => d.id).sort();
-      await deps.testHooks?.unlockClear?.('afterPrecheck');
-      // 階段 1：逐組一筆交易，賽事仍鎖定；交易內重驗閘門（含首場時間）與該組沒有結果
-      let removed = 0;
-      for (const dvId of dvIds) {
-        removed += await deps.db.runTransaction(async tx => {
-          const comp = await loadComp(deps, tx, cid);
-          await assertUnlockGate(deps, tx, cid, comp, caller, gate, nowMsOf(deps));
-          assertScheduleClearable(deps, comp, caller);
-          const r = await clearDivisionInTx(deps, tx, cid, dvId, caller, { via: 'unlockRosters', skipEmpty: true });
-          return r.removed;
-        });
-      }
-      await deps.testHooks?.unlockClear?.('afterDivisions');
-      cleared = { removed };
+  // 階段 0：交易外唯讀預檢，擋掉最常見的失敗（已有結果、舊賽程沒帶旗標），什麼都不改
+  const comp0 = await loadComp(deps, null, cid);
+  await assertUnlockGate(deps, null, cid, comp0, caller, gate, nowMs);
+  const any = await readQuery(deps, null, deps.db.collection(`competitions/${cid}/matches`).select().limit(1));
+  if (!any.empty) {
+    assertScheduleClearable(deps, comp0, caller);
+    const done = await readQuery(deps, null, deps.db.collection(`competitions/${cid}/matches`)
+      .where('status', 'not-in', EDITABLE_MATCH_STATUSES).select().limit(1));
+    if (!done.empty) throw pre('RESULTS_EXIST');
+    const modes = await divisionModes(deps, null, cid);
+    const legacy = await legacyMatchExists(deps, null, cid, modes.slotIds);
+    if (legacy && input.clearSchedule !== true) throw pre('SCHEDULE_EXISTS');
+    await deps.testHooks?.unlockClear?.('afterPrecheck');
+    // 階段 1：逐組一筆交易，賽事仍鎖定；交易內重驗閘門（含首場時間）、重讀組別決定清隊或清空
+    // （避免預檢後有人在鎖定中重新產生，把舊模式組換成 slot 組）
+    let unfilled = 0;
+    let cleared = 0;
+    for (const dvId of modes.dvIds) {
+      const r = await deps.db.runTransaction(async tx => {
+        const comp = await loadComp(deps, tx, cid);
+        await assertUnlockGate(deps, tx, cid, comp, caller, gate, nowMsOf(deps));
+        assertScheduleClearable(deps, comp, caller);
+        const dv = await readDoc(deps, tx, deps.db.doc(`competitions/${cid}/divisions/${dvId}`));
+        if (!dv.exists) return { unfilled: 0, removed: 0 };
+        if (dv.get('schedule.mode') === 'slot') {
+          const u = await unfillDivisionInTx(deps, tx, cid, dvId, caller);
+          return { unfilled: u.unfilled ? 1 : 0, removed: 0 };
+        }
+        const c = await clearDivisionInTx(deps, tx, cid, dvId, caller, { via: 'unlockRosters', skipEmpty: true });
+        return { unfilled: 0, removed: c.removed };
+      });
+      unfilled += r.unfilled;
+      cleared += r.removed;
     }
+    await deps.testHooks?.unlockClear?.('afterDivisions');
+    stage1 = { unfilled, cleared };
   }
 
-  // 階段 2＝現行解鎖交易：仍查整個賽事有沒有場次（清空途中有人重新產生 → SCHEDULE_EXISTS，賽事仍鎖定）
-  const txNowMs = cleared ? nowMsOf(deps) : nowMs;
+  // 階段 2：最後的解鎖交易。重驗閘門，確認每一組都沒有 draw、也沒有舊模式場次；
+  // 不符合（途中有人鎖定中產生或接續補位）→ SCHEDULE_EXISTS，賽事維持鎖定，重按會接續
+  const txNowMs = stage1 ? nowMsOf(deps) : nowMs;
   await deps.db.runTransaction(async tx => {
     const comp = await loadComp(deps, tx, cid);
     await assertUnlockGate(deps, tx, cid, comp, caller, gate, txNowMs);
-    // 第 3 步：已排賽程時不能解鎖（名單異動會讓賽程失真）；要先 clearSchedule
-    const scheduled = await readQuery(deps, tx, deps.db.collection(`competitions/${cid}/matches`).select().limit(1));
-    if (!scheduled.empty) throw pre('SCHEDULE_EXISTS');
+    const modes = await divisionModes(deps, tx, cid);
+    if (modes.drawn.length > 0) throw pre('SCHEDULE_EXISTS');
+    if (await legacyMatchExists(deps, tx, cid, modes.slotIds)) throw pre('SCHEDULE_EXISTS');
     tx.update(deps.db.doc(`competitions/${cid}`), {
       rostersLockedAt: null,
       stateVersion: FieldValue.increment(1), updatedAt: FieldValue.serverTimestamp()
     });
-    // removed 只算這次呼叫刪除的場數；先前失敗那次已清的組別不累計（各組刪除數在各自的 clearSchedule 稽核）
-    writeAudit(deps, tx, cid, caller, 'unlockRosters', cleared ? { reason, clearedSchedule: true, removed: cleared.removed } : { reason });
+    // unfilled＝這次清隊的組數；cleared＝這次從舊模式組刪除的場數（先前失敗那次已處理的不累計，各組明細在 unfillSlots／clearSchedule 稽核）
+    writeAudit(deps, tx, cid, caller, 'unlockRosters', stage1 ? { reason, ...stage1 } : { reason });
   });
   return { cid, locked: false };
 }

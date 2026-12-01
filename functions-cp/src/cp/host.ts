@@ -369,6 +369,8 @@ export async function updateCompetition(deps: CpDeps, caller: Caller, gate: Gate
       for (const id of keep) if (!existing.has(id)) throw bad('BAD_ID', { field: 'divisions' });
       for (const [id, d] of existing) {
         if (keep.has(id)) continue;
+        // 籤位模型 §3.5：有賽程的組不能刪（未鎖定也可能有待定賽程）；要先清除賽程
+        if (d.get('schedule') != null) throw pre('DIVISION_SCHEDULED', { field: 'divisions', dvId: id });
         if ((d.get('entryCount') ?? 0) > 0) throw pre('DIVISION_HAS_ENTRIES', { field: 'divisions' });
         // 計數不含已拒絕／已撤隊，仍有報隊文件就不刪，避免孤兒（Opus 終審 P2-4）
         const anyEntry = await readQuery(deps, tx, deps.db.collection(`competitions/${cid}/entries`).where('dvId', '==', id).limit(1));
@@ -381,6 +383,10 @@ export async function updateCompetition(deps: CpDeps, caller: Caller, gate: Gate
           const old = existing.get(d.dvId)!;
           const entryCount = (old.get('entryCount') as number) ?? 0;
           const approvedCount = (old.get('approvedCount') as number) ?? 0;
+          // 籤位模型 §3.5：有賽程的組不能改報隊上限（＝籤位數）或上場人數，只能改名稱等；要先清除賽程（S3 走 resizeDivision）
+          if (old.get('schedule') != null && (old.get('maxTeams') !== d.maxTeams || old.get('playersOnField') !== d.playersOnField)) {
+            throw pre('DIVISION_SCHEDULED', { field: `divisions.${i}`, dvId: d.dvId });
+          }
           if (d.maxTeams < approvedCount) throw pre('DIVISION_BELOW_APPROVED', { field: `divisions.${i}.maxTeams` });
           if (entryCount > 0 && (
             old.get('minAge') !== d.minAge || old.get('maxAge') !== d.maxAge

@@ -293,6 +293,61 @@ export function publicMatchDoc(m: PlannedMatch, ids: { mtId: string; dvId: strin
   return doc;
 }
 
+// ── 籤位模型（設計書 sched-slot §1.2、§2.1、§2.3）──────────────────────────
+/** 排程用的籤位假隊伍 id：`s{k}`（k＝1..N）。planRoundRobin 的 home/away.teamId 會是這個字串。 */
+export function slotTeams(n: number): PlanTeam[] {
+  return Array.from({ length: n }, (_, i) => ({ enId: `s${i + 1}`, name: `籤位 ${i + 1}` }));
+}
+
+/** `s{k}` → k；其他回 null。 */
+export function slotOfPlanId(id: string): number | null {
+  const m = /^s([1-9]\d*)$/.exec(id);
+  return m ? Number(m[1]) : null;
+}
+
+export interface SlotTeam { enId: string; name: string; logo: string | null }
+
+/**
+ * 抽籤：報隊依 enId 排序後用引擎 drawOrder（mulberry32 洗牌）決定順序，回傳 index 0＝籤位 1。
+ * 同一組報隊＋同一個 seed 結果固定（可重現、可稽核）；查詢順序不影響結果。
+ */
+export function drawSlots<T extends { enId: string }>(teams: readonly T[], seed: number): T[] {
+  const sorted = [...teams].sort((a, b) => (a.enId < b.enId ? -1 : a.enId > b.enId ? 1 : 0));
+  return drawOrder(sorted, seed);
+}
+
+/**
+ * 場次兩邊的隊伍欄位（依籤位）。bySlot 為 null（或缺該籤位）＝未補位：teamId/name/logo 為 null、teamIds 空陣列。
+ * 補位後 teamIds＝[home, away]。籤位與主客位置永遠不變。
+ */
+export function slotSides(
+  a: number, b: number, bySlot: ReadonlyMap<number, SlotTeam> | null
+): { home: Record<string, unknown>; away: Record<string, unknown>; teamIds: string[] } {
+  const h = bySlot?.get(a) ?? null;
+  const w = bySlot?.get(b) ?? null;
+  if (!h || !w) {
+    return {
+      home: { teamId: null, name: null, logo: null, slot: a },
+      away: { teamId: null, name: null, logo: null, slot: b },
+      teamIds: []
+    };
+  }
+  return {
+    home: { teamId: h.enId, name: h.name, logo: storedLogo(h.logo), slot: a },
+    away: { teamId: w.enId, name: w.name, logo: storedLogo(w.logo), slot: b },
+    teamIds: [h.enId, w.enId]
+  };
+}
+
+/** 場次的 slots 欄位：兩個 1..n 的相異整數，否則 null。 */
+export function matchSlotsOf(raw: unknown, n: number): [number, number] | null {
+  if (!Array.isArray(raw) || raw.length !== 2) return null;
+  const [a, b] = raw;
+  const okSlot = (x: unknown): x is number => typeof x === 'number' && Number.isInteger(x) && x >= 1 && x <= n;
+  if (!okSlot(a) || !okSlot(b) || a === b) return null;
+  return [a, b];
+}
+
 export const COUNTED_STATUSES: readonly ['confirmed', 'walkover'] = Object.freeze(['confirmed', 'walkover']);
 
 export function countedForStanding(m: { status?: string }): boolean {

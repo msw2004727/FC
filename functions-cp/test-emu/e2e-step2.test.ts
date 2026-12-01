@@ -15,7 +15,7 @@ import { clientDb, closeClients, assertFails } from '../test-rules/_harness.js';
 import { ReadMeter } from '../src/cp/context.js';
 import { handleCpEntry } from '../src/cp/entry.js';
 import { handleCpHost } from '../src/cp/host.js';
-import { ADMIN, STRANGER, TESTER, call, createInput, fails, makeDeps, ok, resetAll } from './_cp.js';
+import { ADMIN, STRANGER, TESTER, alignQuota, call, createInput, fails, makeDeps, ok, resetAll } from './_cp.js';
 
 /** 每個 Callable 動作的伺服器讀取上限（含內部期 testers 1 讀） */
 const SERVER_BUDGET: Record<string, number> = {
@@ -25,8 +25,9 @@ const SERVER_BUDGET: Record<string, number> = {
   // unconfirmRoster：閘門 2（launch＋testers）＋賽事 1＋報隊 1＋代表 cpClubs 1＝5（不讀組別）
   unconfirmRoster: 5,
   // lockRosters：本劇本管理員、1 組 maxTeams 4。
-  // 上限＝閘門 1＋賽事 1＋主辦 0＋已核准查詢 ≤ 4＋每隊 cpClubs ≤ 4＝10
-  lockRosters: 10
+  // 上限＝閘門 1＋賽事 1＋主辦 0＋組別 1＋待審查詢 1（籤位模型 S2 階段 A）＋已核准查詢 ≤ 4＋每隊 cpClubs ≤ 4＝12
+  // （沒排賽程，沒有階段 B 補位讀取）
+  lockRosters: 12
 };
 
 /** 用戶端頁面讀取上限（§8.1；內部期每個請求另加 testers exists 1） */
@@ -146,6 +147,8 @@ describe('§12.4 第 2 步最小驗收劇本', () => {
     await serverCall(handleCpEntry, TESTER, { action: 'confirmRoster', cid, enId });
     await serverCall(handleCpEntry, TESTER, { action: 'unconfirmRoster', cid, enId });
     await serverCall(handleCpEntry, TESTER, { action: 'confirmRoster', cid, enId });
+    // 籤位模型 S2（D2）：鎖定要求核准數＝報隊上限；本劇本主題不是這個前提，先對齊上限
+    await alignQuota(cid);
     await serverCall(handleCpEntry, ADMIN, { action: 'lockRosters', cid });
     await fails(call(handleCpEntry, TESTER, { action: 'joinRoster', cid, enId, number: 11, privacyAck: true }), 'ROSTERS_LOCKED');
     await fails(call(handleCpEntry, TESTER, { action: 'unconfirmRoster', cid, enId }), 'ROSTERS_LOCKED');

@@ -39,7 +39,11 @@ export interface CpDeps {
    * 只給模擬器測試用的掛勾，正式環境不設定（不設定時不多讀寫、不改流程）。
    * unlockClear：unlockRosters 清空賽程時，在「預檢後、逐組清空前」與「逐組清空後、解鎖前」各呼叫一次，用來模擬兩階段之間的並發。
    */
-  testHooks?: { unlockClear?: (stage: 'afterPrecheck' | 'afterDivisions') => Promise<void> };
+  testHooks?: {
+    unlockClear?: (stage: 'afterPrecheck' | 'afterDivisions') => Promise<void>;
+    /** lockRosters 階段 B：每組補位交易開始前呼叫（籤位模型 S2-A5／A12 用）；丟錯＝模擬中途失敗 */
+    lockFill?: (dvId: string) => Promise<void>;
+  };
 }
 
 export class ReadMeter {

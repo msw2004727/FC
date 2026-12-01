@@ -15,8 +15,8 @@
  *   賽事 endedBy 為 confirm 時，裁定與撤銷在同一筆交易重算 champions；其他欄位與回傳不變。
  * - 第 3 步只開單一組循環；多組與淘汰屬第 5 步。
  */
+import { randomInt } from 'node:crypto';
 import type { DocumentReference, DocumentSnapshot, Transaction } from 'firebase-admin/firestore';
-import { logger } from 'firebase-functions/v2';
 import {
   buildStanding, civilYmd, clearedManualOverride, computeRows, engineInputsOf, explainTie as explainTieCalc,
   matchResult, matchesPendingTie, resolveRules, scheduleDayWindow, tieDecisionView,
@@ -47,17 +47,22 @@ import {
   type GateResult
 } from './context.js';
 import { findBannedWord, requireLine } from './text.js';
-import { assertRostersLockable, refreshTeamLogos } from './roster-lock.js';
 import { LIMITS, onlyKeys, requireEnum, statusReasonOf, teamLogoOf } from './validate.js';
 import {
   canCancelMatch,
   canResetMatch,
   derivedScoreOf,
+  drawSlots,
+  matchSlotsOf,
   planRoundRobin,
   publicMatchDoc,
+  slotOfPlanId,
+  slotSides,
+  slotTeams,
   standingMatchesOf,
   statusAfterReset,
-  type PlanDay
+  type PlanDay,
+  type SlotTeam
 } from './schedule-plan.js';
 import { correctedAtMs, summaryEntryOf, summaryShardIdOf } from './summary.js';
 import { loadChampions, recomputeDivisionStandings, standingRef, zeroStandingDoc } from './match-trigger.js';
@@ -148,13 +153,12 @@ function hostReasonOf(v: unknown, bannedWords: readonly string[]): string {
 }
 
 /**
- * 排賽程與清除賽程的前提。
- * 試算（generateSchedule 的 dryRun）不寫入，名單未鎖也可預覽（排賽程 1a）；正式產生與清除仍要鎖定，
- * 例外是正式產生帶 lockRosters:true 時在同一筆交易內一併鎖定（排賽程 1L，呼叫端另驗鎖定前提）。
+ * 排賽程與清除賽程的前提：草稿或已發布。
+ * 籤位模型 S2（設計書 §2.1、§2.2）拿掉「正式產生與清除必須已鎖定」（取代排賽程 1L 的 ROSTERS_NOT_LOCKED）：
+ * 未鎖定產生的是待定場次，鎖定時才抽籤補位。
  */
-function assertScheduleEditable(comp: CompDoc, opts: { preview?: boolean } = {}): void {
+function assertScheduleEditable(comp: CompDoc): void {
   if (!['draft', 'published'].includes(comp.status)) throw pre('STATUS_NOT_EDITABLE', { status: comp.status });
-  if (!opts.preview && !comp.rostersLockedAt) throw pre('ROSTERS_NOT_LOCKED');
 }
 
 function assertResultEditable(comp: CompDoc): void {
@@ -238,6 +242,40 @@ const SCHEDULE_KEYS = [
   'days', 'venueIdx', 'seed', 'dryRun', 'lockRosters'
 ];
 
+/** 抽籤 seed：crypto.randomInt（設計書 sched-slot §2.3），範圍與排程 seed 相同。 */
+export function newDrawSeed(): number {
+  return randomInt(0, 2_147_483_647);
+}
+
+type RankingPreset = 'h2hFirst' | 'goalDiffFirst';
+const rankingPresetOf = (v: unknown): RankingPreset => (v === 'goalDiffFirst' ? 'goalDiffFirst' : 'h2hFirst');
+
+interface DrawDoc { seed: number; slots: string[]; drawnAt: unknown; by: 'lock' | 'generate' }
+
+/** 已存的 draw 是否可沿用（D3）：slots 是 n 個字串，集合等於目前核准報隊。 */
+function reusableDraw(raw: unknown, n: number, teamIds: ReadonlySet<string>): DrawDoc | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const d = raw as Record<string, unknown>;
+  if (typeof d.seed !== 'number' || !Array.isArray(d.slots) || d.slots.length !== n) return null;
+  const slots = d.slots as unknown[];
+  if (!slots.every(id => typeof id === 'string' && teamIds.has(id))) return null;
+  if (new Set(slots).size !== n) return null;
+  return { seed: d.seed, slots: slots as string[], drawnAt: d.drawnAt ?? null, by: d.by === 'lock' ? 'lock' : 'generate' };
+}
+
+/** 交易內讀某組已核准報隊（limit n+1，投影 name、teamLogo），筆數必須等於 n，否則 SLOTS_UNFILLED。 */
+async function approvedSlotTeams(deps: CpDeps, tx: Transaction, cid: string, dvId: string, n: number): Promise<SlotTeam[]> {
+  const entries = await readQuery(deps, tx, deps.db.collection(`competitions/${cid}/entries`)
+    .where('dvId', '==', dvId).where('status', '==', 'approved').select('name', 'teamLogo').limit(n + 1));
+  if (entries.size !== n) throw pre('SLOTS_UNFILLED', { dvId, approved: entries.size, slots: n });
+  // 隊徽在補位當下再跑 teamLogoOf（含白名單）。不合格寫 null。同一查詢多投影一欄，不加讀取。
+  return entries.docs.map(d => ({
+    enId: d.id,
+    name: typeof d.get('name') === 'string' ? (d.get('name') as string) : '隊伍',
+    logo: teamLogoOf(d.get('teamLogo'))
+  }));
+}
+
 export async function generateSchedule(deps: CpDeps, caller: Caller, gate: GateResult, input: Record<string, unknown>) {
   onlyKeys(input, SCHEDULE_KEYS);
   const cid = requireId(input.cid, CID_RE, 'cid');
@@ -251,18 +289,15 @@ export async function generateSchedule(deps: CpDeps, caller: Caller, gate: GateR
   const seed = input.seed == null ? Math.floor(Math.random() * 2_147_483_647) : int(input.seed, 'seed', 0, 2_147_483_647);
   if (input.dryRun != null && typeof input.dryRun !== 'boolean') throw bad('FIELD_TYPE', { field: 'dryRun' });
   const dryRun = input.dryRun === true;
-  // 排賽程 1L：名單未鎖定時，正式產生要明確帶 lockRosters:true 才在同一筆交易內先鎖定（前端說明彈窗確認後才帶）
+  // 籤位模型 S2：lockRosters 旗標忽略（產生不再鎖定），仍接受並驗型別，讓 S2 前的前端照常呼叫（設計書 §2.1）
   if (input.lockRosters != null && typeof input.lockRosters !== 'boolean') throw bad('FIELD_TYPE', { field: 'lockRosters' });
-  const wantLock = input.lockRosters === true;
+  // 抽籤 seed 在交易外取一次：交易重試時同一次呼叫的抽籤結果不變
+  const drawSeed = dryRun ? 0 : newDrawSeed();
 
-  const result = await deps.db.runTransaction(async tx => {
+  return deps.db.runTransaction(async tx => {
     const comp = await hostComp(deps, tx, caller, gate, cid);
     assertNotEnded(deps, comp, caller);
-    // 這次要不要一併鎖定：只有正式產生、名單未鎖定時。已鎖定時帶旗標照常產生，不重寫鎖定。
-    const lockNow = !dryRun && !comp.rostersLockedAt && wantLock;
-    assertScheduleEditable(comp, { preview: dryRun || lockNow });
-    // 鎖定前提照 lockRosters（可見性與主辦在 hostComp；已發布、下架只限管理員在 assertRostersLockable）。草稿回 COMPETITION_NOT_OPEN
-    if (lockNow) assertRostersLockable(comp, caller);
+    assertScheduleEditable(comp);
     const venues = Array.isArray(comp.venues) ? (comp.venues as Array<{ name?: unknown }>) : [];
     const venueIdx = venueIdxOf(input.venueIdx, venues.length);
     const firstYmd = taipeiYmd(comp.firstMatchAt.toMillis());
@@ -274,9 +309,9 @@ export async function generateSchedule(deps: CpDeps, caller: Caller, gate: GateR
     const dvRef = deps.db.doc(`competitions/${cid}/divisions/${dvId}`);
     const dv = await readDoc(deps, tx, dvRef);
     if (!dv.exists) throw new CpError('not-found', 'DIVISION_NOT_FOUND');
-    const entries = await readQuery(deps, tx, deps.db.collection(`competitions/${cid}/entries`)
-      .where('dvId', '==', dvId).where('status', '==', 'approved').select('name', 'teamLogo').limit(SCHEDULE_LIMITS.teamsMax + 1));
-    const n = entries.size;
+    // 籤位數 N＝報隊上限 maxTeams（不再看核准數）；排程只支援 2～16（§3.1111 第 3 點）
+    const rawMax = dv.get('maxTeams');
+    const n = typeof rawMax === 'number' && Number.isInteger(rawMax) ? rawMax : 0;
     if (n < SCHEDULE_LIMITS.teamsMin || n > SCHEDULE_LIMITS.teamsMax) {
       throw pre('TEAMS_RANGE', { count: n, min: SCHEDULE_LIMITS.teamsMin, max: SCHEDULE_LIMITS.teamsMax });
     }
@@ -284,20 +319,12 @@ export async function generateSchedule(deps: CpDeps, caller: Caller, gate: GateR
     if (matchCount > SCHEDULE_LIMITS.matchesMax) throw pre('TOO_MANY_MATCHES', { count: matchCount, max: SCHEDULE_LIMITS.matchesMax });
     const old = await divisionMatches(deps, tx, cid, dvId);
     if (old.some(m => !EDITABLE_SCHEDULE.includes(m.status))) throw pre('RESULTS_EXIST');
+    const approved = typeof dv.get('approvedCount') === 'number' ? dv.get('approvedCount') as number : 0;
 
-    // 隊伍依 enId 排序再交給引擎抽籤，讓同 seed 的預覽與正式產生一致（查詢順序不影響結果）
-    // 隊徽在產生當下再跑 teamLogoOf（含白名單）。不合格寫 null。同一查詢多投影一欄，不加讀取。
-    const teams = entries.docs
-      .map(d => ({
-        enId: d.id,
-        name: typeof d.get('name') === 'string' ? (d.get('name') as string) : '隊伍',
-        logo: teamLogoOf(d.get('teamLogo'))
-      }))
-      .sort((a, b) => (a.enId < b.enId ? -1 : 1));
     let plan;
     try {
       plan = planRoundRobin({
-        dvId, teams, legs, matchMinutes, bufferMinutes, minRestMinutes, days,
+        dvId, teams: slotTeams(n), legs, matchMinutes, bufferMinutes, minRestMinutes, days,
         venues: venueIdx.map(i => ({ venueIdx: i, name: String(venues[i]?.name ?? `場地 ${i + 1}`) })),
         playersOnField: Number(dv.get('playersOnField')) || 5, seed, utcOffset: UTC_OFFSET
       });
@@ -307,29 +334,56 @@ export async function generateSchedule(deps: CpDeps, caller: Caller, gate: GateR
     }
     const preview = {
       dvId, seed, matchCount: plan.matchCount, unplacedCount: plan.unplacedCount,
-      daysUsed: plan.daysUsed, perTeam: legs * (n - 1), teamCount: n
+      daysUsed: plan.daysUsed, perTeam: legs * (n - 1), teamCount: n, approved
     };
     if (dryRun) return { ...preview, dryRun: true };
     if (plan.unplacedCount > 0) throw pre('SCHEDULE_UNPLACED', { count: plan.unplacedCount });
 
     const now = FieldValue.serverTimestamp();
+    const prevSchedule = dv.get('schedule');
+    // 已鎖定：同一筆交易直接補位（§2.1）。核准數必須等於 N；舊 draw 集合不變就沿用（D3），否則重抽
+    const locked = !!comp.rostersLockedAt;
+    let draw: DrawDoc | null = null;
+    let drawReused = false;
+    let order: SlotTeam[] = [];
+    if (locked) {
+      const teams = await approvedSlotTeams(deps, tx, cid, dvId, n);
+      const byId = new Map(teams.map(t => [t.enId, t]));
+      const prevDraw = reusableDraw(prevSchedule?.draw, n, new Set(byId.keys()));
+      if (prevDraw) {
+        draw = prevDraw;
+        drawReused = true;
+        order = prevDraw.slots.map(id => byId.get(id)!);
+      } else {
+        order = drawSlots(teams, drawSeed);
+        draw = { seed: drawSeed, slots: order.map(t => t.enId), drawnAt: now, by: 'generate' };
+      }
+    }
+    const bySlot = locked ? new Map(order.map((t, i) => [i + 1, t])) : null;
+
     const docs = plan.matches.map(m => {
       const mtId = newId('mt');
+      const a = slotOfPlanId(m.home.teamId);
+      const b = slotOfPlanId(m.away.teamId);
+      if (a == null || b == null) throw new Error('generateSchedule: plan side is not a slot');
       const { kickoffMs, ...rest } = publicMatchDoc(m, { mtId, dvId }) as Record<string, unknown> & { kickoffMs: number | null };
-      return { mtId, kickoffMs, data: { ...rest, kickoffAt: kickoffMs == null ? null : ts(kickoffMs), updatedAt: now } };
+      return {
+        mtId, kickoffMs,
+        data: { ...rest, ...slotSides(a, b, bySlot), slots: [a, b], kickoffAt: kickoffMs == null ? null : ts(kickoffMs), updatedAt: now }
+      };
     });
     const shardIds = [
       ...old.map(m => summaryShardIdOf(m.kickoffMs, UTC_OFFSET)),
       ...docs.map(d => summaryShardIdOf(d.kickoffMs, UTC_OFFSET))
     ];
     const shards = await readShards(deps, tx, cid, shardIds);
-    const prevSchedule = dv.get('schedule');
-    // Firestore 單一交易最多 500 筆寫入：舊場次刪除＋新場次＋摘要片＋積分＋組別＋稽核＋賽事。
+    // Firestore 單一交易最多 500 筆寫入：舊場次刪除＋新場次＋摘要片＋積分（建立或刪除）＋組別＋稽核＋賽事。
     // 改期把舊場次散到很多天後直接重排可能超過（Grok 審查 P1-1）→ 失敗關閉，請主辦先清除賽程再排。
-    // 一併鎖定多一筆稽核（賽事文件更新原本就算在 4 裡，鎖定與解除結束合併成一次更新）
-    const writeCount = old.length + docs.length + new Set(shardIds).size + (lockNow ? 5 : 4);
+    // 鎖定中直接補位不多寫：補好的隊伍直接寫進新建的場次（§2.1）
+    const writeCount = old.length + docs.length + new Set(shardIds).size + 4;
     if (writeCount > 490) throw pre('SCHEDULE_REPLACE_TOO_LARGE', { writes: writeCount });
-    const prevStanding = await readDoc(deps, tx, standingRef(deps, cid, dvId, 'group', 'A'));
+    const sRef = standingRef(deps, cid, dvId, 'group', 'A');
+    const prevStanding = await readDoc(deps, tx, sRef);
     const prevStandingVersion = prevStanding.exists && typeof prevStanding.get('version') === 'number' ? prevStanding.get('version') as number : 0;
 
     // ── 寫入（交易內全部讀完之後）──
@@ -343,50 +397,153 @@ export async function generateSchedule(deps: CpDeps, caller: Caller, gate: GateR
       shards.get(summaryShardIdOf(d.kickoffMs, UTC_OFFSET))!.m[d.mtId] = summaryEntryOf(d.data, d.kickoffMs);
     }
     writeShards(tx, shards);
-    const groups = plan.groups.map(g => ({ groupId: g.groupId, teamIds: [...g.teamIds] }));
-    const names = Object.fromEntries(teams.map(t => [t.enId, t.name]));
-    const divisionName = typeof dv.get('name') === 'string' ? dv.get('name') as string : '';
-    // 組別這筆交易已經讀過。零積分榜用這份文件解析，不再用 rankingRuleOf。不另讀。
-    const divisionRaw = (dv.data() ?? {}) as Record<string, unknown>;
-    tx.set(standingRef(deps, cid, dvId, 'group', 'A'), zeroStandingDoc(
-      cid, dvId, groups[0].teamIds, names, divisionRaw, ranking, prevStandingVersion, divisionName
-    ));
-    // 賽事文件只更新一次（stateVersion 只 +1）：
-    // - 排賽程 1L：一併鎖定名單（rostersLockedAt）
-    // - 末場確認造成的結束（例如另一組別先打完）在新排賽程時解除（Opus 終審 P1-1 (b)）
-    //   K3：同一筆更新清掉冠軍名，避免留下過期隊名。不另讀。
-    const compPatch: Record<string, unknown> = {};
-    if (lockNow) compPatch.rostersLockedAt = now;
-    if (comp.endedAt && comp.endedBy === 'confirm') Object.assign(compPatch, { endedAt: null, endedBy: null, champions: FieldValue.delete() });
-    if (Object.keys(compPatch).length > 0) {
-      tx.update(deps.db.doc(`competitions/${cid}`), { ...compPatch, stateVersion: FieldValue.increment(1), updatedAt: now });
+    const groups = draw ? [{ groupId: 'A', teamIds: [...draw.slots] }] : null;
+    if (groups) {
+      const names = Object.fromEntries(order.map(t => [t.enId, t.name]));
+      const divisionName = typeof dv.get('name') === 'string' ? dv.get('name') as string : '';
+      // 組別這筆交易已經讀過。零積分榜用這份文件解析，不再用 rankingRuleOf。不另讀。
+      const divisionRaw = (dv.data() ?? {}) as Record<string, unknown>;
+      tx.set(sRef, zeroStandingDoc(cid, dvId, groups[0].teamIds, names, divisionRaw, ranking, prevStandingVersion, divisionName));
+    } else if (prevStanding.exists) {
+      // 未補位不建積分榜（§1.4）；舊賽程留下的積分榜一併刪掉
+      tx.delete(sRef);
+    }
+    // 末場確認造成的結束（例如另一組別先打完）在新排賽程時解除（Opus 終審 P1-1 (b)）
+    // K3：同一筆更新清掉冠軍名，避免留下過期隊名。不另讀。
+    if (comp.endedAt && comp.endedBy === 'confirm') {
+      tx.update(deps.db.doc(`competitions/${cid}`), {
+        endedAt: null, endedBy: null, champions: FieldValue.delete(), stateVersion: FieldValue.increment(1), updatedAt: now
+      });
     }
     tx.update(dvRef, {
       schedule: {
+        mode: 'slot', slotCount: n,
         format: 'roundRobin', legs, ranking, matchMinutes, bufferMinutes, minRestMinutes, seed,
-        groups, matchCount: plan.matchCount,
+        ...(groups && draw ? { groups, draw } : {}),
+        matchCount: plan.matchCount,
         version: (typeof prevSchedule?.version === 'number' ? prevSchedule.version : 0) + 1,
         generatedAt: now
       },
       updatedAt: now
     });
-    // 一併鎖定時多寫一筆 lockRosters 稽核：既有以 action == 'lockRosters' 查稽核的地方不用改
-    if (lockNow) writeAudit(deps, tx, cid, caller, 'lockRosters', { via: 'generateSchedule', dvId });
     writeAudit(deps, tx, cid, caller, 'generateSchedule', {
-      dvId, matchCount: plan.matchCount, replaced: old.length, seed, lockedRosters: lockNow
+      dvId, matchCount: plan.matchCount, replaced: old.length, seed, slotCount: n, filled: locked,
+      // 三方審 P2-1：記下籤位順序（index 0＝籤位 1），解鎖刪掉 draw 後仍可事後核對抽籤
+      ...(draw ? { drawSeed: draw.seed, drawReused, drawSlots: draw.slots } : {})
     });
-    return { ...preview, dryRun: false, lockedRosters: lockNow };
+    return { ...preview, dryRun: false, filled: locked };
     // 試算用唯讀交易（同 auto-end.ts）：報名期間也能試算，不對組別與報隊文件上寫鎖，結構上也保證不寫入（Opus 審 P3-1）
   }, dryRun ? { readOnly: true } : {});
-  // 一併鎖定成功後照 lockRosters 刷新已核准隊徽（交易外、盡力而為；失敗不影響已提交的鎖定與賽程）。
-  // 這次產生的場次用的是交易內讀到的隊徽，不會吃到刷新結果（只是顯示，可接受）。
-  if ('lockedRosters' in result && result.lockedRosters) {
-    await refreshTeamLogos(deps, cid).catch((e: unknown) => {
-      // 只帶 cid 與錯誤類型，不帶個資
-      logger.warn('generateSchedule refreshTeamLogos failed', { cid, error: (e as Error)?.name ?? 'Error', code: (e as { code?: unknown })?.code ?? null });
-    });
+}
+
+/** 某組全部場次（完整文件；補位、清隊要改 home/away 與摘要）。上限 200＋1。 */
+async function divisionMatchDocs(deps: CpDeps, tx: Transaction, cid: string, dvId: string) {
+  const snap = await readQuery(deps, tx, deps.db.collection(`competitions/${cid}/matches`)
+    .where('divisionId', '==', dvId).limit(SCHEDULE_LIMITS.matchesMax + 1));
+  return snap.docs;
+}
+
+function slotScheduleOf(dv: DocumentSnapshot): { n: number; draw: unknown; ranking: RankingPreset } | null {
+  const s = dv.get('schedule');
+  if (!s || typeof s !== 'object' || (s as Record<string, unknown>).mode !== 'slot') return null;
+  const o = s as Record<string, unknown>;
+  const n = typeof o.slotCount === 'number' && Number.isInteger(o.slotCount) ? o.slotCount : 0;
+  return { n, draw: o.draw ?? null, ranking: rankingPresetOf(o.ranking) };
+}
+
+/**
+ * 籤位模型 §2.3 階段 B：一組補位（一筆交易，讀完再寫）。呼叫端已驗賽事已鎖定、未在刪除。
+ * 不是 slot 模式、或已經有 draw（別人補完）→ 不寫任何東西，回 filled:false。
+ * 寫入：該組每場 home/away/teamIds（rev+1）、摘要片、零分積分榜、schedule.groups＋schedule.draw、稽核 fillSlots。
+ * 寫入數 ≤ 200 場＋≤14 片＋3。
+ */
+export async function fillDivisionInTx(
+  deps: CpDeps, tx: Transaction, cid: string, dvId: string, caller: Caller, seed: number
+): Promise<{ dvId: string; filled: boolean }> {
+  const dvRef = deps.db.doc(`competitions/${cid}/divisions/${dvId}`);
+  const dv = await readDoc(deps, tx, dvRef);
+  if (!dv.exists) return { dvId, filled: false };
+  const sched = slotScheduleOf(dv);
+  if (!sched || sched.draw) return { dvId, filled: false };
+  const n = sched.n;
+  if (n < SCHEDULE_LIMITS.teamsMin || n > SCHEDULE_LIMITS.teamsMax) {
+    throw pre('TEAMS_RANGE', { count: n, min: SCHEDULE_LIMITS.teamsMin, max: SCHEDULE_LIMITS.teamsMax });
   }
-  return result;
+  const ms = await divisionMatchDocs(deps, tx, cid, dvId);
+  if (ms.some(m => !EDITABLE_SCHEDULE.includes(String(m.get('status') ?? '')))) throw pre('RESULTS_EXIST');
+  const teams = await approvedSlotTeams(deps, tx, cid, dvId, n);
+  const order = drawSlots(teams, seed);
+  const bySlot = new Map(order.map((t, i) => [i + 1, t]));
+  const shards = await readShards(deps, tx, cid, ms.map(m => summaryShardIdOf(kickoffMsOf(m), UTC_OFFSET)));
+  const sRef = standingRef(deps, cid, dvId, 'group', 'A');
+  const prevStanding = await readDoc(deps, tx, sRef);
+  const prevStandingVersion = prevStanding.exists && typeof prevStanding.get('version') === 'number' ? prevStanding.get('version') as number : 0;
+
+  const now = FieldValue.serverTimestamp();
+  for (const m of ms) {
+    const pair = matchSlotsOf(m.get('slots'), n);
+    if (!pair) throw new Error('fillSlots: match without valid slots');
+    const sides = slotSides(pair[0], pair[1], bySlot);
+    tx.update(m.ref, { ...sides, rev: FieldValue.increment(1), updatedAt: now });
+    const k = kickoffMsOf(m);
+    const s = shards.get(summaryShardIdOf(k, UTC_OFFSET));
+    if (s) s.m[m.id] = summaryEntryOf({ ...(m.data() ?? {}), ...sides }, k);
+  }
+  writeShards(tx, shards);
+  const slots = order.map(t => t.enId);
+  const names = Object.fromEntries(order.map(t => [t.enId, t.name]));
+  const divisionName = typeof dv.get('name') === 'string' ? dv.get('name') as string : '';
+  tx.set(sRef, {
+    ...zeroStandingDoc(cid, dvId, slots, names, (dv.data() ?? {}) as Record<string, unknown>, sched.ranking, prevStandingVersion, divisionName),
+    computedBy: 'cpEntry:lockRosters'
+  });
+  tx.update(dvRef, {
+    'schedule.groups': [{ groupId: 'A', teamIds: slots }],
+    'schedule.draw': { seed, slots, drawnAt: now, by: 'lock' },
+    updatedAt: now
+  });
+  writeAudit(deps, tx, cid, caller, 'fillSlots', { dvId, seed, slots });
+  return { dvId, filled: true };
+}
+
+/**
+ * 籤位模型 §2.4 階段 1：一組清隊（一筆交易）。只清隊伍：場次 home/away 回到未補位、teamIds:[]（rev+1）、
+ * 摘要片同步、刪積分榜、刪 schedule.groups 與 schedule.draw、稽核 unfillSlots。
+ * 時間、場地、officials、staff 的 matchIds 都不動。不是 slot 模式或沒有 draw → 不寫，回 unfilled:false。
+ */
+export async function unfillDivisionInTx(
+  deps: CpDeps, tx: Transaction, cid: string, dvId: string, caller: Caller
+): Promise<{ dvId: string; unfilled: boolean; matches: number }> {
+  const dvRef = deps.db.doc(`competitions/${cid}/divisions/${dvId}`);
+  const dv = await readDoc(deps, tx, dvRef);
+  if (!dv.exists) return { dvId, unfilled: false, matches: 0 };
+  const sched = slotScheduleOf(dv);
+  if (!sched || !sched.draw) return { dvId, unfilled: false, matches: 0 };
+  const ms = await divisionMatchDocs(deps, tx, cid, dvId);
+  if (ms.some(m => !EDITABLE_SCHEDULE.includes(String(m.get('status') ?? '')))) throw pre('RESULTS_EXIST');
+  const shards = await readShards(deps, tx, cid, ms.map(m => summaryShardIdOf(kickoffMsOf(m), UTC_OFFSET)));
+
+  const now = FieldValue.serverTimestamp();
+  for (const m of ms) {
+    const pair = matchSlotsOf(m.get('slots'), sched.n);
+    if (!pair) throw new Error('unfillSlots: match without valid slots');
+    const sides = slotSides(pair[0], pair[1], null);
+    tx.update(m.ref, { ...sides, rev: FieldValue.increment(1), updatedAt: now });
+    const k = kickoffMsOf(m);
+    const s = shards.get(summaryShardIdOf(k, UTC_OFFSET));
+    if (s) s.m[m.id] = summaryEntryOf({ ...(m.data() ?? {}), ...sides }, k);
+  }
+  writeShards(tx, shards);
+  tx.delete(standingRef(deps, cid, dvId, 'group', 'A'));
+  tx.update(dvRef, { 'schedule.groups': FieldValue.delete(), 'schedule.draw': FieldValue.delete(), updatedAt: now });
+  // 三方審 P2-1：draw 這裡會被刪掉，稽核留下被丟掉的 seed 與籤位順序
+  const dropped = sched.draw as { seed?: unknown; slots?: unknown };
+  writeAudit(deps, tx, cid, caller, 'unfillSlots', {
+    dvId, matches: ms.length,
+    ...(typeof dropped.seed === 'number' ? { droppedSeed: dropped.seed } : {}),
+    ...(Array.isArray(dropped.slots) ? { droppedSlots: dropped.slots.filter((x): x is string => typeof x === 'string') } : {})
+  });
+  return { dvId, unfilled: true, matches: ms.length };
 }
 
 /**

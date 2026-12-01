@@ -1,7 +1,7 @@
 /**
  * 名單鎖定的共用部分：鎖定前提與鎖定後刷新隊徽。
- * cpEntry lockRosters 與 cpHost generateSchedule（排賽程 1L：產生時一併鎖定）共用，
- * 放在獨立模組，避免 entry.ts 與 match-host.ts 互相 import（entry.ts 另外要用 match-host.ts 的 clearDivisionInTx）。
+ * 原本 cpEntry lockRosters 與 cpHost generateSchedule（排賽程 1L：產生時一併鎖定）共用；籤位模型 S2 起產生不再鎖定，
+ * 只剩 lockRosters 使用，仍放在獨立模組，避免 entry.ts 與 match-host.ts 互相 import。
  * refreshTeamLogos 從 entry.ts 原封搬來，內容不變。
  */
 import type { DocumentReference } from 'firebase-admin/firestore';
@@ -11,7 +11,7 @@ import { LIMITS, teamLogoOf } from './validate.js';
 
 /**
  * 可鎖定名單的賽事狀態（lockRosters 的狀態前提）：已發布；下架時只有管理員。
- * 可見性與主辦判斷、「尚未鎖定」由呼叫端各自處理（lockRosters 回 ROSTERS_LOCKED；generateSchedule 已鎖定就不鎖）。
+ * 可見性與主辦判斷由呼叫端處理；籤位模型 S2 起已鎖定時 lockRosters 改為接續補位。
  */
 export function assertRostersLockable(comp: CompDoc, caller: Caller): void {
   if (comp.status !== 'published') throw pre('COMPETITION_NOT_OPEN', { status: comp.status });

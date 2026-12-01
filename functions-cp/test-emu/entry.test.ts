@@ -7,7 +7,7 @@ import { actorHash } from '../src/cp/context.js';
 import { handleCpEntry } from '../src/cp/entry.js';
 import { handleCpHost } from '../src/cp/host.js';
 import {
-  ADMIN, DAY, MAIN, STRANGER, TESTER, TESTER2, TESTER3, call, createInput, fails, makeDeps, ok, resetAll, scanAll, setBannedWords
+  ADMIN, DAY, MAIN, STRANGER, TESTER, TESTER2, TESTER3, alignQuota, call, createInput, fails, makeDeps, ok, resetAll, scanAll, setBannedWords
 } from './_cp.js';
 
 let cid = '';
@@ -352,8 +352,13 @@ describe('確認、鎖定（檢錄）、退出、撤隊', () => {
   });
   it('鎖定：只有主辦；鎖定後報隊、登錄、退出、確認、編輯組別都被拒', async () => {
     await fails(call(handleCpEntry, TESTER, { action: 'lockRosters', cid }), 'NOT_HOST');
+    // 籤位模型 S2：有待審不能鎖定、核准數要等於上限（ENTRIES_PENDING／SLOTS_UNFILLED，見 s2-slot.test.ts）
+    await fails(call(handleCpEntry, ADMIN, { action: 'lockRosters', cid }), 'ENTRIES_PENDING');
+    await ok(call(handleCpEntry, ADMIN, { action: 'reviewEntry', cid, enId, decision: 'approve' }));
+    await alignQuota(cid);
     await ok(call(handleCpEntry, ADMIN, { action: 'lockRosters', cid }));
-    await fails(call(handleCpEntry, ADMIN, { action: 'lockRosters', cid }), 'ROSTERS_LOCKED');
+    // 已鎖定再按＝接續補位（沒有待補的組），不再回 ROSTERS_LOCKED
+    expect(await ok(call(handleCpEntry, ADMIN, { action: 'lockRosters', cid }))).toEqual({ cid, locked: true, filled: [], pending: [] });
     await fails(register(TESTER, youthDv), 'ROSTERS_LOCKED');
     await fails(call(handleCpEntry, TESTER, { action: 'joinRoster', cid, enId, number: 1, privacyAck: true }), 'ROSTERS_LOCKED');
     await fails(call(handleCpEntry, TESTER2, { action: 'leaveRoster', cid, plId }), 'ROSTERS_LOCKED');
@@ -435,6 +440,7 @@ describe('顧問 §3.251：代填成年預設遮字、解鎖名單、被拒撤�
   });
   it('F3：首場前主辦可解鎖名單（必填原因、寫稽核）；首場後只有管理員', async () => {
     await fails(call(handleCpEntry, ADMIN, { action: 'unlockRosters', cid, reason: '補登球員' }), 'ROSTERS_NOT_LOCKED');
+    await alignQuota(cid);
     await ok(call(handleCpEntry, ADMIN, { action: 'lockRosters', cid }));
     await fails(call(handleCpEntry, TESTER, { action: 'unlockRosters', cid, reason: '補登球員' }), 'NOT_HOST');
     await fails(call(handleCpEntry, ADMIN, { action: 'unlockRosters', cid }), 'FIELD_REQUIRED');
@@ -443,7 +449,11 @@ describe('顧問 §3.251：代填成年預設遮字、解鎖名單、被拒撤�
     const audits = await adminDb().collection(`competitions/${cid}/audits`).where('action', '==', 'unlockRosters').get();
     expect(audits.size).toBe(1);
     // 解鎖後可再報隊；首場後主辦（個人主辦本人）不能解鎖、管理員可以
-    await ok(register());
+    // 第一次鎖定時 alignQuota 把上限對齊成 0（沒有核准隊），再報隊前改回 2
+    await adminDb().doc(`competitions/${cid}/divisions/${dvId}`).update({ maxTeams: 2 });
+    const again = await ok<{ enId: string }>(register());
+    await ok(call(handleCpEntry, ADMIN, { action: 'reviewEntry', cid, enId: again.enId, decision: 'approve' }));
+    await alignQuota(cid);
     await ok(call(handleCpEntry, ADMIN, { action: 'lockRosters', cid }));
     await adminDb().doc(`competitions/${cid}/staff/tester3`).set({ roles: ['host'], matchIds: [] });
     await fails(call(handleCpEntry, TESTER3, { action: 'unlockRosters', cid, reason: '補登球員' }, makeDeps(25 * DAY)), 'COMPETITION_STARTED');
@@ -541,11 +551,13 @@ describe('顧問 §3.254 B3：主辦方成功路徑與拒絕案例', () => {
   it('非管理員的 staff host：審核、鎖定名單成功；個人主辦不能標繳費（§3.257）', async () => {
     await ok(call(handleCpEntry, TESTER, { action: 'reviewEntry', cid: pcid, enId: pen, decision: 'approve' }));
     await fails(call(handleCpEntry, TESTER, { action: 'setPaymentStatus', cid: pcid, enId: pen, paymentStatus: 'paid' }), 'PAYMENT_NOT_ALLOWED');
+    await alignQuota(pcid);
     await ok(call(handleCpEntry, TESTER, { action: 'lockRosters', cid: pcid }));
   });
   it('共同主辦（非管理員）：審核、鎖定名單成功；俱樂部主辦賽事的共同主辦可標繳費', async () => {
     await adminDb().doc(`competitions/${pcid}/staff/tester3`).set({ roles: ['coHost'], matchIds: [] });
     await ok(call(handleCpEntry, TESTER3, { action: 'reviewEntry', cid: pcid, enId: pen, decision: 'approve' }));
+    await alignQuota(pcid);
     await ok(call(handleCpEntry, TESTER3, { action: 'lockRosters', cid: pcid }));
     await adminDb().doc('cpClubs/club_h').set({ repUids: ['tester2'], name: '主辦俱樂部' });
     const c = await ok<{ cid: string; dvIds: string[] }>(call(handleCpHost, TESTER2, createInput({ hostType: 'club', hostTeamId: 'club_h' })));
@@ -626,6 +638,7 @@ describe('取消確認名單（unconfirmRoster，賽事回饋 ⑤）', () => {
     expect(await auditsOf('unconfirmRoster')).toHaveLength(0);
   });
   it('名單已鎖定時拒絕（ROSTERS_LOCKED），名單維持已確認', async () => {
+    await alignQuota(cid);
     await ok(call(handleCpEntry, ADMIN, { action: 'lockRosters', cid }));
     await fails(unconfirm(), 'ROSTERS_LOCKED', 'failed-precondition');
     expect((await entry(enId)).rosterConfirmed).toBe(true);

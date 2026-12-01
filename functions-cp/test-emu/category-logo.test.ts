@@ -8,7 +8,7 @@ import { ReadMeter } from '../src/cp/context.js';
 import { LIMITS } from '../src/cp/validate.js';
 import { handleCpEntry } from '../src/cp/entry.js';
 import { handleCpHost } from '../src/cp/host.js';
-import { ADMIN, TESTER, TESTER2, TESTER3, call, createInput, fails, makeDeps, ok, resetAll } from './_cp.js';
+import { ADMIN, TESTER, TESTER2, TESTER3, alignQuota, call, createInput, fails, makeDeps, ok, resetAll } from './_cp.js';
 
 // 顧問 §3.278 P2：隊徽只收本專案 Storage 下載網址；測試用假 bucket
 process.env.CP_LOGO_BUCKETS = 'demo-cp.firebasestorage.app';
@@ -155,7 +155,8 @@ describe('報隊隊徽 teamLogo（§3.264）', () => {
     expect(Object.prototype.hasOwnProperty.call(data, 'teamLogo')).toBe(true);
   });
 
-  it('鎖名單刷新已核准隊伍的 teamLogo；待審隊伍維持報隊時的快照', async () => {
+  // 籤位模型 S2：有待審不能鎖定（ENTRIES_PENDING），原「待審隊伍」改用「已拒絕隊伍」驗證不在刷新範圍
+  it('鎖名單刷新已核准隊伍的 teamLogo；已拒絕隊伍維持報隊時的快照', async () => {
     await adminDb().doc('cpClubs/club_a').set({ repUids: ['tester'], name: '甲隊足球俱樂部', image: LOGO_A });
     await adminDb().doc('cpClubs/club_b').set({ repUids: ['tester3'], name: '乙隊', image: LOGO_B });
     const { cid, dvIds } = await published();
@@ -166,11 +167,13 @@ describe('報隊隊徽 teamLogo（§3.264）', () => {
       action: 'registerEntry', cid, dvId: dvIds[1], teamId: 'club_b'
     }));
     await ok(call(handleCpEntry, ADMIN, { action: 'reviewEntry', cid, enId: approved.enId, decision: 'approve' }));
+    await ok(call(handleCpEntry, ADMIN, { action: 'reviewEntry', cid, enId: pending.enId, decision: 'reject', reason: '資料不完整' }));
     await adminDb().doc('cpClubs/club_a').update({ image: LOGO_B });
     await adminDb().doc('cpClubs/club_b').update({ image: 'http://cdn.example/no.png' });
+    await alignQuota(cid);
     await ok(call(handleCpEntry, ADMIN, { action: 'lockRosters', cid }));
     expect((await adminDb().doc(`competitions/${cid}/entries/${approved.enId}`).get()).get('teamLogo')).toBe(LOGO_B);
-    // 待審的乙隊不在刷新範圍，維持報隊當下的快照
+    // 已拒絕的乙隊不在刷新範圍，維持報隊當下的快照
     expect((await adminDb().doc(`competitions/${cid}/entries/${pending.enId}`).get()).get('teamLogo')).toBe(LOGO_B);
   });
 
@@ -188,6 +191,7 @@ describe('報隊隊徽 teamLogo（§3.264）', () => {
       }
       await b.commit();
     }
+    await alignQuota(cid);
     await ok(call(handleCpEntry, ADMIN, { action: 'lockRosters', cid }));
     expect((await adminDb().doc(`competitions/${cid}`).get()).get('rostersLockedAt')).toBeTruthy();
     const snap = await adminDb().collection(`competitions/${cid}/entries`).get();
@@ -207,6 +211,7 @@ describe('報隊隊徽 teamLogo（§3.264）', () => {
     }));
     await ok(call(handleCpEntry, ADMIN, { action: 'reviewEntry', cid, enId, decision: 'approve' }));
     await adminDb().doc('cpClubs/club_a').update({ image: null });
+    await alignQuota(cid);
     await ok(call(handleCpEntry, ADMIN, { action: 'lockRosters', cid }));
     expect((await adminDb().doc(`competitions/${cid}/entries/${enId}`).get()).get('teamLogo')).toBeNull();
   });
@@ -229,10 +234,11 @@ describe('讀取預算（§3.264）', () => {
 
   it('lockRosters：沒有已核准隊伍時只多查詢 1，不讀 cpClubs', async () => {
     const { cid } = await published();
+    await alignQuota(cid);
     const meter = new ReadMeter();
     await ok(call(handleCpEntry, ADMIN, { action: 'lockRosters', cid }, makeDeps(0, meter)));
-    // 管理員：閘門 1＋賽事 1＋主辦 0＋空查詢 1
-    expect(meter.reads).toBe(3);
+    // 管理員：閘門 1＋賽事 1＋主辦 0＋組別 2＋待審空查詢 1（籤位模型 S2 階段 A）＋已核准空查詢 1
+    expect(meter.reads).toBe(6);
   });
 
   it('lockRosters：兩支不同的已核准隊伍各讀 1 次，且不超過組別隊數上限', async () => {
@@ -247,15 +253,16 @@ describe('讀取預算（§3.264）', () => {
     await ok(call(handleCpEntry, ADMIN, { action: 'reviewEntry', cid, enId: a.enId, decision: 'approve' }));
     await ok(call(handleCpEntry, ADMIN, { action: 'reviewEntry', cid, enId: b.enId, decision: 'approve' }));
     const maxTeamsSum = 4 + 4;
+    await alignQuota(cid);
     const meter = new ReadMeter();
     await ok(call(handleCpEntry, ADMIN, { action: 'lockRosters', cid }, makeDeps(0, meter)));
     const approved = 2;
     const teams = 2;
     expect(teams).toBeLessThanOrEqual(maxTeamsSum);
     expect(approved).toBeLessThanOrEqual(maxTeamsSum);
-    // 閘門 1＋賽事 1＋主辦 0＋查詢筆數＋每隊 1
-    expect(meter.reads).toBe(1 + 1 + 0 + approved + teams);
-    expect(meter.reads).toBeLessThanOrEqual(1 + 1 + 0 + maxTeamsSum + maxTeamsSum);
+    // 閘門 1＋賽事 1＋主辦 0＋組別 2＋待審空查詢 1（籤位模型 S2 階段 A）＋查詢筆數＋每隊 1
+    expect(meter.reads).toBe(1 + 1 + 0 + 3 + approved + teams);
+    expect(meter.reads).toBeLessThanOrEqual(1 + 1 + 0 + 3 + maxTeamsSum + maxTeamsSum);
     expect(maxTeamsSum).toBeLessThanOrEqual(LIMITS.divisionsMax * LIMITS.teamsMax);
   });
 
@@ -270,10 +277,11 @@ describe('讀取預算（§3.264）', () => {
     }));
     await ok(call(handleCpEntry, ADMIN, { action: 'reviewEntry', cid, enId: a.enId, decision: 'approve' }));
     await ok(call(handleCpEntry, ADMIN, { action: 'reviewEntry', cid, enId: b.enId, decision: 'approve' }));
+    await alignQuota(cid);
     const meter = new ReadMeter();
     await ok(call(handleCpEntry, ADMIN, { action: 'lockRosters', cid }, makeDeps(0, meter)));
-    // 查詢 2 筆、隊伍 1
-    expect(meter.reads).toBe(1 + 1 + 0 + 2 + 1);
+    // 組別 2＋待審空查詢 1（籤位模型 S2 階段 A）、查詢 2 筆、隊伍 1
+    expect(meter.reads).toBe(1 + 1 + 0 + 3 + 2 + 1);
     expect((await adminDb().doc(`competitions/${cid}/entries/${a.enId}`).get()).get('teamLogo')).toBe(LOGO_A);
     expect((await adminDb().doc(`competitions/${cid}/entries/${b.enId}`).get()).get('teamLogo')).toBe(LOGO_A);
   });

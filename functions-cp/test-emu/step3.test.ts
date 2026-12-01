@@ -69,19 +69,16 @@ describe('排賽程 generateSchedule／clearSchedule', () => {
     expect((await matchesOf(c)).length).toBe(0);
   });
 
-  it('名單未鎖：可試算不寫入、非主辦仍擋；正式產生與清除仍要鎖定', async () => {
+  // 籤位模型 S2：未鎖定也能正式產生（待定場次）與清除（原斷言 ROSTERS_NOT_LOCKED，§2.1、§2.2）
+  it('名單未鎖：可試算不寫入、非主辦仍擋；正式產生寫待定場次、可清除', async () => {
     await ok(call(handleCpEntry, ADMIN, { action: 'unlockRosters', cid: c.cid, reason: '補登球員' }));
     const p = await ok<Record<string, unknown>>(call(handleCpHost, ADMIN, scheduleInput(c, { dryRun: true })));
-    expect(p).toMatchObject({ dryRun: true, matchCount: 6, unplacedCount: 0, perTeam: 3, teamCount: 4, seed: 7 });
+    expect(p).toMatchObject({ dryRun: true, matchCount: 6, unplacedCount: 0, perTeam: 3, teamCount: 4, approved: 4, seed: 7 });
     await fails(call(handleCpHost, TESTER2, scheduleInput(c, { dryRun: true })), 'NOT_HOST');
     await fails(call(handleCpHost, STRANGER, scheduleInput(c, { dryRun: true })), 'INTERNAL_PERIOD');
-    await fails(call(handleCpHost, ADMIN, scheduleInput(c)), 'ROSTERS_NOT_LOCKED');
-    await fails(call(handleCpHost, ADMIN, scheduleInput(c, { dryRun: false })), 'ROSTERS_NOT_LOCKED');
     // dryRun 只認 boolean true：字串、數字回 FIELD_TYPE，null 當正式產生（Opus 審 P3-2）
     await fails(call(handleCpHost, ADMIN, scheduleInput(c, { dryRun: 'true' })), 'FIELD_TYPE');
     await fails(call(handleCpHost, ADMIN, scheduleInput(c, { dryRun: 1 })), 'FIELD_TYPE');
-    await fails(call(handleCpHost, ADMIN, scheduleInput(c, { dryRun: null })), 'ROSTERS_NOT_LOCKED');
-    await fails(call(handleCpHost, ADMIN, { action: 'clearSchedule', cid: c.cid, dvId: c.dvId }), 'ROSTERS_NOT_LOCKED');
     // 試算不寫任何東西：場次、摘要片、積分榜、組別設定、稽核都沒有
     expect((await matchesOf(c)).length).toBe(0);
     expect((await adminDb().collection(`competitions/${c.cid}/summary`).get()).size).toBe(0);
@@ -90,25 +87,36 @@ describe('排賽程 generateSchedule／clearSchedule', () => {
     const audits = await adminDb().collection(`competitions/${c.cid}/audits`).where('action', '==', 'generateSchedule').get();
     expect(audits.size).toBe(0);
     expect((await adminDb().doc(`competitions/${c.cid}`).get()).get('rostersLockedAt')).toBeNull();
-    // 重新鎖定後可正式產生
+    // 正式產生：dryRun 沒帶、false、null 都是正式；未鎖定只寫待定場次、不建積分榜、不鎖定
+    for (const over of [{}, { dryRun: false }, { dryRun: null }]) {
+      expect(await ok(call(handleCpHost, ADMIN, scheduleInput(c, over)))).toMatchObject({ dryRun: false, matchCount: 6, filled: false });
+    }
+    expect((await matchesOf(c)).every(m => (m.teamIds as string[]).length === 0)).toBe(true);
+    expect(await standingOf(c)).toBeUndefined();
+    expect((await adminDb().doc(`competitions/${c.cid}`).get()).get('rostersLockedAt')).toBeNull();
+    expect(await ok(call(handleCpHost, ADMIN, { action: 'clearSchedule', cid: c.cid, dvId: c.dvId }))).toEqual({ dvId: c.dvId, removed: 6 });
+    expect((await matchesOf(c)).length).toBe(0);
+    // 重新鎖定後正式產生＝直接補位
     await ok(call(handleCpEntry, ADMIN, { action: 'lockRosters', cid: c.cid }));
-    expect(await generate(c)).toMatchObject({ dryRun: false, matchCount: 6 });
+    expect(await generate(c)).toMatchObject({ dryRun: false, matchCount: 6, filled: true });
   });
 
-  it('名單未鎖：非管理員的主辦本人也可試算、不能正式產生', async () => {
+  // 籤位模型 S2：未鎖定也能正式產生（原斷言 ROSTERS_NOT_LOCKED）
+  it('名單未鎖：非管理員的主辦本人也可試算、正式產生待定場次', async () => {
     await resetAll();
     const cc = await setupComp(TEAMS4, { host: TESTER });
     await ok(call(handleCpEntry, TESTER, { action: 'unlockRosters', cid: cc.cid, reason: '補登球員' }));
     await ok(call(handleCpHost, TESTER, scheduleInput(cc, { dryRun: true })));
     await fails(call(handleCpHost, TESTER2, scheduleInput(cc, { dryRun: true })), 'NOT_HOST');
-    await fails(call(handleCpHost, TESTER, scheduleInput(cc)), 'ROSTERS_NOT_LOCKED');
-    expect((await matchesOf(cc)).length).toBe(0);
+    expect(await ok(call(handleCpHost, TESTER, scheduleInput(cc)))).toMatchObject({ filled: false, matchCount: 6 });
+    expect((await matchesOf(cc)).length).toBe(6);
   });
 
-  it('已排賽程時不能解鎖名單；有結果後不能重排或清除', async () => {
+  // 籤位模型 S2：已排賽程時解鎖改為只清隊伍（原斷言 SCHEDULE_EXISTS，見 s2-slot.test.ts S2-A6）；有結果仍擋
+  it('有結果後不能解鎖、重排或清除', async () => {
     await generate(c);
-    await fails(call(handleCpEntry, ADMIN, { action: 'unlockRosters', cid: c.cid, reason: '補登球員' }), 'SCHEDULE_EXISTS');
     await record(c, '甲', '乙', 1, 0);
+    await fails(call(handleCpEntry, ADMIN, { action: 'unlockRosters', cid: c.cid, reason: '補登球員' }), 'RESULTS_EXIST');
     await fails(call(handleCpHost, ADMIN, scheduleInput(c)), 'RESULTS_EXIST');
     await fails(call(handleCpHost, ADMIN, { action: 'clearSchedule', cid: c.cid, dvId: c.dvId }), 'RESULTS_EXIST');
   });
@@ -549,7 +557,8 @@ describe('Opus 終審補測：多組別結束、棄權結束、寬限內主辦�
     // 第二個組別（直接種：2 隊已核准，名單已鎖）
     const db = adminDb();
     const dv2 = 'dv_' + 'B'.repeat(20);
-    await db.doc(`competitions/${c.cid}/divisions/${dv2}`).set({ name: '青年組', playersOnField: 5, maxTeams: 4, rosterMin: 1, rosterMax: 10, order: 1 });
+    // 籤位模型 S2：鎖定中產生要求核准數＝報隊上限（籤位數），直接種的 2 隊組別上限改 2（原 4）
+    await db.doc(`competitions/${c.cid}/divisions/${dv2}`).set({ name: '青年組', playersOnField: 5, maxTeams: 2, rosterMin: 1, rosterMax: 10, order: 1 });
     for (const [i, name] of ['子', '丑'].entries()) {
       await db.doc(`competitions/${c.cid}/entries/en_${String(i).repeat(20)}`).set({ dvId: dv2, teamId: `club_x${i}`, name, status: 'approved', rosterCount: 1, rosterConfirmed: true });
     }

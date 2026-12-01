@@ -102,3 +102,15 @@ export async function scanAll(paths: string[], pred: (k: string, v: unknown) => 
   }
   return hits;
 }
+
+/**
+ * 籤位模型 S2（設計書 sched-slot §2.3、D2）：lockRosters 要求每組核准數＝報隊上限、沒有待審。
+ * 既有測試的主題不是這個前提時，鎖定前用這支把各組 maxTeams 對齊目前核准數（只改測試資料，不經 callable）。
+ */
+/** 測試專用：把 maxTeams 直接對齊核准數（可能寫出 0 或 1，正式路徑到不了，上限只能 2～64）。用來讓既有測試在 D2「核准數＝上限才能鎖」之後還能鎖定，不代表正式行為。 */
+export async function alignQuota(cid: string): Promise<void> {
+  const dvs = await adminDb().collection(`competitions/${cid}/divisions`).get();
+  const b = adminDb().batch();
+  for (const d of dvs.docs) b.update(d.ref, { maxTeams: d.get('approvedCount') ?? 0 });
+  await b.commit();
+}

@@ -2,6 +2,7 @@
  * 籤位模型 S1（設計書 §2.6、§2.7、§1.3）：待定場次（有籤位、沒有隊伍）的後端守門。
  * S1 還不會真的產生待定場次，所以用 adminDb 把 1L 產生的場次改寫成籤位模型的形狀（§1.2）。
  */
+import { FieldValue } from 'firebase-admin/firestore';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { adminDb } from '../test-rules/_harness.js';
 import { handleCpHost } from '../src/cp/host.js';
@@ -130,6 +131,12 @@ describe('籤位模型 S1：待定場次後端守門', () => {
 
   it('摘要：待定場次留在摘要裡，id 空字串並帶籤位 sl；舊場次不帶 sl', async () => {
     const legacy = (await matchesOf(c))[0]!;
+    // 籤位模型 S2 起產生的場次都帶籤位：先改回 S2 前的舊形狀（沒有 slots／side.slot）再驗「舊場次不帶 sl」
+    const genDoc = await matchData(c, legacy.id);
+    await adminDb().doc(`competitions/${c.cid}/matches/${legacy.id}`).update({
+      slots: FieldValue.delete(), 'home.slot': FieldValue.delete(), 'away.slot': FieldValue.delete()
+    });
+    await handleMatchWritten(later(), c.cid, legacy.id, genDoc, await matchData(c, legacy.id));
     const shardsBefore = await adminDb().collection(`competitions/${c.cid}/summary`).get();
     const legacyEntry = shardsBefore.docs.map(d => (d.get('m') as Record<string, Record<string, unknown>>)[legacy.id]).find(Boolean)!;
     expect(legacyEntry.h).not.toHaveProperty('sl');

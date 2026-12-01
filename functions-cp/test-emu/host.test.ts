@@ -6,7 +6,7 @@ import { adminDb } from '../test-rules/_harness.js';
 import { handleCpEntry } from '../src/cp/entry.js';
 import { HOST_QUOTA, handleCpHost } from '../src/cp/host.js';
 import {
-  ADMIN, DAY, MAIN, STRANGER, TESTER, TESTER2, TESTER3, call, createInput, fails, makeDeps, ok, resetAll, setBannedWords
+  ADMIN, DAY, MAIN, STRANGER, TESTER, TESTER2, TESTER3, alignQuota, call, createInput, fails, makeDeps, ok, resetAll, setBannedWords
 } from './_cp.js';
 
 type Created = { cid: string; dvIds: string[] };
@@ -317,6 +317,7 @@ describe('Opus 終審退修：開賽後與已有名單的時程、下架時的�
   it('名單鎖定後管理員仍可延期首場（不再被名單鎖擋）', async () => {
     const { cid } = await create(TESTER);
     await ok(call(handleCpHost, TESTER, { action: 'publish', cid }));
+    await alignQuota(cid);
     await ok(call(handleCpEntry, TESTER, { action: 'lockRosters', cid }));
     await ok(call(handleCpHost, ADMIN, { action: 'update', cid, ...sched(45) }, makeDeps(25 * DAY)));
   });
@@ -326,6 +327,7 @@ describe('Opus 終審退修：開賽後與已有名單的時程、下架時的�
     await adminDb().doc(`competitions/${cid}`).update({ hidden: true });
     await fails(call(handleCpHost, TESTER, { action: 'delete', cid }), 'COMPETITION_HIDDEN');
     await fails(call(handleCpEntry, TESTER, { action: 'lockRosters', cid }), 'COMPETITION_HIDDEN');
+    await alignQuota(cid);
     await ok(call(handleCpEntry, ADMIN, { action: 'lockRosters', cid }));
     await ok(call(handleCpHost, ADMIN, { action: 'delete', cid }));
   });

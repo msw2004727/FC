@@ -1,16 +1,19 @@
 /**
  * 排賽程 1L（模擬器）：產生賽程時一併鎖定名單（cpHost generateSchedule lockRosters:true）、
  * 解鎖名單時一併清空賽程（cpEntry unlockRosters clearSchedule:true）。
+ * 籤位模型 S2（設計書 sched-slot §2.1、§2.4、§6）改語意：產生不再鎖定（lockRosters 旗標忽略），
+ * 解鎖只清 slot 組的隊伍；「一併清空」只剩 S2 前的舊賽程（沒有 schedule.mode）。
+ * 第二段起用 genLegacy 把產生的賽程改成舊形狀，續驗舊賽程的 1L 清空；新語意見 s2-slot.test.ts。
  * 案例編號對照設計書 sched-v2/backend-design.md §5.2。觸發器由測試直接呼叫（_step3.generate）。
  * 「兩階段之間」的並發用 deps.testHooks.unlockClear 注入（正式環境不設定）。
  */
-import { Timestamp } from 'firebase-admin/firestore';
+import { FieldValue, Timestamp } from 'firebase-admin/firestore';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { adminDb } from '../test-rules/_harness.js';
 import { handleCpEntry } from '../src/cp/entry.js';
 import { handleCpHost } from '../src/cp/host.js';
 import type { CpDeps } from '../src/cp/context.js';
-import { ADMIN, DAY, TESTER, call, createInput, fails, makeDeps, ok, resetAll } from './_cp.js';
+import { ADMIN, DAY, TESTER, alignQuota, call, createInput, fails, makeDeps, ok, resetAll } from './_cp.js';
 import { LATER, generate, matchesOf, scheduleInput, setupComp, standingOf, taipeiYmd, type Comp } from './_step3.js';
 
 const TEAMS4 = ['甲', '乙', '丙', '丁'];
@@ -35,8 +38,8 @@ async function allMatches(cid: string) {
 const unlockClear = (cid: string, deps?: CpDeps, who = ADMIN) =>
   call(handleCpEntry, who, { action: 'unlockRosters', cid, reason: REASON, clearSchedule: true }, deps);
 
-// ── 產生賽程時一併鎖定 ──────────────────────────────────────────────────
-describe('排賽程 1L：generateSchedule 一併鎖定名單', () => {
+// ── 產生賽程時一併鎖定（籤位模型 S2 起旗標忽略、不再鎖定）──────────────────
+describe('排賽程 1L→S2：generateSchedule 不再一併鎖定名單', () => {
   let c: Comp;
   beforeEach(async () => {
     await resetAll();
@@ -57,42 +60,40 @@ describe('排賽程 1L：generateSchedule 一併鎖定名單', () => {
     expect(await auditCount(c.cid)).toBe(audits);
   });
 
-  it('2. 未鎖定＋正式產生、沒帶（或帶 false）lockRosters → ROSTERS_NOT_LOCKED，沒有任何寫入', async () => {
+  // S2：原斷言 ROSTERS_NOT_LOCKED＋沒有寫入 → 改為正式產生成功（待定場次、filled:false）、不鎖定；型別錯仍 FIELD_TYPE
+  it('2. 未鎖定＋正式產生、沒帶（或帶 false／null）lockRosters → 產生待定場次、不鎖定', async () => {
     const before = await compData(c.cid);
-    const audits = await auditCount(c.cid);
-    await fails(call(handleCpHost, ADMIN, scheduleInput(c)), 'ROSTERS_NOT_LOCKED');
-    await fails(call(handleCpHost, ADMIN, scheduleInput(c, { lockRosters: false })), 'ROSTERS_NOT_LOCKED');
-    await fails(call(handleCpHost, ADMIN, scheduleInput(c, { lockRosters: null })), 'ROSTERS_NOT_LOCKED');
+    const lockAudits = (await auditsOf(c.cid, 'lockRosters')).length;
     await fails(call(handleCpHost, ADMIN, scheduleInput(c, { lockRosters: 'true' })), 'FIELD_TYPE');
+    for (const over of [{}, { lockRosters: false }, { lockRosters: null }]) {
+      expect(await ok(call(handleCpHost, ADMIN, scheduleInput(c, over)))).toMatchObject({ dryRun: false, matchCount: 6, filled: false });
+    }
     const after = await compData(c.cid);
     expect(after.rostersLockedAt).toBeNull();
     expect(after.stateVersion).toBe(before.stateVersion);
-    expect((await matchesOf(c)).length).toBe(0);
-    expect(await auditCount(c.cid)).toBe(audits);
+    expect((await matchesOf(c)).length).toBe(6);
+    expect((await auditsOf(c.cid, 'lockRosters')).length).toBe(lockAudits);
   });
 
-  it('3. 未鎖定＋lockRosters:true → 場次寫入、已鎖定、stateVersion+1、兩筆稽核、交易後刷新隊徽', async () => {
+  // S2：原斷言「一併鎖定、stateVersion+1、lockRosters 稽核、刷新隊徽、回 lockedRosters:true」
+  //     → 旗標忽略：不鎖定、stateVersion 不變、沒有鎖定稽核、不刷新隊徽、回 filled:false（不再帶 lockedRosters）
+  it('3. 未鎖定＋lockRosters:true → 旗標忽略：只寫待定場次，不鎖定、不刷新隊徽', async () => {
     const db = adminDb();
     const entries = await db.collection(`competitions/${c.cid}/entries`).get();
     for (const d of entries.docs) await d.ref.update({ teamLogo: 'stale-logo' });
     const before = await compData(c.cid);
     const lockAudits = (await auditsOf(c.cid, 'lockRosters')).length;
     const r = await generate(c, ADMIN, { lockRosters: true });
-    expect(r).toMatchObject({ dryRun: false, matchCount: 6, lockedRosters: true });
+    expect(r).toMatchObject({ dryRun: false, matchCount: 6, filled: false });
+    expect(r).not.toHaveProperty('lockedRosters');
     expect((await matchesOf(c)).length).toBe(6);
     const after = await compData(c.cid);
-    expect(after.rostersLockedAt).not.toBeNull();
-    expect(after.stateVersion).toBe(before.stateVersion + 1);
-    const locks = await auditsOf(c.cid, 'lockRosters');
-    expect(locks.length).toBe(lockAudits + 1);
-    expect(locks).toContainEqual({ via: 'generateSchedule', dvId: c.dvId });
+    expect(after.rostersLockedAt).toBeNull();
+    expect(after.stateVersion).toBe(before.stateVersion);
+    expect((await auditsOf(c.cid, 'lockRosters')).length).toBe(lockAudits);
     const gens = await auditsOf(c.cid, 'generateSchedule');
-    expect(gens).toEqual([expect.objectContaining({ dvId: c.dvId, matchCount: 6, replaced: 0, seed: 7, lockedRosters: true })]);
-    // 刷新隊徽（俱樂部沒有圖片 → null）：證明交易後有呼叫 refreshTeamLogos
-    const refreshed = await db.collection(`competitions/${c.cid}/entries`).where('status', '==', 'approved').get();
-    expect(refreshed.docs.every(d => d.get('teamLogo') === null)).toBe(true);
-    // 鎖定後名單異動照常被擋
-    await fails(call(handleCpEntry, ADMIN, { action: 'lockRosters', cid: c.cid }), 'ROSTERS_LOCKED');
+    expect(gens).toEqual([expect.objectContaining({ dvId: c.dvId, matchCount: 6, replaced: 0, seed: 7, filled: false })]);
+    expect((await db.collection(`competitions/${c.cid}/entries`).get()).docs.every(d => d.get('teamLogo') === 'stale-logo')).toBe(true);
   });
 
   it('4. 原子性：lockRosters:true 但排不下（SCHEDULE_UNPLACED）→ 沒鎖定、沒場次、沒稽核', async () => {
@@ -114,25 +115,29 @@ describe('排賽程 1L：generateSchedule 一併鎖定名單', () => {
     expect((await entriesRef.get()).docs.every(d => d.get('teamLogo') === 'stale-logo')).toBe(true);
   });
 
-  it('5. 原子性：lockRosters:true＋核准只有 1 隊（TEAMS_RANGE）→ 沒鎖定', async () => {
-    await resetAll();
-    const one = await setupComp(['甲']);
-    await ok(call(handleCpEntry, ADMIN, { action: 'unlockRosters', cid: one.cid, reason: REASON }));
-    const audits = await auditCount(one.cid);
-    await fails(call(handleCpHost, ADMIN, scheduleInput(one, { lockRosters: true })), 'TEAMS_RANGE');
-    expect((await compData(one.cid)).rostersLockedAt).toBeNull();
-    expect(await auditCount(one.cid)).toBe(audits);
+  // S2：籤位數改看報隊上限 maxTeams（原本看核准數；核准 1 隊、上限 2 的賽事在 S2 鎖不了），改用 maxTeams=1 驗 TEAMS_RANGE
+  it('5. 原子性：報隊上限 1（TEAMS_RANGE）→ 沒有任何寫入', async () => {
+    await adminDb().doc(`competitions/${c.cid}/divisions/${c.dvId}`).update({ maxTeams: 1 });
+    const audits = await auditCount(c.cid);
+    const out = await call(handleCpHost, ADMIN, scheduleInput(c, { lockRosters: true }));
+    expect(out.ok).toBe(false);
+    if (!out.ok) expect(out.error).toMatchObject({ reason: 'TEAMS_RANGE', params: { count: 1 } });
+    expect((await compData(c.cid)).rostersLockedAt).toBeNull();
+    expect((await matchesOf(c)).length).toBe(0);
+    expect(await auditCount(c.cid)).toBe(audits);
   });
 
-  it('6. 草稿賽事＋lockRosters:true → COMPETITION_NOT_OPEN；沒帶仍 ROSTERS_NOT_LOCKED；下架主辦 → COMPETITION_HIDDEN', async () => {
+  // S2：原斷言「草稿＋旗標 → COMPETITION_NOT_OPEN、沒帶 → ROSTERS_NOT_LOCKED、管理員下架時產生會鎖定」
+  //     → 產生不再鎖定，草稿也能產生待定場次；下架時主辦仍 COMPETITION_HIDDEN（hostComp）、管理員可產生但不鎖定
+  it('6. 草稿賽事可產生待定場次（不鎖定）；下架主辦 → COMPETITION_HIDDEN、管理員可產生', async () => {
     const created = await ok<{ cid: string; dvIds: string[] }>(call(handleCpHost, ADMIN, createInput()));
     const comp = await compData(created.cid);
     const draft: Comp = {
       cid: created.cid, dvId: created.dvIds[0], enIdOf: {}, nameOf: {},
       days: [taipeiYmd(comp.firstMatchAt.toMillis())]
     };
-    await fails(call(handleCpHost, ADMIN, scheduleInput(draft, { lockRosters: true, venueIdx: [0] })), 'COMPETITION_NOT_OPEN');
-    await fails(call(handleCpHost, ADMIN, scheduleInput(draft, { venueIdx: [0] })), 'ROSTERS_NOT_LOCKED');
+    expect(await ok(call(handleCpHost, ADMIN, scheduleInput(draft, { lockRosters: true, venueIdx: [0] })))).toMatchObject({ filled: false });
+    expect(await ok(call(handleCpHost, ADMIN, scheduleInput(draft, { venueIdx: [0] })))).toMatchObject({ filled: false });
     expect((await compData(created.cid)).rostersLockedAt ?? null).toBeNull();
 
     await resetAll();
@@ -141,25 +146,27 @@ describe('排賽程 1L：generateSchedule 一併鎖定名單', () => {
     await compRef(mine.cid).update({ hidden: true });
     await fails(call(handleCpHost, TESTER, scheduleInput(mine, { lockRosters: true })), 'COMPETITION_HIDDEN');
     expect((await compData(mine.cid)).rostersLockedAt).toBeNull();
-    // 管理員在下架時仍可（與 lockRosters 相同）
-    await generate(mine, ADMIN, { lockRosters: true });
-    expect((await compData(mine.cid)).rostersLockedAt).not.toBeNull();
+    // 管理員在下架時仍可產生（不鎖定）
+    expect(await generate(mine, ADMIN, { lockRosters: true })).toMatchObject({ filled: false });
+    expect((await compData(mine.cid)).rostersLockedAt).toBeNull();
   });
 
-  it('7. 已鎖定＋lockRosters:true → 照常產生，不寫鎖定稽核、rostersLockedAt 不變', async () => {
+  // S2：回傳 lockedRosters:false → filled:true（鎖定中直接補位）；稽核 lockedRosters:false → filled:true
+  it('7. 已鎖定＋lockRosters:true → 照常產生（直接補位），不寫鎖定稽核、rostersLockedAt 不變', async () => {
     await ok(call(handleCpEntry, ADMIN, { action: 'lockRosters', cid: c.cid }));
     const before = await compData(c.cid);
     const lockAudits = (await auditsOf(c.cid, 'lockRosters')).length;
     const r = await generate(c, ADMIN, { lockRosters: true });
-    expect(r).toMatchObject({ dryRun: false, matchCount: 6, lockedRosters: false });
+    expect(r).toMatchObject({ dryRun: false, matchCount: 6, filled: true });
     const after = await compData(c.cid);
     expect(after.rostersLockedAt.toMillis()).toBe(before.rostersLockedAt.toMillis());
     expect(after.stateVersion).toBe(before.stateVersion);
     expect((await auditsOf(c.cid, 'lockRosters')).length).toBe(lockAudits);
-    expect(await auditsOf(c.cid, 'generateSchedule')).toEqual([expect.objectContaining({ lockedRosters: false })]);
+    expect(await auditsOf(c.cid, 'generateSchedule')).toEqual([expect.objectContaining({ filled: true })]);
   });
 
-  it('8. 末場確認結束＋未鎖定＋一併鎖定 → 賽事文件只更新一次（stateVersion +1），結束解除且已鎖定', async () => {
+  // S2：原斷言「已鎖定」→ 不再鎖定（rostersLockedAt 維持 null）；賽事文件仍只更新一次
+  it('8. 末場確認結束＋未鎖定 → 賽事文件只更新一次（stateVersion +1），結束解除、不鎖定', async () => {
     await compRef(c.cid).update({ endedAt: Timestamp.now(), endedBy: 'confirm', champions: [{ dv: c.dvId, n: '甲' }] });
     const before = await compData(c.cid);
     await generate(c, ADMIN, { lockRosters: true });
@@ -167,27 +174,30 @@ describe('排賽程 1L：generateSchedule 一併鎖定名單', () => {
     expect(after.endedAt).toBeNull();
     expect(after.endedBy).toBeNull();
     expect(after.champions).toBeUndefined();
-    expect(after.rostersLockedAt).not.toBeNull();
+    expect(after.rostersLockedAt).toBeNull();
     expect(after.stateVersion).toBe(before.stateVersion + 1);
   });
 
-  // 11. deps.meter 只計讀取、不計寫入，量不到寫入數；改用 490 上限邊界直接鎖住「一併鎖定多算一筆」：
-  //     舊場次 198 場散在 197 天（各自一個摘要片）＋新 90 場排在同一天（1 片）＋固定 4 筆＝490（剛好可以），
-  //     一併鎖定再多 1 筆稽核＝491 → SCHEDULE_REPLACE_TOO_LARGE，整筆不提交；先鎖定再產生則 490 成功。
-  it('11. 一併鎖定時寫入上限多算一筆：490 邊界（未鎖＋鎖定 491 拒絕、已鎖 490 成功）', async () => {
+  // 11. deps.meter 只計讀取、不計寫入，量不到寫入數；改用 490 上限邊界直接鎖住寫入數公式：
+  //     舊場次 198 場散在 197 天（各自一個摘要片）＋新 90 場排在同一天（1 片）＋固定 4 筆＝490（剛好可以）。
+  // S2：原本「一併鎖定多算 1 筆（491 拒絕）、先鎖再產生 490 成功」→ 產生不再鎖定，改成多 1 場舊場次（491）拒絕、刪掉後 490 成功
+  it('11. 寫入上限 490 邊界（491 拒絕、490 成功）', async () => {
     await resetAll();
     const big = await setupComp(Array.from({ length: 10 }, (_, i) => `T${i}`));
     await ok(call(handleCpEntry, ADMIN, { action: 'unlockRosters', cid: big.cid, reason: REASON }));
     const db = adminDb();
     const first = (await compData(big.cid)).firstMatchAt.toMillis();
+    const oldMatch = (i: number, day: number) => [db.doc(`competitions/${big.cid}/matches/mt_old${String(i).padStart(16, '0')}`), {
+      divisionId: big.dvId, stageId: 'group', groupId: 'A', status: 'scheduled', rev: 0,
+      kickoffAt: Timestamp.fromMillis(first - (day + 10) * DAY)
+    }] as const;
     const b = db.batch();
     for (let i = 0; i < 198; i++) {
-      const day = Math.min(i, 196); // 最後兩場同一天 → 197 個摘要片
-      b.set(db.doc(`competitions/${big.cid}/matches/mt_old${String(i).padStart(16, '0')}`), {
-        divisionId: big.dvId, stageId: 'group', groupId: 'A', status: 'scheduled', rev: 0,
-        kickoffAt: Timestamp.fromMillis(first - (day + 10) * DAY)
-      });
+      const [ref, data] = oldMatch(i, Math.min(i, 196)); // 最後兩場同一天 → 197 個摘要片
+      b.set(ref, data);
     }
+    const [extraRef, extraData] = oldMatch(198, 196);  // 同一天再多 1 場（不多摘要片）→ 491
+    b.set(extraRef, extraData);
     await b.commit();
     const input = { legs: 2, matchMinutes: 10, bufferMinutes: 0, days: [{ date: big.days[0], start: '08:00', end: '20:00' }] };
     const audits = await auditCount(big.cid);
@@ -197,12 +207,11 @@ describe('排賽程 1L：generateSchedule 一併鎖定名單', () => {
       expect(out.error.reason).toBe('SCHEDULE_REPLACE_TOO_LARGE');
       expect(out.error.params).toMatchObject({ writes: 491 });
     }
-    expect((await compData(big.cid)).rostersLockedAt).toBeNull();
-    expect((await allMatches(big.cid)).length).toBe(198);
+    expect((await allMatches(big.cid)).length).toBe(199);
     expect(await auditCount(big.cid)).toBe(audits);
-    await ok(call(handleCpEntry, ADMIN, { action: 'lockRosters', cid: big.cid }));
+    await extraRef.delete();
     const r = await ok<Record<string, unknown>>(call(handleCpHost, ADMIN, scheduleInput(big, { ...input, lockRosters: true })));
-    expect(r).toMatchObject({ matchCount: 90, lockedRosters: false });
+    expect(r).toMatchObject({ matchCount: 90, filled: false });
     expect((await allMatches(big.cid)).length).toBe(90);
   });
 
@@ -210,8 +219,9 @@ describe('排賽程 1L：generateSchedule 一併鎖定名單', () => {
   //    安全性由讀集保證：registerEntry／reviewEntry／withdrawEntry 都在交易內讀賽事文件並檢查 rostersLockedAt，
   //    產生交易讀同一份賽事文件並寫 rostersLockedAt，兩者必定衝突重試（Opus 逐行審已確認）。
 
-  it('10. clearSchedule 未鎖定仍擋 ROSTERS_NOT_LOCKED', async () => {
-    await fails(call(handleCpHost, ADMIN, { action: 'clearSchedule', cid: c.cid, dvId: c.dvId }), 'ROSTERS_NOT_LOCKED');
+  // S2：原斷言 ROSTERS_NOT_LOCKED → 未鎖定也能清除（§2.2）
+  it('10. clearSchedule 未鎖定也可以（0 場照舊寫稽核）', async () => {
+    expect(await ok(call(handleCpHost, ADMIN, { action: 'clearSchedule', cid: c.cid, dvId: c.dvId }))).toEqual({ dvId: c.dvId, removed: 0 });
   });
 });
 
@@ -229,7 +239,8 @@ async function setupMulti(divisionCount: number, opts: { host?: typeof ADMIN; te
   const created = await ok<{ cid: string; dvIds: string[] }>(call(handleCpHost, host, createInput({
     name: '【測試】排賽程 1L 盃',
     venues: [{ name: 'A 場', address: '台北市' }, { name: 'B 場', address: '台北市' }],
-    divisions: Array.from({ length: divisionCount }, (_, k) => ({ name: `第${k + 1}組`, playersOnField: 5, maxTeams: 4, rosterMin: 1, rosterMax: 10 }))
+    // S2（D2）：鎖定要求核准數＝報隊上限，上限改成每組核准數（原 4；3 隊時場數同樣是 3）
+    divisions: Array.from({ length: divisionCount }, (_, k) => ({ name: `第${k + 1}組`, playersOnField: 5, maxTeams: Math.max(2, per), rosterMin: 1, rosterMax: 10 }))
   })));
   const { cid, dvIds } = created;
   await ok(call(handleCpHost, host, { action: 'publish', cid }));
@@ -241,6 +252,7 @@ async function setupMulti(divisionCount: number, opts: { host?: typeof ADMIN; te
       }
     }
   }
+  if (per < 2) await alignQuota(cid);
   await ok(call(handleCpEntry, ADMIN, { action: 'lockRosters', cid }));
   const comp = await compData(cid);
   const days = [taipeiYmd(comp.firstMatchAt.toMillis()), taipeiYmd(comp.lastMatchAt.toMillis())].filter((d, i, a) => a.indexOf(d) === i);
@@ -250,12 +262,20 @@ async function setupMulti(divisionCount: number, opts: { host?: typeof ADMIN; te
 const asComp = (m: Multi, dvId: string): Comp => ({ cid: m.cid, dvId, enIdOf: {}, nameOf: {}, days: m.days });
 const countOf = async (m: Multi, dvId: string) => (await matchesOf(asComp(m, dvId))).length;
 
-describe('排賽程 1L：unlockRosters 一併清空賽程', () => {
+/** 產生後把這組改成 S2 前的舊賽程（拿掉 schedule.mode／slotCount／draw），續驗舊賽程的 1L 清空（設計書 §6）。 */
+async function genLegacy(m: Multi, dvId: string, who = ADMIN) {
+  await generate(asComp(m, dvId), who);
+  await adminDb().doc(`competitions/${m.cid}/divisions/${dvId}`).update({
+    'schedule.mode': FieldValue.delete(), 'schedule.slotCount': FieldValue.delete(), 'schedule.draw': FieldValue.delete()
+  });
+}
+
+describe('排賽程 1L：unlockRosters 一併清空賽程（S2 起只對舊賽程）', () => {
   let m: Multi;
   beforeEach(async () => {
     await resetAll();
     m = await setupMulti(2);
-    for (const dvId of m.dvIds) await generate(asComp(m, dvId));
+    for (const dvId of m.dvIds) await genLegacy(m, dvId);
   });
 
   it('13. 有賽程、沒帶旗標（或帶 false）→ SCHEDULE_EXISTS，什麼都沒動', async () => {
@@ -290,8 +310,9 @@ describe('排賽程 1L：unlockRosters 一併清空賽程', () => {
       { dvId: m.dvIds[0], removed: n1, via: 'unlockRosters' },
       { dvId: m.dvIds[1], removed: n2, via: 'unlockRosters' }
     ]));
+    // S2：解鎖稽核 {reason, clearedSchedule:true, removed} → {reason, unfilled（清隊組數）, cleared（舊賽程刪除場數）}
     const unlocks = await auditsOf(m.cid, 'unlockRosters');
-    expect(unlocks).toEqual([{ reason: REASON, clearedSchedule: true, removed: n1 + n2 }]);
+    expect(unlocks).toEqual([{ reason: REASON, unfilled: 0, cleared: n1 + n2 }]);
   });
 
   it('15. 有結果時拒絕：第 2 組有一場 confirmed → 預檢 RESULTS_EXIST，兩組都沒刪、仍鎖定', async () => {
@@ -328,9 +349,10 @@ describe('排賽程 1L：unlockRosters 一併清空賽程', () => {
     const clears = await auditsOf(m.cid, 'clearSchedule');
     expect(clears).toHaveLength(2);
     expect(clears).toEqual(expect.arrayContaining([{ dvId: m.dvIds[1], removed: 3, via: 'unlockRosters' }]));
-    expect(await auditsOf(m.cid, 'unlockRosters')).toEqual([{ reason: REASON, clearedSchedule: true, removed: 3 }]);
+    expect(await auditsOf(m.cid, 'unlockRosters')).toEqual([{ reason: REASON, unfilled: 0, cleared: 3 }]);
   });
 
+  // S2：鎖定中重新產生的是已補位的 slot 組（有 draw），階段 2 照樣 SCHEDULE_EXISTS
   it('19. 清完各組後有人重新產生（插入新場次）→ 階段 2 SCHEDULE_EXISTS、仍鎖定、新場次保留', async () => {
     const deps = makeDeps();
     deps.testHooks = {
@@ -369,7 +391,7 @@ describe('排賽程 1L：unlockRosters 清空的權限與時機', () => {
 
   it('17. 首場後主辦 → COMPETITION_STARTED、沒刪；首場後管理員且無結果 → 成功', async () => {
     const m = await setupMulti(1, { host: TESTER });
-    await generate(asComp(m, m.dvIds[0]), TESTER);
+    await genLegacy(m, m.dvIds[0], TESTER);
     const later = makeDeps(LATER);
     await fails(unlockClear(m.cid, later, TESTER), 'COMPETITION_STARTED');
     expect(await countOf(m, m.dvIds[0])).toBe(3);
@@ -381,7 +403,7 @@ describe('排賽程 1L：unlockRosters 清空的權限與時機', () => {
   // 階段 1 逐組交易內重驗閘門：預檢通過後才變更狀態（afterPrecheck 掛勾），第 1 組交易就要擋下、兩組都不刪
   async function twoDivsByTester() {
     const m = await setupMulti(2, { host: TESTER });
-    for (const dvId of m.dvIds) await generate(asComp(m, dvId), TESTER);
+    for (const dvId of m.dvIds) await genLegacy(m, dvId, TESTER);
     return m;
   }
   async function expectUntouched(m: Multi) {
@@ -420,7 +442,7 @@ describe('排賽程 1L：unlockRosters 清空的權限與時機', () => {
 
   it('18. 下架時主辦 → COMPETITION_HIDDEN，沒刪', async () => {
     const m = await setupMulti(1, { host: TESTER });
-    await generate(asComp(m, m.dvIds[0]), TESTER);
+    await genLegacy(m, m.dvIds[0], TESTER);
     await compRef(m.cid).update({ hidden: true });
     await fails(unlockClear(m.cid, undefined, TESTER), 'COMPETITION_HIDDEN');
     expect(await countOf(m, m.dvIds[0])).toBe(3);
@@ -462,6 +484,6 @@ describe('排賽程 1L：unlockRosters 清空的權限與時機', () => {
     expect((await compData(m.cid)).rostersLockedAt).toBeNull();
     const clears = await auditsOf(m.cid, 'clearSchedule');
     expect(clears.map(d => d.removed)).toEqual([200, 200, 200]);
-    expect(await auditsOf(m.cid, 'unlockRosters')).toEqual([{ reason: REASON, clearedSchedule: true, removed: 600 }]);
+    expect(await auditsOf(m.cid, 'unlockRosters')).toEqual([{ reason: REASON, unfilled: 0, cleared: 600 }]);
   });
 });
