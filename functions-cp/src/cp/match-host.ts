@@ -16,6 +16,7 @@
  * - 第 3 步只開單一組循環；多組與淘汰屬第 5 步。
  */
 import type { DocumentReference, DocumentSnapshot, Transaction } from 'firebase-admin/firestore';
+import { logger } from 'firebase-functions/v2';
 import {
   buildStanding, civilYmd, clearedManualOverride, computeRows, engineInputsOf, explainTie as explainTieCalc,
   matchResult, matchesPendingTie, resolveRules, scheduleDayWindow, tieDecisionView,
@@ -46,6 +47,7 @@ import {
   type GateResult
 } from './context.js';
 import { findBannedWord, requireLine } from './text.js';
+import { assertRostersLockable, refreshTeamLogos } from './roster-lock.js';
 import { LIMITS, onlyKeys, requireEnum, statusReasonOf, teamLogoOf } from './validate.js';
 import {
   canCancelMatch,
@@ -147,7 +149,8 @@ function hostReasonOf(v: unknown, bannedWords: readonly string[]): string {
 
 /**
  * 排賽程與清除賽程的前提。
- * 試算（generateSchedule 的 dryRun）不寫入，名單未鎖也可預覽（排賽程 1a）；正式產生與清除仍要鎖定。
+ * 試算（generateSchedule 的 dryRun）不寫入，名單未鎖也可預覽（排賽程 1a）；正式產生與清除仍要鎖定，
+ * 例外是正式產生帶 lockRosters:true 時在同一筆交易內一併鎖定（排賽程 1L，呼叫端另驗鎖定前提）。
  */
 function assertScheduleEditable(comp: CompDoc, opts: { preview?: boolean } = {}): void {
   if (!['draft', 'published'].includes(comp.status)) throw pre('STATUS_NOT_EDITABLE', { status: comp.status });
@@ -232,7 +235,7 @@ function writeShards(tx: Transaction, shards: Map<string, { ref: DocumentReferen
 
 const SCHEDULE_KEYS = [
   'action', 'cid', 'dvId', 'legs', 'ranking', 'matchMinutes', 'bufferMinutes', 'minRestMinutes',
-  'days', 'venueIdx', 'seed', 'dryRun'
+  'days', 'venueIdx', 'seed', 'dryRun', 'lockRosters'
 ];
 
 export async function generateSchedule(deps: CpDeps, caller: Caller, gate: GateResult, input: Record<string, unknown>) {
@@ -248,11 +251,18 @@ export async function generateSchedule(deps: CpDeps, caller: Caller, gate: GateR
   const seed = input.seed == null ? Math.floor(Math.random() * 2_147_483_647) : int(input.seed, 'seed', 0, 2_147_483_647);
   if (input.dryRun != null && typeof input.dryRun !== 'boolean') throw bad('FIELD_TYPE', { field: 'dryRun' });
   const dryRun = input.dryRun === true;
+  // 排賽程 1L：名單未鎖定時，正式產生要明確帶 lockRosters:true 才在同一筆交易內先鎖定（前端說明彈窗確認後才帶）
+  if (input.lockRosters != null && typeof input.lockRosters !== 'boolean') throw bad('FIELD_TYPE', { field: 'lockRosters' });
+  const wantLock = input.lockRosters === true;
 
-  return deps.db.runTransaction(async tx => {
+  const result = await deps.db.runTransaction(async tx => {
     const comp = await hostComp(deps, tx, caller, gate, cid);
     assertNotEnded(deps, comp, caller);
-    assertScheduleEditable(comp, { preview: dryRun });
+    // 這次要不要一併鎖定：只有正式產生、名單未鎖定時。已鎖定時帶旗標照常產生，不重寫鎖定。
+    const lockNow = !dryRun && !comp.rostersLockedAt && wantLock;
+    assertScheduleEditable(comp, { preview: dryRun || lockNow });
+    // 鎖定前提照 lockRosters（可見性與主辦在 hostComp；已發布、下架只限管理員在 assertRostersLockable）。草稿回 COMPETITION_NOT_OPEN
+    if (lockNow) assertRostersLockable(comp, caller);
     const venues = Array.isArray(comp.venues) ? (comp.venues as Array<{ name?: unknown }>) : [];
     const venueIdx = venueIdxOf(input.venueIdx, venues.length);
     const firstYmd = taipeiYmd(comp.firstMatchAt.toMillis());
@@ -316,7 +326,8 @@ export async function generateSchedule(deps: CpDeps, caller: Caller, gate: GateR
     const prevSchedule = dv.get('schedule');
     // Firestore 單一交易最多 500 筆寫入：舊場次刪除＋新場次＋摘要片＋積分＋組別＋稽核＋賽事。
     // 改期把舊場次散到很多天後直接重排可能超過（Grok 審查 P1-1）→ 失敗關閉，請主辦先清除賽程再排。
-    const writeCount = old.length + docs.length + new Set(shardIds).size + 4;
+    // 一併鎖定多一筆稽核（賽事文件更新原本就算在 4 裡，鎖定與解除結束合併成一次更新）
+    const writeCount = old.length + docs.length + new Set(shardIds).size + (lockNow ? 5 : 4);
     if (writeCount > 490) throw pre('SCHEDULE_REPLACE_TOO_LARGE', { writes: writeCount });
     const prevStanding = await readDoc(deps, tx, standingRef(deps, cid, dvId, 'group', 'A'));
     const prevStandingVersion = prevStanding.exists && typeof prevStanding.get('version') === 'number' ? prevStanding.get('version') as number : 0;
@@ -340,13 +351,15 @@ export async function generateSchedule(deps: CpDeps, caller: Caller, gate: GateR
     tx.set(standingRef(deps, cid, dvId, 'group', 'A'), zeroStandingDoc(
       cid, dvId, groups[0].teamIds, names, divisionRaw, ranking, prevStandingVersion, divisionName
     ));
-    // 末場確認造成的結束（例如另一組別先打完）在新排賽程時解除（Opus 終審 P1-1 (b)）
-    // K3：同一筆更新清掉冠軍名，避免留下過期隊名。不另讀。
-    if (comp.endedAt && comp.endedBy === 'confirm') {
-      tx.update(deps.db.doc(`competitions/${cid}`), {
-        endedAt: null, endedBy: null, champions: FieldValue.delete(),
-        stateVersion: FieldValue.increment(1), updatedAt: now
-      });
+    // 賽事文件只更新一次（stateVersion 只 +1）：
+    // - 排賽程 1L：一併鎖定名單（rostersLockedAt）
+    // - 末場確認造成的結束（例如另一組別先打完）在新排賽程時解除（Opus 終審 P1-1 (b)）
+    //   K3：同一筆更新清掉冠軍名，避免留下過期隊名。不另讀。
+    const compPatch: Record<string, unknown> = {};
+    if (lockNow) compPatch.rostersLockedAt = now;
+    if (comp.endedAt && comp.endedBy === 'confirm') Object.assign(compPatch, { endedAt: null, endedBy: null, champions: FieldValue.delete() });
+    if (Object.keys(compPatch).length > 0) {
+      tx.update(deps.db.doc(`competitions/${cid}`), { ...compPatch, stateVersion: FieldValue.increment(1), updatedAt: now });
     }
     tx.update(dvRef, {
       schedule: {
@@ -357,10 +370,52 @@ export async function generateSchedule(deps: CpDeps, caller: Caller, gate: GateR
       },
       updatedAt: now
     });
-    writeAudit(deps, tx, cid, caller, 'generateSchedule', { dvId, matchCount: plan.matchCount, replaced: old.length, seed });
-    return { ...preview, dryRun: false };
+    // 一併鎖定時多寫一筆 lockRosters 稽核：既有以 action == 'lockRosters' 查稽核的地方不用改
+    if (lockNow) writeAudit(deps, tx, cid, caller, 'lockRosters', { via: 'generateSchedule', dvId });
+    writeAudit(deps, tx, cid, caller, 'generateSchedule', {
+      dvId, matchCount: plan.matchCount, replaced: old.length, seed, lockedRosters: lockNow
+    });
+    return { ...preview, dryRun: false, lockedRosters: lockNow };
     // 試算用唯讀交易（同 auto-end.ts）：報名期間也能試算，不對組別與報隊文件上寫鎖，結構上也保證不寫入（Opus 審 P3-1）
   }, dryRun ? { readOnly: true } : {});
+  // 一併鎖定成功後照 lockRosters 刷新已核准隊徽（交易外、盡力而為；失敗不影響已提交的鎖定與賽程）。
+  // 這次產生的場次用的是交易內讀到的隊徽，不會吃到刷新結果（只是顯示，可接受）。
+  if ('lockedRosters' in result && result.lockedRosters) {
+    await refreshTeamLogos(deps, cid).catch((e: unknown) => {
+      // 只帶 cid 與錯誤類型，不帶個資
+      logger.warn('generateSchedule refreshTeamLogos failed', { cid, error: (e as Error)?.name ?? 'Error', code: (e as { code?: unknown })?.code ?? null });
+    });
+  }
+  return result;
+}
+
+/**
+ * 清除一組賽程的交易本體（讀完再寫）：讀組別、該組場次（有結果就 RESULTS_EXIST）、摘要片；
+ * 刪場次與摘要條目、刪 A 組積分榜、刪 divisions.schedule、寫 clearSchedule 稽核。
+ * cpHost clearSchedule 與 cpEntry unlockRosters（清空賽程再解鎖，排賽程 1L）共用；閘門由呼叫端在呼叫前完成。
+ * via：稽核多帶來源（只有 unlockRosters 帶）。skipEmpty：該組沒有場次就不寫任何東西（unlockRosters 重按時可接續）。
+ */
+export async function clearDivisionInTx(
+  deps: CpDeps, tx: Transaction, cid: string, dvId: string, caller: Caller,
+  opts: { via?: string; skipEmpty?: boolean } = {}
+): Promise<{ dvId: string; removed: number }> {
+  const dvRef = deps.db.doc(`competitions/${cid}/divisions/${dvId}`);
+  const dv = await readDoc(deps, tx, dvRef);
+  if (!dv.exists) throw new CpError('not-found', 'DIVISION_NOT_FOUND');
+  const old = await divisionMatches(deps, tx, cid, dvId);
+  if (old.some(m => !EDITABLE_SCHEDULE.includes(m.status))) throw pre('RESULTS_EXIST');
+  if (opts.skipEmpty && old.length === 0) return { dvId, removed: 0 };
+  const shards = await readShards(deps, tx, cid, old.map(m => summaryShardIdOf(m.kickoffMs, UTC_OFFSET)));
+  for (const m of old) {
+    tx.delete(m.ref);
+    const s = shards.get(summaryShardIdOf(m.kickoffMs, UTC_OFFSET));
+    if (s) delete s.m[m.id];
+  }
+  writeShards(tx, shards);
+  tx.delete(standingRef(deps, cid, dvId, 'group', 'A'));
+  tx.update(dvRef, { schedule: FieldValue.delete(), updatedAt: FieldValue.serverTimestamp() });
+  writeAudit(deps, tx, cid, caller, 'clearSchedule', { dvId, removed: old.length, ...(opts.via ? { via: opts.via } : {}) });
+  return { dvId, removed: old.length };
 }
 
 export async function clearSchedule(deps: CpDeps, caller: Caller, gate: GateResult, input: Record<string, unknown>) {
@@ -371,22 +426,7 @@ export async function clearSchedule(deps: CpDeps, caller: Caller, gate: GateResu
     const comp = await hostComp(deps, tx, caller, gate, cid);
     assertNotEnded(deps, comp, caller);
     assertScheduleEditable(comp);
-    const dvRef = deps.db.doc(`competitions/${cid}/divisions/${dvId}`);
-    const dv = await readDoc(deps, tx, dvRef);
-    if (!dv.exists) throw new CpError('not-found', 'DIVISION_NOT_FOUND');
-    const old = await divisionMatches(deps, tx, cid, dvId);
-    if (old.some(m => !EDITABLE_SCHEDULE.includes(m.status))) throw pre('RESULTS_EXIST');
-    const shards = await readShards(deps, tx, cid, old.map(m => summaryShardIdOf(m.kickoffMs, UTC_OFFSET)));
-    for (const m of old) {
-      tx.delete(m.ref);
-      const s = shards.get(summaryShardIdOf(m.kickoffMs, UTC_OFFSET));
-      if (s) delete s.m[m.id];
-    }
-    writeShards(tx, shards);
-    tx.delete(standingRef(deps, cid, dvId, 'group', 'A'));
-    tx.update(dvRef, { schedule: FieldValue.delete(), updatedAt: FieldValue.serverTimestamp() });
-    writeAudit(deps, tx, cid, caller, 'clearSchedule', { dvId, removed: old.length });
-    return { dvId, removed: old.length };
+    return clearDivisionInTx(deps, tx, cid, dvId, caller);
   });
 }
 

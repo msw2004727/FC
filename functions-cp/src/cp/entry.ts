@@ -13,6 +13,8 @@ import { evaluateAge } from './age.js';
 import { readMainProfileForAge, readMainTeamKeys } from './main-profile.js';
 import { prepareMine, type MineChange } from './mine.js';
 import { removeProxyPlayerData } from './removal-actions.js';
+import { assertNotEnded, clearDivisionInTx } from './match-host.js';
+import { assertRostersLockable, refreshTeamLogos } from './roster-lock.js';
 import { CpError, bad, deny, notFound, pre } from './errors.js';
 import {
   CID_RE,
@@ -700,8 +702,8 @@ export async function lockRosters(deps: CpDeps, caller: Caller, gate: GateResult
     const comp = await loadComp(deps, tx, cid);
     assertCompVisible(comp, gate);
     if (!(await isHostOrCo(deps, tx, cid, comp, caller))) throw deny('NOT_HOST');
-    if (comp.status !== 'published') throw pre('COMPETITION_NOT_OPEN', { status: comp.status });
-    if (comp.hidden && !isAdmin(caller)) throw pre('COMPETITION_HIDDEN');
+    // 已發布、下架只限管理員：與 generateSchedule 一併鎖定共用（roster-lock.ts）
+    assertRostersLockable(comp, caller);
     if (comp.rostersLockedAt) throw pre('ROSTERS_LOCKED');
     const now = FieldValue.serverTimestamp();
     tx.update(deps.db.doc(`competitions/${cid}`), {
@@ -720,56 +722,74 @@ export async function lockRosters(deps: CpDeps, caller: Caller, gate: GateResult
   return { cid, locked: true };
 }
 
-/**
- * 依 cpClubs.image 刷新本賽事已核准報隊的 teamLogo。每支不同隊伍讀 1 次 cpClubs（同隊多組只讀一次），
- * 讀取上限＝已核准查詢筆數（≤ 各組 maxTeams 合計）＋去重隊數。每批 ≤ 400 筆寫入。
- */
-async function refreshTeamLogos(deps: CpDeps, cid: string): Promise<void> {
-  const approved = await readQuery(deps, null, deps.db.collection(`competitions/${cid}/entries`)
-    .where('status', '==', 'approved').limit(LIMITS.divisionsMax * LIMITS.teamsMax));
-  const byTeam = new Map<string, DocumentReference[]>();
-  for (const d of approved.docs) {
-    const teamId = d.get('teamId');
-    if (typeof teamId !== 'string' || !TEAM_ID_RE.test(teamId)) continue;
-    const refs = byTeam.get(teamId) ?? [];
-    refs.push(d.ref);
-    byTeam.set(teamId, refs);
-  }
-  const updates: Array<[DocumentReference, string | null]> = [];
-  const teams = [...byTeam.entries()];
-  // Opus 終審 P3：每 50 隊並行讀（讀取數不變，仍經 readDoc 計數），避免 512 次依序 await 拉長回應
-  for (let i = 0; i < teams.length; i += 50) {
-    const chunk = teams.slice(i, i + 50);
-    const clubs = await Promise.all(chunk.map(([teamId]) => readDoc(deps, null, deps.db.doc(`cpClubs/${teamId}`))));
-    chunk.forEach(([, refs], k) => {
-      const club = clubs[k];
-      // cpClubs.image 由主站 onTeamWrittenForCompetitions 寫入；圖片變更也要寫入列 G4 待辦，不在本 codebase
-      const teamLogo = teamLogoOf(club?.exists ? club.get('image') : null);
-      for (const ref of refs) updates.push([ref, teamLogo]);
-    });
-  }
-  for (let i = 0; i < updates.length; i += 400) {
-    const b = deps.db.batch();
-    for (const [ref, teamLogo] of updates.slice(i, i + 400)) b.update(ref, { teamLogo, updatedAt: FieldValue.serverTimestamp() });
-    await b.commit();
-  }
+// ── unlockRosters（顧問 §3.251 F3：首場前主辦或管理員可解鎖，寫稽核）──────────
+/** 解鎖前提（現行 unlockRosters 閘門）；清空賽程的預檢與逐組交易也重跑同一組。 */
+async function assertUnlockGate(
+  deps: CpDeps, tx: Tx | null, cid: string, comp: CompDoc, caller: Caller, gate: GateResult, nowMs: number
+): Promise<void> {
+  assertCompVisible(comp, gate);
+  if (!(await isHostOrCo(deps, tx, cid, comp, caller))) throw deny('NOT_HOST');
+  const admin = isAdmin(caller);
+  if (!comp.rostersLockedAt) throw pre('ROSTERS_NOT_LOCKED');
+  if (comp.status !== 'published') throw pre('COMPETITION_NOT_OPEN', { status: comp.status });
+  if (comp.hidden && !admin) throw pre('COMPETITION_HIDDEN');
+  if (!admin && nowMs >= comp.firstMatchAt.toMillis()) throw pre('COMPETITION_STARTED');
 }
 
-// ── unlockRosters（顧問 §3.251 F3：首場前主辦或管理員可解鎖，寫稽核）──────────
+/** 清空賽程額外前提：與 cpHost clearSchedule 一致（刪除中不動、已結束只限管理員或確認寬限）。 */
+function assertScheduleClearable(deps: CpDeps, comp: CompDoc, caller: Caller): void {
+  if (comp.deletingAt) throw pre('COMPETITION_DELETING');
+  assertNotEnded(deps, comp, caller);
+}
+
+const EDITABLE_MATCH_STATUSES = ['scheduled', 'postponed'];
+
 export async function unlockRosters(deps: CpDeps, caller: Caller, gate: GateResult, input: Record<string, unknown>) {
-  onlyKeys(input, ['action', 'cid', 'reason']);
+  onlyKeys(input, ['action', 'cid', 'reason', 'clearSchedule']);
   const cid = requireId(input.cid, CID_RE, 'cid');
   const reason = statusReasonOf(input.reason);
+  // 排賽程 1L：clearSchedule:true＝有賽程時先清空再解鎖（前端確認後才帶）；沒帶照舊 SCHEDULE_EXISTS
+  if (input.clearSchedule != null && typeof input.clearSchedule !== 'boolean') throw bad('FIELD_TYPE', { field: 'clearSchedule' });
   const nowMs = nowMsOf(deps);
+  let cleared: { removed: number } | null = null;
+
+  if (input.clearSchedule === true) {
+    // 一個賽事最多 8 組 × 200 場，超過單一交易 500 筆寫入，所以分段：先逐組清完、最後才解鎖。
+    // 解鎖只在最後一筆交易，而它仍查「整個賽事沒有任何場次」，任何失敗都停在「仍鎖定」（可能部分組已清，重按可接續）。
+    // 階段 0：交易外唯讀預檢，擋掉最常見的失敗（已有結果），什麼都不刪
+    const comp0 = await loadComp(deps, null, cid);
+    await assertUnlockGate(deps, null, cid, comp0, caller, gate, nowMs);
+    const any = await readQuery(deps, null, deps.db.collection(`competitions/${cid}/matches`).select().limit(1));
+    if (!any.empty) {
+      assertScheduleClearable(deps, comp0, caller);
+      const done = await readQuery(deps, null, deps.db.collection(`competitions/${cid}/matches`)
+        .where('status', 'not-in', EDITABLE_MATCH_STATUSES).select().limit(1));
+      if (!done.empty) throw pre('RESULTS_EXIST');
+      const dvs = await readQuery(deps, null, deps.db.collection(`competitions/${cid}/divisions`)
+        .select().limit(LIMITS.divisionsMax));
+      const dvIds = dvs.docs.map(d => d.id).sort();
+      await deps.testHooks?.unlockClear?.('afterPrecheck');
+      // 階段 1：逐組一筆交易，賽事仍鎖定；交易內重驗閘門（含首場時間）與該組沒有結果
+      let removed = 0;
+      for (const dvId of dvIds) {
+        removed += await deps.db.runTransaction(async tx => {
+          const comp = await loadComp(deps, tx, cid);
+          await assertUnlockGate(deps, tx, cid, comp, caller, gate, nowMsOf(deps));
+          assertScheduleClearable(deps, comp, caller);
+          const r = await clearDivisionInTx(deps, tx, cid, dvId, caller, { via: 'unlockRosters', skipEmpty: true });
+          return r.removed;
+        });
+      }
+      await deps.testHooks?.unlockClear?.('afterDivisions');
+      cleared = { removed };
+    }
+  }
+
+  // 階段 2＝現行解鎖交易：仍查整個賽事有沒有場次（清空途中有人重新產生 → SCHEDULE_EXISTS，賽事仍鎖定）
+  const txNowMs = cleared ? nowMsOf(deps) : nowMs;
   await deps.db.runTransaction(async tx => {
     const comp = await loadComp(deps, tx, cid);
-    assertCompVisible(comp, gate);
-    if (!(await isHostOrCo(deps, tx, cid, comp, caller))) throw deny('NOT_HOST');
-    const admin = isAdmin(caller);
-    if (!comp.rostersLockedAt) throw pre('ROSTERS_NOT_LOCKED');
-    if (comp.status !== 'published') throw pre('COMPETITION_NOT_OPEN', { status: comp.status });
-    if (comp.hidden && !admin) throw pre('COMPETITION_HIDDEN');
-    if (!admin && nowMs >= comp.firstMatchAt.toMillis()) throw pre('COMPETITION_STARTED');
+    await assertUnlockGate(deps, tx, cid, comp, caller, gate, txNowMs);
     // 第 3 步：已排賽程時不能解鎖（名單異動會讓賽程失真）；要先 clearSchedule
     const scheduled = await readQuery(deps, tx, deps.db.collection(`competitions/${cid}/matches`).select().limit(1));
     if (!scheduled.empty) throw pre('SCHEDULE_EXISTS');
@@ -777,7 +797,7 @@ export async function unlockRosters(deps: CpDeps, caller: Caller, gate: GateResu
       rostersLockedAt: null,
       stateVersion: FieldValue.increment(1), updatedAt: FieldValue.serverTimestamp()
     });
-    writeAudit(deps, tx, cid, caller, 'unlockRosters', { reason });
+    writeAudit(deps, tx, cid, caller, 'unlockRosters', cleared ? { reason, clearedSchedule: true, removed: cleared.removed } : { reason });
   });
   return { cid, locked: false };
 }

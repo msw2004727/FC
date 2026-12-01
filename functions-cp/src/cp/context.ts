@@ -35,6 +35,11 @@ export interface CpDeps {
    * 每個 handleMatchWritten 用自己的計數器時，重試次數＝次數減 1。
    */
   summaryTxAttempts?: { count: number };
+  /**
+   * 只給模擬器測試用的掛勾，正式環境不設定（不設定時不多讀寫、不改流程）。
+   * unlockClear：unlockRosters 清空賽程時，在「預檢後、逐組清空前」與「逐組清空後、解鎖前」各呼叫一次，用來模擬兩階段之間的並發。
+   */
+  testHooks?: { unlockClear?: (stage: 'afterPrecheck' | 'afterDivisions') => Promise<void> };
 }
 
 export class ReadMeter {
