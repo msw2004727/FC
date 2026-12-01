@@ -195,6 +195,21 @@ describe('籤位模型 S2：產生、鎖定（抽籤補位）', () => {
     if (!out.ok) expect(out.error).toMatchObject({ reason: 'SLOTS_UNFILLED', params: { dvId: s.byIdx[1], approved: 0, slots: 2 } });
   });
 
+  it('S2-A3d 放行的空組有出路：鎖定 → 解鎖 → 補核准到上限 → 再鎖 → 產生賽程並補位', async () => {
+    const s = await setupS2([{ max: 3, approve: 3 }, { max: 2, approve: 0 }]);
+    await ok(lock(s));
+    await ok(unlock(s));
+    // 空組補兩隊並核准
+    for (let i = 0; i < 2; i++) {
+      await db().doc(`cpClubs/club_extra${i}`).set({ repUids: ['tester'], name: `補報${i}`, srcUpdatedAt: new Date() });
+      const r = await ok<{ enId: string }>(call(handleCpEntry, TESTER, { action: 'registerEntry', cid: s.cid, dvId: s.byIdx[1], teamId: `club_extra${i}` }));
+      await ok(call(handleCpEntry, ADMIN, { action: 'reviewEntry', cid: s.cid, enId: r.enId, decision: 'approve' }));
+    }
+    await ok(lock(s));
+    expect(await ok(gen(s, s.byIdx[1]))).toMatchObject({ filled: true });
+    expect(await expectI1(s, s.byIdx[1])).toBe('filled');
+  });
+
   it('S2-A3c 空組有賽程不能鎖；核准 1 隊不能鎖（只放行「0 隊而且沒有賽程」）', async () => {
     const withSched = await setupS2([{ max: 3, approve: 3 }, { max: 2, approve: 0 }]);
     await ok(gen(withSched, withSched.byIdx[0]));
@@ -312,7 +327,7 @@ describe('籤位模型 S2：產生、鎖定（抽籤補位）', () => {
     expect(dv.schedule.draw.by).toBe('lock');
     expect(await expectI1(s, dvId)).toBe('filled');
     expect((await matchesIn(s, dvId))).toHaveLength(6);
-    expect(await auditsOf(s.cid, 'generateSchedule')).toContainEqual(expect.objectContaining({ seed: 99, filled: true, drawSeed: draw1.seed, drawReused: true }));
+    expect(await auditsOf(s.cid, 'generateSchedule')).toContainEqual(expect.objectContaining({ seed: 99, filled: true, drawSeed: draw1.seed, drawReused: true, drawSlots: draw1.slots }));
 
     await ok(call(handleCpHost, ADMIN, { action: 'clearSchedule', cid: s.cid, dvId }));
     expect((await dvData(s, dvId)).schedule).toBeUndefined();

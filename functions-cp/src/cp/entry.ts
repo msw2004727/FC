@@ -713,7 +713,7 @@ export async function lockRosters(deps: CpDeps, caller: Caller, gate: GateResult
     // 已發布、下架只限管理員（roster-lock.ts）
     assertRostersLockable(comp, caller);
     const dvs = await readQuery(deps, tx, deps.db.collection(`competitions/${cid}/divisions`)
-      .select('maxTeams', 'approvedCount', 'schedule.mode', 'schedule.draw', 'schedule.generatedAt', 'schedule.version').limit(LIMITS.divisionsMax));
+      .select('maxTeams', 'approvedCount', 'schedule').limit(LIMITS.divisionsMax));
     const sorted = [...dvs.docs].sort((x, y) => (x.id < y.id ? -1 : 1));
     const todo = sorted.filter(slotPending).map(d => d.id);
     if (comp.rostersLockedAt) return { lockedNow: false, todo };
@@ -726,7 +726,8 @@ export async function lockRosters(deps: CpDeps, caller: Caller, gate: GateResult
     for (const d of sorted) {
       const approved = intOr0(d.get('approvedCount'));
       const slots = intOr0(d.get('maxTeams'));
-      const emptyUnscheduled = approved === 0 && d.get('schedule.generatedAt') == null && d.get('schedule.version') == null;
+      // 「有沒有賽程」和 host.ts 刪組／改上限、match-trigger 同一個判斷：schedule 整包存在（Fable 補審 P3-1）
+      const emptyUnscheduled = approved === 0 && d.get('schedule') == null;
       if (approved !== slots && !emptyUnscheduled) throw pre('SLOTS_UNFILLED', { dvId: d.id, approved, slots });
     }
     const now = FieldValue.serverTimestamp();
