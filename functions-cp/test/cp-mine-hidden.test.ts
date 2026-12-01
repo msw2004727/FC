@@ -5,6 +5,7 @@
  *  3. syncMineIndex 改走共用函式後與舊版（原樣抄在下面）結果相同。
  *  4. moderate 下架／恢復以正確值扇出；扇出拋錯仍回成功並記 log（不含 uid）；收斂檢查只重扇一次。
  *  5. 回傳多 mineSync、原欄位不變；稽核一筆、stateVersion 只 +1。
+ *  6. deleteCompetition 鎖定後、recursiveDelete 前以同一份收尾名單扇出 hidden:true；扇出失敗不影響刪除；不復活已刪索引。
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FieldValue, Timestamp } from 'firebase-admin/firestore';
@@ -12,7 +13,7 @@ import { logger } from 'firebase-functions/v2';
 import type { Caller, CpDeps, GateResult } from '../src/cp/context.js';
 import { MINE_PATCH_BATCH, collectMineHolders, patchMineHolders, prepareMine } from '../src/cp/mine.js';
 import { moderate } from '../src/cp/moderate.js';
-import { syncMineIndex } from '../src/cp/host.js';
+import { deleteCompetition, syncDeleteHidden, syncMineIndex } from '../src/cp/host.js';
 
 // ── 假 db ─────────────────────────────────────────────────────────────
 type Data = Record<string, unknown>;
@@ -433,5 +434,172 @@ describe('moderate：下架／恢復後扇出 hidden 到 cpMine', () => {
     seedComp(db);
     await expect(moderate(depsOf(db), { uid: 'uHost', role: null }, GATE, hideInput)).rejects.toMatchObject({ reason: 'NOT_ADMIN' });
     expect(db.ops).toHaveLength(0);
+  });
+});
+
+// ── 6. 刪除鎖定時扇出 hidden（第 6 項乙，顧問 §3.1049；設計 design-delete-fanout.md）────────────
+/** 刪除流程需要的假 db 能力：doc.set（merge＋arrayUnion）、doc.delete、batch、recursiveDelete、查詢次數。 */
+class DeleteFakeDb extends FakeDb {
+  queries: string[] = [];
+  failRecursive = false;
+  /** recursiveDelete 開始時的 cpMine 快照（驗證「鎖定後、刪除前」每位持有者已帶 hidden） */
+  mineAtRecursive: Map<string, Data> | null = null;
+
+  override doc(path: string) {
+    const db = this;
+    const base = super.doc(path);
+    return {
+      ...base,
+      async set(data: Data, opt?: { merge?: boolean }) {
+        db.ops.push({ op: 'set', path, data, inTx: false });
+        const cur: Data = opt?.merge ? { ...(db.docs.get(path) ?? {}) } : {};
+        for (const [k, v] of Object.entries(data)) {
+          const els = (v as { constructor?: { name?: string } } | null)?.constructor?.name === 'ArrayUnionTransform'
+            ? (v as unknown as { elements: unknown[] }).elements : null;
+          cur[k] = els ? [...new Set([...(Array.isArray(cur[k]) ? cur[k] as unknown[] : []), ...els])] : v;
+        }
+        db.docs.set(path, cur);
+      },
+      async delete() { db.ops.push({ op: 'delete', path, inTx: false }); db.docs.delete(path); }
+    };
+  }
+
+  override collection(path: string) {
+    const db = this;
+    const base = super.collection(path);
+    const counted = async () => { db.queries.push(path); return base.get(); };
+    return { ...base, select: () => ({ get: counted }), get: counted };
+  }
+
+  batch() {
+    const db = this;
+    const q: string[] = [];
+    return {
+      delete(ref: { path: string }) { q.push(ref.path); return this; },
+      async commit() { for (const p of q) { db.ops.push({ op: 'delete', path: p, inTx: false }); db.docs.delete(p); } }
+    };
+  }
+
+  async recursiveDelete(ref: { path: string }) {
+    this.mineAtRecursive = new Map([...this.docs.entries()].filter(([p]) => p.startsWith('cpMine/')).map(([p, d]) => [p, { ...d }]));
+    this.ops.push({ op: 'delete', path: `recursiveDelete:${ref.path}`, inTx: false });
+    if (this.failRecursive) throw new Error('boom');
+    for (const p of [...this.docs.keys()]) if (p === ref.path || p.startsWith(`${ref.path}/`)) this.docs.delete(p);
+  }
+}
+
+describe('deleteCompetition：鎖定後扇出 hidden 到 cpMine', () => {
+  const delInput = { action: 'delete', cid: CID };
+  /** 俱樂部主辦＋管理員：避開個人主辦配額與開賽檢查，專測扇出 */
+  function seedDel(db: DeleteFakeDb, over: Data = {}) {
+    seedComp(db, { hostType: 'club', hostTeamId: 'club_a', visibility: 'public', ...over });
+  }
+  const mineOps = (db: FakeDb) => db.ops.filter(o => o.path.startsWith('cpMine/'));
+  const ALL_HOLDERS = ['uHost', 'uNoIndex', 'uPlayer', 'uRep', 'uScorer'];
+
+  it('recursiveDelete 前每位有索引的持有者都 hidden:true；沒索引的不建；刪完 cpMine 全清；回傳不變', async () => {
+    const db = new DeleteFakeDb();
+    seedDel(db);
+    const warn = vi.spyOn(logger, 'warn');
+    const out = await deleteCompetition(depsOf(db), ADMIN, GATE, delInput);
+    expect(out).toEqual({ cid: CID, deleted: true });
+    for (const u of HOLDERS_WITH_INDEX) expect(db.mineAtRecursive!.get(minePath(u))!.hidden).toBe(true);
+    expect(db.mineAtRecursive!.has(minePath('uNoIndex'))).toBe(false);
+    // 扇出只用 update（交易外）、只寫 hidden；cpMine 從不 set／create
+    const upd = mineOps(db).filter(o => o.op === 'update');
+    expect(upd).toHaveLength(5);
+    expect(upd.every(o => !o.inTx && JSON.stringify(o.data) === '{"hidden":true}')).toBe(true);
+    expect(mineOps(db).some(o => o.op === 'set' || o.op === 'create')).toBe(false);
+    // 收尾照舊清掉（不被扇出復活）
+    expect([...db.docs.keys()].filter(p => p.startsWith('cpMine/'))).toEqual([]);
+    expect(db.docs.has(`cpDeleteCleanup/${CID}`)).toBe(false);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('順序：鎖定（交易內）→ 收尾文件 → 扇出 → recursiveDelete → 收尾刪 cpMine', async () => {
+    const db = new DeleteFakeDb();
+    seedDel(db);
+    await deleteCompetition(depsOf(db), ADMIN, GATE, delInput);
+    const idx = (pred: (o: Op) => boolean) => db.ops.findIndex(pred);
+    const lock = idx(o => o.inTx && o.op === 'update' && o.path === `competitions/${CID}`);
+    const cleanup = idx(o => o.op === 'set' && o.path === `cpDeleteCleanup/${CID}`);
+    const firstFan = idx(o => o.op === 'update' && o.path.startsWith('cpMine/'));
+    const lastFan = db.ops.map(o => o.op === 'update' && o.path.startsWith('cpMine/')).lastIndexOf(true);
+    const rd = idx(o => o.path === `recursiveDelete:competitions/${CID}`);
+    const firstDel = idx(o => o.op === 'delete' && o.path.startsWith('cpMine/'));
+    expect(lock).toBeGreaterThanOrEqual(0);
+    expect(db.ops[lock].data).toMatchObject({ hidden: true });
+    expect(lock).toBeLessThan(cleanup);
+    expect(cleanup).toBeLessThan(firstFan);
+    expect(lastFan).toBeLessThan(rd);
+    expect(rd).toBeLessThan(firstDel);
+  });
+
+  it('名單只讀一次：staff／rosterPrivate／entryPrivate 各查一次，收尾文件與扇出共用', async () => {
+    const db = new DeleteFakeDb();
+    seedDel(db);
+    await deleteCompetition(depsOf(db), ADMIN, GATE, delInput);
+    const sub = (s: string) => db.queries.filter(q => q === `competitions/${CID}/${s}`).length;
+    expect([sub('staff'), sub('rosterPrivate'), sub('entryPrivate')]).toEqual([1, 1, 1]);
+    const fanned = mineOps(db).filter(o => o.op === 'update').map(o => o.path.split('/')[1]).sort();
+    expect(fanned).toEqual(ALL_HOLDERS);
+  });
+
+  it('recursiveDelete 失敗（刪到一半）：刪除回錯，但持有者 cpMine 已帶 hidden:true 且仍在；沒索引的不建', async () => {
+    const db = new DeleteFakeDb();
+    seedDel(db);
+    db.failRecursive = true;
+    await expect(deleteCompetition(depsOf(db), ADMIN, GATE, delInput)).rejects.toThrow('boom');
+    expect(db.docs.get(`competitions/${CID}`)).toMatchObject({ hidden: true });
+    for (const u of HOLDERS_WITH_INDEX) expect(db.docs.get(minePath(u))).toMatchObject({ hidden: true, name: '測試盃' });
+    expect(db.docs.has(minePath('uNoIndex'))).toBe(false);
+    expect((db.docs.get(`cpDeleteCleanup/${CID}`)!.uids as string[]).sort()).toEqual(ALL_HOLDERS);
+  });
+
+  it('扇出個別失敗：刪除照樣完成、收尾照清；warn 一筆只有 cid 與數量（不含 uid）', async () => {
+    const db = new DeleteFakeDb();
+    seedDel(db);
+    for (const u of HOLDERS_WITH_INDEX) db.failUpdate.set(minePath(u), Object.assign(new Error(`UNAVAILABLE ${u}`), { code: 14 }));
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
+    const out = await deleteCompetition(depsOf(db), ADMIN, GATE, delInput);
+    expect(out).toEqual({ cid: CID, deleted: true });
+    expect(db.ops.some(o => o.path === `recursiveDelete:competitions/${CID}`)).toBe(true);
+    expect([...db.docs.keys()].filter(p => p.startsWith('cpMine/') || p.startsWith('competitions/'))).toEqual([]);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith('cp delete mine sync', { cid: CID, targets: 5, failed: 4 });
+    const logged = JSON.stringify(warn.mock.calls);
+    for (const u of [...ALL_HOLDERS, ADMIN.uid]) expect(logged).not.toContain(u);
+  });
+
+  it('syncDeleteHidden 永不拋錯：扇出本身拋錯時只記 warn（錯誤類別名，不含訊息）', async () => {
+    const db = new DeleteFakeDb();
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
+    const bomb = { length: 2, slice() { throw new TypeError('uSecret 不該出現在 log'); } } as unknown as string[];
+    await expect(syncDeleteHidden(depsOf(db), CID, bomb)).resolves.toBeUndefined();
+    expect(warn).toHaveBeenCalledWith('cp delete mine sync', { cid: CID, targets: 2, failed: 2, error: 'TypeError' });
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('uSecret');
+  });
+
+  it('並行另一支已收尾刪掉某人的 cpMine：扇出 update 算 skipped，不 set／create、不復活', async () => {
+    const db = new DeleteFakeDb();
+    seedDel(db);
+    db.failRecursive = true; // 不讓本支收尾，才看得出有沒有被復活
+    db.beforeUpdate = path => { if (path === minePath('uPlayer')) db.docs.delete(path); };
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
+    await expect(deleteCompetition(depsOf(db), ADMIN, GATE, delInput)).rejects.toThrow('boom');
+    expect(db.docs.has(minePath('uPlayer'))).toBe(false);
+    expect(mineOps(db).some(o => o.op === 'set' || o.op === 'create')).toBe(false);
+    expect(warn).not.toHaveBeenCalled(); // NOT_FOUND 不算 failed
+  });
+
+  it('根文件已刪的重跑：只收尾、不扇出', async () => {
+    const db = new DeleteFakeDb();
+    for (const u of HOLDERS_WITH_INDEX) db.seed(minePath(u), mineDoc(['player']));
+    db.seed(`cpDeleteCleanup/${CID}`, { uids: ALL_HOLDERS });
+    db.seed(`cpAudits/del_${CID}`, { action: 'deleteCompetition', cid: CID, actor: 'x' });
+    const out = await deleteCompetition(depsOf(db), ADMIN, GATE, delInput);
+    expect(out).toEqual({ cid: CID, deleted: true });
+    expect(mineOps(db).some(o => o.op === 'update')).toBe(false);
+    expect([...db.docs.keys()].filter(p => p.startsWith('cpMine/'))).toEqual([]);
   });
 });

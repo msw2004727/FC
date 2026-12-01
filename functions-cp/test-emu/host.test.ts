@@ -1,5 +1,5 @@
 /**
- * cpHost（模擬器）：內部期閘門、強制 internal、建賽限制、冒名、編輯、發布、狀態、刪除。
+ * cpHost（模擬器）：內部期閘門、強制 internal、建賽限制、冒名、編輯、發布、狀態、刪除、刪除鎖定時扇出 cpMine hidden（第 6 項乙）。
  */
 import { beforeEach, describe, expect, it } from 'vitest';
 import { adminDb } from '../test-rules/_harness.js';
@@ -500,5 +500,123 @@ describe('顧問 §3.254：cpMine 改名改期同步', () => {
       expect(m.name).toBe('改名後盃');
       expect(m.firstMatchAt.toMillis()).toBe(now + 30 * DAY);
     }
+  });
+});
+
+describe('第 6 項乙（顧問 §3.1049）：刪除鎖定時扇出 hidden 到 cpMine', () => {
+  beforeEach(() => resetAll());
+
+  /** 個人主辦（tester）＋共同主辦、記分員、報隊者、球員各一份 cpMine；名單裡另一位沒有 cpMine。 */
+  const HOLDERS = ['tester', 'u_cohost', 'u_scorer', 'u_rep', 'u_player'];
+  async function seedHolders(): Promise<string> {
+    const { cid } = await create(TESTER);
+    const db = adminDb();
+    await db.doc(`competitions/${cid}/staff/u_cohost`).set({ roles: ['coHost'], matchIds: [] });
+    await db.doc(`competitions/${cid}/staff/u_scorer`).set({ roles: ['scorer'], matchIds: [] });
+    await db.doc(`competitions/${cid}/entryPrivate/en_hold`).set({ registeredByUid: 'u_rep' });
+    await db.doc(`competitions/${cid}/rosterPrivate/pl_hold1`).set({ uid: 'u_player' });
+    await db.doc(`competitions/${cid}/rosterPrivate/pl_hold2`).set({ uid: 'u_noindex' });
+    const base = { cid, name: '測試盃', entryIds: [], plIds: [], host: false };
+    await db.doc(`cpMine/u_cohost/items/${cid}`).set({ ...base, roles: ['coHost'] });
+    await db.doc(`cpMine/u_scorer/items/${cid}`).set({ ...base, roles: ['scorer'] });
+    await db.doc(`cpMine/u_rep/items/${cid}`).set({ ...base, roles: ['rep'], entryIds: ['en_hold'] });
+    await db.doc(`cpMine/u_player/items/${cid}`).set({ ...base, roles: ['player'], plIds: ['pl_hold1'] });
+    for (const u of HOLDERS) expect((await db.doc(`cpMine/${u}/items/${cid}`).get()).get('hidden')).not.toBe(true);
+    return cid;
+  }
+  const mine = (u: string, cid: string) => adminDb().doc(`cpMine/${u}/items/${cid}`).get();
+
+  it('鎖定後 recursiveDelete 失敗：五位持有者 cpMine 都是 hidden:true、名稱仍在；沒有索引的不被建出；重跑後全清', async () => {
+    const cid = await seedHolders();
+    const base = makeDeps();
+    const wrappedDb = new Proxy(base.db, {
+      get(t, k): unknown {
+        if (k === 'recursiveDelete') return async () => { throw new Error('boom'); };
+        const v = (t as unknown as Record<string | symbol, unknown>)[k];
+        return typeof v === 'function' ? (v as Function).bind(t) : v;
+      }
+    });
+    await fails(call(handleCpHost, TESTER, { action: 'delete', cid }, { ...base, db: wrappedDb }), 'INTERNAL', 'internal');
+    expect((await adminDb().doc(`competitions/${cid}`).get()).data()).toMatchObject({ hidden: true });
+    for (const u of HOLDERS) {
+      const m = await mine(u, cid);
+      expect(m.exists).toBe(true);
+      expect(m.get('hidden')).toBe(true);
+      expect(m.get('name')).toBeTruthy();
+    }
+    expect((await mine('u_noindex', cid)).exists).toBe(false);
+    // 重跑：再扇一次（同值）後刪完，收尾照舊清掉所有 cpMine 與收尾文件
+    await ok(call(handleCpHost, TESTER, { action: 'delete', cid }));
+    for (const u of [...HOLDERS, 'u_noindex']) expect((await mine(u, cid)).exists).toBe(false);
+    expect((await adminDb().doc(`cpDeleteCleanup/${cid}`).get()).exists).toBe(false);
+  });
+
+  it('扇出的 update 全部失敗：刪除照樣完成，cpMine 與收尾文件照清', async () => {
+    const cid = await seedHolders();
+    const base = makeDeps();
+    const wrappedDb = new Proxy(base.db, {
+      get(t, k): unknown {
+        if (k === 'doc') {
+          return (p: string) => {
+            const ref = t.doc(p);
+            // 只擋 cpMine 的 update（扇出）；收尾的 batch.delete 仍用真的 ref
+            if (p.startsWith('cpMine/')) {
+              Object.defineProperty(ref, 'update', { value: async () => { throw Object.assign(new Error('UNAVAILABLE'), { code: 14 }); } });
+            }
+            return ref;
+          };
+        }
+        const v = (t as unknown as Record<string | symbol, unknown>)[k];
+        return typeof v === 'function' ? (v as Function).bind(t) : v;
+      }
+    });
+    await ok(call(handleCpHost, TESTER, { action: 'delete', cid }, { ...base, db: wrappedDb }));
+    expect((await adminDb().doc(`competitions/${cid}`).get()).exists).toBe(false);
+    for (const u of [...HOLDERS, 'u_noindex']) expect((await mine(u, cid)).exists).toBe(false);
+    expect((await adminDb().doc(`cpDeleteCleanup/${cid}`).get()).exists).toBe(false);
+  });
+
+  it('正常刪除：收尾後所有持有者 cpMine 都不存在（扇出不會把索引復活），沒有索引的人也沒有被建出', async () => {
+    const cid = await seedHolders();
+    await ok(call(handleCpHost, TESTER, { action: 'delete', cid }));
+    expect((await adminDb().doc(`competitions/${cid}`).get()).exists).toBe(false);
+    for (const u of [...HOLDERS, 'u_noindex']) expect((await mine(u, cid)).exists).toBe(false);
+    expect((await adminDb().collection('cpMine/u_noindex/items').get()).size).toBe(0);
+  });
+
+  it('根文件已刪、收尾沒做完的重跑：不扇出（索引不會先被補上 hidden），收尾照清', async () => {
+    const cid = await seedHolders();
+    const base = makeDeps();
+    let first = true;
+    const wrappedDb = new Proxy(base.db, {
+      get(t, k): unknown {
+        if (k === 'batch' && first) return () => { first = false; return { delete() { return this; }, commit: async () => { throw new Error('boom'); } }; };
+        const v = (t as unknown as Record<string | symbol, unknown>)[k];
+        return typeof v === 'function' ? (v as Function).bind(t) : v;
+      }
+    });
+    await fails(call(handleCpHost, TESTER, { action: 'delete', cid }, { ...base, db: wrappedDb }), 'INTERNAL', 'internal');
+    expect((await adminDb().doc(`competitions/${cid}`).get()).exists).toBe(false);
+    // 第一次已在 recursiveDelete 前扇出：留下的索引都是 hidden:true
+    for (const u of HOLDERS) expect((await mine(u, cid)).get('hidden')).toBe(true);
+    const resume = makeDeps();
+    const updates: string[] = [];
+    const spyDb = new Proxy(resume.db, {
+      get(t, k): unknown {
+        if (k === 'doc') {
+          return (p: string) => {
+            const ref = t.doc(p);
+            const orig = ref.update.bind(ref);
+            Object.defineProperty(ref, 'update', { value: (...a: unknown[]) => { if (p.startsWith('cpMine/')) updates.push(p); return (orig as (...x: unknown[]) => unknown)(...a); } });
+            return ref;
+          };
+        }
+        const v = (t as unknown as Record<string | symbol, unknown>)[k];
+        return typeof v === 'function' ? (v as Function).bind(t) : v;
+      }
+    });
+    await ok(call(handleCpHost, TESTER, { action: 'delete', cid }, { ...resume, db: spyDb }));
+    expect(updates).toEqual([]);
+    for (const u of [...HOLDERS, 'u_noindex']) expect((await mine(u, cid)).exists).toBe(false);
   });
 });

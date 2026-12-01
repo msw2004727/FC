@@ -120,7 +120,16 @@ function isNotFound(e: unknown): boolean {
 export async function patchMineHolders(
   deps: CpDeps, cid: string, patch: Record<string, unknown>
 ): Promise<MinePatchResult> {
-  const list = await collectMineHolders(deps, cid);
+  return patchMineUids(deps, cid, await collectMineHolders(deps, cid), patch);
+}
+
+/**
+ * 同 patchMineHolders，但名單由呼叫端給（deleteCompetition 收尾名單與扇出共用同一份，不重讀；刪除鎖定扇出設計 §2.2）。
+ * 只 update、每 MINE_PATCH_BATCH 筆一批；個別寫入錯誤不拋。
+ */
+export async function patchMineUids(
+  deps: CpDeps, cid: string, list: readonly string[], patch: Record<string, unknown>
+): Promise<MinePatchResult> {
   const out: MinePatchResult = { targets: list.length, updated: 0, skipped: 0, failed: 0 };
   for (let i = 0; i < list.length; i += MINE_PATCH_BATCH) {
     await Promise.all(list.slice(i, i + MINE_PATCH_BATCH).map(async u => {

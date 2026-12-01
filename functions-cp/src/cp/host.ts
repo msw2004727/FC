@@ -54,7 +54,7 @@ import {
   type DivisionInput
 } from './validate.js';
 import { cleanLine, findBannedWord } from './text.js';
-import { patchMineHolders, prepareMine } from './mine.js';
+import { collectMineHolders, patchMineHolders, patchMineUids, prepareMine } from './mine.js';
 import { MATCH_HOST_ACTIONS } from './match-host.js';
 import { setDivisionRules } from './rules-host.js';
 import { HOST_MEMBER_NO, STAFF_ACTIONS } from './staff-host.js';
@@ -507,6 +507,8 @@ export async function setCompetitionStatus(deps: CpDeps, caller: Caller, gate: G
 /**
  * §6.1 必修 7 刪除：非管理員首場前、未結束（endedAt 為 null）、且沒有任何已開始的場次才能刪（Q-08、Q-09a）。
  * 交易內先封鎖（下架＋deletingAt）並清個人主辦配額的 activeCids；交易後先 recursiveDelete 成功，才清 cpMine 與 cpLineThrottle。
+ * 鎖定後、recursiveDelete 前，把 hidden:true 扇出到持有者 cpMine（第 6 項乙，顧問 §3.1049）：刪到一半失敗時頁籤不再出名稱卡。
+ * 扇出與收尾共用同一份名單（讀取 +0）、只 update 不建文件、錯誤不中斷刪除；根文件已刪的重跑只收尾、不扇出。回傳格式不變。
  */
 export async function deleteCompetition(deps: CpDeps, caller: Caller, gate: GateResult, input: Record<string, unknown>) {
   onlyKeys(input, ['action', 'cid']);
@@ -565,23 +567,19 @@ export async function deleteCompetition(deps: CpDeps, caller: Caller, gate: Gate
     throw e;
   }
   if (!comp) throw pre('DELETE_FAILED');
-  // 2. 先把 cpMine 要清的 uid 收進記憶體（從私密名單與報隊者推導；不信用戶端）
-  const uids = new Set<string>();
-  const rp = await readQuery(deps, null, deps.db.collection(`competitions/${cid}/rosterPrivate`).select('uid'));
-  rp.docs.forEach(d => { const u = d.get('uid'); if (typeof u === 'string' && u) uids.add(u); });
-  const ep = await readQuery(deps, null, deps.db.collection(`competitions/${cid}/entryPrivate`).select('registeredByUid'));
-  ep.docs.forEach(d => { const u = d.get('registeredByUid'); if (typeof u === 'string' && u) uids.add(u); });
-  // 全部 staff（主辦，以及被指派或接受邀請的記分員／裁判都有 cpMine 索引）。原本只抓 roles 含 host，
-  // 記分員的 cpMine 會留成孤兒（顧問 11-20 清除測試資料前必修）。staff 每場上限約 30＋主辦，讀取量小。
-  const hs = await readQuery(deps, null, deps.db.collection(`competitions/${cid}/staff`).select());
-  hs.docs.forEach(d => uids.add(d.id));
+  // 2. 先把 cpMine 要清的 uid 收進記憶體（從私密名單與報隊者推導；不信用戶端）。
+  // 全部 staff（主辦，以及被指派或接受邀請的記分員／裁判都有 cpMine 索引）、rosterPrivate.uid、entryPrivate.registeredByUid；
+  // 原本只抓 roles 含 host，記分員的 cpMine 會留成孤兒（顧問 11-20）。改用 mine.ts collectMineHolders，三個查詢與投影相同；
+  // 讀取錯誤照舊往外拋（此時還沒開始 recursiveDelete，可整個重跑）。
+  const list = await collectMineHolders(deps, cid);
   // 名單先存進伺服器專用的收尾文件（用戶端無規則可讀寫）：recursiveDelete 中途失敗時子集合可能已刪一部分，
   // 重跑時與剩下的子集合取聯集；根文件刪了但收尾失敗時，靠這份名單收尾（Opus 終審 P2-1）
   const cleanupRef = deps.db.doc(`${DELETE_CLEANUP_COLLECTION}/${cid}`);
-  const list = [...uids];
   for (let i = 0; i < list.length; i += 400) {
     await cleanupRef.set({ uids: FieldValue.arrayUnion(...list.slice(i, i + 400)), updatedAt: FieldValue.serverTimestamp() }, { merge: true });
   }
+  // 2b. 同一份名單扇出 hidden:true 到 cpMine（交易外、永不拋錯）：刪到一半失敗時頁籤不再出名稱卡（第 6 項乙）
+  await syncDeleteHidden(deps, cid, list);
   // 3. 先連同子集合分批刪；成功後才清 cpMine 與 cpLineThrottle（失敗就往外拋，讓主辦還看得到、可重跑）
   await deps.db.recursiveDelete(deps.db.doc(`competitions/${cid}`));
   await finishDeleteCleanup(deps, cid);
@@ -589,6 +587,19 @@ export async function deleteCompetition(deps: CpDeps, caller: Caller, gate: Gate
 }
 
 const DELETE_CLEANUP_COLLECTION = 'cpDeleteCleanup';
+
+/**
+ * 刪除鎖定後把 hidden:true 扇出到持有者 cpMine（刪除鎖定扇出設計 §2）。只 update、每 50 筆一批：沒有索引的人不建文件，
+ * 已被收尾刪掉的索引算 skipped、不會復活。永不拋錯；有失敗才記一筆 log（只記 cid 與數量，不記 uid、不記錯誤訊息）。
+ */
+export async function syncDeleteHidden(deps: CpDeps, cid: string, list: readonly string[]): Promise<void> {
+  try {
+    const r = await patchMineUids(deps, cid, list, { hidden: true });
+    if (r.failed > 0) logger.warn('cp delete mine sync', { cid, targets: r.targets, failed: r.failed });
+  } catch (e) {
+    logger.warn('cp delete mine sync', { cid, targets: list.length, failed: list.length, error: (e as Error)?.name ?? 'Error' });
+  }
+}
 
 /** 依收尾文件的名單清 cpMine、cpLineThrottle，最後刪收尾文件本身（可重跑）。 */
 async function finishDeleteCleanup(deps: CpDeps, cid: string): Promise<void> {
