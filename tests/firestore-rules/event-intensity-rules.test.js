@@ -248,6 +248,19 @@ describe("allow: 編輯改 events.intensityLevel", () => {
     );
   });
 
+  test("6b. 一般 user 委託人選回一般（deleteField）→ 允許", async () => {
+    await seedDoc(["events", EVENT_USER_ID], eventPayload({ intensityLevel: "beginner" }));
+    await assertSucceeds(
+      updateEvent(authAs(DELEGATE_UID, "user"), EVENT_USER_ID, touch({ intensityLevel: deleteField() }))
+    );
+  });
+
+  test("7b. super_admin 改別人活動的分類 → 允許（全站管理路徑，改前即可）", async () => {
+    await assertSucceeds(
+      updateEvent(authAs(SUPER_UID, "super_admin"), EVENT_USER_ID, touch({ intensityLevel: "high-intensity" }))
+    );
+  });
+
   test("7. admin（event.edit_all）改分類 → 允許", async () => {
     await assertSucceeds(
       updateEvent(authAs(ADMIN_UID, "admin", true), EVENT_USER_ID, touch({ intensityLevel: "beginner" }))
@@ -283,6 +296,12 @@ describe("deny: 非主辦寫 events.intensityLevel", () => {
   test("11. 任一登入者經報名名額欄位路徑夾帶分類 → 拒（isSignupFieldsOnly 白名單不含）", async () => {
     await assertFails(
       updateEvent(authAs(OTHER_UID, "user"), EVENT_USER_ID, touch({ current: 1, intensityLevel: "beginner" }))
+    );
+  });
+
+  test("11b. 教練改別人（一般 user 主辦）活動的分類 → 拒（isScopedRoleBasicUpdate 需是主辦／委託人；對照案例 5）", async () => {
+    await assertFails(
+      updateEvent(authAs(COACH_UID, "coach"), EVENT_USER_ID, touch({ intensityLevel: "beginner" }))
     );
   });
 
