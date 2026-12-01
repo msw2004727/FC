@@ -280,7 +280,8 @@ async function syncEnded(deps: CpDeps, cid: string, wasResolved: boolean, isReso
       // 鎖定時被放行、之後也補不了隊，視為不參賽、略過；否則這類賽事永遠不會因末場確認而結束、也沒有冠軍。
       // 未鎖定時不略過（空組還在報名，可能之後才排賽程）。
       const locked = !!comp.get('rostersLockedAt');
-      const playing = divs.docs.filter(d => !(locked && (Number(d.get('approvedCount')) || 0) === 0 && !d.get('schedule')));
+      // 只認明確寫著 0 的核准計數；欄位缺漏時保守不略過（外部 AI 補審 P1）
+      const playing = divs.docs.filter(d => !(locked && d.get('approvedCount') === 0 && !d.get('schedule')));
       if (playing.length === 0 || playing.some(d => !d.get('schedule'))) return null;
       const remaining = await readCount(deps, tx, matches.where('status', 'not-in', [...RESOLVED_STATUSES]).count());
       if (remaining > 0) return null;
