@@ -171,6 +171,45 @@ describe('排賽程 1L：generateSchedule 一併鎖定名單', () => {
     expect(after.stateVersion).toBe(before.stateVersion + 1);
   });
 
+  // 11. deps.meter 只計讀取、不計寫入，量不到寫入數；改用 490 上限邊界直接鎖住「一併鎖定多算一筆」：
+  //     舊場次 198 場散在 197 天（各自一個摘要片）＋新 90 場排在同一天（1 片）＋固定 4 筆＝490（剛好可以），
+  //     一併鎖定再多 1 筆稽核＝491 → SCHEDULE_REPLACE_TOO_LARGE，整筆不提交；先鎖定再產生則 490 成功。
+  it('11. 一併鎖定時寫入上限多算一筆：490 邊界（未鎖＋鎖定 491 拒絕、已鎖 490 成功）', async () => {
+    await resetAll();
+    const big = await setupComp(Array.from({ length: 10 }, (_, i) => `T${i}`));
+    await ok(call(handleCpEntry, ADMIN, { action: 'unlockRosters', cid: big.cid, reason: REASON }));
+    const db = adminDb();
+    const first = (await compData(big.cid)).firstMatchAt.toMillis();
+    const b = db.batch();
+    for (let i = 0; i < 198; i++) {
+      const day = Math.min(i, 196); // 最後兩場同一天 → 197 個摘要片
+      b.set(db.doc(`competitions/${big.cid}/matches/mt_old${String(i).padStart(16, '0')}`), {
+        divisionId: big.dvId, stageId: 'group', groupId: 'A', status: 'scheduled', rev: 0,
+        kickoffAt: Timestamp.fromMillis(first - (day + 10) * DAY)
+      });
+    }
+    await b.commit();
+    const input = { legs: 2, matchMinutes: 10, bufferMinutes: 0, days: [{ date: big.days[0], start: '08:00', end: '20:00' }] };
+    const audits = await auditCount(big.cid);
+    const out = await call(handleCpHost, ADMIN, scheduleInput(big, { ...input, lockRosters: true }));
+    expect(out.ok).toBe(false);
+    if (!out.ok) {
+      expect(out.error.reason).toBe('SCHEDULE_REPLACE_TOO_LARGE');
+      expect(out.error.params).toMatchObject({ writes: 491 });
+    }
+    expect((await compData(big.cid)).rostersLockedAt).toBeNull();
+    expect((await allMatches(big.cid)).length).toBe(198);
+    expect(await auditCount(big.cid)).toBe(audits);
+    await ok(call(handleCpEntry, ADMIN, { action: 'lockRosters', cid: big.cid }));
+    const r = await ok<Record<string, unknown>>(call(handleCpHost, ADMIN, scheduleInput(big, { ...input, lockRosters: true })));
+    expect(r).toMatchObject({ matchCount: 90, lockedRosters: false });
+    expect((await allMatches(big.cid)).length).toBe(90);
+  });
+
+  // 9.（並發：產生＋鎖定與 registerEntry／reviewEntry 同時）不做：模擬器無法造出確定的交錯時序，測了也只是偶發綠。
+  //    安全性由讀集保證：registerEntry／reviewEntry／withdrawEntry 都在交易內讀賽事文件並檢查 rostersLockedAt，
+  //    產生交易讀同一份賽事文件並寫 rostersLockedAt，兩者必定衝突重試（Opus 逐行審已確認）。
+
   it('10. clearSchedule 未鎖定仍擋 ROSTERS_NOT_LOCKED', async () => {
     await fails(call(handleCpHost, ADMIN, { action: 'clearSchedule', cid: c.cid, dvId: c.dvId }), 'ROSTERS_NOT_LOCKED');
   });
@@ -337,6 +376,46 @@ describe('排賽程 1L：unlockRosters 清空的權限與時機', () => {
     await ok(unlockClear(m.cid, later, ADMIN));
     expect((await allMatches(m.cid)).length).toBe(0);
     expect((await compData(m.cid)).rostersLockedAt).toBeNull();
+  });
+
+  // 階段 1 逐組交易內重驗閘門：預檢通過後才變更狀態（afterPrecheck 掛勾），第 1 組交易就要擋下、兩組都不刪
+  async function twoDivsByTester() {
+    const m = await setupMulti(2, { host: TESTER });
+    for (const dvId of m.dvIds) await generate(asComp(m, dvId), TESTER);
+    return m;
+  }
+  async function expectUntouched(m: Multi) {
+    expect(await countOf(m, m.dvIds[0])).toBe(3);
+    expect(await countOf(m, m.dvIds[1])).toBe(3);
+    expect((await compData(m.cid)).rostersLockedAt).not.toBeNull();
+    expect(await auditsOf(m.cid, 'clearSchedule')).toEqual([]);
+  }
+
+  it('17b. 預檢後被下架 → 逐組交易內 COMPETITION_HIDDEN，兩組場次都在、仍鎖定', async () => {
+    const m = await twoDivsByTester();
+    const deps = makeDeps();
+    deps.testHooks = { unlockClear: async stage => { if (stage === 'afterPrecheck') await compRef(m.cid).update({ hidden: true }); } };
+    await fails(unlockClear(m.cid, deps, TESTER), 'COMPETITION_HIDDEN');
+    await expectUntouched(m);
+  });
+
+  it('17c. 預檢後時間過了首場 → 逐組交易內 COMPETITION_STARTED，兩組場次都在、仍鎖定', async () => {
+    const m = await twoDivsByTester();
+    let offset = 0;
+    const deps: CpDeps = { ...makeDeps(), now: () => new Date(Date.now() + offset) };
+    deps.testHooks = { unlockClear: async stage => { if (stage === 'afterPrecheck') offset = LATER; } };
+    await fails(unlockClear(m.cid, deps, TESTER), 'COMPETITION_STARTED');
+    await expectUntouched(m);
+  });
+
+  it('17d. 預檢後被主辦手動結束 → 逐組交易內 COMPETITION_ENDED（清空前提重驗），兩組場次都在、仍鎖定', async () => {
+    const m = await twoDivsByTester();
+    const deps = makeDeps();
+    deps.testHooks = {
+      unlockClear: async stage => { if (stage === 'afterPrecheck') await compRef(m.cid).update({ endedAt: Timestamp.now(), endedBy: 'host' }); }
+    };
+    await fails(unlockClear(m.cid, deps, TESTER), 'COMPETITION_ENDED');
+    await expectUntouched(m);
   });
 
   it('18. 下架時主辦 → COMPETITION_HIDDEN，沒刪', async () => {

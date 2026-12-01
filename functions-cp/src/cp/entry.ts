@@ -759,6 +759,7 @@ export async function unlockRosters(deps: CpDeps, caller: Caller, gate: GateResu
     // 階段 0：交易外唯讀預檢，擋掉最常見的失敗（已有結果），什麼都不刪
     const comp0 = await loadComp(deps, null, cid);
     await assertUnlockGate(deps, null, cid, comp0, caller, gate, nowMs);
+    // 沒有賽程時直接走階段 2（＝現行解鎖）；代價是比不帶旗標多讀 2～4 次（賽事、主辦判斷 0～2、這個 limit(1)）
     const any = await readQuery(deps, null, deps.db.collection(`competitions/${cid}/matches`).select().limit(1));
     if (!any.empty) {
       assertScheduleClearable(deps, comp0, caller);
@@ -797,6 +798,7 @@ export async function unlockRosters(deps: CpDeps, caller: Caller, gate: GateResu
       rostersLockedAt: null,
       stateVersion: FieldValue.increment(1), updatedAt: FieldValue.serverTimestamp()
     });
+    // removed 只算這次呼叫刪除的場數；先前失敗那次已清的組別不累計（各組刪除數在各自的 clearSchedule 稽核）
     writeAudit(deps, tx, cid, caller, 'unlockRosters', cleared ? { reason, clearedSchedule: true, removed: cleared.removed } : { reason });
   });
   return { cid, locked: false };
