@@ -61,13 +61,17 @@ interface DivisionDoc {
 
 const nowMsOf = (deps: CpDeps) => deps.now().getTime();
 
-/** 報隊、名單異動共同前提：已發布、未下架、未結束、名單未鎖、首場前。 */
-function assertRosterPhase(comp: CompDoc, nowMs: number): void {
+/** 報隊、名單異動共同前提：已發布、未下架、未結束、名單未鎖、首場前（allowStarted：首場後拒絕待審的例外，見 reviewEntry）。 */
+function assertRosterPhase(comp: CompDoc, nowMs: number, opts: { allowStarted?: boolean } = {}): void {
   if (comp.status !== 'published') throw pre('COMPETITION_NOT_OPEN', { status: comp.status });
   if (comp.hidden) throw pre('COMPETITION_HIDDEN');
   if (comp.endedAt) throw pre('COMPETITION_CLOSED');
   if (comp.rostersLockedAt) throw pre('ROSTERS_LOCKED');
-  if (nowMs >= comp.firstMatchAt.toMillis()) throw pre('COMPETITION_STARTED');
+  if (!opts.allowStarted && isStarted(comp, nowMs)) throw pre('COMPETITION_STARTED');
+}
+
+function isStarted(comp: CompDoc, nowMs: number): boolean {
+  return nowMs >= comp.firstMatchAt.toMillis();
 }
 
 async function loadEntry(deps: CpDeps, tx: Tx, cid: string, enId: string): Promise<{ ref: DocumentReference; data: EntryDoc }> {
@@ -158,8 +162,11 @@ export async function reviewEntry(deps: CpDeps, caller: Caller, gate: GateResult
     // 報隊審核由主辦方處理、不自動審（站長 11-18 選乙）：俱樂部賽事＝目前代表（建賽者被換掉就不能審）、
     // 個人主辦＝建賽者（staff host）；共同主辦與管理員可代處理
     if (!(await isHostOrCo(deps, tx, cid, comp, caller))) throw deny('NOT_HOST');
-    assertRosterPhase(comp, nowMs);
+    // 顧問 §3.1140：S2 起有待審就不能鎖定（ENTRIES_PENDING），首場後又不能審核，會兩邊卡住。
+    // 所以名單未鎖時，首場後只放行「拒絕待審」；核准、拒絕已核准照舊 COMPETITION_STARTED。
+    assertRosterPhase(comp, nowMs, { allowStarted: decision === 'reject' });
     const entry = await loadEntry(deps, tx, cid, enId);
+    if (isStarted(comp, nowMs) && entry.data.status !== 'pending') throw pre('COMPETITION_STARTED');
     const dv = await loadDivision(deps, tx, cid, entry.data.dvId);
     // 拒絕時清掉該隊名單（Opus 終審 P2-4：否則公開名單殘留、球員無法改報他隊）
     const clear = decision === 'reject' && (entry.data.status === 'pending' || entry.data.status === 'approved')

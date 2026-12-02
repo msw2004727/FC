@@ -11,7 +11,7 @@ import { handleCpEntry } from '../src/cp/entry.js';
 import { handleCpHost } from '../src/cp/host.js';
 import { pre } from '../src/cp/errors.js';
 import type { CpDeps } from '../src/cp/context.js';
-import { ADMIN, TESTER, call, createInput, fails, makeDeps, ok, resetAll, type Who } from './_cp.js';
+import { ADMIN, DAY, TESTER, call, createInput, fails, makeDeps, ok, resetAll, type Who } from './_cp.js';
 import { act, later, scheduleInput, taipeiYmd, type Comp } from './_step3.js';
 
 const REASON = '補登球員';
@@ -342,6 +342,34 @@ describe('籤位模型 S2：產生、鎖定（抽籤補位）', () => {
     await db().doc('cpClubs/club_extra').set({ repUids: ['tester'], name: '新隊', srcUpdatedAt: new Date() });
     await fails(call(handleCpEntry, TESTER, { action: 'registerEntry', cid: s.cid, dvId, teamId: 'club_extra' }), 'ROSTERS_LOCKED');
     await fails(call(handleCpEntry, ADMIN, { action: 'reviewEntry', cid: s.cid, enId: pendingEn, decision: 'approve' }), 'ROSTERS_LOCKED');
+  });
+
+  it('S2-A13 首場後、名單未鎖：只放行「拒絕待審」，拒絕完可以鎖定（顧問 §3.1140）', async () => {
+    const s = await setupS2([{ max: 3, approve: 3, pending: 2 }]);
+    const dvId = s.byIdx[0];
+    const [penA, penB] = s.pendingOf[dvId];
+    const appr = s.approvedOf[dvId][0];
+    const started = makeDeps(20 * DAY + 3_600_000); // 首場＝現在＋20 天，過首場 1 小時、還沒到最後比賽日
+    const review = (enId: string, decision: 'approve' | 'reject', deps?: CpDeps) =>
+      call(handleCpEntry, ADMIN, { action: 'reviewEntry', cid: s.cid, enId, decision, ...(decision === 'reject' ? { reason: '名額已滿' } : {}) }, deps);
+    await fails(lock(s, started), 'ENTRIES_PENDING');
+    // 核准待審、拒絕已核准：照舊擋
+    await fails(review(penA, 'approve', started), 'COMPETITION_STARTED');
+    await fails(review(appr, 'reject', started), 'COMPETITION_STARTED');
+    expect((await db().doc(`competitions/${s.cid}/entries/${appr}`).get()).get('status')).toBe('approved');
+    // 拒絕待審：可以，計數同步
+    expect(await ok(review(penA, 'reject', started))).toMatchObject({ status: 'rejected' });
+    expect((await dvData(s, dvId))).toMatchObject({ entryCount: 4, approvedCount: 3 });
+    // 拒絕過的再拒絕：狀態不是待審 → 照舊 COMPETITION_STARTED（不是 ENTRY_STATE）
+    await fails(review(penA, 'reject', started), 'COMPETITION_STARTED');
+    await fails(lock(s, started), 'ENTRIES_PENDING');
+    await ok(review(penB, 'reject', started));
+    // 拒絕完：首場後仍可鎖定
+    await ok(lock(s, started));
+    expect((await compData(s.cid)).rostersLockedAt).toBeTruthy();
+    // 已鎖定：照舊 ROSTERS_LOCKED（核准、拒絕都一樣）
+    await fails(review(appr, 'reject', started), 'ROSTERS_LOCKED');
+    await fails(review(appr, 'approve', started), 'ROSTERS_LOCKED');
   });
 
   it('S2-A11 鎖定中產生：直接補位、沿用舊 draw（D3）；清除後再產生改抽新籤；核准數不足 N → SLOTS_UNFILLED', async () => {
