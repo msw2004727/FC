@@ -372,6 +372,29 @@ describe('籤位模型 S2：產生、鎖定（抽籤補位）', () => {
     await fails(review(appr, 'approve', started), 'ROSTERS_LOCKED');
   });
 
+  // 顧問 §3.1144：「首場後放行拒絕待審」只跳過首場那一道；其他賽事狀態照舊擋，報隊仍待審、計數不變。
+  // 取消、延期走正式 setStatus；草稿、下架、結束、鎖定沒有「有待審時」的正式路徑，直接寫賽事文件造狀態。
+  it.each([
+    ['草稿（未發布）', 'COMPETITION_NOT_OPEN', async (cid: string) => { await db().doc(`competitions/${cid}`).update({ status: 'draft' }); }],
+    ['已取消', 'COMPETITION_NOT_OPEN', async (cid: string) => { await ok(call(handleCpHost, ADMIN, { action: 'setStatus', cid, status: 'cancelled', reason: '場地無法使用' })); }],
+    ['延期', 'COMPETITION_NOT_OPEN', async (cid: string) => { await ok(call(handleCpHost, ADMIN, { action: 'setStatus', cid, status: 'postponed', reason: '場地無法使用' })); }],
+    ['下架', 'COMPETITION_HIDDEN', async (cid: string) => { await db().doc(`competitions/${cid}`).update({ hidden: true }); }],
+    ['已結束', 'COMPETITION_CLOSED', async (cid: string) => { await db().doc(`competitions/${cid}`).update({ endedAt: FieldValue.serverTimestamp() }); }],
+    ['已鎖定', 'ROSTERS_LOCKED', async (cid: string) => { await db().doc(`competitions/${cid}`).update({ rostersLockedAt: FieldValue.serverTimestamp() }); }],
+  ] as const)('S2-A13b 首場後、%s：拒絕待審照舊擋 %s，報隊仍待審、計數不變', async (_label, reason, toState) => {
+    const s = await setupS2([{ max: 3, approve: 1, pending: 1 }]);
+    const dvId = s.byIdx[0];
+    const pen = s.pendingOf[dvId][0];
+    await toState(s.cid);
+    const before = await dvData(s, dvId);
+    const started = makeDeps(20 * DAY + 3_600_000);
+    await fails(call(handleCpEntry, ADMIN, { action: 'reviewEntry', cid: s.cid, enId: pen, decision: 'reject', reason: '名額已滿' }, started), reason);
+    expect((await db().doc(`competitions/${s.cid}/entries/${pen}`).get()).get('status')).toBe('pending');
+    const after = await dvData(s, dvId);
+    expect({ entryCount: after.entryCount, approvedCount: after.approvedCount }).toEqual({ entryCount: before.entryCount, approvedCount: before.approvedCount });
+    expect(before).toMatchObject({ entryCount: 2, approvedCount: 1 });
+  });
+
   it('S2-A11 鎖定中產生：直接補位、沿用舊 draw（D3）；清除後再產生改抽新籤；核准數不足 N → SLOTS_UNFILLED', async () => {
     const s = await setupS2([{ max: 4, approve: 4 }]);
     const dvId = s.byIdx[0];
