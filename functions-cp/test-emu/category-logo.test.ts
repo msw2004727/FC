@@ -227,8 +227,9 @@ describe('讀取預算（§3.264）', () => {
     await ok(call(handleCpEntry, TESTER, {
       action: 'registerEntry', cid, dvId: dvIds[0], teamId: 'club_a'
     }, makeDeps(0, meter)));
-    // 閘門 launch＋testers、賽事、cpClubs（含 image）、組別、既有報隊查詢、cpMine
-    expect(meter.reads).toBe(7);
+    // 閘門 launch＋testers、賽事、cpClubs（含 image）、組別、既有報隊查詢（unitKey == 'club'）、舊報隊保底查詢、cpMine
+    // 測試同步更新（俱樂部小組第二段 v4-1，2026-12-03）：俱樂部報名多一次「沒有 unitKey 的舊報隊」保底查詢（空結果計 1 讀），7 → 8；隊徽仍不另讀。
+    expect(meter.reads).toBe(8);
     expect(meter.reads).toBeLessThanOrEqual(8);
   });
 

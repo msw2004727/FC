@@ -221,6 +221,49 @@ export async function isClubRep(deps: CpDeps, tx: Reader, teamId: string, uid: s
   return { ok: Array.isArray(reps) && reps.includes(uid), name, image };
 }
 
+/**
+ * 俱樂部鏡像整份（1 讀，與 isClubRep 同一份文件）：代表、教練（俱樂部小組第二段；鏡像只在非空時寫 coachUids，缺值＝[]）、名稱、隊徽。
+ * teamId 形狀不對時不讀、回 exists:false。
+ */
+export interface ClubMirror { exists: boolean; repUids: string[]; coachUids: string[]; name: string | null; image: string | null }
+export async function readClubMirror(deps: CpDeps, tx: Reader, teamId: string): Promise<ClubMirror> {
+  if (!TEAM_ID_RE.test(teamId)) return { exists: false, repUids: [], coachUids: [], name: null, image: null };
+  const snap = await readDoc(deps, tx, deps.db.doc(`cpClubs/${teamId}`));
+  if (!snap.exists) return { exists: false, repUids: [], coachUids: [], name: null, image: null };
+  const name = snap.get('name');
+  const image = snap.get('image');
+  return {
+    exists: true,
+    repUids: stringList(snap, 'repUids'),
+    coachUids: stringList(snap, 'coachUids'),
+    name: typeof name === 'string' ? name : null,
+    image: typeof image === 'string' ? image : null
+  };
+}
+
+/**
+ * 能不能管理這一隊（俱樂部小組第二段 canManageEntry，計畫書 v3-3）：
+ * 1. 鏡像 repUids 有本人 → 代表，放行（與改前 isClubRep 同一次讀取）。
+ * 2. 否則報隊是教練報的（entries.regRole == 'coach'），而且鏡像 coachUids 目前仍有本人：讀 entryPrivate，registeredByUid 是本人 → 放行。
+ * 3. 其他拒絕。拒絕碼：教練隊 NOT_ENTRY_MANAGER；代表隊（含沒有 regRole 的舊報隊）沿用 NOT_CLUB_REP，前端現有文案不變。
+ * 讀取：cpClubs 1；教練隊、呼叫者不是代表但仍是鏡像教練時另讀 entryPrivate 1。
+ */
+export interface EntryManagerResult { ok: boolean; via: 'rep' | 'coach' | null; denyReason: 'NOT_CLUB_REP' | 'NOT_ENTRY_MANAGER' }
+export async function canManageEntry(
+  deps: CpDeps, tx: Reader, cid: string, enId: string, entry: { teamId: unknown; regRole?: unknown }, uid: string
+): Promise<EntryManagerResult> {
+  const coachEntry = entry.regRole === 'coach';
+  const denyReason = coachEntry ? 'NOT_ENTRY_MANAGER' : 'NOT_CLUB_REP';
+  if (typeof entry.teamId !== 'string') return { ok: false, via: null, denyReason };
+  const club = await readClubMirror(deps, tx, entry.teamId);
+  if (club.repUids.includes(uid)) return { ok: true, via: 'rep', denyReason };
+  if (!coachEntry || !club.coachUids.includes(uid)) return { ok: false, via: null, denyReason };
+  const priv = await readDoc(deps, tx, deps.db.doc(`competitions/${cid}/entryPrivate/${enId}`));
+  const registrant = priv.exists ? priv.get('registeredByUid') : null;
+  if (typeof registrant === 'string' && registrant === uid) return { ok: true, via: 'coach', denyReason };
+  return { ok: false, via: null, denyReason };
+}
+
 /** 讀俱樂部目前所有代表的 uid（1 讀；teamId 形狀不對或文件不存在回 []）。 */
 export async function clubRepUids(deps: CpDeps, tx: Reader, teamId: string): Promise<string[]> {
   if (!TEAM_ID_RE.test(teamId)) return [];

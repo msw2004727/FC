@@ -428,3 +428,104 @@ describe("rollback", () => {
     expect(world.store.cpClubs.tm_avatar.data.image).toBe(ASIA_URL("av.webp"));
   });
 });
+
+// ── 俱樂部小組第二段：coachUids 回填、1,000 筆上限、冪等 ─────────────────────
+describe("coachUids 回填（俱樂部小組第二段，計畫書 v4-2）", () => {
+  const { PLAN_MAX, independentCoachUids } = require("../../scripts/cp-club-mirror-backfill");
+  function coachWorld() {
+    return createWorld({
+      teams: {
+        tm_c1: { captainUid: "U_cap", coachUids: ["U_co2", "U_co1", "U_co1", "", 5], name: "有教練" },
+        tm_c2: { captainUid: "U_cap2", name: "沒教練" },
+        tm_c3: { captainUid: "U_cap3", coachUids: ["U_co3"], name: "教練已同步" },
+        tm_c4: { captainUid: "U_cap4", name: "教練全被移除" },
+        tm_c5: { coachUids: ["U_only"], name: "只有教練沒有代表" },
+      },
+      clubs: {
+        tm_c1: { repUids: ["U_cap"], name: "有教練", image: null, srcUpdatedAt: 1 },
+        tm_c2: { repUids: ["U_cap2"], name: "沒教練", image: null, srcUpdatedAt: 1 },
+        tm_c3: { repUids: ["U_cap3"], coachUids: ["U_co3"], name: "教練已同步", image: null, srcUpdatedAt: 1 },
+        tm_c4: { repUids: ["U_cap4"], coachUids: ["U_old"], name: "教練全被移除", image: null, srcUpdatedAt: 1 },
+      },
+    });
+  }
+
+  test("dry-run：只寫有變的（有教練未同步、教練全被移除）；沒教練與已同步不寫；只有教練沒有代表不建鏡像", async () => {
+    const world = coachWorld();
+    const { plan } = await dryRunPlan(world);
+    expect(plan.entries.map((e) => [e.id, e.op])).toEqual([["tm_c1", "update"], ["tm_c4", "update"]]);
+    expect(plan.entries[0].doc).toEqual({ repUids: ["U_cap"], coachUids: ["U_co1", "U_co2"], name: "有教練", image: null });
+    expect(plan.entries[1].doc).toEqual({ repUids: ["U_cap4"], name: "教練全被移除", image: null });
+    expect(plan.stats).toMatchObject({ same: 2, skipNoReps: 1, withCoaches: 1, independentMismatch: 0 });
+    expect(world.counters.writes).toBe(0);
+  });
+
+  test("execute：coachUids 非空才寫、教練全移除時欄位消失；讀回 0 不符；重跑 0 筆（冪等）", async () => {
+    const world = coachWorld();
+    const { plan } = await dryRunPlan(world);
+    const res = await runExecute({ db: world.db, cpDb: world.cpDb, FieldValue, args: execArgs(plan), buckets: BUCKETS, log: () => {} });
+    expect(res).toMatchObject({ applied: 2, skipped: 0, readbackMismatch: 0 });
+    expect(world.store.cpClubs.tm_c1.data).toEqual({ repUids: ["U_cap"], coachUids: ["U_co1", "U_co2"], name: "有教練", image: null, srcUpdatedAt: SERVER_TS });
+    expect(Object.keys(world.store.cpClubs.tm_c4.data).sort()).toEqual(["image", "name", "repUids", "srcUpdatedAt"]);
+    expect(world.store.cpClubs.tm_c5).toBeUndefined();
+    const again = await dryRunPlan(world);
+    expect(again.plan.entries).toEqual([]);
+  });
+
+  test("rollback：回到回填前（含 coachUids 原值）", async () => {
+    const world = coachWorld();
+    const { plan } = await dryRunPlan(world);
+    const res = await runExecute({ db: world.db, cpDb: world.cpDb, FieldValue, args: execArgs(plan), buckets: BUCKETS, log: () => {} });
+    const r = await runRollback({ cpDb: world.cpDb, Timestamp: FakeTimestamp, args: { backup: res.backupFile, execute: true, confirmCount: 2 }, log: () => {} });
+    expect(r).toMatchObject({ executed: 2, skipped: 0 });
+    expect(world.store.cpClubs.tm_c4.data.coachUids).toEqual(["U_old"]);
+    expect(world.store.cpClubs.tm_c1.data.coachUids).toBeUndefined();
+  });
+
+  test("回填後教練又被觸發器改過：回退預設略過", async () => {
+    const world = coachWorld();
+    const { plan } = await dryRunPlan(world);
+    const res = await runExecute({ db: world.db, cpDb: world.cpDb, FieldValue, args: execArgs(plan), buckets: BUCKETS, log: () => {} });
+    world.put("cpClubs", "tm_c1", { repUids: ["U_cap"], coachUids: ["U_co1"], name: "有教練", image: null, srcUpdatedAt: 2 });
+    const dry = await runRollback({ cpDb: world.cpDb, Timestamp: FakeTimestamp, args: { backup: res.backupFile, execute: false }, log: () => {} });
+    expect(dry).toMatchObject({ changedSince: 1, toApply: 1 });
+  });
+
+  test("筆數上限 1000：超過時 dry-run 標紅、execute 拒絕（即使雜湊與筆數相符）", async () => {
+    expect(PLAN_MAX).toBe(1000);
+    const teams = {};
+    for (let i = 0; i < PLAN_MAX + 1; i += 1) teams["tm_" + String(i).padStart(5, "0")] = { captainUid: "U_" + i, coachUids: ["U_c" + i], name: "隊" + i };
+    const world = createWorld({ teams });
+    const { state, plan } = await dryRunPlan(world);
+    expect(plan.entries).toHaveLength(PLAN_MAX + 1);
+    const { lines, red } = formatPlanReport({ plan, ...state, buckets: BUCKETS });
+    expect(red).toBe(true);
+    expect(lines.join("\n")).toContain("超過上限 1000");
+    await expect(runExecute({ db: world.db, cpDb: world.cpDb, FieldValue, args: execArgs(plan), buckets: BUCKETS, log: () => {} }))
+      .rejects.toThrow("PLAN_TOO_LARGE");
+    expect(world.counters.writes).toBe(0);
+  });
+
+  test("剛好 1000 筆不標紅", async () => {
+    const teams = {};
+    for (let i = 0; i < PLAN_MAX; i += 1) teams["tm_" + String(i).padStart(5, "0")] = { captainUid: "U_" + i, name: "隊" + i };
+    const world = createWorld({ teams });
+    const { state, plan } = await dryRunPlan(world);
+    expect(formatPlanReport({ plan, ...state, buckets: BUCKETS }).red).toBe(false);
+  });
+
+  test("報告遮罩：教練 uid 只留 4 碼", async () => {
+    const world = coachWorld();
+    const { state, plan } = await dryRunPlan(world);
+    const text = formatPlanReport({ plan, ...state, buckets: BUCKETS }).lines.join("\n");
+    expect(text).toContain("計畫寫入中帶教練 coachUids 1 筆");
+    expect(text).not.toMatch(/U_co1|U_co2|U_co3|U_only/);
+  });
+
+  test("獨立重寫版教練清單與 coachUidsFromTeam 一致", () => {
+    const { coachUidsFromTeam } = require("../../functions/cp-club-mirror");
+    for (const team of [{ coachUids: ["b", "a", "a", "", 3, null] }, { coachUids: "a" }, {}, { coachUid: "x" }]) {
+      expect(independentCoachUids(team)).toEqual(coachUidsFromTeam(team));
+    }
+  });
+});

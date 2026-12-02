@@ -1,0 +1,150 @@
+/**
+ * 俱樂部小組第二段：asia-main Rules isCoachOf／isCoachRegistrant（計畫書 v3-3、v3-4）。
+ * 教練只能讀「自己報的隊」的 entryPrivate 與該隊球員的 rosterPrivate；非教練、別的教練、撤職後一律讀不到；
+ * 代表、本人、主辦的既有權限不變。身分全用代號。
+ *  repc    club_c 代表
+ *  coachc  club_c 教練，報了 en_c（教練隊）
+ *  coach2  club_c 另一位教練（沒報 en_c）
+ *  mc      club_c 球員（pl_c1 本人）
+ *  repb    club_b 代表（別隊）
+ */
+import { afterAll, afterEach, beforeEach, describe, it } from 'vitest';
+import { collection, doc, getDoc, getDocs, limit, query, where, type Firestore } from 'firebase/firestore';
+import { adminDb, assertFails, assertSucceeds, clearDb, clientDb, closeClients, loadRules } from './_harness.js';
+import { seedBase } from './_fixtures.js';
+
+const as = (uid: string, role?: string) => clientDb({ uid, ...(role ? { role } : {}) });
+const anon = () => clientDb(null);
+const get1 = (db: Firestore, p: string) => getDoc(doc(db, p));
+const ep = (cid: string, en: string) => `competitions/${cid}/entryPrivate/${en}`;
+const rp = (cid: string, pl: string) => `competitions/${cid}/rosterPrivate/${pl}`;
+
+async function seedCoach(): Promise<void> {
+  const db = adminDb();
+  const b = db.batch();
+  b.set(db.doc('cpClubs/club_c'), { repUids: ['repc'], coachUids: ['coach2', 'coachc'], name: '丙隊' });
+  b.set(db.doc('cpClubs/club_b'), { repUids: ['repb'], name: '乙隊' });
+  for (const cid of ['cp_pub', 'cp_draft', 'cp_int']) {
+    b.set(db.doc(`competitions/${cid}/entries/en_c`), { teamId: 'club_c', dvId: 'dv_1', name: '丙隊 A', status: 'pending', regRole: 'coach' });
+    // 教練隊
+    b.set(db.doc(ep(cid, 'en_c')), { teamId: 'club_c', registeredByUid: 'coachc', regRole: 'coach', contactPhone: '0900' });
+    // 代表隊
+    b.set(db.doc(ep(cid, 'en_r')), { teamId: 'club_c', registeredByUid: 'repc', regRole: 'rep', contactPhone: '0901' });
+    // 以前以代表身分報、現在只是教練（regRole 是 rep）
+    b.set(db.doc(ep(cid, 'en_x')), { teamId: 'club_c', registeredByUid: 'coachc', regRole: 'rep', contactPhone: '0902' });
+    // 舊報隊（沒有 regRole）
+    b.set(db.doc(ep(cid, 'en_old')), { teamId: 'club_c', registeredByUid: 'coachc', contactPhone: '0903' });
+    // 教練隊但報隊者已刪帳號（registeredByUid 被清成 null）
+    b.set(db.doc(ep(cid, 'en_gone')), { teamId: 'club_c', registeredByUid: null, regRole: 'coach', contactPhone: '0904' });
+    b.set(db.doc(rp(cid, 'pl_c1')), { teamId: 'club_c', enId: 'en_c', uid: 'mc', realName: '丙球員' });
+    b.set(db.doc(rp(cid, 'pl_c2')), { teamId: 'club_c', enId: 'en_c', uid: null, realName: '丙代填', addedByUid: 'repc' });
+    b.set(db.doc(rp(cid, 'pl_r1')), { teamId: 'club_c', enId: 'en_r', uid: 'mr', realName: '代表隊球員' });
+    b.set(db.doc(rp(cid, 'pl_g1')), { teamId: 'club_c', enId: 'en_gone', uid: 'mg', realName: '孤兒隊球員' });
+  }
+  await b.commit();
+}
+
+const listMine = (db: Firestore, cid: string, uid: string, teamId = 'club_c') => getDocs(query(collection(db, `competitions/${cid}/entryPrivate`),
+  where('teamId', '==', teamId), where('registeredByUid', '==', uid), where('regRole', '==', 'coach'), limit(10)));
+const listRoster = (db: Firestore, cid: string, enId: string) => getDocs(query(collection(db, `competitions/${cid}/rosterPrivate`),
+  where('enId', '==', enId), limit(60)));
+
+describe('isCoachOf：教練只能讀自己報的隊', () => {
+  beforeEach(async () => { await loadRules(); await clearDb(); await seedBase(); await seedCoach(); });
+  afterEach(async () => { await closeClients(); });
+  afterAll(async () => { await clearDb(); });
+
+  it('allow：報隊教練讀自己隊的 entryPrivate（單筆、帶三個條件的列表）', async () => {
+    await assertSucceeds(get1(as('coachc'), ep('cp_pub', 'en_c')));
+    await assertSucceeds(listMine(as('coachc'), 'cp_pub', 'coachc'));
+  });
+
+  it('allow：報隊教練讀自己隊的 rosterPrivate（本人登錄、代填、帶 enId 的列表）', async () => {
+    await assertSucceeds(get1(as('coachc'), rp('cp_pub', 'pl_c1')));
+    await assertSucceeds(get1(as('coachc'), rp('cp_pub', 'pl_c2')));
+    await assertSucceeds(listRoster(as('coachc'), 'cp_pub', 'en_c'));
+  });
+
+  it('deny：同俱樂部另一位教練讀不到別人報的隊', async () => {
+    await assertFails(get1(as('coach2'), ep('cp_pub', 'en_c')));
+    await assertFails(listMine(as('coach2'), 'cp_pub', 'coachc'));
+    await assertFails(get1(as('coach2'), rp('cp_pub', 'pl_c1')));
+    await assertFails(listRoster(as('coach2'), 'cp_pub', 'en_c'));
+  });
+
+  it('deny：教練讀不到代表報的隊、以前以代表身分報的隊、沒有 regRole 的舊報隊', async () => {
+    await assertFails(get1(as('coachc'), ep('cp_pub', 'en_r')));
+    await assertFails(get1(as('coachc'), ep('cp_pub', 'en_x')));
+    await assertFails(get1(as('coachc'), ep('cp_pub', 'en_old')));
+    await assertFails(get1(as('coachc'), rp('cp_pub', 'pl_r1')));
+    await assertFails(listRoster(as('coachc'), 'cp_pub', 'en_r'));
+  });
+
+  it('deny：列表少了 regRole 或 registeredByUid 條件、或查別人的 uid', async () => {
+    const db = as('coachc');
+    await assertFails(getDocs(query(collection(db, 'competitions/cp_pub/entryPrivate'),
+      where('teamId', '==', 'club_c'), where('registeredByUid', '==', 'coachc'), limit(10))));
+    await assertFails(getDocs(query(collection(db, 'competitions/cp_pub/entryPrivate'),
+      where('teamId', '==', 'club_c'), where('regRole', '==', 'coach'), limit(10))));
+    await assertFails(listMine(db, 'cp_pub', 'coach2'));
+    await assertFails(getDocs(query(collection(db, 'competitions/cp_pub/rosterPrivate'), where('teamId', '==', 'club_c'), limit(10))));
+  });
+
+  it('deny：非教練（本隊球員、別隊代表、陌生人、未登入）讀不到教練隊', async () => {
+    for (const who of ['mc', 'repb', 'stranger']) {
+      await assertFails(get1(as(who), ep('cp_pub', 'en_c')));
+      await assertFails(listMine(as(who), 'cp_pub', who));
+      await assertFails(get1(as(who), rp('cp_pub', 'pl_c2')));
+      await assertFails(listRoster(as(who), 'cp_pub', 'en_c'));
+    }
+    await assertFails(get1(anon(), ep('cp_pub', 'en_c')));
+    await assertFails(get1(anon(), rp('cp_pub', 'pl_c1')));
+  });
+
+  it('deny：撤職後（鏡像 coachUids 移除）讀不到；教練全被移除、欄位不存在也讀不到', async () => {
+    await adminDb().doc('cpClubs/club_c').set({ repUids: ['repc'], coachUids: ['coach2'], name: '丙隊' });
+    await assertFails(get1(as('coachc'), ep('cp_pub', 'en_c')));
+    await assertFails(listMine(as('coachc'), 'cp_pub', 'coachc'));
+    await assertFails(get1(as('coachc'), rp('cp_pub', 'pl_c1')));
+    await assertFails(listRoster(as('coachc'), 'cp_pub', 'en_c'));
+    await adminDb().doc('cpClubs/club_c').set({ repUids: ['repc'], name: '丙隊' });
+    await assertFails(get1(as('coachc'), ep('cp_pub', 'en_c')));
+    await assertFails(get1(as('coachc'), rp('cp_pub', 'pl_c2')));
+  });
+
+  it('deny：鏡像被刪（俱樂部刪除）讀不到', async () => {
+    await adminDb().doc('cpClubs/club_c').delete();
+    await assertFails(get1(as('coachc'), ep('cp_pub', 'en_c')));
+    await assertFails(get1(as('coachc'), rp('cp_pub', 'pl_c1')));
+  });
+
+  it('deny：報隊者刪帳號（registeredByUid 為 null）後，沒有人能以教練身分讀', async () => {
+    await assertFails(get1(as('coachc'), ep('cp_pub', 'en_gone')));
+    await assertFails(get1(as('coachc'), rp('cp_pub', 'pl_g1')));
+  });
+
+  it('deny：賽事讀不到（草稿、內部期非測試者）時教練也讀不到', async () => {
+    await assertFails(get1(as('coachc'), ep('cp_draft', 'en_c')));
+    await assertFails(get1(as('coachc'), rp('cp_draft', 'pl_c1')));
+    await assertFails(get1(as('coachc'), ep('cp_int', 'en_c')));
+    await assertFails(listRoster(as('coachc'), 'cp_int', 'en_c'));
+  });
+
+  it('既有權限不變：代表讀全隊（含教練隊）、球員讀自己、主辦與管理員照舊', async () => {
+    await assertSucceeds(get1(as('repc'), ep('cp_pub', 'en_c')));
+    await assertSucceeds(get1(as('repc'), ep('cp_pub', 'en_r')));
+    await assertSucceeds(getDocs(query(collection(as('repc'), 'competitions/cp_pub/entryPrivate'), where('teamId', '==', 'club_c'), limit(10))));
+    await assertSucceeds(get1(as('repc'), rp('cp_pub', 'pl_c1')));
+    await assertSucceeds(get1(as('mc'), rp('cp_pub', 'pl_c1')));
+    await assertSucceeds(get1(as('host'), ep('cp_pub', 'en_c')));
+    await assertSucceeds(get1(as('admin', 'admin'), rp('cp_pub', 'pl_c2')));
+    // 別隊代表照舊讀不到
+    await assertFails(get1(as('repb'), ep('cp_pub', 'en_r')));
+  });
+
+  it('教練仍不能寫私密文件', async () => {
+    const { setDoc, updateDoc } = await import('firebase/firestore');
+    await assertFails(updateDoc(doc(as('coachc'), ep('cp_pub', 'en_c')), { contactPhone: '0999' }));
+    await assertFails(setDoc(doc(as('coachc'), rp('cp_pub', 'pl_new')), { teamId: 'club_c', enId: 'en_c', uid: 'x', realName: 'x' }));
+  });
+});

@@ -215,3 +215,40 @@ describe("回填 × 真 Emulator", () => {
     expect((await mirrorOf("tm_emu_bf_a")).exists).toBe(false);
   });
 });
+
+// ── 俱樂部小組第二段：coachUids 鏡像與回填 × 真 Emulator ──────────────────────
+describe("coachUids × 真 Emulator（俱樂部小組第二段）", () => {
+  test("指派教練 → 鏡像帶 coachUids；撤職到 0 位 → 整份 set 讓欄位消失；只改教練也會觸發", async () => {
+    const id = "tm_emu_coach_1";
+    const h = handler();
+    await expect(h(await writeTeamAndEvent(id, { captainUid: "U_cap", name: "隊" }))).resolves.toEqual({ status: "set" });
+    expect((await mirrorOf(id)).get("coachUids")).toBeUndefined();
+    await expect(h(await writeTeamAndEvent(id, { captainUid: "U_cap", name: "隊", coachUids: ["U_co2", "U_co1"] }))).resolves.toEqual({ status: "set" });
+    const snap = await mirrorOf(id);
+    expect(snap.get("coachUids")).toEqual(["U_co1", "U_co2"]);
+    expect(snap.get("repUids")).toEqual(["U_cap"]);
+    await expect(h(await writeTeamAndEvent(id, { captainUid: "U_cap", name: "隊", coachUids: [] }))).resolves.toEqual({ status: "set" });
+    expect(Object.keys((await mirrorOf(id)).data()).sort()).toEqual(["image", "name", "repUids", "srcUpdatedAt"]);
+  });
+
+  test("回填 coachUids：dry-run 計畫 → execute → 重跑 0 筆（冪等）→ rollback 還原", async () => {
+    await db.collection("teams").doc("tm_emu_bf_c1").set({ captainUid: "U_cap", coachUids: ["U_co"], name: "有教練" });
+    await db.collection("teams").doc("tm_emu_bf_c2").set({ captainUid: "U_cap2", name: "沒教練" });
+    await cpDb.collection("cpClubs").doc("tm_emu_bf_c1").set({ repUids: ["U_cap"], name: "有教練", image: null, srcUpdatedAt: Timestamp.fromMillis(1) });
+    await cpDb.collection("cpClubs").doc("tm_emu_bf_c2").set({ repUids: ["U_cap2"], name: "沒教練", image: null, srcUpdatedAt: Timestamp.fromMillis(1) });
+    const state = await loadState({ db, cpDb, teamIds: null });
+    const plan = buildPlan({ ...state, buckets: BUCKETS });
+    expect(plan.entries.map((e) => e.id)).toEqual(["tm_emu_bf_c1"]);
+    const res = await runExecute({
+      db, cpDb, FieldValue, buckets: BUCKETS, log: () => {},
+      args: { execute: true, teamIds: null, confirmCount: 1, planHash: plan.planHash, outDir },
+    });
+    expect(res).toMatchObject({ applied: 1, readbackMismatch: 0 });
+    expect((await mirrorOf("tm_emu_bf_c1")).get("coachUids")).toEqual(["U_co"]);
+    const again = buildPlan({ ...(await loadState({ db, cpDb, teamIds: null })), buckets: BUCKETS });
+    expect(again.entries).toEqual([]);
+    const rb = await runRollback({ cpDb, Timestamp, args: { backup: res.backupFile, execute: true, confirmCount: 1 }, log: () => {} });
+    expect(rb).toMatchObject({ executed: 1 });
+    expect((await mirrorOf("tm_emu_bf_c1")).get("coachUids")).toBeUndefined();
+  });
+});

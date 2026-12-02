@@ -3,7 +3,8 @@
 /**
  * 賽事俱樂部鏡像（G4 方案 a，顧問 §3.372）：主站 (default) teams/{teamId} → asia-main cpClubs/{teamId}。
  *
- * 鏡像只有四欄：{ repUids, name, image, srcUpdatedAt }。寫入一律整份 set（不 merge），
+ * 鏡像欄位：{ repUids, name, image, srcUpdatedAt }，俱樂部有教練時另加 coachUids（俱樂部小組第二段；空的就不寫，讀的一方缺值＝[]）。
+ * 寫入一律整份 set（不 merge），
  * 所以舊欄位（例如臨時 seed 的 seededBy）會被清掉。觸發器 onTeamWrittenForCompetitions 與
  * 回填腳本 functions/cp-club-mirror-backfill.js 共用本檔的純函式，全 repo 只有這一份實作。
  *
@@ -31,12 +32,17 @@ const MAX_EVENT_AGE_MS = 6 * 60 * 60 * 1000;
 const REP_STRING_FIELDS = Object.freeze(["captainUid", "creatorUid", "ownerUid", "leaderUid"]);
 const REP_LIST_FIELD = "leaderUids";
 const REP_FIELDS = Object.freeze([...REP_STRING_FIELDS, REP_LIST_FIELD]);
+// 俱樂部小組第二段（計畫書 v3-4 甲）：教練＝主站 firestore.rules isCurrentUserTeamStaff 的 coachUids 分支（清單內的字串）；與代表分開存。
+const COACH_LIST_FIELD = "coachUids";
 const MIRROR_FIELDS = Object.freeze(["repUids", "name", "image", "srcUpdatedAt"]);
+// 非必有欄位：coachUids 只在非空時寫入
+const MIRROR_OPTIONAL_FIELDS = Object.freeze([COACH_LIST_FIELD]);
 const MIRROR_CONTENT_FIELDS = Object.freeze(["image", "name", "repUids"]);
+const MIRROR_CONTENT_FIELDS_WITH_COACHES = Object.freeze(["coachUids", "image", "name", "repUids"]);
 // 俱樂部隊徽欄位，順序同俱樂部詳情頁 _getTeamDetailAvatarUrl（A team-detail-render.js、FC-B TeamDetailV2Header.tsx）
 const TEAM_AVATAR_FIELDS = Object.freeze(["avatarUrl", "logoUrl", "logo", "avatar"]);
 // 觸發器的投影：這些欄位都沒變（且不是建立／刪除）就 0 讀 0 寫直接結束
-const PROJECTION_FIELDS = Object.freeze([...REP_FIELDS, "name", ...TEAM_AVATAR_FIELDS, "image", "imageVariants"]);
+const PROJECTION_FIELDS = Object.freeze([...REP_FIELDS, COACH_LIST_FIELD, "name", ...TEAM_AVATAR_FIELDS, "image", "imageVariants"]);
 // 2026-11-27 顧問 §3.921：先取俱樂部隊徽 avatarUrl 等四欄，都不合格才退回封面（原 D9 只取封面，只設隊徽的俱樂部在賽事沒有隊徽）
 // 主站畫面 _getTeamImageUrl(team, 'card')（js/modules/image-upload.js _getImageVariantUrl）的順序
 const IMAGE_VARIANT_ORDER = Object.freeze(["card", "cover"]);
@@ -148,28 +154,66 @@ function repUidsFromTeam(teamData) {
   return [...out].sort();
 }
 
-/** 鏡像內容（不含 srcUpdatedAt）。name：非空字串原樣（不 trim），否則 null。 */
+/** 教練 uid：coachUids 清單內的非空字串，去重、排序。不是清單或沒有教練回 []。 */
+function coachUidsFromTeam(teamData) {
+  if (!teamData || typeof teamData !== "object") return [];
+  const list = teamData[COACH_LIST_FIELD];
+  if (!Array.isArray(list)) return [];
+  const out = new Set();
+  for (const v of list) {
+    if (typeof v === "string" && v.length > 0) out.add(v);
+  }
+  return [...out].sort();
+}
+
+/**
+ * 鏡像內容（不含 srcUpdatedAt）。name：非空字串原樣（不 trim），否則 null。
+ * coachUids 只在有教練時出現（沒有教練的俱樂部，內容與加教練前完全相同，回填判定不用寫、計畫雜湊也不變）。
+ */
 function clubMirrorFromTeam(teamData, { buckets } = {}) {
   const data = teamData && typeof teamData === "object" ? teamData : {};
+  const coachUids = coachUidsFromTeam(data);
   return {
     repUids: repUidsFromTeam(data),
+    ...(coachUids.length > 0 ? { coachUids } : {}),
     name: typeof data.name === "string" && data.name.length > 0 ? data.name : null,
     image: pickTeamImage(data, buckets).image,
   };
 }
 
+/** 計畫中的教練清單（沒有＝[]）。 */
+function plannedCoachUids(doc) {
+  return doc && Array.isArray(doc.coachUids) ? doc.coachUids : [];
+}
+
+/** 寫進 cpClubs 的文件本體（不含 srcUpdatedAt）：coachUids 非空才帶。 */
+function mirrorWriteBody(doc) {
+  return {
+    repUids: doc.repUids,
+    ...(plannedCoachUids(doc).length > 0 ? { coachUids: doc.coachUids } : {}),
+    name: doc.name,
+    image: doc.image,
+  };
+}
+
+function sameSortedList(existing, planned) {
+  if (!Array.isArray(existing) || existing.length !== planned.length) return false;
+  const sorted = [...existing].sort();
+  return sorted.every((v, i) => v === planned[i]);
+}
+
 /**
  * 既有鏡像是否要重寫：不存在 → 寫；欄位名集合（去掉 srcUpdatedAt）不是剛好 {repUids,name,image}
- * （例如多了 seededBy）→ 寫；三欄內容不同 → 寫。srcUpdatedAt 不參與比對。
+ * （有教練時是 {coachUids,image,name,repUids}；例如多了 seededBy）→ 寫；內容不同 → 寫。srcUpdatedAt 不參與比對。
  */
 function needsWrite(existingData, planned) {
   if (!existingData || typeof existingData !== "object") return true;
+  const plannedCoaches = plannedCoachUids(planned);
   const keys = Object.keys(existingData).filter((key) => key !== "srcUpdatedAt").sort();
-  if (!isDeepStrictEqual(keys, [...MIRROR_CONTENT_FIELDS])) return true;
-  const existingReps = existingData.repUids;
-  if (!Array.isArray(existingReps) || existingReps.length !== planned.repUids.length) return true;
-  const sortedExisting = [...existingReps].sort();
-  if (sortedExisting.some((v, i) => v !== planned.repUids[i])) return true;
+  const wantKeys = plannedCoaches.length > 0 ? MIRROR_CONTENT_FIELDS_WITH_COACHES : MIRROR_CONTENT_FIELDS;
+  if (!isDeepStrictEqual(keys, [...wantKeys])) return true;
+  if (!sameSortedList(existingData.repUids, planned.repUids)) return true;
+  if (plannedCoaches.length > 0 && !sameSortedList(existingData.coachUids, plannedCoaches)) return true;
   return existingData.name !== planned.name || existingData.image !== planned.image;
 }
 
@@ -285,20 +329,21 @@ function createOnTeamWrittenForCompetitionsHandler({
         if (plan.action === "delete") {
           tx.delete(mirrorRef);
         } else if (plan.action === "set") {
-          tx.set(mirrorRef, {
-            repUids: plan.doc.repUids,
-            name: plan.doc.name,
-            image: plan.doc.image,
-            srcUpdatedAt: FieldValue.serverTimestamp(),
-          });
+          tx.set(mirrorRef, { ...mirrorWriteBody(plan.doc), srcUpdatedAt: FieldValue.serverTimestamp() });
         }
-        return { action: plan.action, created: plan.action === "set" && !mirrorSnap.exists, repCount: plan.doc ? plan.doc.repUids.length : 0 };
+        return {
+          action: plan.action,
+          created: plan.action === "set" && !mirrorSnap.exists,
+          repCount: plan.doc ? plan.doc.repUids.length : 0,
+          coachCount: plannedCoachUids(plan.doc).length,
+        };
       });
       if (result.action === "set" || result.action === "delete") {
         logger.info("[onTeamWrittenForCompetitions] mirror written", {
           teamId: maskTeamId(teamId),
           action: result.action === "set" ? (result.created ? "create" : "update") : "delete",
           repCount: result.repCount,
+          coachCount: result.coachCount,
         });
       }
       return { status: result.action };
@@ -348,13 +393,16 @@ function createCpClubMirrorExports({ onDocumentWritten, db, getFirestore, FieldV
 
 module.exports = {
   ACCESS_ALERT_PREFIX,
+  COACH_LIST_FIELD,
   CP_CLUBS_COLLECTION,
   CP_DATABASE_ID,
   IMAGE_VARIANT_ORDER,
   LOGO_HOST,
   MAX_EVENT_AGE_MS,
   MIRROR_CONTENT_FIELDS,
+  MIRROR_CONTENT_FIELDS_WITH_COACHES,
   MIRROR_FIELDS,
+  MIRROR_OPTIONAL_FIELDS,
   PROJECTION_FIELDS,
   REP_FIELDS,
   REP_LIST_FIELD,
@@ -366,14 +414,17 @@ module.exports = {
   TRIGGER_OPTIONS,
   allowedLogoBuckets,
   clubMirrorFromTeam,
+  coachUidsFromTeam,
   createCpClubMirrorExports,
   createOnTeamWrittenForCompetitionsHandler,
   isAllowedLogoUrl,
   logoRejectReason,
   maskTeamId,
+  mirrorWriteBody,
   needsWrite,
   pickTeamImage,
   planMirrorAction,
+  plannedCoachUids,
   projectTeamForMirror,
   repUidsFromTeam,
   sanitizeErrorMessage,

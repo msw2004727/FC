@@ -1,6 +1,7 @@
 "use strict";
 
-// G4 賽事俱樂部鏡像全量回填（顧問 §3.372 方案 a）：主站 (default) teams → asia-main cpClubs（只做代表，不做 members）。
+// G4 賽事俱樂部鏡像全量回填（顧問 §3.372 方案 a）：主站 (default) teams → asia-main cpClubs（代表＋教練 coachUids，不做 members）。
+// 俱樂部小組第二段（計畫書 v4-2）：coachUids 只在非空時寫；計畫寫入筆數超過 PLAN_MAX（1,000）時 dry-run 標紅、--execute 拒絕。
 // 與觸發器 onTeamWrittenForCompetitions 共用 functions/cp-club-mirror.js 的純函式（planMirrorAction 等）。
 //
 // 用法（不加旗標＝dry-run，只讀不寫）。隊徽白名單只讀環境變數 CP_LOGO_BUCKETS（與觸發器同一份），白名單空就停：
@@ -23,18 +24,23 @@ const path = require("path");
 const { isDeepStrictEqual } = require("util");
 
 const {
+  COACH_LIST_FIELD,
   CP_CLUBS_COLLECTION,
   CP_DATABASE_ID,
   MIRROR_FIELDS,
+  MIRROR_OPTIONAL_FIELDS,
   REP_LIST_FIELD,
   REP_STRING_FIELDS,
   TEAM_AVATAR_FIELDS,
   TEAMS_COLLECTION,
   TEAM_ID_RE,
   allowedLogoBuckets,
+  coachUidsFromTeam,
   maskTeamId,
+  mirrorWriteBody,
   pickTeamImage,
   planMirrorAction,
+  plannedCoachUids,
   repUidsFromTeam,
 } = require("../functions/cp-club-mirror");
 
@@ -42,7 +48,11 @@ const PROJECT_ID = "fc-football-6c8dc";
 const SEED_MARK = "g4-seed";
 const SAMPLE_SIZE = 10;
 const SAMPLE_SEED = "cp-club-mirror-sample-v1";
-const TEAM_SELECT_FIELDS = [...REP_STRING_FIELDS, REP_LIST_FIELD, "name", ...TEAM_AVATAR_FIELDS, "image", "imageVariants", "id"];
+// 計畫寫入筆數硬上限（v4-2）：超過就停下回報、不執行，先查原因
+const PLAN_MAX = 1000;
+const TEAM_SELECT_FIELDS = [...REP_STRING_FIELDS, REP_LIST_FIELD, COACH_LIST_FIELD, "name", ...TEAM_AVATAR_FIELDS, "image", "imageVariants", "id"];
+// 鏡像可出現的欄位（必有四欄＋非必有 coachUids）；其他欄位視為要收編移除
+const KNOWN_MIRROR_FIELDS = [...MIRROR_FIELDS, ...MIRROR_OPTIONAL_FIELDS];
 
 const REPO_ROOT = path.resolve(__dirname, "..");
 const DOCS_DIR = path.resolve(REPO_ROOT, "docs");
@@ -148,8 +158,23 @@ function independentRepUids(team) {
   return Array.from(s).sort();
 }
 
+/** 獨立重寫版教練清單（抽樣比對用，不呼叫 coachUidsFromTeam）。 */
+function independentCoachUids(team) {
+  const s = new Set();
+  if (Array.isArray(team.coachUids)) {
+    team.coachUids.forEach((u) => { if (typeof u === "string" && u !== "") s.add(u); });
+  }
+  return Array.from(s).sort();
+}
+
 function sameList(a, b) {
   return a.length === b.length && a.every((v, i) => v === b[i]);
+}
+
+/** 鏡像現有 coachUids（缺值＝[]）排序後是否等於計畫。 */
+function sameCoaches(data, planned) {
+  const cur = data && Array.isArray(data.coachUids) ? [...data.coachUids].sort() : [];
+  return sameList(cur, planned || []);
 }
 
 // ── 讀取（先讀鏡像、再讀主站，與觸發器同順序）──────────────────────────────
@@ -179,7 +204,7 @@ function buildPlan({ mirrors, teams, buckets }) {
   const stats = {
     teamsRead: teams.size, mirrorsRead: mirrors.size,
     skipBadId: 0, skipNoReps: 0, dataIdMismatch: 0,
-    create: 0, update: 0, same: 0, adopt: 0, clearReps: 0, orphan: 0,
+    create: 0, update: 0, same: 0, adopt: 0, clearReps: 0, orphan: 0, withCoaches: 0,
     image: { ok: 0, none: 0, "not-allowed": 0, format: 0 },
     independentMismatch: 0,
   };
@@ -194,12 +219,13 @@ function buildPlan({ mirrors, teams, buckets }) {
     const plan = planMirrorAction({ teamExists: true, teamData: team, mirrorExists: !!mirror, mirrorData: mirror ? mirror.data : null, buckets });
     const independent = independentRepUids(team);
     const reps = repUidsFromTeam(team);
-    if (!sameList(independent, reps)) stats.independentMismatch += 1;
+    if (!sameList(independent, reps) || !sameList(independentCoachUids(team), coachUidsFromTeam(team))) stats.independentMismatch += 1;
     samplesPool.push(id);
     if (plan.action === "skip-no-reps") { stats.skipNoReps += 1; continue; }
     stats.image[pickTeamImage(team, buckets).reason] += 1;
     if (plan.action === "none") { stats.same += 1; continue; }
-    const extraKeys = mirror ? Object.keys(mirror.data).filter((k) => !MIRROR_FIELDS.includes(k)) : [];
+    const extraKeys = mirror ? Object.keys(mirror.data).filter((k) => !KNOWN_MIRROR_FIELDS.includes(k)) : [];
+    if (plannedCoachUids(plan.doc).length > 0) stats.withCoaches += 1;
     if (!mirror) stats.create += 1;
     else {
       stats.update += 1;
@@ -232,8 +258,10 @@ function seedCount(mirrors) {
 function formatPlanReport({ plan, mirrors, teams, buckets }) {
   const s = plan.stats;
   const lines = [];
-  const red = s.independentMismatch > 0 || buckets.length === 0;
-  if (red) lines.push("!!! 標紅：不得執行（獨立重寫版不一致或白名單空）!!!");
+  const tooLarge = plan.entries.length > PLAN_MAX;
+  const red = s.independentMismatch > 0 || buckets.length === 0 || tooLarge;
+  if (red) lines.push("!!! 標紅：不得執行（獨立重寫版不一致、白名單空或寫入筆數超過上限）!!!");
+  if (tooLarge) lines.push(`寫入筆數 ${plan.entries.length} 超過上限 ${PLAN_MAX}：停下回報，先查原因`);
   lines.push(`計畫雜湊 sha256=${plan.planHash}`);
   lines.push(`寫入筆數 ${plan.entries.length}（--confirm-count 用這個）`);
   lines.push(`白名單 bucket：[${buckets.join(", ")}]${buckets.length === 0 ? "（空，停止）" : ""}`);
@@ -241,6 +269,7 @@ function formatPlanReport({ plan, mirrors, teams, buckets }) {
   lines.push(`  跳過：id 不合格 ${s.skipBadId}、無代表且從未建鏡像 ${s.skipNoReps}`);
   lines.push(`  data.id≠doc id ${s.dataIdMismatch}（只計數，鏡像一律用文件路徑 id）`);
   lines.push(`  create ${s.create}｜update ${s.update}（其中收編非四欄文件 ${s.adopt}、代表清空改空名單 ${s.clearReps}）｜相同不寫 ${s.same}｜孤兒（鏡像有、主站無，將刪）${s.orphan}`);
+  lines.push(`  計畫寫入中帶教練 coachUids ${s.withCoaches} 筆`);
   lines.push(`  image：通過 ${s.image.ok}、無圖 ${s.image.none}、非白名單 bucket／網域 ${s.image["not-allowed"]}、過長或格式錯 ${s.image.format}`);
   lines.push(`  獨立重寫版與 repUidsFromTeam 不一致 ${s.independentMismatch}（全部 ${s.teamsRead - s.skipBadId} 隊逐一比對）`);
   lines.push("收編文件逐欄差異（現有 → 計畫）：");
@@ -250,6 +279,11 @@ function formatPlanReport({ plan, mirrors, teams, buckets }) {
     const keys = new Set([...Object.keys(a.before), ...MIRROR_FIELDS]);
     for (const k of [...keys].sort()) {
       if (k === "srcUpdatedAt") { lines.push("    srcUpdatedAt：改為寫入時間"); continue; }
+      if (k === COACH_LIST_FIELD) {
+        const before = Array.isArray(a.before[k]) ? a.before[k].length : 0;
+        lines.push(`    coachUids：${sameCoaches(a.before, plannedCoachUids(a.after)) ? "相同" : "不同"}（${before} 人 → ${plannedCoachUids(a.after).length} 人）`);
+        continue;
+      }
       if (!MIRROR_FIELDS.includes(k)) { lines.push(`    ${k}：有 → 移除`); continue; }
       const before = a.before[k];
       const after = a.after[k];
@@ -268,12 +302,14 @@ function formatPlanReport({ plan, mirrors, teams, buckets }) {
     const team = teams.get(id) || {};
     const reps = repUidsFromTeam(team);
     const independent = independentRepUids(team);
-    const fields = [...REP_STRING_FIELDS, REP_LIST_FIELD].map((f) => `${f}=${describeValue(team[f])}`).join(" ");
+    const fields = [...REP_STRING_FIELDS, REP_LIST_FIELD, COACH_LIST_FIELD].map((f) => `${f}=${describeValue(team[f])}`).join(" ");
     const mirror = mirrors.get(id);
     const name = typeof team.name === "string" && team.name.length > 0 ? team.name : null;
     const nameCmp = mirror ? (mirror.data.name === name ? "與鏡像相同" : "與鏡像不同") : "無鏡像";
     const img = pickTeamImage(team, buckets);
-    lines.push(`  ${maskTeamId(id)}｜${fields}｜計畫 ${describeValue(reps)}｜獨立 ${describeValue(independent)}｜${sameList(reps, independent) ? "一致" : "!!不一致!!"}｜name ${name === null ? "null" : "有"}，${nameCmp}｜image ${img.reason}${img.image ? ` ${bucketOf(img.image)}` : ""}`);
+    const coaches = coachUidsFromTeam(team);
+    const coachSame = sameList(coaches, independentCoachUids(team));
+    lines.push(`  ${maskTeamId(id)}｜${fields}｜計畫 ${describeValue(reps)}｜獨立 ${describeValue(independent)}｜${sameList(reps, independent) ? "一致" : "!!不一致!!"}｜教練 ${describeValue(coaches)} ${coachSame ? "一致" : "!!不一致!!"}｜name ${name === null ? "null" : "有"}，${nameCmp}｜image ${img.reason}${img.image ? ` ${bucketOf(img.image)}` : ""}`);
   }
   return { lines, red };
 }
@@ -316,6 +352,7 @@ async function runExecute({ db, cpDb, FieldValue, args, buckets, now = () => new
   const plan = buildPlan({ ...state, buckets });
   if (buckets.length === 0) throw new Error("LOGO_BUCKETS_EMPTY");
   if (plan.stats.independentMismatch > 0) throw new Error("INDEPENDENT_MISMATCH");
+  if (plan.entries.length > PLAN_MAX) throw new Error("PLAN_TOO_LARGE");
   if (plan.planHash !== args.planHash) throw new Error("PLAN_HASH_MISMATCH");
   if (plan.entries.length !== args.confirmCount) throw new Error("CONFIRM_COUNT_MISMATCH");
 
@@ -360,7 +397,7 @@ async function runExecute({ db, cpDb, FieldValue, args, buckets, now = () => new
       const expected = entry.op === "delete" ? "delete" : "set";
       if (current.action !== expected || (expected === "set" && !isDeepStrictEqual(current.doc, entry.doc))) return "skip-team-changed";
       if (entry.op === "delete") tx.delete(ref);
-      else tx.set(ref, { repUids: entry.doc.repUids, name: entry.doc.name, image: entry.doc.image, srcUpdatedAt: FieldValue.serverTimestamp() });
+      else tx.set(ref, { ...mirrorWriteBody(entry.doc), srcUpdatedAt: FieldValue.serverTimestamp() });
       return "applied";
     });
     if (outcome === "applied") record.applied.push({ id: entry.id, op: entry.op, doc: entry.doc });
@@ -376,8 +413,10 @@ async function runExecute({ db, cpDb, FieldValue, args, buckets, now = () => new
     const snap = await cpDb.collection(CP_CLUBS_COLLECTION).doc(a.id).get();
     if (a.op === "delete") { if (snap.exists) readbackMismatch += 1; continue; }
     const data = snap.exists ? snap.data() : null;
-    const ok = data && Object.keys(data).sort().join(",") === [...MIRROR_FIELDS].sort().join(",")
-      && sameList(data.repUids, a.doc.repUids) && data.name === a.doc.name && data.image === a.doc.image;
+    const wantKeys = plannedCoachUids(a.doc).length > 0 ? [...MIRROR_FIELDS, COACH_LIST_FIELD] : [...MIRROR_FIELDS];
+    const ok = data && Object.keys(data).sort().join(",") === wantKeys.sort().join(",")
+      && sameList(data.repUids, a.doc.repUids) && sameCoaches(data, plannedCoachUids(a.doc))
+      && data.name === a.doc.name && data.image === a.doc.image;
     if (!ok) readbackMismatch += 1;
   }
   const seedLeft = (await cpDb.collection(CP_CLUBS_COLLECTION).where("seededBy", "==", SEED_MARK).count().get()).data().count;
@@ -392,6 +431,7 @@ function isStillAsApplied(applied, snap) {
   if (applied.op === "delete") return !snap.exists;
   const data = snap.exists ? snap.data() : null;
   return !!data && Array.isArray(data.repUids) && sameList(data.repUids, applied.doc.repUids)
+    && sameCoaches(data, plannedCoachUids(applied.doc))
     && data.name === applied.doc.name && data.image === applied.doc.image;
 }
 
@@ -465,10 +505,12 @@ if (require.main === module) {
 
 module.exports = {
   DEFAULT_OUT_DIR,
+  PLAN_MAX,
   SEED_MARK,
   buildPlan,
   deserialize,
   formatPlanReport,
+  independentCoachUids,
   independentRepUids,
   loadState,
   parseArgs,

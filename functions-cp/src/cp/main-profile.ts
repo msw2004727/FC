@@ -8,7 +8,9 @@
  * 隊伍雙鍵（顧問 §3.846）：舊俱樂部的 teams 文件 id 與文件內 id 欄位（自訂 id）可能不同；報隊存文件 id、users.teamIds 存自訂 id，
  * 兩把鍵都由 readMainTeamKeys 換算（主站同一套退路見 R-ID-004、firebase-service.js fetchTeamIfMissing）。
  */
+import { logger } from 'firebase-functions/v2';
 import { TEAM_ID_RE, readDoc, type CpDeps } from './context.js';
+import { CpError, unavailable } from './errors.js';
 
 /** 名單身分快照白名單（與 FC-B src/data/user-roles.ts KNOWN_ROLES 相同）。 */
 export const ROSTER_ROLES = ['user', 'coach', 'captain', 'team_leader', 'venue_owner', 'admin', 'super_admin'] as const;
@@ -77,4 +79,81 @@ export async function readMainTeamKeys(deps: CpDeps, teamId: string): Promise<st
   if (!TEAM_ID_RE.test(teamId)) return [];
   const team = await readDoc(deps, null, deps.mainDb.doc(`teams/${teamId}`));
   return mainTeamKeysOf(teamId, team.exists ? team.get('id') : undefined);
+}
+
+// ── 俱樂部小組（第二段，計畫書 v2-1／v3-1）──────────────────────────────
+/** 小組代號：sg01～sg20（與主站 firestore.rules teams/{teamId}/subgroups/{sgId} 相同）。 */
+export const SUBGROUP_ID_RE = /^sg(0[1-9]|1[0-9]|20)$/;
+/** 小組名稱上限（主站 Rules：trim 後非空、≤20）。 */
+export const SUBGROUP_NAME_MAX = 20;
+/** 小組成員上限（主站 Rules ≤200）。超過視為資料壞掉、fail-closed。 */
+export const SUBGROUP_MEMBERS_MAX = 200;
+
+/**
+ * 交易外讀主站一律經過這裡（顧問硬條件 2）：任何例外都轉成 unavailable／MAIN_DB_UNAVAILABLE，
+ * 呼叫端在交易開始前就停下，不寫任何東西。log 只記動作名與錯誤類型，不記 uid 與輸入。
+ */
+export async function readMainOrUnavailable<T>(action: string, p: () => Promise<T>): Promise<T> {
+  try {
+    return await p();
+  } catch (e) {
+    if (e instanceof CpError) throw e;
+    logger.warn('cpEntry main db read failed', { action, error: (e as Error)?.name ?? 'Error', code: (e as { code?: unknown })?.code ?? null });
+    throw unavailable('MAIN_DB_UNAVAILABLE');
+  }
+}
+
+/** 小組文件現況（純函式）：gone＝不存在、世代不同或形狀壞掉；ok 時帶名稱與成員。 */
+export type SubgroupState = { ok: false } | { ok: true; name: string; memberUids: string[] };
+export function subgroupStateOf(data: Record<string, unknown> | null | undefined, wantGen: number): SubgroupState {
+  if (!data) return { ok: false };
+  const gen = data.gen as { toMillis?: () => number } | null | undefined;
+  // gen 存伺服器時間戳（第一段定案）；不是 Timestamp 就當壞資料
+  if (!gen || typeof gen.toMillis !== 'function' || gen.toMillis() !== wantGen) return { ok: false };
+  const name = typeof data.name === 'string' ? data.name.trim() : '';
+  if (!name || [...name].length > SUBGROUP_NAME_MAX) return { ok: false };
+  const raw = data.memberUids;
+  if (!Array.isArray(raw) || raw.length > SUBGROUP_MEMBERS_MAX) return { ok: false };
+  return { ok: true, name, memberUids: raw.filter((u): u is string => typeof u === 'string' && u.length > 0) };
+}
+
+/** 主站 teams 文件上的幹部欄位（第一段「本隊成員」也算這些人）：captain／creator／owner／leaderUid／leaderUids／coachUids。 */
+export function isMainTeamStaffUid(teamData: Record<string, unknown> | null | undefined, uid: string): boolean {
+  if (!teamData || !uid) return false;
+  for (const f of ['captainUid', 'creatorUid', 'ownerUid', 'leaderUid']) {
+    if (teamData[f] === uid) return true;
+  }
+  for (const f of ['leaderUids', 'coachUids']) {
+    const list = teamData[f];
+    if (Array.isArray(list) && list.includes(uid)) return true;
+  }
+  return false;
+}
+
+/** 主站 teams 文件的教練清單是否含本人（教練報名的即時核對）。 */
+export function isMainTeamCoachUid(teamData: Record<string, unknown> | null | undefined, uid: string): boolean {
+  const list = teamData?.coachUids;
+  return !!uid && Array.isArray(list) && list.includes(uid);
+}
+
+/**
+ * 小組隊的「本隊成員」（即時，純函式）：主站 users 有效隊伍清單（規則 E）含本隊任一把鍵（文件 id 或自訂 id），
+ * 或本人在主站 teams 文件的幹部欄位上。teamData 為 null（teams 不存在）時只認文件 id。
+ */
+export function isLiveClubMember(mainTeamIds: string[], teamId: string, teamData: Record<string, unknown> | null, uid: string): boolean {
+  if (!TEAM_ID_RE.test(teamId)) return false;
+  const keys = mainTeamKeysOf(teamId, teamData ? teamData.id : undefined);
+  return keys.some(k => mainTeamIds.includes(k)) || isMainTeamStaffUid(teamData, uid);
+}
+
+/** 讀主站小組文件（交易外，1 讀）。 */
+export async function readMainSubgroup(deps: CpDeps, teamId: string, sgId: string): Promise<Record<string, unknown> | null> {
+  const snap = await readDoc(deps, null, deps.mainDb.doc(`teams/${teamId}/subgroups/${sgId}`));
+  return snap.exists ? (snap.data() as Record<string, unknown>) : null;
+}
+
+/** 讀主站 teams 文件（交易外，1 讀）。不存在回 null。 */
+export async function readMainTeam(deps: CpDeps, teamId: string): Promise<Record<string, unknown> | null> {
+  const snap = await readDoc(deps, null, deps.mainDb.doc(`teams/${teamId}`));
+  return snap.exists ? (snap.data() as Record<string, unknown>) : null;
 }

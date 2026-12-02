@@ -514,3 +514,64 @@ describe("functions/index.js 接線", () => {
     expect(getFirestore).not.toHaveBeenCalled();
   });
 });
+
+// ── 俱樂部小組第二段：coachUids 鏡像（計畫書 v3-4 甲）──────────────────────
+describe("coachUids 鏡像", () => {
+  const { coachUidsFromTeam, mirrorWriteBody, PROJECTION_FIELDS } = mirror;
+
+  test("教練＝主站 Rules isCurrentUserTeamStaff 的 coachUids 分支：清單內非空字串，去重排序；其他欄位不算", () => {
+    const rules = fs.readFileSync(path.join(ROOT, "firestore.rules"), "utf8");
+    expect(rules).toContain("request.auth.uid in get(/databases/$(database)/documents/teams/$(teamId)).data.coachUids");
+    expect(coachUidsFromTeam({ coachUids: ["U_b", "U_a", "U_a", "", 5, null, { u: 1 }] })).toEqual(["U_a", "U_b"]);
+    expect(coachUidsFromTeam({ coachUids: "U_a" })).toEqual([]);
+    expect(coachUidsFromTeam({ coachUid: "U_a", captainUid: "U_c" })).toEqual([]);
+    expect(coachUidsFromTeam(null)).toEqual([]);
+  });
+
+  test("教練不混進 repUids；沒有教練時鏡像內容與加教練前完全相同（不帶 coachUids 鍵）", () => {
+    expect(clubMirrorFromTeam({ captainUid: "U_cap", coachUids: ["U_co"], name: "隊" }))
+      .toEqual({ repUids: ["U_cap"], coachUids: ["U_co"], name: "隊", image: null });
+    expect(clubMirrorFromTeam({ captainUid: "U_cap", coachUids: [], name: "隊" })).toEqual({ repUids: ["U_cap"], name: "隊", image: null });
+    expect(mirrorWriteBody({ repUids: [], coachUids: [], name: null, image: null })).toEqual({ repUids: [], name: null, image: null });
+  });
+
+  test("needsWrite：教練增減、順序不同、欄位型別錯", () => {
+    const planned = { repUids: ["U_a"], coachUids: ["U_c1", "U_c2"], name: "隊", image: null };
+    expect(needsWrite({ repUids: ["U_a"], coachUids: ["U_c2", "U_c1"], name: "隊", image: null, srcUpdatedAt: 1 }, planned)).toBe(false);
+    expect(needsWrite({ repUids: ["U_a"], coachUids: ["U_c1"], name: "隊", image: null }, planned)).toBe(true);
+    expect(needsWrite({ repUids: ["U_a"], name: "隊", image: null }, planned)).toBe(true);
+    // 教練全被移除：既有鏡像還有 coachUids → 要重寫（整份 set 讓欄位消失）
+    expect(needsWrite({ repUids: ["U_a"], coachUids: ["U_c1"], name: "隊", image: null }, { repUids: ["U_a"], name: "隊", image: null })).toBe(true);
+    expect(needsWrite({ repUids: ["U_a"], coachUids: "U_c1,U_c2", name: "隊", image: null }, planned)).toBe(true);
+  });
+
+  test("投影含 coachUids：只改教練也會觸發同步", () => {
+    expect(PROJECTION_FIELDS).toContain("coachUids");
+  });
+
+  test("觸發器：加教練 → 整份 set 帶 coachUids；撤職到 0 位 → 欄位消失；只有教練沒有代表不建鏡像", async () => {
+    const before = { captainUid: "U_cap", name: "隊" };
+    const after = { captainUid: "U_cap", name: "隊", coachUids: ["U_co"] };
+    let world = createWorld({ teams: { [TEAM_ID]: after }, clubs: { [TEAM_ID]: { repUids: ["U_cap"], name: "隊", image: null, srcUpdatedAt: 1 } } });
+    await expect(makeHandler(world)(makeEvent(before, after))).resolves.toEqual({ status: "set" });
+    expect(world.counters.sets[0].data).toEqual({ repUids: ["U_cap"], coachUids: ["U_co"], name: "隊", image: null, srcUpdatedAt: SERVER_TS });
+
+    world = createWorld({ teams: { [TEAM_ID]: before }, clubs: { [TEAM_ID]: { repUids: ["U_cap"], coachUids: ["U_co"], name: "隊", image: null, srcUpdatedAt: 1 } } });
+    await expect(makeHandler(world)(makeEvent(after, before))).resolves.toEqual({ status: "set" });
+    expect(Object.keys(world.store.cpClubs[TEAM_ID]).sort()).toEqual(["image", "name", "repUids", "srcUpdatedAt"]);
+
+    const onlyCoach = { name: "隊", coachUids: ["U_co"] };
+    world = createWorld({ teams: { [TEAM_ID]: onlyCoach } });
+    await expect(makeHandler(world)(makeEvent({ name: "隊" }, onlyCoach))).resolves.toEqual({ status: "skip-no-reps" });
+    expect(world.counters.sets).toHaveLength(0);
+  });
+
+  test("log 不含教練 uid，只記人數", async () => {
+    const team = { captainUid: "U_cap", coachUids: ["U_secret_coach"], name: "隊" };
+    const world = createWorld({ teams: { [TEAM_ID]: team } });
+    await makeHandler(world)(makeEvent(undefined, team));
+    const all = JSON.stringify([world.logger.info.mock.calls, world.logger.warn.mock.calls, world.logger.error.mock.calls]);
+    expect(all).not.toContain("U_secret_coach");
+    expect(all).toContain("coachCount");
+  });
+});

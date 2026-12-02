@@ -53,6 +53,23 @@ service cloud.firestore {
         && exists(clubPath(teamId))
         && uid() in get(clubPath(teamId)).data.repUids;
     }
+    // 俱樂部小組第二段（計畫書 v3-4）：鏡像上的教練（cpClubs.coachUids 只在非空時存在，缺值當空清單）。
+    // 與 isRepOf 同一份文件，重複 get 不另算文件讀取。撤職時觸發器重寫鏡像，這裡立即失效。
+    function isCoachOf(teamId) {
+      return signedIn() && teamId is string
+        && exists(clubPath(teamId))
+        && uid() in get(clubPath(teamId)).data.get('coachUids', []);
+    }
+    // 教練只看自己報的隊：報隊私密是教練隊（regRole == 'coach'）、報隊者是本人、本人目前仍是鏡像上的教練。
+    // 欄位直接比對（不用 get 預設值），列表查詢必須帶 regRole、registeredByUid、teamId 三個等值條件才能證明。
+    function isCoachRegistrant(d) {
+      return signedIn() && d.regRole == 'coach' && d.registeredByUid == uid() && isCoachOf(d.teamId);
+    }
+    function entryPrivatePath(cid, enId) { return /databases/$(database)/documents/competitions/$(cid)/entryPrivate/$(enId); }
+    // 球員所屬報隊是本人報的教練隊（rosterPrivate 不存報隊者 uid，讀該隊 entryPrivate 判斷）。
+    function isCoachRosterOf(cid, d) {
+      return signedIn() && d.enId is string && isCoachRegistrant(get(entryPrivatePath(cid, d.enId)).data);
+    }
     // 賽事內主辦角色（staff/{uid}.roles，伺服器寫）：host＝個人主辦、coHost＝共同主辦
     function hasStaffRole(cid, roles) {
       return signedIn() && exists(staffPath(cid))
@@ -550,22 +567,31 @@ service cloud.firestore {
         allow write: if false;
       }
 
-      // 私密：主辦、共同主辦、管理員、該隊代表（鏡像）；rosterPrivate 另加本人
+      // 私密：主辦、共同主辦、管理員、該隊代表（鏡像）；rosterPrivate 另加本人。
+      // 俱樂部小組第二段：另加「報這隊的教練」，放進既有 canReadComp(cid) && (…) 的括號內，與代表分支共用同一次 canReadComp
+      // （實測 Rules 的 && 不會省掉右側的運算式成本，另開一個 canReadComp 分支會讓拒絕路徑多吃一整份預算）。
+      // 等價於「既有條件 || (canReadComp(cid) && 教練分支)」，既有條件語意不變。
       match /entryPrivate/{enId} {
-        allow get: if canManageComp(cid) || (canReadComp(cid) && isRepOf(resource.data.teamId));
+        allow get: if canManageComp(cid)
+          || (canReadComp(cid) && (isRepOf(resource.data.teamId) || isCoachRegistrant(resource.data)));
         allow list: if request.query.limit != null && request.query.limit <= 100 && (
-          canManageComp(cid) || (canReadComp(cid) && isRepOf(resource.data.teamId))
+          canManageComp(cid)
+          || (canReadComp(cid) && (isRepOf(resource.data.teamId) || isCoachRegistrant(resource.data)))
         );
         allow write: if false;
       }
+      // 教練隊的球員私密：讀所屬報隊的 entryPrivate 判斷（不在 rosterPrivate 複製報隊者 uid；帳號刪除清掉 registeredByUid 後自然失效）。
+      // 列表查詢必須帶 enId 等值條件。
       match /rosterPrivate/{plId} {
         allow get: if canManageComp(cid)
           || (canReadComp(cid) && (isRepOf(resource.data.teamId)
-              || (signedIn() && resource.data.uid != null && resource.data.uid == uid())));
+              || (signedIn() && resource.data.uid != null && resource.data.uid == uid())
+              || isCoachRosterOf(cid, resource.data)));
         allow list: if request.query.limit != null && request.query.limit <= 100 && (
           canManageComp(cid)
           || (canReadComp(cid) && (isRepOf(resource.data.teamId)
-              || (signedIn() && resource.data.uid == uid())))
+              || (signedIn() && resource.data.uid == uid())
+              || isCoachRosterOf(cid, resource.data)))
         );
         allow write: if false;
       }
