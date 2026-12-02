@@ -216,8 +216,9 @@ export function planRoundRobin(input: PlanInput): PlanResult {
     // 與當天時段沒交集就當那天沒有午休。teamIds 空，不影響每隊休息判斷。
     if (brk) {
       const bw = breakWindow(day.date, brk, utcOffset);
-      if (bw) breakStartOf.set(day.date, bw.startMs);
       if (bw && bw.startMs < win.endMs && bw.endMs > win.startMs) {
+        // 三方審 B3：只有和當天時段有交集才分上下午；沒交集的日子 perDay 不帶 am／pm
+        breakStartOf.set(day.date, bw.startMs);
         for (const v of engineVenues) occupied.push({ venueId: v.venueId, startMs: bw.startMs, endMs: bw.endMs, teamIds: [] });
       }
     }
@@ -278,8 +279,8 @@ export function planRoundRobin(input: PlanInput): PlanResult {
   }
   const perDay: PerDay[] = daysUsed.map(date => {
     const rows = placedRows.filter(r => r.date === date);
-    if (!brk) return { date, n: rows.length };
-    const cut = breakStartOf.get(date) ?? Number.POSITIVE_INFINITY;
+    const cut = breakStartOf.get(date);
+    if (!brk || cut == null) return { date, n: rows.length };
     const am = rows.filter(r => r.match.kickoffMs < cut).length;
     return { date, n: rows.length, am, pm: rows.length - am };
   });

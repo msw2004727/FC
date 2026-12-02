@@ -696,7 +696,8 @@ export async function swapSlots(deps: CpDeps, caller: Caller, gate: GateResult, 
     const touched: Array<{ m: DocumentSnapshot; pair: [number, number] }> = [];
     for (const m of ms) {
       const pair = matchSlotsOf(m.get('slots'), sched.n);
-      if (!pair) throw new Error('swapSlots: match without valid slots');
+      // 三方審 B1：場次沒有合法籤位＝資料和 slot 模式不一致，照契約回 SLOTS_NOT_FILLED（不是 internal）
+      if (!pair) throw pre('SLOTS_NOT_FILLED');
       for (const [k, side] of [[pair[0], 'home'], [pair[1], 'away']] as const) {
         const t = m.get(side) as Record<string, unknown> | undefined;
         if (!sideOfSlot.has(k) && t && typeof t.teamId === 'string') sideOfSlot.set(k, { teamId: t.teamId, name: t.name ?? null, logo: t.logo ?? null });
@@ -710,6 +711,8 @@ export async function swapSlots(deps: CpDeps, caller: Caller, gate: GateResult, 
     const tb = sideOfSlot.get(b);
     // I3：場次上的隊伍必須和 draw.slots 一致；不一致代表資料毀損，不動
     if (!ta || !tb || ta.teamId !== slots[a - 1] || tb.teamId !== slots[b - 1]) throw pre('SLOTS_NOT_FILLED');
+    // 三方審 B1：要改寫的場次裡，對方籤位也必須有隊伍（資料毀損時不拋 TypeError）
+    for (const t of touched) for (const k of t.pair) if (!sideOfSlot.has(k)) throw pre('SLOTS_NOT_FILLED');
     const swapped = (k: number): TeamSide => (k === a ? tb : k === b ? ta : sideOfSlot.get(k)!);
     const shards = await readShards(deps, tx, cid, touched.map(t => summaryShardIdOf(kickoffMsOf(t.m), UTC_OFFSET)));
     const sRef = standingRef(deps, cid, dvId, 'group', 'A');
@@ -796,7 +799,7 @@ export async function resizeDivision(deps: CpDeps, caller: Caller, gate: GateRes
     const now = FieldValue.serverTimestamp();
     tx.update(dvRef, { maxTeams, updatedAt: now });
     tx.update(deps.db.doc(`competitions/${cid}`), { stateVersion: FieldValue.increment(1), updatedAt: now });
-    writeAudit(deps, tx, cid, caller, 'resizeDivision', { dvId, from, to: maxTeams, cleared: schedule != null });
+    writeAudit(deps, tx, cid, caller, 'resizeDivision', { dvId, from, to: maxTeams, cleared });
     return { dvId, maxTeams, cleared };
   });
 }

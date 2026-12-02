@@ -197,6 +197,24 @@ describe('籤位模型 S3：swapSlots', () => {
     await fails(swap(s, dvId, 1, 2, sched.version), 'SLOTS_NOT_FILLED');
   });
 
+  it('S3-W6 資料毀損（三方審 B1）：某場沒有合法籤位、或對方籤位沒有隊伍 → SLOTS_NOT_FILLED（不是 internal），什麼都沒動', async () => {
+    const { s, dvId } = await lockedFilled();
+    const v0 = (await dvData(s, dvId)).schedule.version as number;
+    const ms0 = await matchesIn(s, dvId);
+    const ref = (m: any) => db().doc(`competitions/${s.cid}/matches/${m.id ?? m.mtId}`);
+    // ① 不牽涉 a、b 的場次籤位壞掉
+    const other = ms0.find((m: any) => !m.slots.includes(1) && !m.slots.includes(2))!;
+    await ref(other).update({ slots: ['x', 'y'] });
+    await fails(swap(s, dvId, 1, 2, v0), 'SLOTS_NOT_FILLED');
+    await ref(other).update({ slots: other.slots });
+    // ② 籤位 3 在所有場次的隊伍都被清掉（毀損）；對調 1、2 會改寫含籤位 1 的「1 對 3」那場
+    for (const m of ms0.filter((x: any) => x.slots.includes(3))) {
+      await ref(m).update({ [m.slots[0] === 3 ? 'home.teamId' : 'away.teamId']: null });
+    }
+    await fails(swap(s, dvId, 1, 2, v0), 'SLOTS_NOT_FILLED');
+    expect((await dvData(s, dvId)).schedule.version).toBe(v0);
+  });
+
   it('S3-W5 參數：同籤位、超出籤位數、非整數 → FIELD_RANGE；非主辦 → permission-denied', async () => {
     const { s, dvId } = await lockedFilled();
     const v = (await dvData(s, dvId)).schedule.version as number;
@@ -254,20 +272,20 @@ describe('籤位模型 S3：resizeDivision', () => {
     // 另一組不受影響
     expect(await matchesIn(s, other)).toHaveLength(1);
     expect((await compData(s.cid)).stateVersion).toBe(before.stateVersion + 1);
-    expect(await auditsOf(s.cid, 'resizeDivision')).toEqual([{ dvId, from: 4, to: 6, cleared: true }]);
+    expect(await auditsOf(s.cid, 'resizeDivision')).toEqual([{ dvId, from: 4, to: 6, cleared: 6 }]);
     expect(await auditsOf(s.cid, 'clearSchedule')).toEqual([{ dvId, removed: 6, via: 'resizeDivision' }]);
     // 改完可以重新產生（N＝6，15 場）
     expect(await ok(gen(s, dvId))).toMatchObject({ matchCount: 15, teamCount: 6 });
   });
 
-  it('S3-R4 沒有賽程：直接改；cleared 0、稽核 cleared:false；帶旗標也只是改值', async () => {
+  it('S3-R4 沒有賽程：直接改；cleared 0、稽核 cleared:0（三方審 B2：寫場數）；帶旗標也只是改值', async () => {
     const s = await setup([{ max: 4, approve: 2 }]);
     const dvId = s.dvIds[0];
     expect(await ok(resize(s, dvId, 3))).toEqual({ dvId, maxTeams: 3, cleared: 0 });
     expect(await ok(resize(s, dvId, 8, { clearSchedule: true }))).toEqual({ dvId, maxTeams: 8, cleared: 0 });
     expect((await dvData(s, dvId)).maxTeams).toBe(8);
     expect(await auditsOf(s.cid, 'resizeDivision')).toEqual(expect.arrayContaining([
-      { dvId, from: 4, to: 3, cleared: false }, { dvId, from: 3, to: 8, cleared: false }
+      { dvId, from: 4, to: 3, cleared: 0 }, { dvId, from: 3, to: 8, cleared: 0 }
     ]));
   });
 

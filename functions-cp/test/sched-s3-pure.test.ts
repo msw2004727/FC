@@ -70,10 +70,28 @@ describe('S3 午休與 perDay', () => {
     expect(withoutPerDay(r)).not.toEqual(withoutPerDay(planRoundRobin(base())));
   });
 
-  it('午休與當天時段沒交集：排法與沒午休相同（perDay 仍帶 am／pm）', () => {
+  it('午休與當天時段沒交集：排法與沒午休相同，perDay 不帶 am／pm（三方審 B3）', () => {
     const r = planRoundRobin(base({ breakStart: '19:00', breakEnd: '20:00' }));
     expect(withoutPerDay(r)).toEqual(withoutPerDay(planRoundRobin(base())));
-    for (const d of r.perDay) expect(d).toEqual({ date: d.date, n: d.n, am: d.n, pm: 0 });
+    for (const d of r.perDay) expect(Object.keys(d).sort()).toEqual(['date', 'n']);
+  });
+
+  it('只有部分日子和午休有交集：有交集的日子帶 am／pm，沒交集的日子只有 n（三方審 B3）', () => {
+    const r = planRoundRobin(base({
+      breakStart: '12:00', breakEnd: '13:00',
+      days: [{ date: '2026-12-05', start: '09:00', end: '18:00' }, { date: '2026-12-06', start: '18:00', end: '23:00' }],
+    }));
+    const d1 = r.perDay.find(d => d.date === '2026-12-05')!;
+    const d2 = r.perDay.find(d => d.date === '2026-12-06')!;
+    expect(d1.am! + d1.pm!).toBe(d1.n);
+    // 上午＝開賽早於當天午休開始（12:00）的場數，直接從場次核對（突變 M16 要抓得到）
+    const noon = ms('2026-12-05', '12:00');
+    const dayEnd = ms('2026-12-05', '23:59');
+    const placed = r.matches.filter(m => m.kickoffMs != null && m.kickoffMs < dayEnd && m.kickoffMs >= ms('2026-12-05', '00:00'));
+    expect(d1.am).toBe(placed.filter(m => m.kickoffMs! < noon).length);
+    expect(d1.am).toBeGreaterThan(0);
+    expect(d1.pm).toBeGreaterThan(0);
+    expect(Object.keys(d2).sort()).toEqual(['date', 'n']);
   });
 
   it('午休參數不合：只給一個、格式錯、開始不早於結束 → RangeError(break)', () => {
