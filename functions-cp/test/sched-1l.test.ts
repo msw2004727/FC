@@ -32,8 +32,12 @@ describe('generateSchedule lockRosters 參數', () => {
   it('dryRun 與 lockRosters 一起帶時型別錯照樣擋', async () => {
     await expect(gen({ dryRun: true, lockRosters: 'yes' })).rejects.toMatchObject({ reason: 'FIELD_TYPE', params: { field: 'lockRosters' } });
   });
-  it('未知鍵仍回 UNKNOWN_FIELD（午休參數是 1b，1L 不收）', async () => {
-    await expect(gen({ lockRosters: true, breakStart: '12:00' })).rejects.toMatchObject({ reason: 'UNKNOWN_FIELD', params: { field: 'breakStart' } });
+  // 測試同步更新（籤位模型 S3）：午休參數已併入 generateSchedule（1b），改驗「未知鍵仍擋」與「午休只給一個」
+  it('未知鍵仍回 UNKNOWN_FIELD（expectTeams 不收，顧問 §3.1099 第 5 點）', async () => {
+    await expect(gen({ lockRosters: true, expectTeams: 4 })).rejects.toMatchObject({ reason: 'UNKNOWN_FIELD', params: { field: 'expectTeams' } });
+  });
+  it('S3 起收午休；只給 breakStart → FIELD_REQUIRED（field breakEnd），進交易前就擋', async () => {
+    await expect(gen({ lockRosters: true, breakStart: '12:00' })).rejects.toMatchObject({ reason: 'FIELD_REQUIRED', params: { field: 'breakEnd' } });
   });
 });
 

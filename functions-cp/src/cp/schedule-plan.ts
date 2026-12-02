@@ -29,6 +29,9 @@ export interface PlanInput {
   seed: number;
   /** 預設 '+08:00'。只拿來換算開賽毫秒，不看執行環境時區。 */
   utcOffset?: string;
+  /** 午休 HH:MM（籤位模型 S3＝排賽程 1b，backend-design §3.2）。兩個都有或都沒有；沒給時排法與原本逐位元相同。 */
+  breakStart?: string;
+  breakEnd?: string;
 }
 export interface PlannedMatch {
   round: number;
@@ -46,7 +49,10 @@ export interface PlanResult {
   unplacedReasons: string[];
   daysUsed: string[];
   groups: Array<{ groupId: 'A'; teamIds: string[] }>;
+  /** 每天已排場數，依 daysUsed 順序；有午休才帶 am／pm（開賽早於當天午休開始＝上午）。backend-design §3.3 */
+  perDay: PerDay[];
 }
+export interface PerDay { date: string; n: number; am?: number; pm?: number }
 
 const HHMM_RE = /^(\d{2}):(\d{2})$/;
 const YMD_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -129,6 +135,20 @@ function assertOffset(utcOffset: string | undefined): string {
   return offset;
 }
 
+/** 午休：兩個都沒有回 null；只給一個、格式錯、開始不早於結束拋 RangeError('break')。 */
+function assertBreak(start: unknown, end: unknown): { start: string; end: string } | null {
+  if (start == null && end == null) return null;
+  if (typeof start !== 'string' || typeof end !== 'string' || !validHhmm(start) || !validHhmm(end) || !(start < end)) fail('break');
+  return { start, end };
+}
+
+/** 某比賽日的午休毫秒區段（用當天日期換算）。 */
+function breakWindow(date: string, brk: { start: string; end: string }, utcOffset: string): { startMs: number; endMs: number } | null {
+  const startMs = Date.parse(`${date}T${brk.start}:00${utcOffset}`);
+  const endMs = Date.parse(`${date}T${brk.end}:00${utcOffset}`);
+  return Number.isFinite(startMs) && Number.isFinite(endMs) && startMs < endMs ? { startMs, endMs } : null;
+}
+
 /** 非空字串才留下。缺值、空字串、非字串都當 null。 */
 function storedLogo(raw: unknown): string | null {
   return typeof raw === 'string' && raw.length > 0 ? raw : null;
@@ -161,6 +181,7 @@ export function planRoundRobin(input: PlanInput): PlanResult {
   const venues = assertVenues(input.venues);
   if (!isInt(input.seed)) fail('seed');
   const utcOffset = assertOffset(input.utcOffset);
+  const brk = assertBreak(input.breakStart, input.breakEnd);
 
   const ordered = drawOrder(teams, input.seed);
   // 隊徽依 enId 對照報名快照。引擎 orderedTeams 只帶 teamId／name，不帶 logo、也不讀 logoUrl。
@@ -185,11 +206,21 @@ export function planRoundRobin(input: PlanInput): PlanResult {
   const occupied: Array<{ venueId: string; startMs: number; endMs: number; teamIds: Array<string | null> }> = [];
   const placedRows: Array<{ match: (typeof pending)[number] & { kickoffMs: number; venueId: string; venueName: string }; date: string }> = [];
   let finalUnplaced: Array<{ reason: string }> = [];
+  const breakStartOf = new Map<string, number>();
 
   for (const day of days) {
     // 隔天 05:00 之後仍可當結束時間（比賽可踢過切點），開賽必須早於切點。
     const win = scheduleDayWindow(day.date, day.start, day.end, utcOffset);
     if (!win) fail('days');
+    // 午休：每個場地推一段佔用（不改引擎）。比賽＋間隔不得與佔用重疊，所以上午最後一場在午休前結束、下午最早在午休結束開賽。
+    // 與當天時段沒交集就當那天沒有午休。teamIds 空，不影響每隊休息判斷。
+    if (brk) {
+      const bw = breakWindow(day.date, brk, utcOffset);
+      if (bw) breakStartOf.set(day.date, bw.startMs);
+      if (bw && bw.startMs < win.endMs && bw.endMs > win.startMs) {
+        for (const v of engineVenues) occupied.push({ venueId: v.venueId, startMs: bw.startMs, endMs: bw.endMs, teamIds: [] });
+      }
+    }
 
     const { placed, unplaced } = placeMatches({
       matches: pending,
@@ -245,6 +276,13 @@ export function planRoundRobin(input: PlanInput): PlanResult {
   for (const row of placedRows) {
     if (!daysUsed.includes(row.date)) daysUsed.push(row.date);
   }
+  const perDay: PerDay[] = daysUsed.map(date => {
+    const rows = placedRows.filter(r => r.date === date);
+    if (!brk) return { date, n: rows.length };
+    const cut = breakStartOf.get(date) ?? Number.POSITIVE_INFINITY;
+    const am = rows.filter(r => r.match.kickoffMs < cut).length;
+    return { date, n: rows.length, am, pm: rows.length - am };
+  });
   const unplacedReasons: string[] = [];
   for (const row of finalUnplaced) {
     if (!unplacedReasons.includes(row.reason)) unplacedReasons.push(row.reason);
@@ -256,7 +294,8 @@ export function planRoundRobin(input: PlanInput): PlanResult {
     unplacedCount: pending.length,
     unplacedReasons,
     daysUsed,
-    groups: [{ groupId: 'A', teamIds: ordered.map(t => t.enId) }]
+    groups: [{ groupId: 'A', teamIds: ordered.map(t => t.enId) }],
+    perDay
   };
 }
 
