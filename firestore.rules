@@ -2297,6 +2297,75 @@ service cloud.firestore {
         allow create, update, delete: if isCurrentUserTeamCaptainOrLeader(teamId);
       }
 
+      // ── 俱樂部小組（2026-12-02，FC-B；與上方教學 groups 無關）──
+      // 代號固定 sg01～sg20（每俱樂部最多 20 組）；身分＝sgId＋gen（建立當下的伺服器時間，刪掉重建一定不同）。
+      // 讀：本隊成員、幹部、全站管理。建／刪／改名：經理、領隊以上。貼標（memberUids）：教練以上。
+      // 新增的成員一次一位、接在尾端，且須是本隊成員或幹部名單上的人（含本人自加）；移除不限。
+      match /subgroups/{sgId} {
+        function isSubgroupShapeValid(data) {
+          return data.keys().hasOnly(['name', 'memberUids', 'gen', 'createdByUid', 'createdAt', 'updatedAt'])
+            && data.keys().hasAll(['name', 'memberUids', 'gen', 'createdByUid', 'createdAt', 'updatedAt'])
+            && data.name is string
+            && data.name.trim().size() > 0
+            && data.name.size() <= 20
+            && data.memberUids is list
+            && data.memberUids.size() <= 200
+            && data.memberUids.toSet().size() == data.memberUids.size()
+            && data.updatedAt == request.time;
+        }
+
+        // 本隊成員：users 文件 teamId／teamIds 比對路徑 id 或 team 文件 id 欄位（舊俱樂部雙鍵 §3.846）；幹部名單上的人也算。
+        function isSubgroupTeamMemberUid(uid) {
+          let userData = get(/databases/$(database)/documents/users/$(uid)).data;
+          let teamData = get(/databases/$(database)/documents/teams/$(teamId)).data;
+          let teamKey = teamData.get('id', teamId);
+          return userData.get('teamId', null) == teamId
+            || userData.get('teamIds', []).hasAny([teamId])
+            || userData.get('teamId', null) == teamKey
+            || userData.get('teamIds', []).hasAny([teamKey])
+            || teamData.get('captainUid', null) == uid
+            || teamData.get('creatorUid', null) == uid
+            || teamData.get('ownerUid', null) == uid
+            || teamData.get('leaderUid', null) == uid
+            || teamData.get('leaderUids', []).hasAny([uid])
+            || teamData.get('coachUids', []).hasAny([uid]);
+        }
+
+        function isSubgroupMemberAddSafe() {
+          let members = request.resource.data.memberUids;
+          let added = members.toSet().difference(resource.data.memberUids.toSet());
+          return added.size() == 0
+            || (added.size() == 1
+              && added.hasOnly([members[members.size() - 1]])
+              && isSubgroupTeamMemberUid(members[members.size() - 1]));
+        }
+
+        allow read: if isAuth()
+          && (canManageAnyTeam() || isCurrentUserInTeam(teamId) || isCurrentUserTeamStaff(teamId));
+        allow create: if isAuth()
+          && sgId.matches('^sg(0[1-9]|1[0-9]|20)$')
+          && (canManageAnyTeam() || isCurrentUserTeamCaptainOrLeader(teamId))
+          && isSubgroupShapeValid(request.resource.data)
+          && request.resource.data.memberUids.size() == 0
+          && request.resource.data.gen == request.time
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.createdByUid == request.auth.uid;
+        allow update: if isAuth()
+          && isSubgroupShapeValid(request.resource.data)
+          && request.resource.data.gen == resource.data.gen
+          && request.resource.data.createdAt == resource.data.createdAt
+          && request.resource.data.createdByUid == resource.data.createdByUid
+          // 只動 memberUids 走教練以上；有動 name 才要經理、領隊以上（三元式避免教練路徑把經理領隊判斷算兩次）。
+          && (canManageAnyTeam()
+            || ((request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberUids', 'updatedAt'])
+                ? isCurrentUserTeamStaff(teamId)
+                : (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'memberUids', 'updatedAt'])
+                  && isCurrentUserTeamCaptainOrLeader(teamId)))
+              && isSubgroupMemberAddSafe()));
+        allow delete: if isAuth()
+          && (canManageAnyTeam() || isCurrentUserTeamCaptainOrLeader(teamId));
+      }
+
       // ── Education: Course Plans（課程方案）──
       // 公開可讀；俱樂部幹部（含教練）或管理員可 CUD
       match /coursePlans/{planId} {
