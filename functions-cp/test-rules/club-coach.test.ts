@@ -40,6 +40,9 @@ async function seedCoach(): Promise<void> {
     b.set(db.doc(rp(cid, 'pl_c2')), { teamId: 'club_c', enId: 'en_c', uid: null, realName: '丙代填', addedByUid: 'repc' });
     b.set(db.doc(rp(cid, 'pl_r1')), { teamId: 'club_c', enId: 'en_r', uid: 'mr', realName: '代表隊球員' });
     b.set(db.doc(rp(cid, 'pl_g1')), { teamId: 'club_c', enId: 'en_gone', uid: 'mg', realName: '孤兒隊球員' });
+    // 孤兒：enId 指向不存在的 entryPrivate（退修 Flash P2-3）
+    b.set(db.doc(rp(cid, 'pl_o1')), { teamId: 'club_c', enId: 'en_missing', uid: 'mo', realName: '孤兒球員' });
+    b.set(db.doc(rp(cid, 'pl_o2')), { teamId: 'club_c', enId: 'en_missing', uid: null, realName: '孤兒代填' });
   }
   await b.commit();
 }
@@ -140,6 +143,45 @@ describe('isCoachOf：教練只能讀自己報的隊', () => {
     await assertSucceeds(get1(as('admin', 'admin'), rp('cp_pub', 'pl_c2')));
     // 別隊代表照舊讀不到
     await assertFails(get1(as('repb'), ep('cp_pub', 'en_r')));
+  });
+
+  it('孤兒（rosterPrivate.enId 指向不存在的 entryPrivate）：教練 get／list 都拒絕；同一次查詢的其他合法讀者不受影響', async () => {
+    await assertFails(get1(as('coachc'), rp('cp_pub', 'pl_o1')));
+    await assertFails(get1(as('coachc'), rp('cp_pub', 'pl_o2')));
+    await assertFails(listRoster(as('coachc'), 'cp_pub', 'en_missing'));
+    // 代表用 teamId 列整隊（結果含孤兒文件）照常成功、拿得到孤兒文件：代表分支先成立，孤兒的教練分支不影響整筆查詢
+    const all = await assertSucceeds(getDocs(query(collection(as('repc'), 'competitions/cp_pub/rosterPrivate'),
+      where('teamId', '==', 'club_c'), limit(60))));
+    const ids = all.docs.map(d => d.id);
+    for (const id of ['pl_c1', 'pl_c2', 'pl_o1', 'pl_o2']) if (!ids.includes(id)) throw new Error(`代表列表缺 ${id}`);
+    // 教練列自己隊（enId == en_c）不會掃到孤兒，照常成功
+    const mine = await assertSucceeds(listRoster(as('coachc'), 'cp_pub', 'en_c'));
+    if (mine.docs.some(d => d.id.startsWith('pl_o'))) throw new Error('教練列表不該含孤兒');
+    // 本人讀自己的孤兒列照常
+    await assertSucceeds(get1(as('mo'), rp('cp_pub', 'pl_o1')));
+  });
+
+  it('教練 list 缺等值條件一律拒絕（rosterPrivate 沒帶 enId、entryPrivate 少任一條件）', async () => {
+    const db = as('coachc');
+    await assertFails(getDocs(query(collection(db, 'competitions/cp_pub/rosterPrivate'), limit(60))));
+    await assertFails(getDocs(query(collection(db, 'competitions/cp_pub/rosterPrivate'), where('uid', '==', 'mc'), limit(60))));
+    await assertFails(getDocs(query(collection(db, 'competitions/cp_pub/entryPrivate'),
+      where('registeredByUid', '==', 'coachc'), where('regRole', '==', 'coach'), limit(10))));
+    await assertFails(getDocs(query(collection(db, 'competitions/cp_pub/entryPrivate'), limit(10))));
+    // 超過 100 筆上限
+    await assertFails(getDocs(query(collection(db, 'competitions/cp_pub/rosterPrivate'), where('enId', '==', 'en_c'), limit(101))));
+  });
+
+  it('前端實際查詢形狀（FC-B cp-repo.ts listCoachEntryPrivate：teamId＋registeredByUid＋regRole==coach，limit 100）可證明合法；前端 listRosterPrivate(cid) 不帶條件的形狀教練會被拒', async () => {
+    const db = as('coachc');
+    const snap = await assertSucceeds(getDocs(query(collection(db, 'competitions/cp_pub/entryPrivate'),
+      where('teamId', '==', 'club_c'), where('registeredByUid', '==', 'coachc'), where('regRole', '==', 'coach'), limit(100))));
+    if (snap.docs.map(d => d.id).join(',') !== 'en_c') throw new Error(`預期只拿到 en_c，實際 ${snap.docs.map(d => d.id).join(',')}`);
+    // FC-B getEntryPrivate 單筆讀
+    await assertSucceeds(get1(db, ep('cp_pub', 'en_c')));
+    // FC-B listRosterPrivate(cid) 不帶 uid：教練被拒（教練看球員私密要帶 enId 等值條件，見設計書 §2.4）
+    await assertFails(getDocs(query(collection(db, 'competitions/cp_pub/rosterPrivate'), limit(100))));
+    await assertSucceeds(getDocs(query(collection(db, 'competitions/cp_pub/rosterPrivate'), where('enId', '==', 'en_c'), limit(100))));
   });
 
   it('教練仍不能寫私密文件', async () => {

@@ -529,3 +529,38 @@ describe("coachUids 回填（俱樂部小組第二段，計畫書 v4-2）", () =
     }
   });
 });
+
+// ── 退修 Flash P3-1／P3-2：差異報表含 coachUids、回退比對鍵集合 ─────────────────
+describe("退修：收編差異列 coachUids、回退檢查鍵集合", () => {
+  test("收編文件原本沒有 coachUids、計畫要新增：逐欄差異列出 coachUids（0 人 → N 人）", async () => {
+    const world = createWorld({
+      teams: { tm_adopt: { captainUid: "U_cap", coachUids: ["U_co1", "U_co2"], name: "收編" } },
+      clubs: { tm_adopt: { repUids: ["U_cap"], name: "收編", image: null, srcUpdatedAt: 1, seededBy: "g4-seed" } },
+    });
+    const { state, plan } = await dryRunPlan(world);
+    const text = formatPlanReport({ plan, ...state, buckets: BUCKETS }).lines.join("\n");
+    expect(text).toContain("coachUids：不同（0 人 → 2 人）");
+    expect(text).not.toMatch(/U_co1|U_co2/);
+  });
+
+  test("回填後鏡像被多寫其他欄位（內容相同但多一個鍵）：回退判定為「被改過」、預設略過", async () => {
+    const world = createWorld({
+      teams: { tm_k: { captainUid: "U_cap", coachUids: ["U_co"], name: "鍵集合" } },
+      clubs: { tm_k: { repUids: ["U_cap"], name: "鍵集合", image: null, srcUpdatedAt: 1 } },
+    });
+    const { plan } = await dryRunPlan(world);
+    const res = await runExecute({ db: world.db, cpDb: world.cpDb, FieldValue, args: execArgs(plan), buckets: BUCKETS, log: () => {} });
+    const cur = world.store.cpClubs.tm_k.data;
+    world.put("cpClubs", "tm_k", { ...cur, extra: true });
+    const dry = await runRollback({ cpDb: world.cpDb, Timestamp: FakeTimestamp, args: { backup: res.backupFile, execute: false }, log: () => {} });
+    expect(dry).toMatchObject({ changedSince: 1, toApply: 0 });
+    // 只少了 coachUids 也算被改過
+    world.put("cpClubs", "tm_k", { repUids: ["U_cap"], name: "鍵集合", image: null, srcUpdatedAt: 2 });
+    const dry2 = await runRollback({ cpDb: world.cpDb, Timestamp: FakeTimestamp, args: { backup: res.backupFile, execute: false }, log: () => {} });
+    expect(dry2).toMatchObject({ changedSince: 1, toApply: 0 });
+    // 內容與鍵集合都和回填時一樣 → 可回退
+    world.put("cpClubs", "tm_k", { ...cur });
+    const dry3 = await runRollback({ cpDb: world.cpDb, Timestamp: FakeTimestamp, args: { backup: res.backupFile, execute: false }, log: () => {} });
+    expect(dry3).toMatchObject({ changedSince: 0, toApply: 1 });
+  });
+});

@@ -90,7 +90,7 @@ export const SUBGROUP_NAME_MAX = 20;
 export const SUBGROUP_MEMBERS_MAX = 200;
 
 /**
- * 交易外讀主站一律經過這裡（顧問硬條件 2）：任何例外都轉成 unavailable／MAIN_DB_UNAVAILABLE，
+ * 交易外讀主站一律經過這裡（顧問硬條件 2；joinRoster 的報隊預讀也共用同一個約定錯誤碼）：任何例外都轉成 unavailable／MAIN_DB_UNAVAILABLE，
  * 呼叫端在交易開始前就停下，不寫任何東西。log 只記動作名與錯誤類型，不記 uid 與輸入。
  */
 export async function readMainOrUnavailable<T>(action: string, p: () => Promise<T>): Promise<T> {

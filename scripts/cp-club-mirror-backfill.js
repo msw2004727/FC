@@ -276,7 +276,8 @@ function formatPlanReport({ plan, mirrors, teams, buckets }) {
   if (plan.adoptions.length === 0) lines.push("  （無）");
   for (const a of plan.adoptions) {
     lines.push(`  ${maskTeamId(a.id)}`);
-    const keys = new Set([...Object.keys(a.before), ...MIRROR_FIELDS]);
+    // 含非必有欄位 coachUids：收編文件原本沒有、計畫要新增時也要列出差異（退修 Flash P3-1）
+    const keys = new Set([...Object.keys(a.before), ...KNOWN_MIRROR_FIELDS]);
     for (const k of [...keys].sort()) {
       if (k === "srcUpdatedAt") { lines.push("    srcUpdatedAt：改為寫入時間"); continue; }
       if (k === COACH_LIST_FIELD) {
@@ -413,8 +414,7 @@ async function runExecute({ db, cpDb, FieldValue, args, buckets, now = () => new
     const snap = await cpDb.collection(CP_CLUBS_COLLECTION).doc(a.id).get();
     if (a.op === "delete") { if (snap.exists) readbackMismatch += 1; continue; }
     const data = snap.exists ? snap.data() : null;
-    const wantKeys = plannedCoachUids(a.doc).length > 0 ? [...MIRROR_FIELDS, COACH_LIST_FIELD] : [...MIRROR_FIELDS];
-    const ok = data && Object.keys(data).sort().join(",") === wantKeys.sort().join(",")
+    const ok = data && isDeepStrictEqual(Object.keys(data).sort(), expectedMirrorKeys(a.doc))
       && sameList(data.repUids, a.doc.repUids) && sameCoaches(data, plannedCoachUids(a.doc))
       && data.name === a.doc.name && data.image === a.doc.image;
     if (!ok) readbackMismatch += 1;
@@ -426,11 +426,17 @@ async function runExecute({ db, cpDb, FieldValue, args, buckets, now = () => new
 }
 
 // ── 回退 ───────────────────────────────────────────────────────────────
-/** 鏡像現況是否仍是回填當時寫入的內容（delete 則要求仍不存在）。 */
+/** 寫入後鏡像應有的鍵集合（排序）：必有四欄，計畫有教練時再加 coachUids。讀回與回退檢查共用。 */
+function expectedMirrorKeys(doc) {
+  return (plannedCoachUids(doc).length > 0 ? [...MIRROR_FIELDS, COACH_LIST_FIELD] : [...MIRROR_FIELDS]).sort();
+}
+
+/** 鏡像現況是否仍是回填當時寫入的內容（delete 則要求仍不存在）。鍵集合也要相同（退修 Flash P3-2，比照讀回）。 */
 function isStillAsApplied(applied, snap) {
   if (applied.op === "delete") return !snap.exists;
   const data = snap.exists ? snap.data() : null;
-  return !!data && Array.isArray(data.repUids) && sameList(data.repUids, applied.doc.repUids)
+  return !!data && isDeepStrictEqual(Object.keys(data).sort(), expectedMirrorKeys(applied.doc))
+    && Array.isArray(data.repUids) && sameList(data.repUids, applied.doc.repUids)
     && sameCoaches(data, plannedCoachUids(applied.doc))
     && data.name === applied.doc.name && data.image === applied.doc.image;
 }

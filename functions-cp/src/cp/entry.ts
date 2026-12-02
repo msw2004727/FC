@@ -13,8 +13,7 @@ import { evaluateAge } from './age.js';
 import {
   SUBGROUP_ID_RE,
   isMainTeamCoachUid,
-  isMainTeamStaffUid,
-  mainTeamKeysOf,
+  isLiveClubMember,
   readMainOrUnavailable,
   readMainProfileForAge,
   readMainSubgroup,
@@ -112,7 +111,7 @@ const PHONE_RE = /^[0-9+\-() ]{6,20}$/;
 
 /** 俱樂部報名的報名單位（俱樂部小組第二段 v4-1）。 */
 export const CLUB_UNIT_KEY = 'club';
-/** 舊報隊（沒有 unitKey）保底查詢上限；多抓 1 筆偵測超量（R-QUERY-001）。 */
+/** 舊報隊（沒有 unitKey）保底查詢上限；多抓 1 筆偵測超量，超量 fail-closed 回 ENTRY_SCAN_LIMIT（R-QUERY-001）。 */
 export const LEGACY_ENTRY_SCAN = 100;
 /** 小組報名單位：`${sgId}_${gen毫秒}`（第一段定案）。 */
 export const subgroupUnitKey = (sgId: string, gen: number) => `${sgId}_${gen}`;
@@ -199,29 +198,39 @@ export async function registerEntry(deps: CpDeps, caller: Caller, gate: GateResu
     if (sg) {
       const st = subgroupStateOf(sgData, sg.gen);
       if (!st.ok) throw notFound('SUBGROUP_NOT_FOUND');
+      // 小組名會進公開隊名（退修 Opus P2-1）：照 teamName 同一套 cleanLine（NFKC、去控制／零寬字元、空白收斂），再查禁用詞
+      const sgName = cleanLine(st.name);
+      if (!sgName) throw notFound('SUBGROUP_NOT_FOUND');
+      if (findBannedWord(sgName, gate.bannedWords)) throw bad('BANNED_WORD', { field: 'subgroupName' });
       regRole = decideSubgroupRegistrant({
         uid: caller.uid, mirrorReps: club.repUids, mirrorCoaches: club.coachUids,
         liveCoach: isMainTeamCoachUid(mainTeam, caller.uid), memberUids: st.memberUids
       });
       unitKey = subgroupUnitKey(sg.id, sg.gen);
-      sgState = { name: st.name };
+      sgState = { name: sgName };
     } else if (!club.repUids.includes(caller.uid)) {
       throw deny('NOT_CLUB_REP');
     }
     const dv = await loadDivision(deps, tx, cid, dvId);
     if ((dv.data.entryCount ?? 0) >= dv.data.maxTeams * PENDING_FACTOR) throw new CpError('resource-exhausted', 'DIVISION_FULL');
-    // 同一報名單位同組別（v4-1）：新資料用 unitKey 等值查 4 筆；俱樂部報名另查舊資料（沒有 unitKey 的都是俱樂部報名）
+    // 同一報名單位同組別（v4-1）：新資料用 unitKey 等值查 4 筆；俱樂部報名另查舊資料（沒有 unitKey 的都是俱樂部報名）。
+    // 兩個查詢都多抓 1 筆偵測超量（R-QUERY-001）；超量又沒被前面的判斷擋下時 fail-closed 回 ENTRY_SCAN_LIMIT、不寫（退修 Flash P2-2）。
     const entriesCol = deps.db.collection(`competitions/${cid}/entries`);
     const prev = await readQuery(deps, tx, entriesCol
-      .where('teamId', '==', teamId).where('dvId', '==', dvId).where('unitKey', '==', unitKey).limit(PREV_ENTRY_SCAN));
-    const statuses: unknown[] = prev.docs.map(d => d.get('status'));
+      .where('teamId', '==', teamId).where('dvId', '==', dvId).where('unitKey', '==', unitKey).limit(PREV_ENTRY_SCAN + 1));
+    const statuses: unknown[] = prev.docs.slice(0, PREV_ENTRY_SCAN).map(d => d.get('status'));
+    let overflow = prev.size > PREV_ENTRY_SCAN;
     if (!sg) {
       const legacy = await readQuery(deps, tx, entriesCol
         .where('teamId', '==', teamId).where('dvId', '==', dvId).limit(LEGACY_ENTRY_SCAN + 1));
-      if (legacy.size > LEGACY_ENTRY_SCAN) logger.warn('registerEntry legacy entry scan overflow', { cid, dvId });
+      overflow = overflow || legacy.size > LEGACY_ENTRY_SCAN;
       legacy.docs.slice(0, LEGACY_ENTRY_SCAN).forEach(d => { if (d.get('unitKey') === undefined) statuses.push(d.get('status')); });
     }
     assertUnitFree(statuses);
+    if (overflow) {
+      logger.warn('registerEntry entry scan overflow', { cid, dvId, subgroup: !!sg });
+      throw new CpError('resource-exhausted', 'ENTRY_SCAN_LIMIT');
+    }
     const writeMine = await prepareMine(deps, tx, caller.uid, cid, comp, { addEntry: enId });
 
     const now = FieldValue.serverTimestamp();
@@ -510,7 +519,8 @@ export async function joinRoster(deps: CpDeps, caller: Caller, gate: GateResult,
   // 與報隊預讀（asia-main，同區）平行：小組隊需要報隊上的 subgroupId／subgroupGen 才知道要讀哪份小組文件。
   const [profile, preSnap] = await Promise.all([
     readMainOrUnavailable('joinRoster', () => readMainProfileForAge(deps, caller.uid)),
-    readDoc(deps, null, deps.db.doc(`competitions/${cid}/entries/${enId}`))
+    // 報隊預讀在交易外，失敗時與主站讀取同一個約定錯誤碼（退修 Flash P3-4），交易不開始、不寫
+    readMainOrUnavailable('joinRoster', () => readDoc(deps, null, deps.db.doc(`competitions/${cid}/entries/${enId}`)))
   ]);
   const {
     birthday,
@@ -540,7 +550,6 @@ export async function joinRoster(deps: CpDeps, caller: Caller, gate: GateResult,
         readMainSubgroup(deps, t, sgRef.id),
         inList ? Promise.resolve(null) : readMainTeam(deps, t)
       ]));
-      teamKeys = inList ? [t] : mainTeamKeysOf(t, sgTeamData ? sgTeamData.id : undefined);
     } else if (mainTeamIds.length > 0) {
       teamKeys = mainTeamIds.includes(t) ? [t] : await readMainOrUnavailable('joinRoster', () => readMainTeamKeys(deps, t));
     }
@@ -555,13 +564,8 @@ export async function joinRoster(deps: CpDeps, caller: Caller, gate: GateResult,
     const entry = await loadEntry(deps, tx, cid, enId);
     const dv = await loadDivision(deps, tx, cid, entry.data.dvId);
     assertEntryAcceptsRoster(entry.data, dv.data);
-    // 成員＝主站 users 有效隊伍清單（規則 E）含本隊任一把鍵（文件 id 或主站 teams 的自訂 id，顧問 §3.846），
-    // 或本隊代表（顧問 §3.839 方案 C）。主站資料在交易外讀：剛退出俱樂部的人有極短空窗仍能登錄，顧問判定可接受（代表可移除）。
-    // 交易內的報隊 teamId 與交易外讀到的不同（理論上 teamId 不會變）時不用交易外的鍵，只認文件 id。
     // 俱樂部小組第二段：「代表一律可登錄」擴大為「能管理這一隊的人」（canManageEntry：代表，或報這隊且仍是教練的人）。
     const teamId = entry.data.teamId;
-    const keys = teamId === preTeamId ? teamKeys : [teamId];
-    const keyMember = TEAM_ID_RE.test(teamId) && keys.some(k => mainTeamIds.includes(k));
     const manager = async () => (await canManageEntry(deps, tx, cid, enId, entry.data, caller.uid)).ok;
     const sgId = entry.data.subgroupId;
     if (typeof sgId === 'string') {
@@ -572,7 +576,8 @@ export async function joinRoster(deps: CpDeps, caller: Caller, gate: GateResult,
       const decision = decideSubgroupJoin({
         subgroupAlive: st.ok,
         inMemberUids: st.ok && st.memberUids.includes(caller.uid),
-        liveMember: samePre && (keyMember || isMainTeamStaffUid(sgTeamData, caller.uid))
+        // 本人主站清單已有本隊時沒讀 teams（sgTeamData＝null），isLiveClubMember 只用文件 id 就會命中
+        liveMember: samePre && isLiveClubMember(mainTeamIds, teamId, sgTeamData, caller.uid)
       });
       if (decision !== 'ok' && !(await manager())) throw new CpError(
         decision === 'SUBGROUP_REMOVED' ? 'failed-precondition' : 'permission-denied', decision);
@@ -580,6 +585,8 @@ export async function joinRoster(deps: CpDeps, caller: Caller, gate: GateResult,
       // 俱樂部隊：成員＝主站 users 有效隊伍清單（規則 E）含本隊任一把鍵（文件 id 或主站 teams 的自訂 id，顧問 §3.846），
       // 或能管理這一隊的人（顧問 §3.839 方案 C）。主站資料在交易外讀：剛退出俱樂部的人有極短空窗仍能登錄，顧問判定可接受（代表可移除）。
       // 交易內的報隊 teamId 與交易外讀到的不同（理論上 teamId 不會變）時不用交易外的鍵，只認文件 id。
+      const keys = teamId === preTeamId ? teamKeys : [teamId];
+      const keyMember = TEAM_ID_RE.test(teamId) && keys.some(k => mainTeamIds.includes(k));
       if (!keyMember && !(await manager())) throw deny('NOT_CLUB_MEMBER');
     }
     const age = evaluateAge(birthday, ageBasisOf(comp), dv.data);

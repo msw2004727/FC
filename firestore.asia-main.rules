@@ -67,8 +67,11 @@ service cloud.firestore {
     }
     function entryPrivatePath(cid, enId) { return /databases/$(database)/documents/competitions/$(cid)/entryPrivate/$(enId); }
     // 球員所屬報隊是本人報的教練隊（rosterPrivate 不存報隊者 uid，讀該隊 entryPrivate 判斷）。
+    // enId 指向不存在的 entryPrivate（孤兒）時先以 exists 擋下（fail-closed，退修 Flash P2-3），不讓 get(...).data 出錯。
     function isCoachRosterOf(cid, d) {
-      return signedIn() && d.enId is string && isCoachRegistrant(get(entryPrivatePath(cid, d.enId)).data);
+      return signedIn() && d.enId is string
+        && exists(entryPrivatePath(cid, d.enId))
+        && isCoachRegistrant(get(entryPrivatePath(cid, d.enId)).data);
     }
     // 賽事內主辦角色（staff/{uid}.roles，伺服器寫）：host＝個人主辦、coHost＝共同主辦
     function hasStaffRole(cid, roles) {

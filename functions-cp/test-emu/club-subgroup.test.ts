@@ -15,7 +15,7 @@ import { adminDb } from '../test-rules/_harness.js';
 import { handleCpEntry } from '../src/cp/entry.js';
 import { handleCpHost } from '../src/cp/host.js';
 import type { CpDeps } from '../src/cp/context.js';
-import { ADMIN, MAIN, TESTER, TESTER2, call, createInput, fails, makeDeps, ok, resetAll, type Who } from './_cp.js';
+import { ADMIN, MAIN, TESTER, TESTER2, call, createInput, fails, makeDeps, ok, resetAll, setBannedWords, type Who } from './_cp.js';
 
 const COACH: Who = { uid: 'coach' };
 const COACH2: Who = { uid: 'coach2' };
@@ -290,5 +290,115 @@ describe('canManageEntry：教練只能動自己報的隊', () => {
     await fails(call(handleCpEntry, COACH, { action: 'registerEntry', cid, dvId: dv2, teamId: 'club_a', subgroupId: 'sg01', subgroupGen: GEN1 }),
       'NOT_SUBGROUP_MEMBER');
     await ok(call(handleCpEntry, COACH, { action: 'registerEntry', cid, dvId: dv2, teamId: 'club_a', subgroupId: 'sg03', subgroupGen: GEN3 }));
+  });
+});
+
+// ── 退修輪（Opus P2-1、Flash P2-2、Flash P3-4）──────────────────────────────
+/** 只讓「交易外的報隊預讀」失敗的 deps：entries 文件的 ref.get() 丟錯；交易內 tx.get 不經過 ref.get，照常。 */
+function preReadDownDeps(): CpDeps {
+  const base = makeDeps();
+  const real = base.db;
+  const db = new Proxy(real, {
+    get(target, key) {
+      if (key === 'doc') {
+        return (p: string) => {
+          const ref = target.doc(p);
+          if (/\/entries\/[^/]+$/.test(p)) {
+            Object.defineProperty(ref, 'get', { value: async () => { throw Object.assign(new Error('UNAVAILABLE: simulated'), { code: 14 }); } });
+          }
+          return ref;
+        };
+      }
+      const v = (target as unknown as Record<string | symbol, unknown>)[key];
+      return typeof v === 'function' ? (v as (...a: unknown[]) => unknown).bind(target) : v;
+    }
+  }) as CpDeps['db'];
+  return { ...base, db };
+}
+
+describe('退修：小組名禁用詞與 cleanLine（Opus P2-1）', () => {
+  beforeEach(async () => { await resetAll(); await seedSubgroups(); await setupComp(); });
+
+  it('小組名含禁用詞 → BANNED_WORD（field subgroupName），什麼都不寫', async () => {
+    await setBannedWords();
+    await adminDb(MAIN).doc('teams/club_a/subgroups/sg02').update({ name: '官方 B 組' });
+    const out = await regSg(TESTER, 'sg02', GEN1 + 1);
+    expect(out.ok).toBe(false);
+    if (!out.ok) {
+      expect(out.error.reason).toBe('BANNED_WORD');
+      expect(out.error.code).toBe('invalid-argument');
+      expect(out.error.params).toEqual({ field: 'subgroupName' });
+    }
+    expect((await adminDb().collection(`competitions/${cid}/entries`).get()).size).toBe(0);
+  });
+
+  it('禁用詞清單是空的（預設）時不擋；同一個字放在小組名照常報名', async () => {
+    await adminDb(MAIN).doc('teams/club_a/subgroups/sg02').update({ name: '官方 B 組' });
+    await ok(regSg(TESTER, 'sg02', GEN1 + 1));
+  });
+
+  it('小組名照 cleanLine 清理：零寬字元移除、換行與連續空白收成一格、全形英數轉半形；隊名與快照都用清理後的名字', async () => {
+    await adminDb(MAIN).doc('teams/club_a/subgroups/sg02').update({ name: 'Ｂ​組\n  二隊' });
+    const r = await ok<{ enId: string; name: string }>(regSg(TESTER, 'sg02', GEN1 + 1));
+    expect(r.name).toBe('甲隊足球俱樂部 B組 二隊');
+    expect(await entryDoc(r.enId)).toMatchObject({ name: '甲隊足球俱樂部 B組 二隊', subgroupName: 'B組 二隊' });
+  });
+
+  it('小組名清理後是空的 → SUBGROUP_NOT_FOUND', async () => {
+    await adminDb(MAIN).doc('teams/club_a/subgroups/sg02').update({ name: '​​' });
+    await fails(regSg(TESTER, 'sg02', GEN1 + 1), 'SUBGROUP_NOT_FOUND', 'not-found');
+  });
+});
+
+describe('退修：重複檢查超量 fail-closed（Flash P2-2）', () => {
+  beforeEach(async () => { await resetAll(); await seedSubgroups(); await setupComp(); });
+
+  it('舊報隊保底查詢超過 100 筆（同組別有 101 筆別的小組隊）→ 俱樂部報名回 ENTRY_SCAN_LIMIT，不寫', async () => {
+    const db = adminDb();
+    for (let start = 0; start < 101; start += 50) {
+      const b = db.batch();
+      for (let i = start; i < Math.min(101, start + 50); i++) {
+        b.set(db.doc(`competitions/${cid}/entries/en_scan${String(i).padStart(3, '0')}AAAAAAAAAAAA`), {
+          dvId, teamId: 'club_a', name: 'x', status: 'withdrawn', unitKey: `sg02_${i}`, regRole: 'rep'
+        });
+      }
+      await b.commit();
+    }
+    await fails(regClub(), 'ENTRY_SCAN_LIMIT', 'resource-exhausted');
+    expect((await adminDb().collection(`competitions/${cid}/entries`).where('unitKey', '==', 'club').get()).size).toBe(0);
+    // 小組報名不跑保底查詢，不受影響
+    await ok(regSg(TESTER));
+  });
+
+  it('同一報名單位的查詢超過 4 筆、而且前 4 筆沒有被 ENTRY_EXISTS／ENTRY_RETRY_LIMIT 擋下 → ENTRY_SCAN_LIMIT（防禦性，正常狀態值到不了）', async () => {
+    const db = adminDb();
+    for (let i = 0; i < 5; i++) {
+      await db.doc(`competitions/${cid}/entries/en_odd${i}AAAAAAAAAAAAAAAAA`).set({
+        dvId, teamId: 'club_a', name: 'x', status: 'archived', unitKey: `sg01_${GEN1}`, regRole: 'rep'
+      });
+    }
+    await fails(regSg(TESTER), 'ENTRY_SCAN_LIMIT', 'resource-exhausted');
+  });
+
+  it('正常狀態值超過 4 筆時先回 ENTRY_RETRY_LIMIT（不改既有錯誤碼）', async () => {
+    const db = adminDb();
+    for (let i = 0; i < 6; i++) {
+      await db.doc(`competitions/${cid}/entries/en_rej${i}AAAAAAAAAAAAAAAAA`).set({
+        dvId, teamId: 'club_a', name: 'x', status: 'rejected', unitKey: `sg01_${GEN1}`, regRole: 'rep'
+      });
+    }
+    await fails(regSg(TESTER), 'ENTRY_RETRY_LIMIT', 'resource-exhausted');
+  });
+});
+
+describe('退修：joinRoster 報隊預讀失敗（Flash P3-4）', () => {
+  beforeEach(async () => { await resetAll(); await seedSubgroups(); await setupComp(); });
+
+  it('交易外報隊預讀失敗 → MAIN_DB_UNAVAILABLE（約定錯誤碼），不寫名單', async () => {
+    const { enId } = await ok<{ enId: string }>(regSg(COACH));
+    await fails(join(TESTER2, enId, 40, preReadDownDeps()), 'MAIN_DB_UNAVAILABLE', 'unavailable');
+    expect((await adminDb().collection(`competitions/${cid}/rosterPrivate`).get()).size).toBe(0);
+    // 同一份 deps 正常時可登錄（證明假 deps 只擋預讀）
+    await ok(join(TESTER2, enId, 40));
   });
 });
