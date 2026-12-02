@@ -1,0 +1,88 @@
+/**
+ * 籤位模型 S3（排賽程 1b 併入）純函式：午休用佔用區段接進 planRoundRobin、perDay。
+ * backend-design §3.2、§3.3、§5.1。
+ */
+import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { planRoundRobin, slotTeams, type PlanInput, type PlanResult } from '../src/cp/schedule-plan.js';
+import { GOLDEN_CASES } from './sched-s3-cases.js';
+
+const golden = JSON.parse(readFileSync(new URL('./fixtures/s3-nobreak-golden.json', import.meta.url), 'utf8')) as Array<Omit<PlanResult, 'perDay'>>;
+
+const withoutPerDay = (r: PlanResult) => {
+  const { perDay: _p, ...rest } = r;
+  return JSON.parse(JSON.stringify(rest));
+};
+
+const base = (over: Partial<PlanInput> = {}): PlanInput => ({
+  dvId: 'dv_b', teams: slotTeams(8), legs: 1, matchMinutes: 30, bufferMinutes: 10, minRestMinutes: 0,
+  days: [{ date: '2026-12-05', start: '09:00', end: '18:00' }, { date: '2026-12-06', start: '09:00', end: '18:00' }],
+  venues: [{ venueIdx: 0, name: 'A' }, { venueIdx: 1, name: 'B' }], playersOnField: 5, seed: 77, utcOffset: '+08:00',
+  ...over
+});
+
+const ms = (date: string, hhmm: string) => Date.parse(`${date}T${hhmm}:00+08:00`);
+
+describe('S3 午休與 perDay', () => {
+  it('沒給午休：與 S2 基底逐位元相同（5 個固定案例，含跨午夜、雙循環、排不下）', () => {
+    expect(golden).toHaveLength(GOLDEN_CASES.length);
+    GOLDEN_CASES.forEach((c, i) => {
+      expect(withoutPerDay(planRoundRobin(c))).toEqual(golden[i]);
+    });
+  });
+
+  it('沒給午休：perDay 只有 date、n，合計＝已排場數，依 daysUsed 順序', () => {
+    for (const c of GOLDEN_CASES) {
+      const r = planRoundRobin(c);
+      expect(r.perDay.map(d => d.date)).toEqual(r.daysUsed);
+      expect(r.perDay.reduce((n, d) => n + d.n, 0)).toBe(r.matchCount - r.unplacedCount);
+      for (const d of r.perDay) expect(Object.keys(d).sort()).toEqual(['date', 'n']);
+    }
+  });
+
+  it('有午休：沒有任何場次的「比賽＋間隔」與午休重疊；上午最後一場在午休前結束，下午第一場不早於午休結束', () => {
+    const input = base({ breakStart: '12:00', breakEnd: '13:30' });
+    const r = planRoundRobin(input);
+    expect(r.unplacedCount).toBe(0);
+    const span = (input.matchMinutes + input.bufferMinutes) * 60_000;
+    let am = 0;
+    let pm = 0;
+    for (const m of r.matches) {
+      const k = m.kickoffMs!;
+      const date = new Date(k + 8 * 3600_000).toISOString().slice(0, 10);
+      const bs = ms(date, '12:00');
+      const be = ms(date, '13:30');
+      expect(k + span <= bs || k >= be, `${m.matchNo} ${new Date(k).toISOString()}`).toBe(true);
+      if (k < bs) am += 1; else pm += 1;
+    }
+    expect(am).toBeGreaterThan(0);
+    expect(pm).toBeGreaterThan(0);
+    // perDay 帶 am／pm，am+pm=n，合計＝場數
+    let sumAm = 0;
+    let sumPm = 0;
+    for (const d of r.perDay) {
+      expect(d.am! + d.pm!).toBe(d.n);
+      sumAm += d.am!;
+      sumPm += d.pm!;
+    }
+    expect([sumAm, sumPm]).toEqual([am, pm]);
+    // 與沒午休的同 seed 結果不同（午休確實推了佔用）
+    expect(withoutPerDay(r)).not.toEqual(withoutPerDay(planRoundRobin(base())));
+  });
+
+  it('午休與當天時段沒交集：排法與沒午休相同（perDay 仍帶 am／pm）', () => {
+    const r = planRoundRobin(base({ breakStart: '19:00', breakEnd: '20:00' }));
+    expect(withoutPerDay(r)).toEqual(withoutPerDay(planRoundRobin(base())));
+    for (const d of r.perDay) expect(d).toEqual({ date: d.date, n: d.n, am: d.n, pm: 0 });
+  });
+
+  it('午休參數不合：只給一個、格式錯、開始不早於結束 → RangeError(break)', () => {
+    const bad: Array<Partial<PlanInput>> = [
+      { breakStart: '12:00' }, { breakEnd: '13:00' }, { breakStart: '12:00', breakEnd: '12:00' },
+      { breakStart: '13:00', breakEnd: '12:00' }, { breakStart: '24:00', breakEnd: '25:00' }, { breakStart: '1200', breakEnd: '1300' }
+    ];
+    for (const over of bad) {
+      expect(() => planRoundRobin(base(over)), JSON.stringify(over)).toThrow(new RangeError('break'));
+    }
+  });
+});
