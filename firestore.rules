@@ -2306,7 +2306,8 @@ service cloud.firestore {
           return data.keys().hasOnly(['name', 'memberUids', 'gen', 'createdByUid', 'createdAt', 'updatedAt'])
             && data.keys().hasAll(['name', 'memberUids', 'gen', 'createdByUid', 'createdAt', 'updatedAt'])
             && data.name is string
-            && data.name.trim().size() > 0
+            && data.name == data.name.trim()
+            && data.name.size() > 0
             && data.name.size() <= 20
             && data.memberUids is list
             && data.memberUids.size() <= 200
@@ -2318,7 +2319,8 @@ service cloud.firestore {
         function isSubgroupTeamMemberUid(uid) {
           let userData = get(/databases/$(database)/documents/users/$(uid)).data;
           let teamData = get(/databases/$(database)/documents/teams/$(teamId)).data;
-          let teamKey = teamData.get('id', teamId);
+          // id 欄位不是字串（缺少或 null）時只用路徑 id，避免 null == null 放行（比照 isCurrentUserInTeam）。
+          let teamKey = teamData.get('id', null) is string ? teamData.id : teamId;
           return userData.get('teamId', null) == teamId
             || userData.get('teamIds', []).hasAny([teamId])
             || userData.get('teamId', null) == teamKey
@@ -2357,11 +2359,12 @@ service cloud.firestore {
           && request.resource.data.createdByUid == resource.data.createdByUid
           // 只動 memberUids 走教練以上；有動 name 才要經理、領隊以上（三元式避免教練路徑把經理領隊判斷算兩次）。
           && (canManageAnyTeam()
-            || ((request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberUids', 'updatedAt'])
+            || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberUids', 'updatedAt'])
                 ? isCurrentUserTeamStaff(teamId)
                 : (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'memberUids', 'updatedAt'])
-                  && isCurrentUserTeamCaptainOrLeader(teamId)))
-              && isSubgroupMemberAddSafe()));
+                  && isCurrentUserTeamCaptainOrLeader(teamId))))
+          // 新增成員檢查套用所有人（含全站管理）：小組成員第二段會決定報名資格（退修 Flash P1）。
+          && isSubgroupMemberAddSafe();
         allow delete: if isAuth()
           && (canManageAnyTeam() || isCurrentUserTeamCaptainOrLeader(teamId));
       }

@@ -40,6 +40,10 @@ const OUTSIDER = "sg_outsider";
 const ADMIN = "sg_super";
 const LEGACY_MEMBER = "sg_legacy_member";
 const LEGACY_CAPTAIN = "sg_legacy_captain";
+const NULL_ID_TEAM = "tm_sg_null_id";
+const NULL_COACH = "sg_null_coach";
+const NULL_OUTSIDER = "sg_null_outsider";
+const GHOST = "sg_ghost_no_user_doc";
 
 let testEnv;
 jest.setTimeout(30000);
@@ -94,6 +98,8 @@ beforeEach(async () => {
       captainUid: LEGACY_CAPTAIN,
       coachUids: [],
     });
+    // id 欄位存在但為 null 的俱樂部（退修 P2：不得變成 null == null 放行）
+    await setDoc(doc(db, "teams", NULL_ID_TEAM), { id: null, name: "null id", captainUid: CAPTAIN, coachUids: [NULL_COACH] });
     const user = (uid, extra = {}) => setDoc(doc(db, "users", uid), { uid, name: uid, role: "user", ...extra });
     await user(CAPTAIN, { teamIds: [TEAM_ID] });
     await user(LEADER, { teamIds: [TEAM_ID] });
@@ -106,9 +112,12 @@ beforeEach(async () => {
     await user(ADMIN, { role: "super_admin", teamIds: [] });
     await user(LEGACY_MEMBER, { teamId: LEGACY_KEY, teamIds: [LEGACY_KEY] });
     await user(LEGACY_CAPTAIN, { teamIds: [LEGACY_KEY] });
+    await user(NULL_COACH, { teamIds: [NULL_ID_TEAM] });
+    await user(NULL_OUTSIDER, { teamId: null });
     const seeded = { name: "A 隊", memberUids: [MEMBER], gen: Timestamp.fromMillis(1764000000000), createdByUid: CAPTAIN, createdAt: Timestamp.fromMillis(1764000000000), updatedAt: Timestamp.fromMillis(1764000000000) };
     await setDoc(sgRef(db, "sg01"), seeded);
     await setDoc(sgRef(db, "sg01", LEGACY_DOC_ID), { ...seeded, memberUids: [], createdByUid: LEGACY_CAPTAIN });
+    await setDoc(sgRef(db, "sg01", NULL_ID_TEAM), { ...seeded, memberUids: [] });
   });
 });
 
@@ -171,6 +180,10 @@ describe("建立", () => {
     await assertFails(setDoc(sgRef(db, "sg02"), newGroup(CAPTAIN, { name: "一二三四五六七八九十一二三四五六七八九十一" })));
     await assertFails(setDoc(sgRef(db, "sg02"), newGroup(CAPTAIN, { name: "   " })));
     await assertFails(setDoc(sgRef(db, "sg02"), newGroup(CAPTAIN, { extra: true })));
+    await assertFails(setDoc(sgRef(db, "sg02"), newGroup(CAPTAIN, { name: " A 隊" })));
+    await assertFails(setDoc(sgRef(db, "sg02"), newGroup(CAPTAIN, { name: "A 隊 " })));
+    await assertFails(setDoc(sgRef(db, "sg02"), newGroup(CAPTAIN, { name: 123 })));
+    await assertFails(setDoc(sgRef(db, "sg02"), newGroup(CAPTAIN, { memberUids: "none" })));
   });
 
   test("覆寫既有代號（同時建立撞號）被拒", async () => {
@@ -225,6 +238,39 @@ describe("改名與貼標", () => {
     await assertFails(updateDoc(sgRef(db, "sg01"), { memberUids: [MEMBER2, MEMBER], updatedAt: serverTimestamp() }));
     await assertFails(updateDoc(sgRef(db, "sg01"), { memberUids: [MEMBER, MEMBER], updatedAt: serverTimestamp() }));
     await assertFails(updateDoc(sgRef(as(CAPTAIN), "sg01"), { memberUids: [MEMBER, OUTSIDER], updatedAt: serverTimestamp() }));
+  });
+
+  test("俱樂部 id 欄位為 null、外人 teamId 也為 null：教練加入外人被拒（同隊成員仍可加）", async () => {
+    const db = as(NULL_COACH);
+    await assertFails(updateDoc(sgRef(db, "sg01", NULL_ID_TEAM), { memberUids: [NULL_OUTSIDER], updatedAt: serverTimestamp() }));
+    await assertSucceeds(updateDoc(sgRef(db, "sg01", NULL_ID_TEAM), { memberUids: [NULL_COACH], updatedAt: serverTimestamp() }));
+  });
+
+  test("全站管理也受新增檢查：加入非本隊者、一次加多位都被拒", async () => {
+    const db = as(ADMIN);
+    await assertFails(updateDoc(sgRef(db, "sg01"), { memberUids: [MEMBER, OUTSIDER], updatedAt: serverTimestamp() }));
+    await assertFails(updateDoc(sgRef(db, "sg01"), { memberUids: [MEMBER, MEMBER2, LEADER], updatedAt: serverTimestamp() }));
+    await assertSucceeds(updateDoc(sgRef(db, "sg01"), { name: "管理改名", updatedAt: serverTimestamp() }));
+  });
+
+  test("形狀：名稱前後空白、name 非字串、memberUids 非 list、超過 200 人都被拒", async () => {
+    await assertFails(updateDoc(sgRef(as(CAPTAIN), "sg01"), { name: " 甲隊 ", updatedAt: serverTimestamp() }));
+    await assertFails(updateDoc(sgRef(as(CAPTAIN), "sg01"), { name: 123, updatedAt: serverTimestamp() }));
+    await assertFails(updateDoc(sgRef(as(COACH), "sg01"), { memberUids: MEMBER, updatedAt: serverTimestamp() }));
+    const full = Array.from({ length: 200 }, (_, i) => `filler_${i}`);
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      await updateDoc(sgRef(ctx.firestore(), "sg01"), { memberUids: full });
+    });
+    await assertFails(updateDoc(sgRef(as(COACH), "sg01"), { memberUids: [...full, MEMBER2], updatedAt: serverTimestamp() }));
+    await assertSucceeds(updateDoc(sgRef(as(COACH), "sg01"), { memberUids: full.slice(1), updatedAt: serverTimestamp() }));
+  });
+
+  test("加入沒有 users 文件又不在幹部欄位的 uid 被拒", async () => {
+    await assertFails(updateDoc(sgRef(as(COACH), "sg01"), { memberUids: [MEMBER, GHOST], updatedAt: serverTimestamp() }));
+  });
+
+  test("教練同一次寫入改名又改成員被拒", async () => {
+    await assertFails(updateDoc(sgRef(as(COACH), "sg01"), { name: "教練改名", memberUids: [MEMBER, MEMBER2], updatedAt: serverTimestamp() }));
   });
 
   test("成員、非成員不能貼標", async () => {
