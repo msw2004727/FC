@@ -227,6 +227,8 @@ async function acceptCoHost(
     const repUids = await clubRepUids(deps, tx, teamId);
     if (repUids.includes(caller.uid)) throw pre('ALREADY_HOST');
     const issuer = iv.get('issuer');
+    // 個人主辦已改成俱樂部主辦，W5 已撤銷；此為第二道防線（0 讀），也涵蓋手動修資料後的殘留。
+    if (issuer === 'host') throw pre('INVITE_ISSUER_GONE');
     const createdBy = iv.get('createdBy');
     if (issuer === 'clubRep' && !repUids.some(u => actorHash(cid, u) === createdBy)) {
       throw pre('INVITE_ISSUER_GONE');

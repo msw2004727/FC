@@ -57,7 +57,7 @@ import { cleanLine, findBannedWord } from './text.js';
 import { collectMineHolders, patchMineHolders, patchMineUids, prepareMine } from './mine.js';
 import { MATCH_HOST_ACTIONS } from './match-host.js';
 import { setDivisionRules } from './rules-host.js';
-import { HOST_MEMBER_NO, STAFF_ACTIONS } from './staff-host.js';
+import { COHOST_MAX, HOST_MEMBER_NO, INVITE_MAX, STAFF_ACTIONS, coHostCapacity, coHostCountOf, stringList } from './staff-host.js';
 import { MODERATE_ACTIONS } from './moderate.js';
 import { standingRef } from './match-trigger.js';
 import { matchDayOf } from '../engine/index.js';
@@ -593,6 +593,85 @@ export async function deleteCompetition(deps: CpDeps, caller: Caller, gate: Gate
   return { cid, deleted: true };
 }
 
+/**
+ * 已建立的賽事，主辦從「個人」改為「俱樂部」（單向、不可逆）。
+ * 只有個人主辦本人（staff 含 host）且是目標俱樂部現任代表才能按，不能代辦。
+ * 交易內先讀後寫；讀取量約 9～11＋n、寫入 6＋n。
+ * 不寄信、不寫 cpOutbox、不呼叫 restampAuditExpiry；不動 staffSeq／coHostAddSeq／recentCreates／coHostAdds／memberNo。
+ */
+export async function switchHostToClub(
+  deps: CpDeps, caller: Caller, gate: GateResult, input: Record<string, unknown>
+): Promise<{ cid: string; hostType: 'club'; hostTeamId: string; hostDisplay: string; revokedInviteIds: string[] }> {
+  onlyKeys(input, ['action', 'cid', 'hostTeamId']);
+  const cid = requireId(input.cid, CID_RE, 'cid');
+  const hostTeamId = requireId(input.hostTeamId, TEAM_ID_RE, 'hostTeamId');
+  await assertCanHostCompetition(deps, caller);
+  const nowMs = deps.now().getTime();
+
+  return deps.db.runTransaction(async (tx: Transaction) => {
+    // ── 讀（交易內全部讀完才寫）──
+    const comp = await loadComp(deps, tx, cid);                               // R1
+    assertCompVisible(comp, gate);                                            // R2
+    if (comp.deletingAt) throw pre('COMPETITION_DELETING');                   // R3
+    // R5、R6 排在 R4 之前：成功切換後原主辦的 staff 已是 coHost，重送要回 HOST_ALREADY_CLUB（冪等），不是 NOT_PRIMARY_HOST
+    if (comp.hostType === 'club') throw pre('HOST_ALREADY_CLUB');             // R5
+    if (comp.hostType !== 'personal') throw bad('HOST_TYPE_NOT_SUPPORTED', { field: 'hostType' }); // R6
+    const hostStaff = await readDoc(deps, tx, deps.db.doc(`competitions/${cid}/staff/${caller.uid}`)); // R4
+    const hostRoles = stringList(hostStaff, 'roles');
+    if (!hostRoles.includes('host')) throw deny('NOT_PRIMARY_HOST');
+    const hostUid = caller.uid;
+    if (comp.hidden === true) throw pre('COMPETITION_HIDDEN');                // R7
+    if (comp.status === 'cancelled' || comp.endedAt != null) throw pre('COMPETITION_CLOSED'); // R8
+    if (nowMs >= comp.firstMatchAt.toMillis()) throw pre('COMPETITION_STARTED', { field: 'firstMatchAt' }); // R9
+    const rep = await isClubRep(deps, tx, hostTeamId, caller.uid);            // R10
+    if (!rep.ok) throw deny('NOT_CLUB_REP');
+    if (!rep.name) throw pre('CLUB_SYNC_PENDING');                            // R11
+    const started = await readCount(deps, tx, deps.db.collection(`competitions/${cid}/matches`)
+      .where('status', 'in', STARTED_MATCH_STATUSES).limit(1).count());       // R12
+    if (started > 0) throw pre('COMPETITION_STARTED', { field: 'matches' });
+    if (!coHostCapacity(coHostCountOf(comp.coHostCount), 1).ok) {             // R13
+      throw new CpError('resource-exhausted', 'COHOST_LIMIT', { max: COHOST_MAX, remaining: 0, reason: 'switchHost' });
+    }
+    const quotaRef = deps.db.doc('cpHostQuota/t_' + hostTeamId);              // R14
+    await readDoc(deps, tx, quotaRef); // 鎖住同俱樂部並行建立／切換
+    const active = await readCount(deps, tx, deps.db.collection('competitions')
+      .where('hostTeamId', '==', hostTeamId).where('endedAt', '==', null)
+      .where('status', 'in', ACTIVE_STATUSES).count());
+    if (active >= HOST_QUOTA.clubActiveMax) {
+      throw new CpError('resource-exhausted', 'CLUB_QUOTA_ACTIVE', { max: HOST_QUOTA.clubActiveMax });
+    }
+    const writeMine = await prepareMine(deps, tx, hostUid, cid, comp, { removeHost: true, coHost: true }); // R15
+    const inviteSnap = await readQuery(deps, tx, deps.db.collection(`competitions/${cid}/invites`)
+      .where('createdBy', '==', actorHash(cid, hostUid)).limit(INVITE_MAX)); // R16
+    const revokeRefs = inviteSnap.docs
+      .filter(d => d.get('status') === 'open' && d.get('issuer') === 'host' && stringList(d, 'roles').includes('coHost'))
+      .map(d => d.ref);
+
+    // ── 寫（順序固定）──
+    const clubName = rep.name;
+    const now = FieldValue.serverTimestamp();
+    tx.update(deps.db.doc(`competitions/${cid}`), {                            // W1
+      hostType: 'club', hostTeamId, hostDisplay: clubName,
+      coHostCount: coHostCountOf(comp.coHostCount) + 1,
+      stateVersion: FieldValue.increment(1), updatedAt: now
+    });
+    tx.set(deps.db.doc(`competitions/${cid}/staff/${hostUid}`), {              // W2
+      roles: ['coHost', ...hostRoles.filter(r => r !== 'host' && r !== 'coHost')], updatedAt: now
+    }, { merge: true });
+    tx.set(deps.db.doc(`cpHostQuota/${hostUid}`), {                            // W3
+      activeCids: FieldValue.arrayRemove(cid), updatedAt: now
+    }, { merge: true });
+    tx.set(deps.db.doc(`cpHostQuota/t_${hostTeamId}`), { updatedAt: now }, { merge: true }); // W4
+    for (const r of revokeRefs) tx.update(r, { status: 'revoked', updatedAt: now });          // W5
+    writeMine();                                                                               // W6
+    writeAudit(deps, tx, cid, caller, 'switchHostToClub', {                                    // W7
+      hostTeamId, fromDisplay: comp.hostDisplay, target: actorHash(cid, hostUid),
+      revokedInvites: revokeRefs.length, revokedIvIds: revokeRefs.map(r => r.id)
+    });
+    return { cid, hostType: 'club' as const, hostTeamId, hostDisplay: clubName, revokedInviteIds: revokeRefs.map(r => r.id) };
+  });
+}
+
 const DELETE_CLEANUP_COLLECTION = 'cpDeleteCleanup';
 
 /**
@@ -640,6 +719,7 @@ export const HOST_ACTIONS = {
   publish: publishCompetition,
   setStatus: setCompetitionStatus,
   delete: deleteCompetition,
+  switchHostToClub,
   ...MATCH_HOST_ACTIONS,
   setDivisionRules,
   ...STAFF_ACTIONS,
