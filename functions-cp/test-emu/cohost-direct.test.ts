@@ -310,6 +310,43 @@ describe('卡 BE2：協辦直接新增／退出', () => {
     expect(q.coHostAdds).toHaveLength(1);
   });
 
+  // 顧問補充條件 2（Opus 審 P2-1）：同一人建俱樂部賽與個人賽，兩個順序都斷言對方欄位還在。
+  // 實際寫的是兩份不同文件（個人 cpHostQuota/{uid}、俱樂部 cpHostQuota/t_{teamId}），本案鎖住「互不影響」。
+  const createClub = () => ok<{ cid: string }>(call(handleCpHost, TESTER, createInput({ hostType: 'club', hostTeamId: 'club_a', name: '【測試】俱樂部盃' })));
+  const createPersonal = (name: string) => ok<{ cid: string }>(call(handleCpHost, TESTER, createInput({ name })));
+  const quota = async (id: string) => (await adminDb().doc(`cpHostQuota/${id}`).get()).data();
+
+  it('案例9c：先建個人賽再建俱樂部賽，個人配額 recentCreates／activeCids 保留、俱樂部配額有 lastCreateAt', async () => {
+    const p = await createPersonal('【測試】個人盃');
+    const before = (await quota('tester'))!;
+    expect(before.recentCreates).toHaveLength(1);
+    expect(before.activeCids).toEqual([p.cid]);
+
+    await createClub();
+    const after = (await quota('tester'))!;
+    expect(after.recentCreates).toHaveLength(1);
+    expect(after.recentCreates[0].toMillis()).toBe(before.recentCreates[0].toMillis());
+    expect(after.activeCids).toEqual([p.cid]);
+    expect(after.lastCreateAt).toBeUndefined();
+    const club = (await quota('t_club_a'))!;
+    expect(club.lastCreateAt).toBeInstanceOf(Timestamp);
+    expect(club.recentCreates).toBeUndefined();
+  });
+
+  it('案例9d：先建俱樂部賽再建個人賽，俱樂部配額 lastCreateAt 保留、個人配額正常寫入', async () => {
+    await createClub();
+    const clubBefore = (await quota('t_club_a'))!;
+    expect(clubBefore.lastCreateAt).toBeInstanceOf(Timestamp);
+
+    const p = await createPersonal('【測試】個人盃');
+    const clubAfter = (await quota('t_club_a'))!;
+    expect(clubAfter.lastCreateAt.toMillis()).toBe(clubBefore.lastCreateAt.toMillis());
+    expect(clubAfter.recentCreates).toBeUndefined();
+    const mine = (await quota('tester'))!;
+    expect(mine.recentCreates).toHaveLength(1);
+    expect(mine.activeCids).toEqual([p.cid]);
+  });
+
   it('案例10：原本是記分員保留 matchIds 與 memberNo', async () => {
     const cid = await setup();
     const mid = 'mt_' + 'a'.repeat(20);
