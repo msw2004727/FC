@@ -9,7 +9,7 @@ import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { ReadMeter, actorHash } from '../src/cp/context.js';
 import { handleCpHost } from '../src/cp/host.js';
 import { handleCpParticipant } from '../src/cp/participant.js';
-import { assignedDataOk } from '../src/cp/staff-host.js';
+import { COHOST_MAX, assignedDataOk } from '../src/cp/staff-host.js';
 import { adminDb, assertFails, assertSucceeds, clientDb, closeClients } from '../test-rules/_harness.js';
 import {
   ADMIN, DAY, MAIN, STRANGER, TESTER, TESTER2, TESTER3, call, createInput, fails, makeDeps, ok, resetAll, scanAll,
@@ -509,6 +509,8 @@ describe('CP-PO-04 共同主辦邀請', () => {
   });
 
   it('三人接受後第 4 人 COHOST_LIMIT、主辦再建立 COHOST_LIMIT；移除一人後可再接受', async () => {
+    // 上限 12-03 由 3 改 COHOST_MAX（5）：先把計數墊到 COHOST_MAX−3，接受三人後剛好滿，原本的流程不變。
+    await adminDb().doc(`competitions/${cid}`).update({ coHostCount: COHOST_MAX - 3 });
     for (const t of ['stranger', 'extra1']) await adminDb().doc(`cpConfig/launch/testers/${t}`).set({ addedAt: new Date() });
     const EXTRA: Who = { uid: 'extra1' };
     await adminDb(MAIN).doc('users/extra1').set({ displayName: '額外一' });
@@ -520,19 +522,19 @@ describe('CP-PO-04 共同主辦邀請', () => {
     await ok(accept(cid, a, TESTER2));
     await ok(accept(cid, b, TESTER3));
     await ok(accept(cid, c, STRANGER));
-    expect((await compDoc(cid)).coHostCount).toBe(3);
+    expect((await compDoc(cid)).coHostCount).toBe(COHOST_MAX);
 
     const out = await accept(cid, d, EXTRA);
     expect(out.ok).toBe(false);
-    if (!out.ok) expect(out.error).toMatchObject({ code: 'resource-exhausted', reason: 'COHOST_LIMIT', params: { max: 3 } });
+    if (!out.ok) expect(out.error).toMatchObject({ code: 'resource-exhausted', reason: 'COHOST_LIMIT', params: { max: COHOST_MAX } });
 
     await fails(createCoHost(), 'COHOST_LIMIT', 'resource-exhausted');
 
     await ok(call(handleCpHost, TESTER, { action: 'removeStaff', cid, uid: 'tester2', roles: ['coHost'] }));
-    expect((await compDoc(cid)).coHostCount).toBe(2);
+    expect((await compDoc(cid)).coHostCount).toBe(COHOST_MAX - 1);
 
     await ok(accept(cid, d, EXTRA));
-    expect((await compDoc(cid)).coHostCount).toBe(3);
+    expect((await compDoc(cid)).coHostCount).toBe(COHOST_MAX);
   });
 
   it('俱樂部：代表發邀請 issuer=clubRep、第三人接受成功、代表接受 ALREADY_HOST、換代表後舊代表邀請 INVITE_ISSUER_GONE', async () => {
@@ -591,15 +593,15 @@ describe('CP-PO-04 共同主辦邀請', () => {
     expect((await adminDb().doc(`cpMine/tester3/items/${cid}`).get()).get('roles')).toEqual(['coHost']);
   });
 
-  it('計數 2 時兩人同時接受：只成功一位、計數 3（交易序列化）', async () => {
+  it('計數 COHOST_MAX−1 時兩人同時接受：只成功一位、計數 COHOST_MAX（交易序列化）', async () => {
     const a = await ok<Created>(createCoHost());
     const b = await ok<Created>(createCoHost());
-    await adminDb().doc(`competitions/${cid}`).update({ coHostCount: 2 });
+    await adminDb().doc(`competitions/${cid}`).update({ coHostCount: COHOST_MAX - 1 });
     const [ra, rb] = await Promise.all([accept(cid, a, TESTER2), accept(cid, b, TESTER3)]);
     expect([ra.ok, rb.ok].filter(Boolean).length).toBe(1);
     const failed = ra.ok ? rb : ra;
     if (!failed.ok) expect(failed.error).toMatchObject({ reason: 'COHOST_LIMIT' });
-    expect((await compDoc(cid)).coHostCount).toBe(3);
+    expect((await compDoc(cid)).coHostCount).toBe(COHOST_MAX);
   });
 });
 

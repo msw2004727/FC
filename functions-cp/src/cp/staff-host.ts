@@ -1,7 +1,7 @@
 /**
  * cpHost 第 4 步最小指派：assignStaff、removeStaff；邀請記分員：createInvite、revokeInvite（接受邀請 acceptInvite 在 participant.ts）。
  * assignStaff 只能指派呼叫者自己，或已經有 staff 文件的人；其他人走邀請（一次性代碼，只存雜湊）。
- * 只處理記分角色 scorer／referee。共同主辦走 createInvite 邀請（只限主辦發）；工作人員仍不做「指派」；移除時若傳入 coHost，仍照契約判斷。
+ * 只處理記分角色 scorer／referee。共同主辦走 createInvite 邀請（只限主辦發）或 addCoHosts 直接新增（只限主辦）；協辦本人可 leaveCoHost 退出。工作人員仍不做「指派」；移除時若傳入 coHost，仍照契約判斷。
  *
  * 權限：launchGate（外層）→ 交易內 loadComp → assertCompVisible → hostAccess（與 assertHostOrCo 同一套）
  * → 未下架、未刪除中、未取消、未結束（結束沿用 match-host 的寬限：末場確認 3 天，管理員不受限）。
@@ -16,9 +16,14 @@
  * 呼叫者就是對象、而且主辦判斷已經讀過那份 staff 時直接重用，省 1 讀。
  * 記分守門（assertMayTouchStaff）只用已經讀到的 roles，不加讀。被拒時不再讀場次與 cpMine。
  * removeStaff 先跑 decideRemoval（要移除 host 仍是 STAFF_PROTECTED），通過後才跑守門。
+ *
+ * addCoHosts（個人主辦 n 人、公開期）讀 4+3n（閘門 1＋賽事 1＋主辦 1＋配額 1；每人 staff＋users＋cpMine）、
+ * 寫 4n+2（每人 staff＋cpMine＋外送匣＋稽核、賽事文件 1、配額 1）；俱樂部 +1 讀（代表清單；主辦判斷本來就 1 讀）；
+ * 內部期閘門 +1 讀、每人 +1 讀（testers）。
+ * leaveCoHost 讀 ≤ 閘門 1＋賽事 1＋staff 1＋cpMine 1＋邀請 max(1, n)（n ≤ INVITE_MAX）。
  */
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import type { DocumentSnapshot, Transaction } from 'firebase-admin/firestore';
+import type { DocumentReference, DocumentSnapshot, Transaction } from 'firebase-admin/firestore';
 import { CpError, bad, deny, notFound, pre } from './errors.js';
 import {
   CID_RE,
@@ -27,6 +32,7 @@ import {
   Timestamp,
   actorHash,
   assertCompVisible,
+  clubRepUids,
   hostAccess,
   isAdmin,
   isClubRep,
@@ -66,12 +72,34 @@ const MTID_RE = /^mt_[A-Za-z0-9]{20}$/;
 /** 沒帶 expiresAt 時：末場時刻再加 7 天。 */
 export const SCORE_ASSIGN_MS = 7 * 86400_000;
 const EXPIRES_MAX = 8_640_000_000_000;
-/** 共同主辦每場賽事上限。 */
-export const COHOST_MAX = 3;
+/**
+ * 共同主辦每場賽事上限（12-03 由 3 改 5；邀請路徑 participant.ts acceptCoHost 與 createInvite 共用；
+ * 超過上限只擋新增，已有人數不會壞）。
+ */
+export const COHOST_MAX = 5;
+/** 每位主辦任意 24 小時內最多新增 10 位協辦（管理員不限）。 */
+export const COHOST_ADD_DAILY_MAX = 10;
+export const COHOST_ADD_WINDOW_MS = 86_400_000;
+/** 每場累計實際新增上限，只增不減，存在賽事文件 coHostAddSeq（管理員不限）。 */
+export const COHOST_ADD_COMP_MAX = 20;
 /** 共同主辦邀請預設 TTL（3 天）。 */
 export const COHOST_INVITE_TTL_MS = 3 * 86400_000;
 /** 共同主辦邀請上限（7 天，與末場+7 天取較早者）。 */
 export const COHOST_INVITE_MAX_MS = 7 * 86400_000;
+
+/**
+ * 新增協辦的容量檢查：count + toAdd > max 時 not ok。remaining 為目前剩餘可新增數，
+ * 最低為 0（count 已超過 max 時：例如 COHOST_MAX 由 5 回退到 3，已有 4～5 人的賽事仍要能運作）。
+ */
+export function coHostCapacity(
+  count: number, toAdd: number, max: number = COHOST_MAX
+): { ok: true } | { ok: false; max: number; remaining: number } {
+  if (count + toAdd > max) {
+    return { ok: false, max, remaining: Math.max(0, max - count) };
+  }
+  return { ok: true };
+}
+
 const SCORE_ORDER = ['scorer', 'referee'] as const;
 const ASSIGN_KEYS = ['action', 'cid', 'uid', 'roles', 'matchIds', 'expiresAt'];
 const REMOVE_KEYS = ['action', 'cid', 'uid', 'roles'];
@@ -153,6 +181,41 @@ export function decideCoHostAccept(existing: readonly string[]):
   if (existing.includes('host')) return { ok: false, reason: 'ALREADY_HOST' };
   if (existing.includes('coHost')) return { ok: false, reason: 'ALREADY_COHOST' };
   return { ok: true, roles: ['coHost', ...existing.filter(r => r !== 'coHost')] };
+}
+
+export type CoHostTargetInput = {
+  userExists: boolean;
+  restricted: boolean;
+  userRole: unknown;
+  staffRoles: readonly string[];
+  clubRep: boolean;
+  testerOk: boolean;
+};
+
+export type CoHostTargetDecision =
+  | { kind: 'add'; roles: string[] }
+  | { kind: 'already' }
+  | { kind: 'reject'; reason: 'USER_NOT_FOUND' | 'COHOST_IS_HOST' | 'COHOST_TARGET_NO_ACCESS' };
+
+/**
+ * 直接新增協辦時，逐一判斷對象能不能加。判斷順序（很重要）：
+ * 1. 不存在或被限制 → USER_NOT_FOUND（不洩漏原因）
+ * 2. 已是 host（staff host、俱樂部代表、主庫 admin／super_admin）→ COHOST_IS_HOST
+ * 3. 非測試者（內部期才檢查）→ COHOST_TARGET_NO_ACCESS
+ * 4. 已是 coHost → already
+ * 5. 其餘 → add；roles 用 decideCoHostAccept（coHost 放最前、其他既有角色保留）
+ */
+export function decideCoHostTarget(t: CoHostTargetInput): CoHostTargetDecision {
+  if (!t.userExists || t.restricted) return { kind: 'reject', reason: 'USER_NOT_FOUND' };
+  const isHost = t.staffRoles.includes('host')
+    || t.clubRep
+    || t.userRole === 'admin'
+    || t.userRole === 'super_admin';
+  if (isHost) return { kind: 'reject', reason: 'COHOST_IS_HOST' };
+  if (!t.testerOk) return { kind: 'reject', reason: 'COHOST_TARGET_NO_ACCESS' };
+  const accepted = decideCoHostAccept(t.staffRoles);
+  if (accepted.ok) return { kind: 'add', roles: accepted.roles };
+  return { kind: 'already' };
 }
 
 /** 邀請發行者：管理員 → admin；俱樂部 → clubRep；其餘 → host。 */
@@ -248,6 +311,29 @@ export function matchIdsInput(v: unknown): string[] {
     seen.add(id);
     out.push(id);
   }
+  return out;
+}
+
+/**
+ * 協辦清單解析（直接新增 addCoHosts 用）：非空、≤COHOST_MAX、元素皆 UID_RE、不重複、不含呼叫者。
+ * 檢查順序：先整個陣列跑 BAD_ID，再跑重複，最後 SELF（BAD_ID 優先於 SELF）。
+ */
+export function coHostUidsInput(v: unknown, callerUid: string): string[] {
+  if (!Array.isArray(v)) throw bad('FIELD_TYPE', { field: 'uids' });
+  if (v.length < 1 || v.length > COHOST_MAX) {
+    throw bad('FIELD_RANGE', { field: 'uids', min: 1, max: COHOST_MAX });
+  }
+  for (const u of v) {
+    if (typeof u !== 'string' || !UID_RE.test(u)) throw bad('BAD_ID', { field: 'uids' });
+  }
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const u of v) {
+    if (seen.has(u)) throw bad('FIELD_DUPLICATE', { field: 'uids' });
+    seen.add(u);
+    out.push(u);
+  }
+  if (out.includes(callerUid)) throw bad('COHOST_SELF');
   return out;
 }
 
@@ -352,6 +438,18 @@ export async function assignStaff(deps: CpDeps, caller: Caller, gate: GateResult
   });
 }
 
+/**
+ * 移除或退出協辦時要撤的邀請：對方以共同主辦身分發出、還沒用、仍 open 的（issuer 'coHost'）。
+ * 每場邀請總數 ≤ INVITE_MAX（inviteSeq 只增不減），只用 createdBy 單欄等值查，不需複合索引。
+ */
+export async function readCoHostIssuedInvites(
+  deps: CpDeps, tx: Transaction, cid: string, uid: string
+): Promise<DocumentReference[]> {
+  const snap = await readQuery(deps, tx, deps.db.collection(`competitions/${cid}/invites`)
+    .where('createdBy', '==', actorHash(cid, uid)).limit(INVITE_MAX));
+  return snap.docs.filter(revocableOnCoHostRemoval).map(d => d.ref);
+}
+
 export async function removeStaff(deps: CpDeps, caller: Caller, gate: GateResult, input: Record<string, unknown>) {
   onlyKeys(input, REMOVE_KEYS);
   const cid = requireId(input.cid, CID_RE, 'cid');
@@ -376,12 +474,9 @@ export async function removeStaff(deps: CpDeps, caller: Caller, gate: GateResult
       coHost: decision.roles.includes('coHost')
     });
     // 拿掉共同主辦：他以共同主辦身分發出、還沒用的邀請一起撤銷（讀在所有寫入之前）。
-    // 每場邀請總數 ≤ INVITE_MAX（inviteSeq 只增不減），只用 createdBy 單欄等值查，不需複合索引。
     const removingCoHost = current.includes('coHost') && !decision.roles.includes('coHost');
     const revokeRefs = removingCoHost
-      ? (await readQuery(deps, tx, deps.db.collection(`competitions/${cid}/invites`)
-          .where('createdBy', '==', actorHash(cid, uid)).limit(INVITE_MAX)))
-          .docs.filter(revocableOnCoHostRemoval).map(d => d.ref)
+      ? await readCoHostIssuedInvites(deps, tx, cid, uid)
       : [];
 
     const ref = deps.db.doc(`competitions/${cid}/staff/${uid}`);
@@ -412,6 +507,229 @@ export async function removeStaff(deps: CpDeps, caller: Caller, gate: GateResult
     });
     // revokedInviteIds：前端可直接從「尚未使用的邀請」清單拿掉，不必重讀。
     return { roles: decision.roles, deleted: decision.roles.length === 0, matchCount, revokedInviteIds: revokeRefs.map(r => r.id) };
+  });
+}
+
+// ── 主辦直接新增／協辦本人退出（12-03）───────────────────────────────
+// 主辦直接選人加協辦（addCoHosts）：交易外驗參數，交易內全部讀完才寫；上限 COHOST_MAX、每場累計 COHOST_ADD_COMP_MAX、
+// 每人每日 COHOST_ADD_DAILY_MAX（管理員不限）。已有 staff 不碰 matchIds／expiresAt／memberNo，新建才配 memberNo。
+// 協辦本人退出（leaveCoHost）：下架、取消、結束都能退（只擋刪除中），撤銷他以協辦身分發出的邀請。
+
+export async function addCoHosts(
+  deps: CpDeps, caller: Caller, gate: GateResult, input: Record<string, unknown>
+) {
+  onlyKeys(input, ['action', 'cid', 'uids']);
+  const cid = requireId(input.cid, CID_RE, 'cid');
+  const uids = coHostUidsInput(input.uids, caller.uid);
+  const nowMs = deps.now().getTime();
+  const admin = isAdmin(caller);
+
+  return deps.db.runTransaction(async tx => {
+    // ── 讀（全部讀完才寫）──
+    const { comp, access } = await openHost(deps, tx, caller, gate, cid);
+    if (!access.primary) throw deny('NOT_PRIMARY_HOST');
+    if (comp.endedAt) throw pre('COMPETITION_ENDED');
+    // 俱樂部賽事：目前代表不能加為協辦（代表就是主辦）；讀 1 次代表清單（主辦判斷本來就 1 讀）
+    const repUids = (comp.hostType === 'club' && typeof comp.hostTeamId === 'string')
+      ? await clubRepUids(deps, tx, comp.hostTeamId)
+      : [];
+    // 配額文件（管理員不讀、不寫）
+    const quotaRef = admin ? null : deps.db.doc(`cpHostQuota/${caller.uid}`);
+    const quotaSnap = quotaRef ? await readDoc(deps, tx, quotaRef) : null;
+    const recent = quotaSnap && quotaSnap.exists
+      ? recentCoHostAdds(quotaSnap.get('coHostAdds'), nowMs)
+      : [];
+    // 平行讀：staff（tx.getAll）、主庫 users（另一庫不能放進交易，與 participant.ts 讀顯示名同一做法）、
+    // 內部期或內部賽事另讀 testers。
+    const staffRefs = uids.map(u => deps.db.doc(`competitions/${cid}/staff/${u}`));
+    const userRefs = uids.map(u => deps.mainDb.doc(`users/${u}`));
+    const needTester = !gate.isPublic || comp.visibility !== 'public';
+    const testerRefs = needTester ? uids.map(u => deps.db.doc(`cpConfig/launch/testers/${u}`)) : [];
+    const [staffSnaps, userSnaps, testerSnaps] = await Promise.all([
+      tx.getAll(...staffRefs),
+      deps.mainDb.getAll(...userRefs),
+      needTester ? tx.getAll(...testerRefs) : Promise.resolve([] as DocumentSnapshot[])
+    ]);
+    deps.meter?.add(staffSnaps.length + userSnaps.length + testerSnaps.length);
+
+    // 逐一決定：任一個 reject 就整批不寫；params 只帶 n，不帶 uid。
+    const toAdd: { uid: string; staffSnap: DocumentSnapshot; userSnap: DocumentSnapshot; roles: string[] }[] = [];
+    for (let i = 0; i < uids.length; i++) {
+      const uid = uids[i]!;
+      const staffSnap = staffSnaps[i]!;
+      const userSnap = userSnaps[i]!;
+      const decision = decideCoHostTarget({
+        userExists: userSnap.exists,
+        restricted: userSnap.exists
+          ? (userSnap.get('isRestricted') === true || userSnap.get('restricted') === true)
+          : false,
+        userRole: userSnap.exists ? userSnap.get('role') : null,
+        staffRoles: stringList(staffSnap, 'roles'),
+        clubRep: repUids.includes(uid),
+        testerOk: needTester ? testerSnaps[i]!.exists : true
+      });
+      if (decision.kind === 'reject') {
+        const n = i + 1;
+        if (decision.reason === 'USER_NOT_FOUND') {
+          throw new CpError('not-found', 'USER_NOT_FOUND', { n });
+        }
+        throw pre(decision.reason, { n });
+      }
+      if (decision.kind === 'add') toAdd.push({ uid, staffSnap, userSnap, roles: decision.roles });
+    }
+
+    if (toAdd.length === 0) {
+      // 全部 already：冪等回傳，不寫任何東西
+      return {
+        cid,
+        added: 0,
+        already: uids.length,
+        coHostCount: coHostCountOf(comp.coHostCount)
+      };
+    }
+
+    // 上限檢查（依序：容量、每場累計、每日速率；管理員不受後兩者限制）
+    const cap = coHostCapacity(coHostCountOf(comp.coHostCount), toAdd.length);
+    if (!cap.ok) {
+      throw new CpError('resource-exhausted', 'COHOST_LIMIT', { max: cap.max, remaining: cap.remaining });
+    }
+    if (!admin) {
+      const seq = coHostAddSeqOf(comp.coHostAddSeq);
+      if (seq + toAdd.length > COHOST_ADD_COMP_MAX) {
+        throw new CpError('resource-exhausted', 'COHOST_ADD_COMP_LIMIT', { max: COHOST_ADD_COMP_MAX });
+      }
+      if (recent.length + toAdd.length > COHOST_ADD_DAILY_MAX) {
+        throw new CpError('resource-exhausted', 'COHOST_ADD_RATE', { max: COHOST_ADD_DAILY_MAX });
+      }
+    }
+
+    // cpMine 準備（平行；留到寫入階段才呼叫）
+    const writeMines = await Promise.all(toAdd.map(d =>
+      prepareMine(deps, tx, d.uid, cid, comp, {
+        coHost: true,
+        scoreRoles: canonScore(stringList(d.staffSnap, 'roles'))
+      })
+    ));
+
+    // ── 寫 ──
+    const now = FieldValue.serverTimestamp();
+    let newStaffCount = 0;
+    let lastMemberNo = 0;
+    for (const d of toAdd) {
+      const displayName = staffDisplayName(d.userSnap.get('displayName'), gate.bannedWords);
+      const ref = deps.db.doc(`competitions/${cid}/staff/${d.uid}`);
+      if (d.staffSnap.exists) {
+        // 已存在：不碰 matchIds／expiresAt／memberNo
+        tx.set(ref, { roles: d.roles, displayName, updatedAt: now }, { merge: true });
+      } else {
+        const memberNo = newStaffCount === 0 ? memberNoForNewStaff(comp.staffSeq) : lastMemberNo + 1;
+        lastMemberNo = memberNo;
+        newStaffCount += 1;
+        tx.set(ref, {
+          roles: d.roles,
+          displayName,
+          matchIds: [],
+          expiresAt: null,
+          memberNo,
+          createdAt: now,
+          updatedAt: now
+        }, { merge: true });
+      }
+    }
+
+    // 賽事文件只 update 一次
+    const newCoHostCount = coHostCountOf(comp.coHostCount) + toAdd.length;
+    const updateFields: Record<string, unknown> = {
+      coHostCount: newCoHostCount,
+      coHostAddSeq: coHostAddSeqOf(comp.coHostAddSeq) + toAdd.length
+    };
+    if (newStaffCount > 0) updateFields.staffSeq = lastMemberNo;
+    tx.update(deps.db.doc(`competitions/${cid}`), updateFields);
+
+    // 配額（非管理員）：recent 舊 + 這次新增
+    if (quotaRef) {
+      tx.set(quotaRef, {
+        coHostAdds: [...recent, ...toAdd.map(() => Timestamp.fromMillis(nowMs))],
+        updatedAt: now
+      }, { merge: true });
+    }
+
+    // cpMine 寫入
+    for (const fn of writeMines) fn();
+
+    // 外送匣（每人一份）＋稽核（每人一筆；不放主辦名字）
+    for (const d of toAdd) {
+      tx.create(deps.db.collection('cpOutbox').doc(), {
+        kind: 'cpCoHostAdded',
+        channels: ['inbox'],
+        cid,
+        toUid: d.uid,
+        compName: outboxCompName(comp.name, gate.bannedWords),
+        status: 'pending',
+        createdAt: now
+      });
+      writeAudit(deps, tx, cid, caller, 'addCoHost', {
+        target: actorHash(cid, d.uid),
+        via: 'direct'
+      });
+    }
+
+    return {
+      cid,
+      added: toAdd.length,
+      already: uids.length - toAdd.length,
+      coHostCount: newCoHostCount
+    };
+  });
+}
+
+/**
+ * 協辦本人退出。只擋刪除中；下架、取消、結束都能退。
+ * 讀取全部在寫入之前：賽事 1、staff 1、cpMine 1、他發出的邀請 ≤ INVITE_MAX。
+ */
+export async function leaveCoHost(
+  deps: CpDeps, caller: Caller, gate: GateResult, input: Record<string, unknown>
+) {
+  onlyKeys(input, ['action', 'cid']);
+  const cid = requireId(input.cid, CID_RE, 'cid');
+
+  return deps.db.runTransaction(async tx => {
+    const comp = await loadComp(deps, tx, cid);
+    assertCompVisible(comp, gate);
+    if (comp.deletingAt) throw pre('COMPETITION_DELETING');
+
+    const staffRef = deps.db.doc(`competitions/${cid}/staff/${caller.uid}`);
+    const staffSnap = await readDoc(deps, tx, staffRef);
+    if (!staffSnap.exists) throw pre('NOT_COHOST');
+    const current = stringList(staffSnap, 'roles');
+    if (!current.includes('coHost')) throw pre('NOT_COHOST');
+    const roles = current.filter(r => r !== 'coHost');
+    // matchIds、expiresAt 保留不動；只移 coHost
+    const writeMine = await prepareMine(deps, tx, caller.uid, cid, comp, {
+      coHost: false,
+      scoreRoles: canonScore(roles)
+    });
+    const revokeRefs = await readCoHostIssuedInvites(deps, tx, cid, caller.uid);
+
+    const now = FieldValue.serverTimestamp();
+    if (roles.length === 0) tx.delete(staffRef);
+    else tx.set(staffRef, { roles, updatedAt: now }, { merge: true });
+    tx.update(deps.db.doc(`competitions/${cid}`), {
+      coHostCount: Math.max(0, coHostCountOf(comp.coHostCount) - 1)
+    });
+    for (const r of revokeRefs) tx.update(r, { status: 'revoked', updatedAt: now });
+    writeMine();
+    writeAudit(deps, tx, cid, caller, 'leaveCoHost', {
+      target: actorHash(cid, caller.uid),
+      revokedInvites: revokeRefs.length,
+      revokedIvIds: revokeRefs.map(r => r.id)
+    });
+    return {
+      cid,
+      roles,
+      deleted: roles.length === 0,
+      revokedInviteIds: revokeRefs.map(r => r.id)
+    };
   });
 }
 
@@ -459,6 +777,23 @@ export function coHostCountOf(v: unknown): number {
   return typeof v === 'number' && Number.isFinite(v) && Number.isInteger(v) && v >= 0 ? v : 0;
 }
 
+/** 協辦新增累計數（coHostAddSeq）：同 coHostCountOf。 */
+export function coHostAddSeqOf(v: unknown): number {
+  return coHostCountOf(v);
+}
+
+/**
+ * 從配額文件的 coHostAdds 篩出最近 24 小時內的時間戳（含邊界：<= now、> now-window）。
+ * 非陣列、非 Timestamp、未來時間一律忽略。
+ */
+export function recentCoHostAdds(raw: unknown, nowMs: number): Timestamp[] {
+  if (!Array.isArray(raw)) return [];
+  const cutoff = nowMs - COHOST_ADD_WINDOW_MS;
+  return raw.filter((t): t is Timestamp =>
+    t instanceof Timestamp && t.toMillis() > cutoff && t.toMillis() <= nowMs
+  );
+}
+
 /**
  * 邀請到期：沒帶＝末場＋7 天；帶了不得早於現在、不得晚於末場＋7 天。
  * 末場＋7 天本身早於現在（賽事早就過了）也拒。
@@ -488,6 +823,16 @@ export function staffDisplayName(raw: unknown, bannedWords: readonly string[]): 
   const s = cleanLine(raw);
   if (!s) return null;
   const name = [...s].slice(0, STAFF_NAME_MAX).join('').trim();
+  if (!name) return null;
+  if (findBannedWord(name, bannedWords)) return null;
+  return name;
+}
+
+/** 站內信賽事名稱清理：NFKC 單行、≤60 code point；空或含禁用字回 null（relay 用不帶名稱的通用文案）。 */
+export function outboxCompName(raw: unknown, bannedWords: readonly string[]): string | null {
+  const s = cleanLine(raw);
+  if (!s) return null;
+  const name = [...s].slice(0, 60).join('').trim();
   if (!name) return null;
   if (findBannedWord(name, bannedWords)) return null;
   return name;
@@ -632,5 +977,7 @@ export const STAFF_ACTIONS = {
   assignStaff,
   removeStaff,
   createInvite,
-  revokeInvite
+  revokeInvite,
+  addCoHosts,
+  leaveCoHost
 } as const;

@@ -223,10 +223,11 @@ export async function createCompetition(deps: CpDeps, caller: Caller, gate: Gate
       });
       writeMine!();
     }
+    // 配額文件同時存 coHostAdds（協辦新增速率）；不 merge 會洗掉速率紀錄、重設上限。
     if (quotaRef && hostType === 'personal') {
-      tx.set(quotaRef, { recentCreates: [...recent, Timestamp.fromMillis(nowMs)], activeCids: [...activeCids, cid], updatedAt: now });
+      tx.set(quotaRef, { recentCreates: [...recent, Timestamp.fromMillis(nowMs)], activeCids: [...activeCids, cid], updatedAt: now }, { merge: true });
     } else if (quotaRef) {
-      tx.set(quotaRef, { lastCreateAt: Timestamp.fromMillis(nowMs), updatedAt: now });
+      tx.set(quotaRef, { lastCreateAt: Timestamp.fromMillis(nowMs), updatedAt: now }, { merge: true });
     }
     rememberCompLastMatch(tx, cid, sched.lastMatchAt);
     writeAudit(deps, tx, cid, caller, 'create', { hostType, divisions: divisions.length });
