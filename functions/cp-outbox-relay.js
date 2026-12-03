@@ -42,7 +42,7 @@ const REASON_LABELS = Object.freeze({
 
 const TITLE = "賽事檢舉";
 const KIND_COHOST = "cpCoHostAdded";
-const COHOST_TITLE = "你已成為賽事共同主辦";
+const COHOST_TITLE = "你已成為賽事協辦人";
 const TO_UID_MAX = 128;
 const INBOX_ID_PREFIX = "cpo_";
 const LINE_SOURCE = "cp_report";
@@ -152,9 +152,9 @@ function buildBody({ compName, reason }) {
 
 function buildCoHostBody(compName) {
   if (compName) {
-    return `你已被加入為賽事「${compName}」的共同主辦，可以協助管理這場賽事（不能刪除賽事）。如果不需要，可以到賽事的人員頁自行退出。`;
+    return `你已被加入為賽事「${compName}」的協辦人，可以協助管理這場賽事（不能刪除賽事）。如果不需要，可以到賽事的人員頁自行退出。`;
   }
-  return "你已被加入為一場賽事的共同主辦，可以協助管理這場賽事（不能刪除賽事）。如果不需要，可以到賽事的人員頁自行退出。";
+  return "你已被加入為一場賽事的協辦人，可以協助管理這場賽事（不能刪除賽事）。如果不需要，可以到賽事的人員頁自行退出。";
 }
 
 function planLineReservation({ monthCount, alreadyReserved, wanted }) {

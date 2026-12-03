@@ -316,10 +316,10 @@ describe("cpOutboxRelay cohost 純函式", () => {
 
   test("buildCoHostBody：有名稱與 null 文案逐字比對", () => {
     expect(buildCoHostBody("測試賽")).toBe(
-      "你已被加入為賽事「測試賽」的共同主辦，可以協助管理這場賽事（不能刪除賽事）。如果不需要，可以到賽事的人員頁自行退出。"
+      "你已被加入為賽事「測試賽」的協辦人，可以協助管理這場賽事（不能刪除賽事）。如果不需要，可以到賽事的人員頁自行退出。"
     );
     expect(buildCoHostBody(null)).toBe(
-      "你已被加入為一場賽事的共同主辦，可以協助管理這場賽事（不能刪除賽事）。如果不需要，可以到賽事的人員頁自行退出。"
+      "你已被加入為一場賽事的協辦人，可以協助管理這場賽事（不能刪除賽事）。如果不需要，可以到賽事的人員頁自行退出。"
     );
   });
 });
@@ -336,7 +336,7 @@ describe("cpOutboxRelay cohost handler（假 Firestore）", () => {
     expect(inbox).toMatchObject({
       id: "cpo_out1",
       title: COHOST_TITLE,
-      body: "你已被加入為賽事「測試賽」的共同主辦，可以協助管理這場賽事（不能刪除賽事）。如果不需要，可以到賽事的人員頁自行退出。",
+      body: "你已被加入為賽事「測試賽」的協辦人，可以協助管理這場賽事（不能刪除賽事）。如果不需要，可以到賽事的人員頁自行退出。",
       type: "system",
       typeName: "系統",
       senderName: "系統",
