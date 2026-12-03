@@ -36,6 +36,8 @@ const T0 = Date.UTC(2026, 10, 15, 2, 0, 0); // 2026-11-15 10:00 Taipei（月=202
 
 const FieldValue = {
   serverTimestamp() { return "__ts__"; },
+  // 結束狀態會刪 toUid（協辦通知）；本檔的檢舉文件沒有 toUid，回 undefined 經 JSON 複製後等同不寫。
+  delete() { return undefined; },
 };
 
 function createFakeDb({ seed = {}, faults } = {}) {

@@ -12,6 +12,9 @@
  * LINE 收件人只看 lineNotify.bound，不看個人 system 開關與全站通知開關（與 contact-message.js 聯繫站長同一做法：
  *   檢舉必須送到管理員；總閘門是 featureFlags.cpReportLineEnabled，預設關）。
  * 重試：投遞部分失敗→ status:retrying 並 throw（retry:true 觸發平台重送）；MAX_ATTEMPTS 內一直失敗才標 failed。事件過舊（>6h）直接標 failed（不拋，避免無限重試）。
+ *
+ * CP 協辦通知 kind=cpCoHostAdded → 收件人 users/{toUid} 一封站內信 cpo_{outId}，只發站內信（不讀 featureFlags、不寫 linePushQueue、不動 cpLineThrottle）。
+ * 所有結束狀態一律刪 toUid。
  */
 
 const { stripControlChars, formatTaipeiDateTime, maskUid } = require("./notification-fields");
@@ -38,6 +41,9 @@ const REASON_LABELS = Object.freeze({
 });
 
 const TITLE = "賽事檢舉";
+const KIND_COHOST = "cpCoHostAdded";
+const COHOST_TITLE = "你已成為賽事共同主辦";
+const TO_UID_MAX = 128;
 const INBOX_ID_PREFIX = "cpo_";
 const LINE_SOURCE = "cp_report";
 const LINE_CATEGORY = "system";
@@ -77,27 +83,78 @@ function sanitizeText(v, max) {
 
 function parseOutbox(data) {
   if (!data || typeof data !== "object") return { ok: false, reason: "bad_shape" };
-  if (data.kind !== "cpReportFiled") return { ok: false, reason: "unknown_kind" };
-  const { cid, reportId, reason, channels } = data;
-  if (typeof cid !== "string" || !CID_RE.test(cid)) return { ok: false, reason: "bad_shape" };
-  if (typeof reportId !== "string" || reportId.length < 1 || reportId.length > 80) {
-    return { ok: false, reason: "bad_shape" };
+
+  if (data.kind === "cpReportFiled") {
+    const { cid, reportId, reason, channels } = data;
+    if (typeof cid !== "string" || !CID_RE.test(cid)) return { ok: false, reason: "bad_shape" };
+    if (typeof reportId !== "string" || reportId.length < 1 || reportId.length > 80) {
+      return { ok: false, reason: "bad_shape" };
+    }
+    if (typeof reason !== "string" || !REASON_KEYS.includes(reason)) {
+      return { ok: false, reason: "bad_shape" };
+    }
+    if (!Array.isArray(channels)) return { ok: false, reason: "bad_shape" };
+    if (!channels.includes("inbox")) return { ok: false, reason: "bad_shape" };
+    for (const ch of channels) {
+      if (!ALLOWED_CHANNELS.has(ch)) return { ok: false, reason: "bad_shape" };
+    }
+    const compName = sanitizeText(data.compName, 60);
+    if (!compName) return { ok: false, reason: "bad_shape" };
+    return {
+      ok: true,
+      kind: "cpReportFiled",
+      cid,
+      reportId,
+      reason,
+      compName,
+      wantLine: channels.includes("line"),
+    };
   }
-  if (typeof reason !== "string" || !REASON_KEYS.includes(reason)) {
-    return { ok: false, reason: "bad_shape" };
+
+  if (data.kind === KIND_COHOST) {
+    const { cid, toUid, channels } = data;
+    if (typeof cid !== "string" || !CID_RE.test(cid)) return { ok: false, reason: "bad_shape" };
+    if (
+      typeof toUid !== "string"
+      || toUid.length < 1
+      || toUid.length > TO_UID_MAX
+      || toUid.includes("/")
+    ) {
+      return { ok: false, reason: "bad_shape" };
+    }
+    if (!Array.isArray(channels) || channels.length !== 1 || channels[0] !== "inbox") {
+      return { ok: false, reason: "bad_shape" };
+    }
+
+    let compName = null;
+    if (Object.prototype.hasOwnProperty.call(data, "compName")) {
+      const raw = data.compName;
+      if (raw === null) {
+        compName = null;
+      } else if (typeof raw === "string") {
+        const cleaned = sanitizeText(raw, 60);
+        if (!cleaned) return { ok: false, reason: "bad_shape" };
+        compName = cleaned;
+      } else {
+        return { ok: false, reason: "bad_shape" };
+      }
+    }
+
+    return { ok: true, kind: KIND_COHOST, cid, toUid, compName };
   }
-  if (!Array.isArray(channels)) return { ok: false, reason: "bad_shape" };
-  if (!channels.includes("inbox")) return { ok: false, reason: "bad_shape" };
-  for (const ch of channels) {
-    if (!ALLOWED_CHANNELS.has(ch)) return { ok: false, reason: "bad_shape" };
-  }
-  const compName = sanitizeText(data.compName, 60);
-  if (!compName) return { ok: false, reason: "bad_shape" };
-  return { ok: true, cid, reportId, reason, compName, wantLine: channels.includes("line") };
+
+  return { ok: false, reason: "unknown_kind" };
 }
 
 function buildBody({ compName, reason }) {
   return `賽事「${compName}」收到檢舉（${REASON_LABELS[reason]}），請到賽事管理查看處理。`;
+}
+
+function buildCoHostBody(compName) {
+  if (compName) {
+    return `你已被加入為賽事「${compName}」的共同主辦，可以協助管理這場賽事（不能刪除賽事）。如果不需要，可以到賽事的人員頁自行退出。`;
+  }
+  return "你已被加入為一場賽事的共同主辦，可以協助管理這場賽事（不能刪除賽事）。如果不需要，可以到賽事的人員頁自行退出。";
 }
 
 function planLineReservation({ monthCount, alreadyReserved, wanted }) {
@@ -121,6 +178,83 @@ function eventAgeMs(event, nowMs) {
 function isBoundLineUser(data) {
   const lineNotify = (data && typeof data.lineNotify === "object" && data.lineNotify) ? data.lineNotify : {};
   return lineNotify.bound === true;
+}
+
+async function deliverCoHost({
+  db,
+  FieldValue,
+  logger,
+  outboxRef,
+  outId,
+  parsed,
+  nowMs,
+}) {
+  const { cid, toUid, compName } = parsed;
+
+  // 1. 讀收件人（1 讀）
+  const userSnap = await db.collection("users").doc(toUid).get();
+  if (!userSnap.exists) {
+    logger.warn("[cpOutboxRelay] cohost no recipient", { outId, uid: maskUid(toUid) });
+    await outboxRef.update({
+      status: "sent",
+      sentAt: FieldValue.serverTimestamp(),
+      inboxWritten: 0,
+      note: "no_recipient",
+      toUid: FieldValue.delete(),
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+    return;
+  }
+
+  // 2. 站內信（固定 id＋create）
+  const inboxId = `${INBOX_ID_PREFIX}${outId}`;
+  const inboxTemplate = buildInboxMessageDoc({
+    id: inboxId,
+    title: COHOST_TITLE,
+    body: buildCoHostBody(compName),
+    type: "system",
+    typeName: "系統",
+    time: formatTaipeiDateTime(nowMs),
+    senderName: "系統",
+    fromUid: "system",
+    // 不設 actionType：收件匣只要 actionType 有值就顯示待審／已審標籤。
+    actionStatus: null,
+    meta: { cid, cpOutboxId: outId },
+  }, { createdAt: FieldValue.serverTimestamp() });
+
+  let inboxWritten = 0;
+  let inboxDuplicate = 0;
+  try {
+    await db.collection("users").doc(toUid).collection("inbox").doc(inboxId).create(inboxTemplate);
+    inboxWritten = 1;
+  } catch (err) {
+    if (isAlreadyExists(err)) {
+      inboxDuplicate = 1;
+    } else {
+      logger.warn("[cpOutboxRelay] cohost inbox write failed", {
+        outId,
+        uid: maskUid(toUid),
+        code: err?.code ?? null,
+      });
+      // 不刪 toUid，重試要用
+      await outboxRef.update({
+        status: "retrying",
+        lastError: "inbox_partial",
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+      throw err;
+    }
+  }
+
+  await outboxRef.update({
+    status: "sent",
+    sentAt: FieldValue.serverTimestamp(),
+    inboxWritten,
+    inboxDuplicate,
+    toUid: FieldValue.delete(),
+    updatedAt: FieldValue.serverTimestamp(),
+  });
+  logger.log("[cpOutboxRelay] cohost delivered", { outId, inboxWritten, inboxDuplicate });
 }
 
 async function handleLine({
@@ -271,6 +405,7 @@ function createCpOutboxRelayHandler({
           tx.update(outboxRef, {
             status: "failed",
             failReason: "event_too_old",
+            toUid: FieldValue.delete(),
             updatedAt: FieldValue.serverTimestamp(),
           });
         });
@@ -294,6 +429,7 @@ function createCpOutboxRelayHandler({
           tx.update(outboxRef, {
             status: "skipped",
             failReason: parsed.reason,
+            toUid: FieldValue.delete(),
             updatedAt: FieldValue.serverTimestamp(),
           });
           return { skip: "parse_failed", reason: parsed.reason };
@@ -303,6 +439,7 @@ function createCpOutboxRelayHandler({
           tx.update(outboxRef, {
             status: "failed",
             failReason: "max_attempts",
+            toUid: FieldValue.delete(),
             updatedAt: FieldValue.serverTimestamp(),
           });
           return { skip: "max_attempts" };
@@ -327,6 +464,10 @@ function createCpOutboxRelayHandler({
       }
 
       const { parsed } = claim;
+      if (parsed.kind === KIND_COHOST) {
+        await deliverCoHost({ db, FieldValue, logger, outboxRef, outId, parsed, nowMs });
+        return;
+      }
       const { cid, reportId, reason, compName, wantLine } = parsed;
 
       // 3. 收件人（主庫）
@@ -344,6 +485,7 @@ function createCpOutboxRelayHandler({
           sentAt: FieldValue.serverTimestamp(),
           inboxWritten: 0,
           note: "no_recipient",
+          toUid: FieldValue.delete(),
           updatedAt: FieldValue.serverTimestamp(),
         });
         return;
@@ -430,6 +572,7 @@ function createCpOutboxRelayHandler({
         inboxDuplicate: inboxSummary.duplicate,
         lineQueued: lineResult.queued || 0,
         lineSkipped: lineResult.skipped || null,
+        toUid: FieldValue.delete(),
         updatedAt: FieldValue.serverTimestamp(),
       });
       logger.log("[cpOutboxRelay] delivered", {
@@ -470,8 +613,10 @@ function createCpOutboxRelayExports({
 module.exports = {
   ADMIN_QUERY_LIMIT,
   CP_DATABASE_ID,
+  COHOST_TITLE,
   INBOX_ID_PREFIX,
   INBOX_RECIPIENT_MAX,
+  KIND_COHOST,
   LINE_CATEGORY,
   LINE_FLAG_FIELD,
   LINE_MONTHLY_MAX,
@@ -482,8 +627,10 @@ module.exports = {
   OUTBOX_COLLECTION,
   REASON_LABELS,
   TITLE,
+  TO_UID_MAX,
   TRIGGER_OPTIONS,
   buildBody,
+  buildCoHostBody,
   createCpOutboxRelayExports,
   createCpOutboxRelayHandler,
   parseOutbox,
