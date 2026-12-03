@@ -476,6 +476,20 @@ describe('bulkAddRoster', () => {
     expect((await entryOf()).rosterCount).toBe(1);
   });
 
+  it('14b. 本人退出後又自己回來報名：一鍵與手動勾選都歸「已在名單」，不是 SELF_LEFT', async () => {
+    await ok(bulk(['m01']));
+    const plId = (await plIdsOfUid('m01'))[0];
+    await ok(call(handleCpEntry, { uid: 'm01' }, { action: 'leaveRoster', cid, plId }));
+    await ok(join({ uid: 'm01' }, 10));
+    const out1 = await bulk(['m01']);
+    expect(out1.ok).toBe(true);
+    if (out1.ok) expect((out1.result as any).skipped).toEqual([{ uid: 'm01', reason: 'ALREADY_JOINED' }]);
+    const out2 = await bulk(['m01'], { source: 'manual-pick' });
+    expect(out2.ok).toBe(true);
+    if (out2.ok) expect((out2.result as any).skipped).toEqual([{ uid: 'm01', reason: 'ALREADY_JOINED' }]);
+    expect((await entryOf()).rosterCount).toBe(1);
+  });
+
   it('15. 代表移除他人後可再加入（不記 selfLeft）', async () => {
     await ok(bulk(['m02']));
     const plId = (await plIdsOfUid('m02'))[0];
@@ -631,5 +645,24 @@ describe('bulkAddRoster', () => {
     const roster = await rosterDocs();
     expect(roster.map(d => d.number).sort((x: number, y: number) => x - y))
       .toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+  });
+
+  it('26. 並發 3：bulk 自動配號與代表代填（addRosterByRep）同時搶同一批背號 → 不重號、人數與名單一致', async () => {
+    const uids = ['m01', 'm02', 'm03', 'm04', 'm05'];
+    const proxy = (number: number, i: number) =>
+      call(handleCpEntry, TESTER, {
+        action: 'addRosterByRep', cid, enId, number, realName: `代填${i}`, privacyAck: true
+      });
+    // bulk 會從 1 起配 1～5；同時代填搶 1～5，必有衝突。
+    const [rb, ...reps] = await Promise.all([bulk(uids), ...[1, 2, 3, 4, 5].map((n, i) => proxy(n, i))]);
+    expect(rb.ok).toBe(true);
+    const roster = await rosterDocs();
+    const numbers = roster.map(d => d.number);
+    expect(new Set(numbers).size).toBe(numbers.length);
+    expect((await entryOf()).rosterCount).toBe(roster.length);
+    const bulkAdded = rb.ok ? (rb.result as any).added.length : 0;
+    const repAdded = reps.filter(r => r.ok).length;
+    expect(roster.length).toBe(bulkAdded + repAdded);
+    for (const r of reps) if (!r.ok) expect(r.error.reason).toBe('NUMBER_TAKEN');
   });
 });

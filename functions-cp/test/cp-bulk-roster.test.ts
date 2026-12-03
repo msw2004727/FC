@@ -164,8 +164,13 @@ describe('decideBulkSkip', () => {
     expect(decideBulkSkip({ ...base, isMember: false, selfLeft: true })).toBe('NOT_MEMBER');
   });
 
-  it('selfLeft 又已在同隊 → SELF_LEFT（selfLeft 優先）', () => {
-    expect(decideBulkSkip({ ...base, selfLeft: true, existingPlayer: 'same' })).toBe('SELF_LEFT');
+  it('selfLeft 又已在名單（本人退出後自己回來報名）→ ALREADY_JOINED／ALREADY_IN_ROSTER（名單優先於 SELF_LEFT）', () => {
+    expect(decideBulkSkip({ ...base, selfLeft: true, existingPlayer: 'same' })).toBe('ALREADY_JOINED');
+    expect(decideBulkSkip({ ...base, selfLeft: true, existingPlayer: 'other' })).toBe('ALREADY_IN_ROSTER');
+  });
+
+  it('selfLeft 且不在任何名單 → SELF_LEFT', () => {
+    expect(decideBulkSkip({ ...base, selfLeft: true })).toBe('SELF_LEFT');
   });
 
   it('已在同隊 → ALREADY_JOINED', () => {

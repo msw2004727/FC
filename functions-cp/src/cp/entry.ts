@@ -749,7 +749,8 @@ export function assignBulkNumbers(used: ReadonlySet<number>, count: number): num
 
 /**
  * 逐人跳過原因（順序固定）：不存在或停權 → NOT_MEMBER；非本隊成員 → NOT_MEMBER；
- * 本人退出過 → SELF_LEFT；已在同隊名單 → ALREADY_JOINED；已在別隊名單 → ALREADY_IN_ROSTER；
+ * 已在同隊名單 → ALREADY_JOINED；已在別隊名單 → ALREADY_IN_ROSTER（本人退出後自己又回來報名的人歸這兩類，排在 SELF_LEFT 前）；
+ * 本人退出過且現在不在任何名單 → SELF_LEFT；
  * 需要代理（未成年、年齡不符、需要真名、沒有可用名字等一律只回 NEEDS_PROXY，不區分原因）。
  * 名額另外在 bulkAddRoster 內處理，不在這裡。
  */
@@ -762,9 +763,9 @@ export function decideBulkSkip(i: {
 }): BulkSkipReason | null {
   if (!i.profile.exists || i.profile.restricted) return 'NOT_MEMBER';
   if (!i.isMember) return 'NOT_MEMBER';
-  if (i.selfLeft) return 'SELF_LEFT';
   if (i.existingPlayer === 'same') return 'ALREADY_JOINED';
   if (i.existingPlayer === 'other') return 'ALREADY_IN_ROSTER';
+  if (i.selfLeft) return 'SELF_LEFT';
   if (i.needsProxy) return 'NEEDS_PROXY';
   return null;
 }
