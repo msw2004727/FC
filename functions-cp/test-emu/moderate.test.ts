@@ -5,7 +5,7 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { collection, doc, getDoc, getDocs, limit, query, where } from 'firebase/firestore';
 import { adminDb, assertFails, assertSucceeds, clientDb, closeClients } from '../test-rules/_harness.js';
-import { ReadMeter } from '../src/cp/context.js';
+import { ReadMeter, actorHash } from '../src/cp/context.js';
 import { handleCpEntry } from '../src/cp/entry.js';
 import { handleCpHost } from '../src/cp/host.js';
 import { handleCpParticipant } from '../src/cp/participant.js';
@@ -289,7 +289,13 @@ describe('檢舉處理狀態 reviewReport', () => {
     expect(d.reopened).toBe(false);
     expect(d.reviewedAt).toBeTruthy();
     const audits = await adminDb().collection(`competitions/${cid}/audits`).where('action', '==', 'reviewReport').get();
-    expect(audits.docs[0].get('details')).toEqual({ reportId: ref.id, status: 'resolved' });
+    // 顧問 §3.1234：稽核不得帶 reportId（rp_{檢舉人雜湊}），主辦／協辦讀得到 audits
+    expect(audits.docs[0].get('details')).toEqual({ status: 'resolved' });
+    const packed = JSON.stringify(audits.docs[0].data());
+    expect(packed).not.toContain('rp_');
+    expect(packed).not.toContain(actorHash(cid, 'tester2'));
+    // 管理員回查改放只有管理員可讀的 reports.reviewAuditIds
+    expect((await ref.get()).get('reviewAuditIds')).toEqual([audits.docs[0].id]);
     await ok(call(handleCpParticipant, TESTER2, { action: 'reportCompetition', cid, reason: 'fake' }, makeDeps(DAY + 60_000)));
     d = (await ref.get()).data()!;
     expect(d.status).toBe('resolved');

@@ -15,6 +15,7 @@
  *     扇出錯誤不回錯給管理員（根文件已改好），只記 cid 與數量（不記 uid）。回傳多一個 mineSync: { targets, failed }。
  *     多出的讀取：staff＋rosterPrivate＋entryPrivate 查詢＋根文件 1（重扇時再加一輪查詢）。
  * reviewReport：{ cid, reportId, status: 'resolved' | 'dismissed' | 'open' } 管理員標記檢舉處理狀態，清掉 reopened。
+ *   - 稽核 details 只記 status（不放 reportId，顧問 §3.1234）；管理員回查用 reports.reviewAuditIds（最近 20 筆）。
  *   - 讀取：閘門 1＋賽事 1＋檢舉 1。檢舉文件 id 形狀 rp_＋雜湊；不存在回 REPORT_NOT_FOUND；刪除中的賽事回 COMPETITION_DELETING
  *     （recursiveDelete 不保證順序，避免在已刪的 audits 留孤兒稽核；Opus 審 P3-2）。
  */
@@ -88,6 +89,9 @@ export async function syncMineHidden(deps: CpDeps, cid: string, hide: boolean): 
   return sync;
 }
 
+/** reports 文件保留最近幾筆「處理檢舉」稽核 id（只有管理員可讀；管理員回查用）。 */
+export const REVIEW_AUDIT_IDS_MAX = 20;
+
 export async function reviewReport(deps: CpDeps, caller: Caller, _gate: GateResult, input: Record<string, unknown>) {
   assertAdmin(caller);
   onlyKeys(input, ['action', 'cid', 'reportId', 'status']);
@@ -107,8 +111,13 @@ export async function reviewReport(deps: CpDeps, caller: Caller, _gate: GateResu
     } else {
       tx.delete(purgeRef);
     }
-    tx.update(ref, { status, reopened: false, reviewedAt: FieldValue.serverTimestamp() });
-    writeAudit(deps, tx, cid, caller, 'reviewReport', { reportId, status });
+    // 稽核 details 不放 reportId（顧問 §3.1234，12-03 熱修）：reportId 是 rp_{actorHash(cid, 檢舉人)}，主辦／協辦讀得到 audits，
+    // 會跟檢舉人在同賽事其他操作的 actor 對上。管理員回查改用 reports 文件的 reviewAuditIds（只有管理員可讀，最近 20 筆）。
+    const auditId = writeAudit(deps, tx, cid, caller, 'reviewReport', { status });
+    const prevReview = snap.get('reviewAuditIds');
+    const reviewAuditIds = (Array.isArray(prevReview) ? prevReview.filter((x): x is string => typeof x === 'string') : [])
+      .concat(auditId).slice(-REVIEW_AUDIT_IDS_MAX);
+    tx.update(ref, { status, reopened: false, reviewedAt: FieldValue.serverTimestamp(), reviewAuditIds });
     return { cid, reportId, status };
   });
 }

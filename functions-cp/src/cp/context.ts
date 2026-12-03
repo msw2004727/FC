@@ -372,7 +372,7 @@ export function writeAudit(
   caller: Caller,
   action: string,
   details: Record<string, unknown> = {}
-): void {
+): string {
   const ref = deps.db.collection(`competitions/${cid}/audits`).doc();
   const map = compLastMatchByTx.get(tx);
   const hasLast = map?.has(cid) ?? false;
@@ -387,6 +387,8 @@ export function writeAudit(
     // （TTL 不會刪沒有 expireAt 的文件，所以安全）。
     ...(hasLast ? { expireAt: Timestamp.fromMillis(auditExpireAtMs(deps.now().getTime(), last)) } : {})
   });
+  // 回傳稽核文件 id（reviewReport 存進只有管理員可讀的 reports.reviewAuditIds；顧問 §3.1234）。其他呼叫點不使用，行為不變。
+  return ref.id;
 }
 
 /** 系統（排程）寫的稽核：actor 固定 'system'，不是任何人的雜湊；expireAt 規則與 writeAudit 相同。 */
