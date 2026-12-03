@@ -14,6 +14,7 @@
  * 重試：投遞部分失敗→ status:retrying 並 throw（retry:true 觸發平台重送）；MAX_ATTEMPTS 內一直失敗才標 failed。事件過舊（>6h）直接標 failed（不拋，避免無限重試）。
  *
  * CP 協辦通知 kind=cpCoHostAdded → 收件人 users/{toUid} 一封站內信 cpo_{outId}，只發站內信（不讀 featureFlags、不寫 linePushQueue、不動 cpLineThrottle）。
+ * CP 一鍵加入名單 kind=cpBulkRosterAdded → 同 cpCoHostAdded 路徑（只發站內信），只有標題與內文不同；一樣不讀 featureFlags、不寫 linePushQueue、不動 cpLineThrottle。
  * 所有結束狀態一律刪 toUid。
  */
 
@@ -43,6 +44,8 @@ const REASON_LABELS = Object.freeze({
 const TITLE = "賽事檢舉";
 const KIND_COHOST = "cpCoHostAdded";
 const COHOST_TITLE = "你已成為賽事協辦人";
+const KIND_BULK = "cpBulkRosterAdded";
+const BULK_TITLE = "你已被加入賽事名單";
 const TO_UID_MAX = 128;
 const INBOX_ID_PREFIX = "cpo_";
 const LINE_SOURCE = "cp_report";
@@ -79,6 +82,16 @@ function sanitizeText(v, max) {
   // stripControlChars 不含 DEL 與 C1；空白先壓平，再去掉其餘控制字元
   const flat = stripped.replace(/\s+/g, " ").replace(/[\u0000-\u001f\u007f-\u009f]/g, "").trim();
   return codePointTruncate(flat, max);
+}
+
+function readOptionalName(data, field) {
+  if (!Object.prototype.hasOwnProperty.call(data, field)) return { ok: true, value: null };
+  const raw = data[field];
+  if (raw === null) return { ok: true, value: null };
+  if (typeof raw !== "string") return { ok: false };
+  const cleaned = sanitizeText(raw, 60);
+  if (!cleaned) return { ok: false };
+  return { ok: true, value: cleaned };
 }
 
 function parseOutbox(data) {
@@ -143,6 +156,36 @@ function parseOutbox(data) {
     return { ok: true, kind: KIND_COHOST, cid, toUid, compName };
   }
 
+  if (data.kind === KIND_BULK) {
+    const { cid, toUid, channels } = data;
+    if (typeof cid !== "string" || !CID_RE.test(cid)) return { ok: false, reason: "bad_shape" };
+    if (
+      typeof toUid !== "string"
+      || toUid.length < 1
+      || toUid.length > TO_UID_MAX
+      || toUid.includes("/")
+    ) {
+      return { ok: false, reason: "bad_shape" };
+    }
+    if (!Array.isArray(channels) || channels.length !== 1 || channels[0] !== "inbox") {
+      return { ok: false, reason: "bad_shape" };
+    }
+
+    const compRead = readOptionalName(data, "compName");
+    if (!compRead.ok) return { ok: false, reason: "bad_shape" };
+    const entryRead = readOptionalName(data, "entryName");
+    if (!entryRead.ok) return { ok: false, reason: "bad_shape" };
+
+    return {
+      ok: true,
+      kind: KIND_BULK,
+      cid,
+      toUid,
+      compName: compRead.value,
+      entryName: entryRead.value,
+    };
+  }
+
   return { ok: false, reason: "unknown_kind" };
 }
 
@@ -155,6 +198,19 @@ function buildCoHostBody(compName) {
     return `你已被加入為賽事「${compName}」的協辦人，可以協助管理這場賽事（不能刪除賽事）。如果不需要，可以到賽事的人員頁自行退出。`;
   }
   return "你已被加入為一場賽事的協辦人，可以協助管理這場賽事（不能刪除賽事）。如果不需要，可以到賽事的人員頁自行退出。";
+}
+
+function buildBulkBody(compName, entryName) {
+  if (compName && entryName) {
+    return `你已被代表加入賽事「${compName}」的「${entryName}」名單。如果不想參加，可以到賽事頁自行退出。`;
+  }
+  if (compName) {
+    return `你已被代表加入賽事「${compName}」的名單。如果不想參加，可以到賽事頁自行退出。`;
+  }
+  if (entryName) {
+    return `你已被代表加入一場賽事的「${entryName}」名單。如果不想參加，可以到賽事頁自行退出。`;
+  }
+  return "你已被代表加入一場賽事的名單。如果不想參加，可以到賽事頁自行退出。";
 }
 
 function planLineReservation({ monthCount, alreadyReserved, wanted }) {
@@ -189,7 +245,11 @@ async function deliverCoHost({
   parsed,
   nowMs,
 }) {
-  const { cid, toUid, compName } = parsed;
+  const { cid, toUid } = parsed;
+  const title = parsed.kind === KIND_BULK ? BULK_TITLE : COHOST_TITLE;
+  const body = parsed.kind === KIND_BULK
+    ? buildBulkBody(parsed.compName, parsed.entryName)
+    : buildCoHostBody(parsed.compName);
 
   // 1. 讀收件人（1 讀）
   const userSnap = await db.collection("users").doc(toUid).get();
@@ -210,8 +270,8 @@ async function deliverCoHost({
   const inboxId = `${INBOX_ID_PREFIX}${outId}`;
   const inboxTemplate = buildInboxMessageDoc({
     id: inboxId,
-    title: COHOST_TITLE,
-    body: buildCoHostBody(compName),
+    title,
+    body,
     type: "system",
     typeName: "系統",
     time: formatTaipeiDateTime(nowMs),
@@ -464,7 +524,7 @@ function createCpOutboxRelayHandler({
       }
 
       const { parsed } = claim;
-      if (parsed.kind === KIND_COHOST) {
+      if (parsed.kind === KIND_COHOST || parsed.kind === KIND_BULK) {
         await deliverCoHost({ db, FieldValue, logger, outboxRef, outId, parsed, nowMs });
         return;
       }
@@ -612,10 +672,12 @@ function createCpOutboxRelayExports({
 
 module.exports = {
   ADMIN_QUERY_LIMIT,
+  BULK_TITLE,
   CP_DATABASE_ID,
   COHOST_TITLE,
   INBOX_ID_PREFIX,
   INBOX_RECIPIENT_MAX,
+  KIND_BULK,
   KIND_COHOST,
   LINE_CATEGORY,
   LINE_FLAG_FIELD,
@@ -630,6 +692,7 @@ module.exports = {
   TO_UID_MAX,
   TRIGGER_OPTIONS,
   buildBody,
+  buildBulkBody,
   buildCoHostBody,
   createCpOutboxRelayExports,
   createCpOutboxRelayHandler,
