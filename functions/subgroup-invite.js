@@ -719,8 +719,13 @@ function createSubgroupInviteHandler({
       }
     } catch (error) {
       if (error instanceof HttpsError) {
-        // 只記 code，不記 sgi／mac／secret。
-        logger.error?.(`[subgroupInvite] ${String(error.code || "unknown")}`);
+        // 只記 code，不記 sgi／mac／secret。預期內的拒絕記 info，只有 internal 記 error（顧問 §3.1248：
+        // 否則部署後「ERROR 以上 0 筆」的檢查失去意義）。
+        if (error.code === "internal") {
+          logger.error?.(`[subgroupInvite] ${String(error.code)}`);
+        } else {
+          logger.info?.(`[subgroupInvite] ${String(error.code || "unknown")} ${String(error.message || "")}`);
+        }
         throw error;
       }
       logger.error?.("[subgroupInvite] internal");

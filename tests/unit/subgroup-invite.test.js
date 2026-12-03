@@ -99,7 +99,7 @@ function setup({ seed = {}, omit = [], env = {}, nowMs = NOW_MS, secret = "test-
     return { ref: snap.ref, docId: snap.id, data: snap.data() || {} };
   };
 
-  const logger = { error: jest.fn() };
+  const logger = { error: jest.fn(), info: jest.fn() };
 
   const handler = createSubgroupInviteHandler({
     db: fake.db,
@@ -292,6 +292,13 @@ describe("subgroupInvite — 輸入驗證", () => {
   test("未知 action → invalid-argument / UNKNOWN_ACTION", async () => {
     const { call } = setup();
     await expectError(call("U-cap", { action: "noop" }), "invalid-argument", "UNKNOWN_ACTION");
+  });
+
+  test("預期內的拒絕只記 info，不記 error（顧問 §3.1248）", async () => {
+    const { call, logger } = setup();
+    await expectError(call("U-cap", { action: "noop" }), "invalid-argument", "UNKNOWN_ACTION");
+    expect(logger.error).not.toHaveBeenCalled();
+    expect(logger.info).toHaveBeenCalledWith("[subgroupInvite] invalid-argument UNKNOWN_ACTION");
   });
 
   test("多餘欄位 → invalid-argument / BAD_INPUT", async () => {
@@ -818,13 +825,14 @@ describe("subgroupInvite — HMAC secret 缺值 fail-closed", () => {
   for (const [label, secret] of [["空字串", ""], ["長度不足", "short-secret-31-chars-012345678"], ["非字串", null]]) {
     test(`secret ${label} → create／list／peek／accept 全回 internal / INTERNAL`, async () => {
       let current = "test-secret-0123456789-0123456789-abcd";
-      const { call } = setup({ secret: () => current });
+      const { call, logger } = setup({ secret: () => current });
       const created = await call("U-cap", { action: "create", teamId: TEAM, sgId: "sg01", days: 7 });
       current = secret;
       await expectError(call("U-cap", { action: "create", teamId: TEAM, sgId: "sg01", days: 7 }), "internal", "INTERNAL");
       await expectError(call("U-cap", { action: "list", teamId: TEAM, sgId: "sg01" }), "internal", "INTERNAL");
       await expectError(call("U-m2", { action: "peek", teamId: TEAM, sgi: created.sgi }), "internal", "INTERNAL");
       await expectError(call("U-m2", { action: "accept", teamId: TEAM, sgi: created.sgi }), "internal", "INTERNAL");
+      expect(logger.error).toHaveBeenCalledWith("[subgroupInvite] internal");
     });
   }
 });
