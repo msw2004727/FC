@@ -126,6 +126,7 @@ function isSubgroupTeamMemberUid(userData, teamData, docId, uid) {
 
   if (data.teamId === docId) return true;
   if (Array.isArray(data.teamIds) && data.teamIds.includes(docId)) return true;
+  // 刻意比 Rules 更嚴：teamKey（team.id 或 docId）為空字串時拒絕，避免空 id 與空 teamId 互相比對成立。
   if (teamKey && data.teamId === teamKey) return true;
   if (teamKey && Array.isArray(data.teamIds) && data.teamIds.includes(teamKey)) return true;
 
@@ -169,6 +170,12 @@ function createSubgroupInviteHandler({
 }) {
   const bad = (message) => new HttpsError("invalid-argument", message);
   const pre = (message) => new HttpsError("failed-precondition", message);
+  // SecretParam.value() 缺值時回空字串；HMAC 用空 key 仍算得出 mac，故必須 fail-closed。
+  const secretOrThrow = () => {
+    const v = hmacSecret.value();
+    if (typeof v !== "string" || v.length < 32) throw new HttpsError("internal", "INTERNAL");
+    return v;
+  };
   const canManage = canManageSubgroupWith(injectedIsTeamStaffForData || isTeamStaffForData);
 
   async function readCallerAccess(callerUid) {
@@ -253,7 +260,7 @@ function createSubgroupInviteHandler({
       }
 
       const ivId = db.collection("teams").doc().id;
-      const secret = hmacSecret.value();
+      const secret = secretOrThrow();
       const mac = macOf(secret, teamDocId, ivId);
       const sgi = `${ivId}.${mac}`;
       const expiresAtMs = expiresAtFor(days, nowMs);
@@ -428,7 +435,7 @@ function createSubgroupInviteHandler({
         db.collection("teams").doc(teamDocId).collection("subgroupInvites").doc(o.ivId));
       const docs = await tx.getAll(...ivRefs);
 
-      const secret = hmacSecret.value();
+      const secret = secretOrThrow();
       const items = [];
       for (const docSnap of docs) {
         if (!docSnap || !docSnap.exists) continue;
@@ -484,6 +491,11 @@ function createSubgroupInviteHandler({
 
     if (!pre1.team) throw new HttpsError("not-found", "TEAM_NOT_FOUND");
 
+    // 先比對 mac：帶錯 mac 的請求不必再讀建立者的 access。
+    if (!macMatches(macOf(secretOrThrow(), pre1.team.docId, parsed.ivId), parsed.mac)) {
+      return { status: "INVALID" };
+    }
+
     let creatorAccess = null;
     if (pre1.createdByUid) {
       try {
@@ -509,7 +521,7 @@ function createSubgroupInviteHandler({
       if (!ivSnap.exists) return { status: "INVALID" };
       const iv = ivSnap.data() || {};
 
-      const expectedMac = macOf(hmacSecret.value(), teamDocId, parsed.ivId);
+      const expectedMac = macOf(secretOrThrow(), teamDocId, parsed.ivId);
       if (!macMatches(expectedMac, parsed.mac)) return { status: "INVALID" };
 
       // TOCTOU：建立者若在兩次交易之間變了，一律回 INVALID。
@@ -577,6 +589,11 @@ function createSubgroupInviteHandler({
     if (!pre1.team) throw new HttpsError("not-found", "TEAM_NOT_FOUND");
     if (!pre1.invite) throw new HttpsError("not-found", "INVITE_INVALID");
 
+    // 先比對 mac：帶錯 mac 的請求不必再讀建立者的 access。
+    if (!macMatches(macOf(secretOrThrow(), pre1.team.docId, parsed.ivId), parsed.mac)) {
+      throw new HttpsError("not-found", "INVITE_INVALID");
+    }
+
     const createdByUid = pre1.invite.createdByUid;
     if (!createdByUid || typeof createdByUid !== "string") {
       throw new HttpsError("not-found", "INVITE_INVALID");
@@ -604,7 +621,7 @@ function createSubgroupInviteHandler({
       if (!ivSnap.exists) throw new HttpsError("not-found", "INVITE_INVALID");
       const iv = ivSnap.data() || {};
 
-      const expectedMac = macOf(hmacSecret.value(), teamDocId, parsed.ivId);
+      const expectedMac = macOf(secretOrThrow(), teamDocId, parsed.ivId);
       if (!macMatches(expectedMac, parsed.mac)) throw new HttpsError("not-found", "INVITE_INVALID");
 
       // TOCTOU：createdByUid 若在兩次交易之間變了，視為 INVALID。

@@ -74,7 +74,7 @@ function buildSeed() {
   };
 }
 
-function setup({ seed = {}, omit = [], env = {}, nowMs = NOW_MS } = {}) {
+function setup({ seed = {}, omit = [], env = {}, nowMs = NOW_MS, secret = "test-secret-0123456789-0123456789-abcd", onAccess = null } = {}) {
   const merged = { ...buildSeed(), ...seed };
   for (const key of omit) delete merged[key];
   const fake = createFakeFirestore(merged);
@@ -85,6 +85,7 @@ function setup({ seed = {}, omit = [], env = {}, nowMs = NOW_MS } = {}) {
 
   const getCallerAccessContext = jest.fn(async ({ auth }) => {
     const uid = auth.uid;
+    if (onAccess) onAccess(fake, uid);
     if (uid === "U-super") return { role: "super_admin", isSuperAdmin: true };
     const snap = await fake.db.collection("users").doc(uid).get();
     const data = snap.exists ? snap.data() : {};
@@ -112,7 +113,7 @@ function setup({ seed = {}, omit = [], env = {}, nowMs = NOW_MS } = {}) {
     now,
     env,
     shareMiniAppBaseUrl: "https://miniapp.line.me/TESTID",
-    hmacSecret: { value: () => "test-secret" },
+    hmacSecret: { value: () => (typeof secret === "function" ? secret() : secret) },
   });
 
   const call = (uid, data) => handler({ auth: { uid }, data });
@@ -146,7 +147,7 @@ const invitePath = (teamDocId, ivId) => `teams/${teamDocId}/subgroupInvites/${iv
 describe("subgroupInvite — 純函式", () => {
   test("macOf 恆 22 字且符合 /^[A-Za-z0-9_-]{22}$/", () => {
     for (let i = 0; i < 20; i += 1) {
-      const mac = macOf("test-secret", TEAM, `id${i}${"x".repeat(17)}`.slice(0, 20));
+      const mac = macOf("test-secret-0123456789-0123456789-abcd", TEAM, `id${i}${"x".repeat(17)}`.slice(0, 20));
       expect(mac.length).toBe(22);
       expect(mac).toMatch(/^[A-Za-z0-9_-]{22}$/);
     }
@@ -558,7 +559,7 @@ describe("subgroupInvite — list", () => {
     const r = await call("U-cap", { action: "list", teamId: TEAM, sgId: "sg01" });
     expect(r.items.length).toBe(5);
     for (const item of r.items) {
-      expect(item.sgi).toBe(`${item.ivId}.${macOf("test-secret", TEAM, item.ivId)}`);
+      expect(item.sgi).toBe(`${item.ivId}.${macOf("test-secret-0123456789-0123456789-abcd", TEAM, item.ivId)}`);
     }
   });
 
@@ -804,10 +805,28 @@ describe("subgroupInvite — peek", () => {
       revokedAt: null, revokedByUid: null, updatedAt: "SERVER_TS", schemaVersion: 1,
     });
     fake.state.writes.length = 0;
-    const mac = macOf("test-secret", TEAM, ivId);
+    const mac = macOf("test-secret-0123456789-0123456789-abcd", TEAM, ivId);
     await call("U-m1", { action: "peek", teamId: TEAM, sgi: `${ivId}.${mac}` });
     expect(fake.state.writes.length).toBe(0);
   });
+});
+
+// ---------------------------------------------------------------------------
+// HMAC secret fail-closed
+// ---------------------------------------------------------------------------
+describe("subgroupInvite — HMAC secret 缺值 fail-closed", () => {
+  for (const [label, secret] of [["空字串", ""], ["長度不足", "short-secret-31-chars-012345678"], ["非字串", null]]) {
+    test(`secret ${label} → create／list／peek／accept 全回 internal / INTERNAL`, async () => {
+      let current = "test-secret-0123456789-0123456789-abcd";
+      const { call } = setup({ secret: () => current });
+      const created = await call("U-cap", { action: "create", teamId: TEAM, sgId: "sg01", days: 7 });
+      current = secret;
+      await expectError(call("U-cap", { action: "create", teamId: TEAM, sgId: "sg01", days: 7 }), "internal", "INTERNAL");
+      await expectError(call("U-cap", { action: "list", teamId: TEAM, sgId: "sg01" }), "internal", "INTERNAL");
+      await expectError(call("U-m2", { action: "peek", teamId: TEAM, sgi: created.sgi }), "internal", "INTERNAL");
+      await expectError(call("U-m2", { action: "accept", teamId: TEAM, sgi: created.sgi }), "internal", "INTERNAL");
+    });
+  }
 });
 
 // ---------------------------------------------------------------------------
@@ -958,6 +977,24 @@ describe("subgroupInvite — accept", () => {
     );
   });
 
+  test("預讀之後 invite 的 createdByUid 被換掉 → INVITE_INVALID（TOCTOU）", async () => {
+    let swap = null;
+    const { call, fake } = setup({
+      onAccess: (f, uid) => { if (swap && uid === "U-cap") swap(f); },
+    });
+    const created = await call("U-cap", { action: "create", teamId: TEAM, sgId: "sg01", days: 7 });
+    swap = (f) => {
+      const iv = f.get(invitePath(TEAM, created.ivId));
+      f.set(invitePath(TEAM, created.ivId), { ...iv, createdByUid: "U-lead" });
+      swap = null;
+    };
+    await expectError(
+      call("U-m2", { action: "accept", teamId: TEAM, sgi: created.sgi }),
+      "not-found", "INVITE_INVALID",
+    );
+    expect(fake.get(sgPath("sg01")).memberUids).toEqual(["U-m1"]);
+  });
+
   test("sgi 格式錯 → INVITE_INVALID", async () => {
     const { call } = setup();
     await expectError(
@@ -1029,7 +1066,7 @@ describe("subgroupInvite — 舊俱樂部 _docId ≠ id", () => {
     expect(fake.has(invitePath("tm_legacy_doc", created.ivId))).toBe(true);
     expect(fake.has(invitePath("tm_legacy_doc", created2.ivId))).toBe(true);
     // mac 都以 docId 為基礎
-    expect(created.sgi).toBe(`${created.ivId}.${macOf("test-secret", "tm_legacy_doc", created.ivId)}`);
+    expect(created.sgi).toBe(`${created.ivId}.${macOf("test-secret-0123456789-0123456789-abcd", "tm_legacy_doc", created.ivId)}`);
   });
 
   test("peek 兩種 teamId 都成功", async () => {
