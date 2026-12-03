@@ -326,6 +326,76 @@ describe('代表代填無帳號球員（addRosterByRep，§4.4）', () => {
   });
 });
 
+describe('代填生日選填（組別無年齡限制，顧問 §3.1238）', () => {
+  let enId = '';
+  let youthEnId = '';
+  let fm = 0;
+  beforeEach(async () => {
+    await resetAll();
+    await setupComp();
+    enId = (await ok<{ enId: string }>(register(TESTER, dvId))).enId;
+    youthEnId = (await ok<{ enId: string }>(register(TESTER, youthDv))).enId;
+    fm = await firstMatchMs();
+  });
+  const add = (who = TESTER, over: Record<string, unknown> = {}) =>
+    call(handleCpEntry, who, {
+      action: 'addRosterByRep', cid, enId, number: 3, realName: '陳小安', privacyAck: true, ...over
+    });
+  const addYouth = (over: Record<string, unknown> = {}) =>
+    call(handleCpEntry, TESTER, { action: 'addRosterByRep', cid, enId: youthEnId, number: 4, realName: '王小明', privacyAck: true, ...over });
+
+  it('無年齡限制、不帶生日：成功、isMinor false、真名原樣公開、私密資料正確、生日不入庫', async () => {
+    const r = await ok<{ plId: string; isMinor: boolean }>(add(TESTER, { realName: '張大成', number: 7 }));
+    expect(r.isMinor).toBe(false);
+    const pub = (await adminDb().doc(`competitions/${cid}/roster/${r.plId}`).get()).data()!;
+    expect(pub).toMatchObject({ displayName: '張大成', isMinor: false });
+    const priv = (await adminDb().doc(`competitions/${cid}/rosterPrivate/${r.plId}`).get()).data()!;
+    expect(priv).toMatchObject({ realName: '張大成', guardianConsent: null, ageEligible: true, uid: null, source: 'rep', isMinor: false });
+    const hits = await scanAll(
+      [`competitions/${cid}/roster`, `competitions/${cid}/rosterPrivate`, `competitions/${cid}/audits`],
+      (k) => /birth/i.test(k)
+    );
+    expect(hits).toEqual([]);
+  });
+  it('無年齡限制、生日空字串：成功、isMinor false', async () => {
+    const r = await ok<{ plId: string; isMinor: boolean }>(add(TESTER, { realName: '李四', number: 8, birthday: '' }));
+    expect(r.isMinor).toBe(false);
+    const pub = (await adminDb().doc(`competitions/${cid}/roster/${r.plId}`).get()).data()!;
+    expect(pub).toMatchObject({ displayName: '李四', isMinor: false });
+  });
+  it('無年齡限制、不填生日、有暱稱：displayName 為暱稱', async () => {
+    const r = await ok<{ plId: string }>(add(TESTER, { realName: '王五', number: 9, nickname: '小五' }));
+    const pub = (await adminDb().doc(`competitions/${cid}/roster/${r.plId}`).get()).data()!;
+    expect(pub.displayName).toBe('小五');
+  });
+  it('無年齡限制、不填生日、真名含禁用字：BANNED_WORD', async () => {
+    await setBannedWords();
+    await fails(add(TESTER, { realName: '官方代表', number: 10 }), 'BANNED_WORD');
+  });
+  it('有年齡限制（青年組）不填生日：不帶、空字串都 FIELD_REQUIRED', async () => {
+    await fails(addYouth({ realName: '青年甲' }), 'FIELD_REQUIRED');
+    await fails(addYouth({ realName: '青年乙', birthday: '' }), 'FIELD_REQUIRED');
+  });
+  it('無年齡限制、生日格式錯誤：BIRTHDAY_INVALID', async () => {
+    await fails(add(TESTER, { realName: '格式甲', number: 11, birthday: '2014/13/40' }), 'BIRTHDAY_INVALID');
+    await fails(add(TESTER, { realName: '格式乙', number: 12, birthday: 'abc' }), 'BIRTHDAY_INVALID');
+  });
+  it('無年齡限制、有填生日且未成年：遮字、isMinor true、guardianConsent true；未勾同意被拒', async () => {
+    const bd = birthdayForAge(12, fm).replace(/\//g, '-');
+    const r = await ok<{ plId: string; isMinor: boolean }>(add(TESTER, { realName: '陳小安', number: 13, birthday: bd, guardianConsent: true }));
+    expect(r.isMinor).toBe(true);
+    const pub = (await adminDb().doc(`competitions/${cid}/roster/${r.plId}`).get()).data()!;
+    expect(pub).toMatchObject({ displayName: '陳O安', isMinor: true });
+    const priv = (await adminDb().doc(`competitions/${cid}/rosterPrivate/${r.plId}`).get()).data()!;
+    expect(priv).toMatchObject({ guardianConsent: true, isMinor: true });
+    await fails(add(TESTER, { realName: '陳小安', number: 14, birthday: bd, guardianConsent: false }), 'GUARDIAN_CONSENT_REQUIRED');
+  });
+  it('joinRoster 不受影響：成員沒生日仍回 BIRTHDAY_REQUIRED', async () => {
+    await adminDb(MAIN).doc('users/tester3').set({ displayName: '路人丁', teamIds: ['club_a'] });
+    await fails(call(handleCpEntry, TESTER3, { action: 'joinRoster', cid, enId, number: 9, privacyAck: true }), 'BIRTHDAY_REQUIRED', 'failed-precondition');
+  });
+});
+
 describe('確認、鎖定（檢錄）、退出、撤隊', () => {
   let enId = '';
   let plId = '';

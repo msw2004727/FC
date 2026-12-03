@@ -635,8 +635,9 @@ export async function addRosterByRep(deps: CpDeps, caller: Caller, gate: GateRes
   const p = playerInputOf(input, gate.bannedWords);
   // 代填一律要真名（沒有主站帳號可帶名字）
   p.realName = requireLine(input.realName, 'realName', 1, 40);
-  if (typeof input.birthday !== 'string') throw bad('FIELD_REQUIRED', { field: 'birthday' });
-  const birthday = input.birthday; // 只在記憶體內使用，不寫入任何文件
+  const blankBirthday = input.birthday == null || input.birthday === '';
+  if (!blankBirthday && typeof input.birthday !== 'string') throw bad('FIELD_REQUIRED', { field: 'birthday' });
+  const birthday = blankBirthday ? '' : input.birthday as string; // 只在記憶體內使用，不寫入任何文件
   const nowMs = nowMsOf(deps);
   const plId = newId('pl');
   let isMinorOut = false;
@@ -650,13 +651,21 @@ export async function addRosterByRep(deps: CpDeps, caller: Caller, gate: GateRes
     if (!mgr.ok) throw deny(mgr.denyReason);
     const dv = await loadDivision(deps, tx, cid, entry.data.dvId);
     assertEntryAcceptsRoster(entry.data, dv.data);
-    const age = evaluateAge(birthday, ageBasisOf(comp), dv.data);
+    const hasAgeLimit = dv.data.minAge != null || dv.data.maxAge != null;
+    if (blankBirthday && hasAgeLimit) throw bad('FIELD_REQUIRED', { field: 'birthday' });
+    const age = blankBirthday ? { isMinor: false, ageEligible: true } : evaluateAge(birthday, ageBasisOf(comp), dv.data);
     if (!age) throw bad('BIRTHDAY_INVALID', { field: 'birthday' });
     if (!age.ageEligible) throw pre('AGE_NOT_ELIGIBLE', {
       ...(dv.data.minAge != null ? { minAge: dv.data.minAge } : {}),
       ...(dv.data.maxAge != null ? { maxAge: dv.data.maxAge } : {})
     });
-    const names = resolveNames(p, age.isMinor, true, null, true);
+    let names: { displayName: string; realName: string | null };
+    if (blankBirthday) {
+      if (findBannedWord(p.realName!, gate.bannedWords)) throw bad('BANNED_WORD', { field: 'realName' });
+      names = { displayName: p.nickname ?? p.realName!, realName: p.realName };
+    } else {
+      names = resolveNames(p, age.isMinor, true, null, true);
+    }
     await assertNumberFree(deps, tx, cid, enId, p.number);
     // 同隊同真名不重複代填（Flash 交叉審 P2：連按兩次或換背號重填）
     const dupName = await readQuery(deps, tx, deps.db.collection(`competitions/${cid}/rosterPrivate`)
