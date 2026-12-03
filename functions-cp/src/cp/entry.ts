@@ -1,11 +1,16 @@
 /**
  * cpEntry 第 2 步動作（§6.1）：registerEntry、reviewEntry、withdrawEntry、joinRoster、addRosterByRep、
- * leaveRoster、confirmRoster、unconfirmRoster、lockRosters、updateRosterNickname、syncRosterName。
+ * leaveRoster、confirmRoster、unconfirmRoster、lockRosters、updateRosterNickname、syncRosterName、bulkAddRoster。
  * 流程：代表報隊 → 成員登錄（或代表代填）→ 代表確認 → 主辦審核與鎖定（檢錄）。
  *
  * 個資（§4.3、§4.4、§15）：生日只用來算 isMinor／ageEligible，不寫進賽事庫；真名只在 rosterPrivate；
  * 公開 roster 只有顯示名（含原料 originalName／nickname／nameSource、身分快照 role）、背號、位置、isMinor；
  * 未成年公開名只能是姓氏候選之一。
+ *
+ * 一鍵報名（bulkAddRoster）讀寫預算：寫入 ≤ 100×4＋entry 1＋entryPrivate 1＋fixAgeBasis ≤1＋audit 1 ＝ ≤404（單交易上限 500）。
+ * BulkSkipReason 只有六種（NEEDS_PROXY／ALREADY_JOINED／ALREADY_IN_ROSTER／NOT_MEMBER／SELF_LEFT／ROSTER_FULL），
+ * 不洩漏年齡或停權原因。本人退出（leaveRoster self）在 entryPrivate 記 actorHash，之後一鍵與手動勾選都會跳過（SELF_LEFT）；
+ * 本人自己再 joinRoster 不受影響。
  */
 import type { DocumentReference, Transaction } from 'firebase-admin/firestore';
 import { logger } from 'firebase-functions/v2';
@@ -16,10 +21,12 @@ import {
   isLiveClubMember,
   readMainOrUnavailable,
   readMainProfileForAge,
+  readMainProfilesForBulk,
   readMainSubgroup,
   readMainTeam,
   readMainTeamKeys,
-  subgroupStateOf
+  subgroupStateOf,
+  type MainProfileForBulk
 } from './main-profile.js';
 import { prepareMine, type MineChange } from './mine.js';
 import { removeProxyPlayerData } from './removal-actions.js';
@@ -33,6 +40,7 @@ import {
   FieldValue,
   PLID_RE,
   TEAM_ID_RE,
+  actorHash,
   assertCompVisible,
   isAdmin,
   canManageEntry,
@@ -51,6 +59,7 @@ import {
   type GateResult
 } from './context.js';
 import { cleanLine, findBannedWord, maskedPublicName, optionalLine, requireLine } from './text.js';
+import { outboxCompName } from './staff-host.js';
 import { composeSubgroupTeamName } from './subgroup-team-name.js';
 import { LIMITS, asRecord, onlyKeys, requireEnum, statusReasonOf, teamLogoOf } from './validate.js';
 
@@ -62,6 +71,16 @@ export const PENDING_FACTOR = 2;
 /** 同隊同組被拒或撤隊累計上限（達到就不得再報）；查詢只取 ENTRY_RETRY_MAX + 1 筆 */
 export const ENTRY_RETRY_MAX = 3;
 const PREV_ENTRY_SCAN = ENTRY_RETRY_MAX + 1;
+
+// ── 一鍵報名（bulkAddRoster）共用常數 ────────────────────────────────
+/** 跳過原因只有六種，只用於回傳，不寫任何文件；不洩漏年齡／停權原因。 */
+export type BulkSkipReason = 'NEEDS_PROXY' | 'ALREADY_JOINED' | 'ALREADY_IN_ROSTER' | 'NOT_MEMBER' | 'SELF_LEFT' | 'ROSTER_FULL';
+/** 一次最多處理 100 人（單交易寫入上限 500 的預算，見檔頭）。 */
+export const BULK_MAX = 100;
+/** 自動配號起始；1～99 用完才補 0。 */
+export const BULK_NUMBER_START = 1;
+/** 一鍵來源（rosterPrivate.source 也用這個字串）：俱樂部、小組、手動勾選。 */
+export const BULK_SOURCES = ['bulk-club', 'bulk-group', 'manual-pick'] as const;
 
 type Tx = Transaction;
 interface EntryDoc {
@@ -690,6 +709,267 @@ export async function addRosterByRep(deps: CpDeps, caller: Caller, gate: GateRes
   return { cid, enId, plId, isMinor: isMinorOut };
 }
 
+// ── 一鍵報名純函式（輸入驗證、配號、逐人判定）───────────────────────────
+
+const BULK_UID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+
+/**
+ * uids 陣列驗證：型別、形狀、去重（保留首次出現順序）、筆數。
+ * 順序：先逐一驗形狀（避免壞值被去重吃掉），再去重，最後檢查 0 筆與上限。
+ */
+export function bulkUidsInput(v: unknown): string[] {
+  if (!Array.isArray(v)) throw bad('FIELD_TYPE', { field: 'uids' });
+  for (const item of v) {
+    if (typeof item !== 'string' || !BULK_UID_RE.test(item)) throw bad('FIELD_FORMAT', { field: 'uids' });
+  }
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const s of v as string[]) {
+    if (!seen.has(s)) { seen.add(s); out.push(s); }
+  }
+  if (out.length === 0) throw bad('BULK_EMPTY');
+  if (out.length > BULK_MAX) throw bad('BULK_TOO_MANY', { max: BULK_MAX });
+  return out;
+}
+
+/**
+ * 配號：從 BULK_NUMBER_START 到 99 由小到大取不在 used 的號；1～99 不足才補 0（放最後）。
+ * count 為 0 回 []；仍不足 count 回 null（呼叫端整批不寫）。
+ */
+export function assignBulkNumbers(used: ReadonlySet<number>, count: number): number[] | null {
+  if (count === 0) return [];
+  const out: number[] = [];
+  for (let n = BULK_NUMBER_START; n <= 99 && out.length < count; n++) {
+    if (!used.has(n)) out.push(n);
+  }
+  if (out.length < count && !used.has(0)) out.push(0);
+  if (out.length < count) return null;
+  return out;
+}
+
+/**
+ * 逐人跳過原因（順序固定）：不存在或停權 → NOT_MEMBER；非本隊成員 → NOT_MEMBER；
+ * 本人退出過 → SELF_LEFT；已在同隊名單 → ALREADY_JOINED；已在別隊名單 → ALREADY_IN_ROSTER；
+ * 需要代理（未成年、年齡不符、需要真名、沒有可用名字等一律只回 NEEDS_PROXY，不區分原因）。
+ * 名額另外在 bulkAddRoster 內處理，不在這裡。
+ */
+export function decideBulkSkip(i: {
+  profile: MainProfileForBulk;
+  isMember: boolean;
+  selfLeft: boolean;
+  existingPlayer: 'same' | 'other' | null;
+  needsProxy: boolean;
+}): BulkSkipReason | null {
+  if (!i.profile.exists || i.profile.restricted) return 'NOT_MEMBER';
+  if (!i.isMember) return 'NOT_MEMBER';
+  if (i.selfLeft) return 'SELF_LEFT';
+  if (i.existingPlayer === 'same') return 'ALREADY_JOINED';
+  if (i.existingPlayer === 'other') return 'ALREADY_IN_ROSTER';
+  if (i.needsProxy) return 'NEEDS_PROXY';
+  return null;
+}
+
+// ── bulkAddRoster（代表或報隊教練一次加入俱樂部／小組成員；不需成員同意）────────
+export async function bulkAddRoster(deps: CpDeps, caller: Caller, gate: GateResult, input: Record<string, unknown>) {
+  onlyKeys(input, ['action', 'cid', 'enId', 'uids', 'source', 'privacyAck']);
+  const cid = requireId(input.cid, CID_RE, 'cid');
+  const enId = requireId(input.enId, ENID_RE, 'enId');
+  const source = requireEnum(input.source, BULK_SOURCES, 'source');
+  if (input.privacyAck !== true) throw bad('PRIVACY_ACK_REQUIRED', { field: 'privacyAck' });
+  const uids = bulkUidsInput(input.uids);
+  const mode: 'bulk' | 'manual' = source === 'manual-pick' ? 'manual' : 'bulk';
+  const nowMs = nowMsOf(deps);
+
+  // 交易外預讀（一律 readMainOrUnavailable；未開始交易前失敗就丟 MAIN_DB_UNAVAILABLE）：
+  // (a) 報隊先讀 teamId／subgroupId／subgroupGen；(b)(c) 可平行。
+  const preSnap = await readMainOrUnavailable('bulkAddRoster', () =>
+    readDoc(deps, null, deps.db.doc(`competitions/${cid}/entries/${enId}`)));
+  const preTeamRaw = preSnap.exists ? preSnap.get('teamId') : null;
+  const preTeamId = typeof preTeamRaw === 'string' && TEAM_ID_RE.test(preTeamRaw) ? preTeamRaw : null;
+  const preSgIdRaw = preSnap.exists ? preSnap.get('subgroupId') : null;
+  const preSgId = typeof preSgIdRaw === 'string' && SUBGROUP_ID_RE.test(preSgIdRaw) ? preSgIdRaw : null;
+  const preSgGenRaw = preSnap.exists ? preSnap.get('subgroupGen') : null;
+  const preSgGen = typeof preSgGenRaw === 'number' && Number.isFinite(preSgGenRaw) ? preSgGenRaw : null;
+
+  const [profiles, teamData, sgData] = await readMainOrUnavailable('bulkAddRoster', () => Promise.all([
+    readMainProfilesForBulk(deps, uids),
+    preTeamId ? readMainTeam(deps, preTeamId) : Promise.resolve(null),
+    preTeamId && preSgId && preSgGen != null
+      ? readMainSubgroup(deps, preTeamId, preSgId)
+      : Promise.resolve(null)
+  ]));
+
+  const added: Array<{ uid: string; plId: string; number: number }> = [];
+  const skipped: Array<{ uid: string; reason: BulkSkipReason }> = [];
+
+  await deps.db.runTransaction(async tx => {
+    // 交易可能重試：外層累積用的陣列先清空
+    added.length = 0;
+    skipped.length = 0;
+
+    // 1. 讀（依本卡順序）：comp、entry、權限、dv，然後 entryPrivate
+    const comp = await loadComp(deps, tx, cid);
+    assertCompVisible(comp, gate);
+    assertRosterPhase(comp, nowMs);
+    const entry = await loadEntry(deps, tx, cid, enId);
+    const mgr = await canManageEntry(deps, tx, cid, enId, entry.data, caller.uid);
+    if (!mgr.ok) throw deny(mgr.denyReason);
+    const dv = await loadDivision(deps, tx, cid, entry.data.dvId);
+    assertEntryAcceptsRoster(entry.data, dv.data);
+
+    const entryPrivateRef = deps.db.doc(`competitions/${cid}/entryPrivate/${enId}`);
+    const entryPrivateSnap = await readDoc(deps, tx, entryPrivateRef);
+    if (!entryPrivateSnap.exists) throw pre('ENTRY_STATE');
+    const strSetOf = (raw: unknown): Set<string> =>
+      new Set(Array.isArray(raw) ? raw.filter((x): x is string => typeof x === 'string') : []);
+    const selfLeftHashes = strSetOf(entryPrivateSnap.get('selfLeftHashes'));
+    const notifiedHashes = strSetOf(entryPrivateSnap.get('notifiedHashes'));
+
+    // 2. 查重：rosterPrivate where uid in（每批 ≤30、最多 4 批；不加 enId 條件）。
+    //   Map 值：'same' 優先（已是本隊名單），否則 'other'（已在別隊名單）。
+    const existing = new Map<string, 'same' | 'other'>();
+    for (let i = 0; i < uids.length; i += 30) {
+      const batch = uids.slice(i, i + 30);
+      const q = await readQuery(deps, tx, deps.db.collection(`competitions/${cid}/rosterPrivate`)
+        .where('uid', 'in', batch));
+      for (const d of q.docs) {
+        const u = d.get('uid');
+        if (typeof u !== 'string') continue;
+        const val: 'same' | 'other' = d.get('enId') === enId ? 'same' : 'other';
+        if (existing.get(u) === 'same') continue;
+        existing.set(u, val);
+      }
+    }
+
+    // 3. 讀 roster where enId == enId 建 usedNumbers
+    const rosterSnap = await readQuery(deps, tx, deps.db.collection(`competitions/${cid}/roster`)
+      .where('enId', '==', enId));
+    const usedNumbers = new Set<number>();
+    for (const d of rosterSnap.docs) {
+      const n = d.get('number');
+      if (typeof n === 'number' && Number.isInteger(n)) usedNumbers.add(n);
+    }
+
+    // 4. 成員判斷（fail-closed：預讀與交易內報隊不一致時一律不是成員）
+    const samePre = preTeamId !== null
+      && entry.data.teamId === preTeamId
+      && (entry.data.subgroupId ?? null) === (preSgId ?? null)
+      && (preSgId === null || preSgGen === entry.data.subgroupGen);
+    const isMemberOf = (uid: string, profile: MainProfileForBulk): boolean => {
+      if (!samePre) return false;
+      const teamId = entry.data.teamId;
+      const sgId = entry.data.subgroupId;
+      if (typeof sgId !== 'string') {
+        return isLiveClubMember(profile.teamIds, teamId, teamData, uid);
+      }
+      const wantGen = entry.data.subgroupGen;
+      if (typeof wantGen !== 'number') return false;
+      const st = subgroupStateOf(sgData, wantGen);
+      return decideSubgroupJoin({
+        subgroupAlive: st.ok,
+        inMemberUids: st.ok && st.memberUids.includes(uid),
+        liveMember: isLiveClubMember(profile.teamIds, teamId, teamData, uid)
+      }) === 'ok';
+    };
+
+    // 5. 逐人判定（uids 原順序）：needsProxy 一律只回 NEEDS_PROXY，不區分原因
+    const eligible: Array<{ uid: string; names: NonNullable<ReturnType<typeof selfAdultNames>>; role: MainProfileForBulk['role'] }> = [];
+    for (const uid of uids) {
+      const profile = profiles.get(uid);
+      if (!profile) { skipped.push({ uid, reason: 'NOT_MEMBER' }); continue; }
+      const isMember = isMemberOf(uid, profile);
+      const selfLeft = selfLeftHashes.has(actorHash(cid, uid));
+      const existingPlayer = existing.get(uid) ?? null;
+      const age = evaluateAge(profile.birthday, ageBasisOf(comp), dv.data);
+      const names = selfAdultNames(null, profile.lineDisplayName, profile.displayName);
+      const needsProxy = !age || !age.ageEligible || age.isMinor || dv.data.requireRealName || names === null;
+      const reason = decideBulkSkip({ profile, isMember, selfLeft, existingPlayer, needsProxy });
+      if (reason) { skipped.push({ uid, reason }); continue; }
+      // reason === null ⇒ needsProxy false ⇒ names 非 null（防禦性再檢查）
+      if (!names) { skipped.push({ uid, reason: 'NEEDS_PROXY' }); continue; }
+      eligible.push({ uid, names, role: profile.role });
+    }
+
+    // 6. 名額：bulk 模式超額整批不寫並 throw；manual 模式取前 room 個，其餘 ROSTER_FULL
+    const currentCount = entry.data.rosterCount ?? 0;
+    let toAdd = eligible;
+    if (mode === 'bulk') {
+      if (eligible.length + currentCount > dv.data.rosterMax) {
+        throw new CpError('resource-exhausted', 'ROSTER_FULL', {
+          max: dv.data.rosterMax, requested: eligible.length
+        });
+      }
+    } else {
+      const room = Math.max(0, dv.data.rosterMax - currentCount);
+      toAdd = eligible.slice(0, room);
+      for (const tail of eligible.slice(room)) skipped.push({ uid: tail.uid, reason: 'ROSTER_FULL' });
+    }
+
+    // 7. 背號：兩種模式都整批不寫
+    const nums = assignBulkNumbers(usedNumbers, toAdd.length);
+    if (nums === null) throw pre('NUMBER_EXHAUSTED');
+
+    // 8. 沒人可加：不寫 entry、audit、entryPrivate
+    if (toAdd.length === 0) return;
+
+    // 9. prepareMine 全部先做（交易讀，必須在任何寫入前完成）
+    const writeMines: Array<() => void> = [];
+    const plIds: string[] = [];
+    for (const item of toAdd) {
+      const plId = newId('pl');
+      plIds.push(plId);
+      writeMines.push(await prepareMine(deps, tx, item.uid, cid, comp, { addPlayer: plId }));
+    }
+
+    // 10. 寫入（每位 added：roster + rosterPrivate + cpMine + 站內信，最後 entry + entryPrivate + fixAgeBasis + audit）
+    const now = FieldValue.serverTimestamp();
+    const newHashes: string[] = [];
+    for (let idx = 0; idx < toAdd.length; idx++) {
+      const item = toAdd[idx];
+      const plId = plIds[idx];
+      const number = nums[idx];
+      tx.create(deps.db.doc(`competitions/${cid}/roster/${plId}`), {
+        enId, dvId: entry.data.dvId, displayName: item.names.displayName,
+        originalName: item.names.originalName, nickname: null, nameSource: item.names.nameSource,
+        number, position: null, positionText: null, isMinor: false, createdAt: now, role: item.role
+      });
+      tx.create(deps.db.doc(`competitions/${cid}/rosterPrivate/${plId}`), {
+        enId, dvId: entry.data.dvId, teamId: entry.data.teamId, uid: item.uid, realName: null,
+        isMinor: false, ageEligible: true, guardianConsent: null, source,
+        addedByUid: caller.uid, privacyAckAt: now, createdAt: now
+      });
+      writeMines[idx]();
+      const h = actorHash(cid, item.uid);
+      if (!notifiedHashes.has(h)) {
+        tx.create(deps.db.collection('cpOutbox').doc(), {
+          kind: 'cpBulkRosterAdded', channels: ['inbox'], cid, toUid: item.uid,
+          compName: outboxCompName(comp.name, gate.bannedWords),
+          entryName: outboxCompName(entry.data.name, gate.bannedWords),
+          status: 'pending', createdAt: now
+        });
+        newHashes.push(h);
+        notifiedHashes.add(h);
+      }
+      added.push({ uid: item.uid, plId, number });
+    }
+
+    tx.update(entry.ref, {
+      rosterCount: FieldValue.increment(toAdd.length),
+      rosterConfirmed: false,
+      updatedAt: now
+    });
+    if (newHashes.length > 0) {
+      tx.update(entryPrivateRef, { notifiedHashes: FieldValue.arrayUnion(...newHashes), updatedAt: now });
+    }
+    fixAgeBasis(deps, tx, cid, comp);
+    writeAudit(deps, tx, cid, caller, 'bulkAddRoster', {
+      enId, source, added: toAdd.length, skipped: skipped.length
+    });
+  });
+
+  return { cid, enId, mode, added, skipped };
+}
+
 // ── leaveRoster（本人退出；代表或主辦移除）────────────────────────────
 export async function leaveRoster(deps: CpDeps, caller: Caller, gate: GateResult, input: Record<string, unknown>) {
   onlyKeys(input, ['action', 'cid', 'plId']);
@@ -713,6 +993,15 @@ export async function leaveRoster(deps: CpDeps, caller: Caller, gate: GateResult
       || (await canManageEntry(deps, tx, cid, enId, { teamId, regRole: entry.data.regRole }, caller.uid)).ok
       || (await isHostOrCo(deps, tx, cid, comp, caller));
     if (!allowed) throw deny('NOT_ROSTER_OWNER');
+    // 本人退出：任何寫入之前先讀 entryPrivate（與 prepareMine 同為交易讀階段），有文件才在寫階段記雜湊。
+    // 代表或主辦移除他人（self === false）不讀不記。之後一鍵報名與手動勾選都會跳過此人（SELF_LEFT）；
+    // 本人自己再 joinRoster 不受影響（joinRoster 不看這個欄位）。
+    let selfLeftEntryPrivateRef: DocumentReference | null = null;
+    if (self) {
+      const ref = deps.db.doc(`competitions/${cid}/entryPrivate/${enId}`);
+      const snap = await readDoc(deps, tx, ref);
+      if (snap.exists) selfLeftEntryPrivateRef = ref;
+    }
     const writeMine = typeof uid === 'string' && uid
       ? await prepareMine(deps, tx, uid, cid, comp, { removePlayer: plId })
       : () => {};
@@ -720,6 +1009,12 @@ export async function leaveRoster(deps: CpDeps, caller: Caller, gate: GateResult
     tx.delete(privRef);
     tx.delete(deps.db.doc(`competitions/${cid}/roster/${plId}`));
     tx.update(entry.ref, { rosterCount: FieldValue.increment(-1), rosterConfirmed: false, updatedAt: now });
+    if (selfLeftEntryPrivateRef && typeof uid === 'string' && uid) {
+      tx.update(selfLeftEntryPrivateRef, {
+        selfLeftHashes: FieldValue.arrayUnion(actorHash(cid, uid)),
+        updatedAt: now
+      });
+    }
     writeMine();
     writeAudit(deps, tx, cid, caller, 'leaveRoster', { enId, plId, self });
   });
@@ -1082,7 +1377,8 @@ export const ENTRY_ACTIONS = {
   registerEntry, reviewEntry, withdrawEntry, joinRoster, addRosterByRep, leaveRoster, confirmRoster, unconfirmRoster, lockRosters, unlockRosters,
   updateRosterNickname, syncRosterName,
   setPaymentStatus,
-  removeProxyPlayerData
+  removeProxyPlayerData,
+  bulkAddRoster
 } as const;
 
 export async function handleCpEntry(deps: CpDeps, caller: Caller, data: unknown) {

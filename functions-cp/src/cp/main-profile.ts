@@ -60,6 +60,53 @@ export async function readMainProfileForAge(deps: CpDeps, uid: string): Promise<
   };
 }
 
+/** 一鍵報名預讀：每人只取登錄需要的欄位（不讀 realName）。 */
+export interface MainProfileForBulk {
+  exists: boolean;
+  birthday: unknown;
+  displayName: string | null;
+  lineDisplayName: string | null;
+  teamIds: string[];
+  role: RosterRole;
+  restricted: boolean;
+}
+
+/**
+ * 一鍵報名用：一次讀多個主站 users（getAll；空清單不呼叫 getAll）。
+ * 每個人的欄位寫法與 readMainProfileForAge 相同；另外多取 restricted（isRestricted 或舊欄位 restricted 為 true）。
+ * 只讀顯示名、LINE 暱稱、生日、有效隊伍清單、角色、停權旗標，不讀 realName。
+ */
+export async function readMainProfilesForBulk(
+  deps: CpDeps, uids: readonly string[]
+): Promise<Map<string, MainProfileForBulk>> {
+  const out = new Map<string, MainProfileForBulk>();
+  if (uids.length === 0) return out;
+  const snaps = await deps.mainDb.getAll(...uids.map(u => deps.mainDb.doc(`users/${u}`)));
+  deps.meter?.add(snaps.length);
+  for (const snap of snaps) {
+    const uid = snap.id;
+    if (!snap.exists) {
+      out.set(uid, {
+        exists: false, birthday: null, displayName: null, lineDisplayName: null,
+        teamIds: [], role: 'user', restricted: false
+      });
+      continue;
+    }
+    const displayName = snap.get('displayName');
+    const lineDisplayName = snap.get('lineDisplayName');
+    out.set(uid, {
+      exists: true,
+      birthday: snap.get('birthday') ?? null,
+      displayName: typeof displayName === 'string' ? displayName : null,
+      lineDisplayName: typeof lineDisplayName === 'string' ? lineDisplayName : null,
+      teamIds: teamIdsOfMainUser(snap.get('teamIds'), snap.get('teamId')),
+      role: rosterRoleOf(snap.get('role'), snap.get('stealth')),
+      restricted: snap.get('isRestricted') === true || snap.get('restricted') === true
+    });
+  }
+  return out;
+}
+
 /**
  * 主站俱樂部的成員比對鍵（顧問 §3.846）：一定有文件 id；文件內 id 欄位是合法隊伍 id（TEAM_ID_RE）且不等於文件 id 時，加為第二把鍵。
  * id 欄位缺漏、不是字串、形狀錯或等於文件 id：只用文件 id 一把（與 §3.846 前行為相同）。
