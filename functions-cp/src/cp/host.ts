@@ -612,12 +612,15 @@ export async function switchHostToClub(
     // ── 讀（交易內全部讀完才寫）──
     const comp = await loadComp(deps, tx, cid);                               // R1
     assertCompVisible(comp, gate);                                            // R2
-    if (comp.deletingAt) throw pre('COMPETITION_DELETING');                   // R3
-    // R5、R6 排在 R4 之前：成功切換後原主辦的 staff 已是 coHost，重送要回 HOST_ALREADY_CLUB（冪等），不是 NOT_PRIMARY_HOST
-    if (comp.hostType === 'club') throw pre('HOST_ALREADY_CLUB');             // R5
-    if (comp.hostType !== 'personal') throw bad('HOST_TYPE_NOT_SUPPORTED', { field: 'hostType' }); // R6
+    // R4 前移到 R3 之前：非主辦者（staff 不存在、或 roles 沒有 host／coHost）一律只拿 NOT_PRIMARY_HOST，
+    // 不能從 COMPETITION_DELETING／HOST_ALREADY_CLUB 等回傳碼探測賽事狀態。
     const hostStaff = await readDoc(deps, tx, deps.db.doc(`competitions/${cid}/staff/${caller.uid}`)); // R4
     const hostRoles = stringList(hostStaff, 'roles');
+    if (!hostRoles.includes('host') && !hostRoles.includes('coHost')) throw deny('NOT_PRIMARY_HOST');
+    if (comp.deletingAt) throw pre('COMPETITION_DELETING');                   // R3
+    // R5、R6 排在「必須含 host」判斷之前：成功切換後原主辦的 staff 已是 coHost，重送要回 HOST_ALREADY_CLUB（冪等），不是 NOT_PRIMARY_HOST
+    if (comp.hostType === 'club') throw pre('HOST_ALREADY_CLUB');             // R5
+    if (comp.hostType !== 'personal') throw bad('HOST_TYPE_NOT_SUPPORTED', { field: 'hostType' }); // R6
     if (!hostRoles.includes('host')) throw deny('NOT_PRIMARY_HOST');
     const hostUid = caller.uid;
     if (comp.hidden === true) throw pre('COMPETITION_HIDDEN');                // R7

@@ -8,6 +8,8 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import { FieldValue, Timestamp } from 'firebase-admin/firestore';
 import { CpError } from '../src/cp/errors.js';
 import { switchHostToClub } from '../src/cp/host.js';
+import { acceptInvite } from '../src/cp/participant.js';
+import { inviteCodeHash } from '../src/cp/staff-host.js';
 import {
   actorHash,
   type Caller,
@@ -379,6 +381,26 @@ describe('switchHostToClub', () => {
     await expectFailure(deps, CALLER_SUPER, GATE, INPUT, 'NOT_PRIMARY_HOST', 'permission-denied');
   });
 
+  it('沒有 staff 的人對俱樂部賽事呼叫 → NOT_PRIMARY_HOST（不洩漏 HOST_ALREADY_CLUB）', async () => {
+    const comp = { ...db.docs.get(`competitions/${CID}`)!, hostType: 'club' };
+    db.seed(`competitions/${CID}`, comp);
+    const caller: Caller = { uid: UID_OTHER, role: 'admin' };
+    await expectFailure(deps, caller, GATE, INPUT, 'NOT_PRIMARY_HOST', 'permission-denied');
+  });
+
+  it('沒有 staff 的人對刪除中賽事呼叫 → NOT_PRIMARY_HOST（不洩漏 COMPETITION_DELETING）', async () => {
+    const comp = { ...db.docs.get(`competitions/${CID}`)!, deletingAt: Timestamp.fromMillis(NOW) };
+    db.seed(`competitions/${CID}`, comp);
+    const caller: Caller = { uid: UID_OTHER, role: 'admin' };
+    await expectFailure(deps, caller, GATE, INPUT, 'NOT_PRIMARY_HOST', 'permission-denied');
+  });
+
+  it('切換後原主辦（已是 coHost）重送 → HOST_ALREADY_CLUB（冪等）', async () => {
+    db.seed(`competitions/${CID}`, { ...db.docs.get(`competitions/${CID}`)!, hostType: 'club' });
+    db.seed(`competitions/${CID}/staff/${UID_HOST}`, { roles: ['coHost', 'scorer'] });
+    await expectFailure(deps, CALLER_SUPER, GATE, INPUT, 'HOST_ALREADY_CLUB', 'failed-precondition');
+  });
+
   it('管理員不是這場主辦（另是 club rep）→ NOT_PRIMARY_HOST', async () => {
     const caller: Caller = { uid: UID_OTHER, role: 'admin' };
     await expectFailure(deps, caller, GATE, INPUT, 'NOT_PRIMARY_HOST', 'permission-denied');
@@ -657,5 +679,31 @@ describe('switchHostToClub', () => {
   it('讀取量 <= 12', async () => {
     await switchHostToClub(deps, CALLER_SUPER, GATE, INPUT);
     expect(meter.reads).toBeLessThanOrEqual(12);
+  });
+});
+
+describe('acceptInvite：個人主辦改俱樂部後殘留的主辦協辦邀請', () => {
+  it('issuer host 的 coHost 邀請在俱樂部賽事 → INVITE_ISSUER_GONE', async () => {
+    const db = new FakeDb();
+    const mainDb = new FakeDb();
+    seedBase(db);
+    const CODE = 'A'.repeat(22);
+    const IV = 'iv_' + 'a'.repeat(20);
+    db.seed(`competitions/${CID}`, {
+      ...db.docs.get(`competitions/${CID}`)!, hostType: 'club', hostTeamId: CLUB_ID, hostDisplay: '甲隊足球俱樂部'
+    });
+    db.seed(`competitions/${CID}/invites/${IV}`, {
+      status: 'open', issuer: 'host', roles: ['coHost'], codeHash: inviteCodeHash(CODE),
+      createdBy: actorHash(CID, UID_HOST), expiresAt: Timestamp.fromMillis(NOW + 86400_000)
+    });
+    const deps = { db, mainDb, now: () => new Date(NOW), meter: new ReadMeter() } as unknown as CpDeps;
+    const caller: Caller = { uid: 'uNewbie', role: 'user' };
+    let err: any;
+    try {
+      await acceptInvite(deps, caller, GATE, { action: 'acceptInvite', cid: CID, ivId: IV, code: CODE });
+    } catch (e) { err = e; }
+    expect(err).toBeInstanceOf(CpError);
+    expect(err.reason).toBe('INVITE_ISSUER_GONE');
+    expect(db.ops.length).toBe(0);
   });
 });
