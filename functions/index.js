@@ -30,6 +30,7 @@ const { maskId: maskRosterId, normalizeId: normalizeTeamId, resolveTeamSnapshot,
 const { createConfirmEventAttendanceCallable } = require("./event-attendance-confirm");
 const { createRecountTeamMembersCallable } = require("./team-member-count");
 const { createRemoveTeamMemberCallable } = require("./team-member-removal");
+const { createSubgroupInviteCallable } = require("./subgroup-invite");
 const { createReviewTeamJoinCallable } = require("./team-join-review");
 const { createUserTeamCallable } = require("./user-team-create");
 const { createTransferUserTeamCallable } = require("./team-transfer");
@@ -4350,6 +4351,23 @@ exports.removeTeamMember = createRemoveTeamMemberCallable({
   roleLevels: ROLE_LEVELS,
   getCallerAccessContext,
   buildOperationLogPayload,
+});
+
+// 小組專屬邀請連結（見 subgroup-invite.js）：五個 action（create／revoke／list／peek／accept）。
+// HMAC secret 只存在 Secret Manager，程式不落值；輪替等於全部連結失效。
+const SUBGROUP_INVITE_HMAC_SECRET = defineSecret("SUBGROUP_INVITE_HMAC_SECRET");
+exports.subgroupInvite = createSubgroupInviteCallable({
+  onCall,
+  db,
+  HttpsError,
+  FieldValue,
+  getCallerAccessContext,
+  getTeamDocByTeamIdInTransaction,
+  isTeamStaffForData,
+  buildOperationLogPayload,
+  logger,
+  shareMiniAppBaseUrl: SHARE_MINI_APP_BASE_URL,
+  hmacSecret: SUBGROUP_INVITE_HMAC_SECRET,
 });
 
 // T-090g：原子入隊審核（見 team-join-review.js）；A 維持直寫，供 B T-090d 接線。
