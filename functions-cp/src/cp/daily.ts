@@ -18,6 +18,7 @@ import {
 } from './context.js';
 import { runRemovalJob } from './removal-actions.js';
 import { runWithdrawJob } from './withdraw-job.js';
+import { bannedWordsOf } from './text.js';
 import {
   DAILY_MAX_JOBS,
   REPORT_PURGE_BATCH,
@@ -119,7 +120,7 @@ export function dailyOptionsFromEnv(env: Record<string, string | undefined>): Da
 
 /**
  * cpDaily 後備（定稿 §5.4）：撿 15 分鐘以上沒更新的 running 工作續跑（每件上限 60 秒）。
- * 排程沒有 gate，bannedWords 傳 []；名稱不過禁用詞濾（可接受）。任何失敗只 warn，不影響後續階段。
+ * 排程沒有 gate，bannedWords 從 cpConfig/launch 讀（比照 launchGate）。任何失敗只 warn，不影響後續階段。
  */
 async function phase6WithdrawJobs(deps: CpDeps, opts: DailyOptions, report: DailyReport): Promise<void> {
   try {
@@ -139,10 +140,12 @@ async function phase6WithdrawJobs(deps: CpDeps, opts: DailyOptions, report: Dail
       report.withdrawResumed += stale.length;
       return;
     }
+    const launch = stale.length > 0 ? await readDoc(deps, null, deps.db.doc('cpConfig/launch')) : null;
+    const bannedWords = launch && launch.exists ? bannedWordsOf(launch.get('bannedWords')) : [];
     for (const s of stale) {
       await runWithdrawJob(deps, s.cid, s.id, {
         deadlineMs: now + 60_000,
-        bannedWords: [],
+        bannedWords,
         fromDaily: true
       });
       report.withdrawResumed += 1;

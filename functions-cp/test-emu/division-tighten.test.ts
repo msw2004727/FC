@@ -296,6 +296,28 @@ describe('組別編輯／收緊／鎖定', () => {
     expect(hits).toEqual([]);
   });
 
+  it('E9c：recheckRosterAge 賽事庫讀取失敗 → INTERNAL，不被誤報成 MAIN_DB_UNAVAILABLE', async () => {
+    const { cid, dvIds } = await createComp(ADMIN, { divisions: [div('年齡組')] });
+    const en = await makeEntry(cid, dvIds[0], { name: '隊', rosterCount: 0, rosterConfirmed: false, status: 'approved' }, { registeredByUid: 'tester' });
+    const base = makeDeps();
+    const realDb = base.db;
+    const brokenDb = new Proxy(realDb, {
+      get(t, k, r) {
+        if (k === 'collection') {
+          return (path: string) => path.endsWith('/rosterPrivate')
+            ? { where: () => ({ limit: () => ({ get: async () => { throw new Error('boom'); } }) }) }
+            : t.collection(path);
+        }
+        const v = Reflect.get(t, k, t);
+        return typeof v === 'function' ? v.bind(t) : v;
+      }
+    });
+    const out = await call(handleCpEntry, TESTER, { action: 'recheckRosterAge', cid, enId: en }, { ...base, db: brokenDb as typeof realDb });
+    expect(out.ok).toBe(false);
+    if (!out.ok) expect(out.error.reason).not.toBe('MAIN_DB_UNAVAILABLE');
+    if (!out.ok) expect(out.error.reason).toBe('INTERNAL');
+  });
+
   it('E9b：新發現未成年但當初沒遮字（符合年齡限制）→ needsProxy 不放行；原本就是未成年已同意者放行（P8）', async () => {
     const { cid, dvIds } = await createComp(ADMIN, { divisions: [div('少年組')] });
     const dv = dvIds[0];

@@ -270,6 +270,22 @@ describe('E6：開關關，沒開組行為與改前相同（回歸）', () => {
     expect(pl2.get('isMinor')).toBe(true);
     expect(pl2.get('displayName')).toBe('林O華');
   });
+
+  it('E6：bulkAddRoster 沒開組——無生日、10 歲皆 NEEDS_PROXY；成年成員照常 added 且 ageRuleVer:0（與改前等價）', async () => {
+    const fm = await firstMatchMs();
+    await seedClubMember('m_none', { birthday: null });
+    await seedClubMember('m_kid', { birthday: birthdayForAge(10, fm) });
+    await seedClubMember('m_adult', { birthday: birthdayForAge(30, fm) });
+    const enId = await registerAndApprove(adultDv);
+
+    const r = await ok<any>(bulkAddRoster(enId, ['m_none', 'm_kid', 'm_adult']));
+    expect(r.added).toHaveLength(1);
+    expect(r.skipped.map((s: any) => [s.uid, s.reason]).sort()).toEqual([['m_kid', 'NEEDS_PROXY'], ['m_none', 'NEEDS_PROXY']]);
+    const rps = await adminDb().collection(`competitions/${cid}/rosterPrivate`).get();
+    expect(rps.docs).toHaveLength(1);
+    expect(rps.docs[0].get('uid')).toBe('m_adult');
+    expect(rps.docs[0].get('ageRuleVer')).toBe(0);
+  });
 });
 
 // ── E1 抽樣（有限制組） ──────────────────────────────────────────

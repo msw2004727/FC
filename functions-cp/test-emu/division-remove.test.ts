@@ -683,6 +683,34 @@ describe('刪組與批次退件（定稿 §5）', () => {
     expect(jobId).toBeTruthy();
   });
 
+  it('E20b：cpDaily 後備續跑帶入 cpConfig/launch 的禁用詞（含禁用詞的隊名在站內信只剩 null）', async () => {
+    await setupHost();
+    await adminDb().doc('cpConfig/launch').set({ bannedWords: ['禁字'] }, { merge: true });
+    await seedEntries([
+      { dvId, teamId: 'club_1', name: '含禁字隊', status: 'approved', repUid: 'rep1', rosterCount: 2 }
+    ]);
+    const jobRef = adminDb().collection('cpWithdrawJobs').doc();
+    const old = Timestamp.fromMillis(Date.now() - 20 * 60_000);
+    await jobRef.set({
+      cid, cause: 'divisionRemoved', dvIds: [dvId],
+      actor: 'stub', actorIsAdmin: false,
+      status: 'running', cursor: null, dvIdx: 0, processed: 0,
+      notifiedHashes: [], failCount: 0, lastFailAt: null,
+      startedAt: old, updatedAt: old
+    });
+    await adminDb().doc(`competitions/${cid}`).update({
+      withdrawJob: { id: jobRef.id, cause: 'divisionRemoved', dvIds: [dvId], at: old }
+    });
+    await adminDb().doc(`competitions/${cid}/divisions/${dvId}`).update({ removingAt: old });
+    const report = await runDaily(makeDeps(), { dryRun: false, max: 10, auditBackfill: false, reportBackfill: false });
+    expect(report.withdrawResumed).toBe(1);
+    const outs = await getOutbox('cpEntryWithdrawn');
+    expect(outs.length).toBeGreaterThan(0);
+    for (const o of outs) {
+      expect(JSON.stringify(o)).not.toContain('禁字');
+    }
+  });
+
   // ===== E23 =====
   it('E23：連續失敗 → failCount 遞增、達到 N=3 記一次 ERROR（只記 cid, jobId）、後續只 warn；之後成功歸零', async () => {
     await setupHost();

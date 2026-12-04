@@ -1424,8 +1424,8 @@ export async function recheckRosterAge(deps: CpDeps, caller: Caller, gate: GateR
   const enId = requireId(input.enId, ENID_RE, 'enId');
   const nowMs = nowMsOf(deps);
   const rosterPrivate = deps.db.collection(`competitions/${cid}/rosterPrivate`);
-  const rosterPre = await readMainOrUnavailable('recheckRosterAge', () =>
-    readQuery(deps, null, rosterPrivate.where('enId', '==', enId).limit(60)));
+  // 賽事庫讀取不包 readMainOrUnavailable（失敗不應被誤報成主站不可用）
+  const rosterPre = await readQuery(deps, null, rosterPrivate.where('enId', '==', enId).limit(60));
   const uids = rosterPre.docs
     .map(d => d.get('uid'))
     .filter((u): u is string => typeof u === 'string' && u.length > 0);
