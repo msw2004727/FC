@@ -14,7 +14,7 @@
  */
 import type { DocumentReference, Transaction } from 'firebase-admin/firestore';
 import { logger } from 'firebase-functions/v2';
-import { evaluateAge } from './age.js';
+import { evaluateAge, ADULT_RESULT, hasAgeLimit } from './age.js';
 import {
   SUBGROUP_ID_RE,
   isMainTeamCoachUid,
@@ -58,6 +58,7 @@ import {
   type CpDeps,
   type GateResult
 } from './context.js';
+import { assertNoWithdrawJob } from './withdraw-job.js';
 import { cleanLine, findBannedWord, maskedPublicName, optionalLine, requireLine } from './text.js';
 import { outboxCompName } from './staff-host.js';
 import { composeSubgroupTeamName } from './subgroup-team-name.js';
@@ -94,12 +95,14 @@ interface DivisionDoc {
   name: string; maxTeams: number; rosterMin: number; rosterMax: number;
   minAge: number | null; maxAge: number | null; requireRealName: boolean;
   entryCount: number; approvedCount: number;
+  ageRuleVer?: number;
 }
 
 const nowMsOf = (deps: CpDeps) => deps.now().getTime();
 
 /** 報隊、名單異動共同前提：已發布、未下架、未結束、名單未鎖、首場前（allowStarted：首場後拒絕待審的例外，見 reviewEntry）。 */
 function assertRosterPhase(comp: CompDoc, nowMs: number, opts: { allowStarted?: boolean } = {}): void {
+  assertNoWithdrawJob(comp);
   if (comp.status !== 'published') throw pre('COMPETITION_NOT_OPEN', { status: comp.status });
   if (comp.hidden) throw pre('COMPETITION_HIDDEN');
   if (comp.endedAt) throw pre('COMPETITION_CLOSED');
@@ -237,13 +240,13 @@ export async function registerEntry(deps: CpDeps, caller: Caller, gate: GateResu
     const entriesCol = deps.db.collection(`competitions/${cid}/entries`);
     const prev = await readQuery(deps, tx, entriesCol
       .where('teamId', '==', teamId).where('dvId', '==', dvId).where('unitKey', '==', unitKey).limit(PREV_ENTRY_SCAN + 1));
-    const statuses: unknown[] = prev.docs.slice(0, PREV_ENTRY_SCAN).map(d => d.get('status'));
+    const statuses: unknown[] = prev.docs.slice(0, PREV_ENTRY_SCAN).map(d => d.get('withdrawCause') ? 'system' : d.get('status'));
     let overflow = prev.size > PREV_ENTRY_SCAN;
     if (!sg) {
       const legacy = await readQuery(deps, tx, entriesCol
         .where('teamId', '==', teamId).where('dvId', '==', dvId).limit(LEGACY_ENTRY_SCAN + 1));
       overflow = overflow || legacy.size > LEGACY_ENTRY_SCAN;
-      legacy.docs.slice(0, LEGACY_ENTRY_SCAN).forEach(d => { if (d.get('unitKey') === undefined) statuses.push(d.get('status')); });
+      legacy.docs.slice(0, LEGACY_ENTRY_SCAN).forEach(d => { if (d.get('unitKey') === undefined) statuses.push(d.get('withdrawCause') ? 'system' : d.get('status')); });
     }
     assertUnitFree(statuses);
     if (overflow) {
@@ -329,19 +332,27 @@ export async function reviewEntry(deps: CpDeps, caller: Caller, gate: GateResult
  * 清掉某隊整份名單（撤隊、被拒絕共用）：刪 roster＋rosterPrivate、更新球員 cpMine；
  * removeRegistrant 時一併移除報隊者的 cpMine 報隊索引（撤隊）。被拒絕時保留，讓代表在「我的賽事」看得到結果。
  * 讀取在呼叫當下完成（交易讀階段），apply 在寫階段呼叫。
+ *
+ * 供共用批次退件（withdraw-job.ts）也用：多帶 readRegistrant 可單獨讀 entryPrivate（不動 cpMine），
+ * 並回傳 registrant 與 uids（＝本隊 roster＋報隊者中會動到 cpMine 的 uid 集合）。
  */
-async function prepareClearRoster(
-  deps: CpDeps, tx: Tx, cid: string, comp: CompDoc, enId: string, opts: { removeRegistrant: boolean }
-): Promise<{ apply: () => void; removed: number }> {
+export async function prepareClearRoster(
+  deps: CpDeps, tx: Tx, cid: string, comp: CompDoc, enId: string,
+  opts: { removeRegistrant: boolean; readRegistrant?: boolean }
+): Promise<{ apply: () => void; removed: number; registrant: string | null; uids: string[] }> {
   const roster = await readQuery(deps, tx, deps.db.collection(`competitions/${cid}/rosterPrivate`)
     .where('enId', '==', enId).limit(60));
   // 同一人可能同時是報隊者與本隊球員：合併成一次 cpMine 變更
   const changes = new Map<string, MineChange>();
-  if (opts.removeRegistrant) {
+  let registrant: string | null = null;
+  if (opts.removeRegistrant || opts.readRegistrant) {
     const priv = await readDoc(deps, tx, deps.db.doc(`competitions/${cid}/entryPrivate/${enId}`));
-    const registrant = priv.exists ? priv.get('registeredByUid') : null;
-    if (typeof registrant === 'string' && registrant) changes.set(registrant, { removeEntry: enId });
+    if (priv.exists) {
+      const rv = priv.get('registeredByUid');
+      if (typeof rv === 'string' && rv) registrant = rv;
+    }
   }
+  if (opts.removeRegistrant && registrant) changes.set(registrant, { removeEntry: enId });
   for (const d of roster.docs) {
     const u = d.get('uid');
     if (typeof u === 'string' && u) changes.set(u, { ...(changes.get(u) ?? {}), removePlayer: d.id });
@@ -350,6 +361,8 @@ async function prepareClearRoster(
   for (const [u, ch] of changes) mineWrites.push(await prepareMine(deps, tx, u, cid, comp, ch));
   return {
     removed: roster.size,
+    registrant,
+    uids: [...changes.keys()],
     apply: () => {
       for (const d of roster.docs) {
         tx.delete(d.ref);
@@ -526,6 +539,8 @@ export function decideSubgroupJoin(input: { subgroupAlive: boolean; inMemberUids
   return 'ok';
 }
 
+function skipAgeCheck(gate: GateResult, dv: DivisionDoc): boolean { return gate.ageNoLimitSkip && !hasAgeLimit(dv); }
+
 // ── joinRoster（成員自己登錄）─────────────────────────────────────────
 export async function joinRoster(deps: CpDeps, caller: Caller, gate: GateResult, input: Record<string, unknown>) {
   onlyKeys(input, ['action', 'cid', 'enId', 'number', 'position', 'positionText', 'realName', 'nickname', 'guardianConsent', 'privacyAck']);
@@ -608,7 +623,9 @@ export async function joinRoster(deps: CpDeps, caller: Caller, gate: GateResult,
       const keyMember = TEAM_ID_RE.test(teamId) && keys.some(k => mainTeamIds.includes(k));
       if (!keyMember && !(await manager())) throw deny('NOT_CLUB_MEMBER');
     }
-    const age = evaluateAge(birthday, ageBasisOf(comp), dv.data);
+    const skip = skipAgeCheck(gate, dv.data);
+    if (skip && p.guardianConsent) throw pre('GUARDIAN_NOT_NEEDED');
+    const age = skip ? ADULT_RESULT : evaluateAge(birthday, ageBasisOf(comp), dv.data);
     if (!age) throw pre('BIRTHDAY_REQUIRED');
     if (!age.ageEligible) throw pre('AGE_NOT_ELIGIBLE', {
       ...(dv.data.minAge != null ? { minAge: dv.data.minAge } : {}),
@@ -635,6 +652,7 @@ export async function joinRoster(deps: CpDeps, caller: Caller, gate: GateResult,
     tx.create(deps.db.doc(`competitions/${cid}/rosterPrivate/${plId}`), {
       enId, dvId: entry.data.dvId, teamId: entry.data.teamId, uid: caller.uid, realName: names.realName,
       isMinor: age.isMinor, ageEligible: age.ageEligible, guardianConsent: age.isMinor ? true : null,
+      ageRuleVer: dv.data.ageRuleVer ?? 0,
       source: 'self', addedByUid: null, privacyAckAt: now, createdAt: now
     });
     tx.update(entry.ref, { rosterCount: FieldValue.increment(1), rosterConfirmed: false, updatedAt: now });
@@ -670,9 +688,11 @@ export async function addRosterByRep(deps: CpDeps, caller: Caller, gate: GateRes
     if (!mgr.ok) throw deny(mgr.denyReason);
     const dv = await loadDivision(deps, tx, cid, entry.data.dvId);
     assertEntryAcceptsRoster(entry.data, dv.data);
-    const hasAgeLimit = dv.data.minAge != null || dv.data.maxAge != null;
-    if (blankBirthday && hasAgeLimit) throw bad('FIELD_REQUIRED', { field: 'birthday' });
-    const age = blankBirthday ? { isMinor: false, ageEligible: true } : evaluateAge(birthday, ageBasisOf(comp), dv.data);
+    const limited = dv.data.minAge != null || dv.data.maxAge != null;
+    const skip = skipAgeCheck(gate, dv.data);
+    if (skip && !blankBirthday) throw pre('BIRTHDAY_NOT_NEEDED');
+    if (blankBirthday && limited) throw bad('FIELD_REQUIRED', { field: 'birthday' });
+    const age = blankBirthday ? ADULT_RESULT : evaluateAge(birthday, ageBasisOf(comp), dv.data);
     if (!age) throw bad('BIRTHDAY_INVALID', { field: 'birthday' });
     if (!age.ageEligible) throw pre('AGE_NOT_ELIGIBLE', {
       ...(dv.data.minAge != null ? { minAge: dv.data.minAge } : {}),
@@ -699,6 +719,7 @@ export async function addRosterByRep(deps: CpDeps, caller: Caller, gate: GateRes
     tx.create(deps.db.doc(`competitions/${cid}/rosterPrivate/${plId}`), {
       enId, dvId: entry.data.dvId, teamId: entry.data.teamId, uid: null, realName: names.realName,
       isMinor: age.isMinor, ageEligible: age.ageEligible, guardianConsent: age.isMinor ? true : null,
+      ageRuleVer: dv.data.ageRuleVer ?? 0,
       source: 'rep', addedByUid: caller.uid, privacyAckAt: now, createdAt: now
     });
     tx.update(entry.ref, { rosterCount: FieldValue.increment(1), rosterConfirmed: false, updatedAt: now });
@@ -874,6 +895,7 @@ export async function bulkAddRoster(deps: CpDeps, caller: Caller, gate: GateResu
     };
 
     // 5. 逐人判定（uids 原順序）：needsProxy 一律只回 NEEDS_PROXY，不區分原因
+    const skipAge = skipAgeCheck(gate, dv.data);
     const eligible: Array<{ uid: string; names: NonNullable<ReturnType<typeof selfAdultNames>>; role: MainProfileForBulk['role'] }> = [];
     for (const uid of uids) {
       const profile = profiles.get(uid);
@@ -881,7 +903,7 @@ export async function bulkAddRoster(deps: CpDeps, caller: Caller, gate: GateResu
       const isMember = isMemberOf(uid, profile);
       const selfLeft = selfLeftHashes.has(actorHash(cid, uid));
       const existingPlayer = existing.get(uid) ?? null;
-      const age = evaluateAge(profile.birthday, ageBasisOf(comp), dv.data);
+      const age = skipAge ? ADULT_RESULT : evaluateAge(profile.birthday, ageBasisOf(comp), dv.data);
       const names = selfAdultNames(null, profile.lineDisplayName, profile.displayName);
       const needsProxy = !age || !age.ageEligible || age.isMinor || dv.data.requireRealName || names === null;
       const reason = decideBulkSkip({ profile, isMember, selfLeft, existingPlayer, needsProxy });
@@ -936,7 +958,7 @@ export async function bulkAddRoster(deps: CpDeps, caller: Caller, gate: GateResu
       });
       tx.create(deps.db.doc(`competitions/${cid}/rosterPrivate/${plId}`), {
         enId, dvId: entry.data.dvId, teamId: entry.data.teamId, uid: item.uid, realName: null,
-        isMinor: false, ageEligible: true, guardianConsent: null, source,
+        isMinor: false, ageEligible: true, guardianConsent: null, ageRuleVer: dv.data.ageRuleVer ?? 0, source,
         addedByUid: caller.uid, privacyAckAt: now, createdAt: now
       });
       writeMines[idx]();
@@ -1134,8 +1156,23 @@ export async function confirmRoster(deps: CpDeps, caller: Caller, gate: GateResu
     if (n < dv.data.rosterMin || n > dv.data.rosterMax) {
       throw pre('ROSTER_SIZE', { min: dv.data.rosterMin, max: dv.data.rosterMax, actual: n });
     }
+    const limited = hasAgeLimit(dv.data);
+    const needName = dv.data.requireRealName === true;
+    if (limited || needName) {
+      const rp = await readQuery(deps, tx, deps.db.collection(`competitions/${cid}/rosterPrivate`)
+        .where('enId', '==', enId).limit(60));
+      if (limited) {
+        const ver = dv.data.ageRuleVer ?? 0;
+        const stale = rp.docs.filter(d => ((d.get('ageRuleVer') as number | undefined) ?? 0) < ver).length;
+        if (stale > 0) throw pre('ROSTER_NEEDS_FIX', { reason: 'age', players: stale });
+      }
+      if (needName) {
+        const missing = rp.docs.filter(d => d.get('realName') == null).length;
+        if (missing > 0) throw pre('ROSTER_NEEDS_FIX', { reason: 'realName', players: missing });
+      }
+    }
     const now = FieldValue.serverTimestamp();
-    tx.update(entry.ref, { rosterConfirmed: true, rosterConfirmedAt: now, updatedAt: now });
+    tx.update(entry.ref, { rosterConfirmed: true, rosterConfirmedAt: now, fixNeeded: false, updatedAt: now });
     writeAudit(deps, tx, cid, caller, 'confirmRoster', { enId, players: n });
   });
   return { cid, enId, rosterConfirmed: true };
@@ -1186,6 +1223,7 @@ export async function lockRosters(deps: CpDeps, caller: Caller, gate: GateResult
     const comp = await loadComp(deps, tx, cid);
     assertCompVisible(comp, gate);
     if (!(await isHostOrCo(deps, tx, cid, comp, caller))) throw deny('NOT_HOST');
+    assertNoWithdrawJob(comp);
     // 已發布、下架只限管理員（roster-lock.ts）
     assertRostersLockable(comp, caller);
     const dvs = await readQuery(deps, tx, deps.db.collection(`competitions/${cid}/divisions`)
@@ -1197,6 +1235,10 @@ export async function lockRosters(deps: CpDeps, caller: Caller, gate: GateResult
     const pending = await readQuery(deps, tx, deps.db.collection(`competitions/${cid}/entries`)
       .where('status', '==', 'pending').select().limit(1));
     if (!pending.empty) throw pre('ENTRIES_PENDING');
+    const fix = await readQuery(deps, tx, deps.db.collection(`competitions/${cid}/entries`)
+      .where('fixNeeded', '==', true).select('status').limit(LIMITS.divisionsMax * LIMITS.teamsMax));
+    const fixTeams = fix.docs.filter(d => d.get('status') === 'approved').length;
+    if (fixTeams > 0) throw pre('ROSTERS_NEED_FIX', { teams: fixTeams });
     // Q2／D2：每一組核准數都要等於報隊上限（沒排賽程的組也一樣，否則鎖定後產生不了、又改不了上限）。
     // 顧問 §3.1132 採 A：「核准 0 隊而且沒有賽程」的組放行（招不滿又刪不掉的組不再卡住整個賽事；鎖定後這組產生賽程仍回 SLOTS_UNFILLED）。
     for (const d of sorted) {
@@ -1251,6 +1293,7 @@ async function assertUnlockGate(
 ): Promise<void> {
   assertCompVisible(comp, gate);
   if (!(await isHostOrCo(deps, tx, cid, comp, caller))) throw deny('NOT_HOST');
+  assertNoWithdrawJob(comp);
   const admin = isAdmin(caller);
   if (!comp.rostersLockedAt) throw pre('ROSTERS_NOT_LOCKED');
   if (comp.status !== 'published') throw pre('COMPETITION_NOT_OPEN', { status: comp.status });
@@ -1374,12 +1417,62 @@ export async function setPaymentStatus(deps: CpDeps, caller: Caller, gate: GateR
   return { cid, enId, paymentStatus };
 }
 
+// ── recheckRosterAge（代表重新核對名單年齡；定稿 4.5＋3.3 P8）────────────
+export async function recheckRosterAge(deps: CpDeps, caller: Caller, gate: GateResult, input: Record<string, unknown>) {
+  onlyKeys(input, ['action', 'cid', 'enId']);
+  const cid = requireId(input.cid, CID_RE, 'cid');
+  const enId = requireId(input.enId, ENID_RE, 'enId');
+  const nowMs = nowMsOf(deps);
+  const rosterPrivate = deps.db.collection(`competitions/${cid}/rosterPrivate`);
+  const rosterPre = await readMainOrUnavailable('recheckRosterAge', () =>
+    readQuery(deps, null, rosterPrivate.where('enId', '==', enId).limit(60)));
+  const uids = rosterPre.docs
+    .map(d => d.get('uid'))
+    .filter((u): u is string => typeof u === 'string' && u.length > 0);
+  const profiles = await readMainOrUnavailable('recheckRosterAge', () =>
+    readMainProfilesForBulk(deps, uids));
+  let updated = 0;
+  const needsProxy: string[] = [];
+  await deps.db.runTransaction(async tx => {
+    // 交易可能重試：外層累積用的變數先清空
+    updated = 0;
+    needsProxy.length = 0;
+    const comp = await loadComp(deps, tx, cid);
+    assertCompVisible(comp, gate);
+    assertRosterPhase(comp, nowMs);
+    const entry = await loadEntry(deps, tx, cid, enId);
+    const mgr = await canManageEntry(deps, tx, cid, enId, entry.data, caller.uid);
+    if (!mgr.ok) throw deny(mgr.denyReason);
+    const status = entry.data.status;
+    if (status !== 'pending' && status !== 'approved') throw pre('ENTRY_STATE', { status });
+    const dv = await loadDivision(deps, tx, cid, entry.data.dvId);
+    if (!hasAgeLimit(dv.data)) return;
+    const ver = dv.data.ageRuleVer ?? 0;
+    const rp = await readQuery(deps, tx, rosterPrivate.where('enId', '==', enId).limit(60));
+    for (const d of rp.docs) {
+      if (((d.get('ageRuleVer') as number | undefined) ?? 0) >= ver) continue;
+      const uid = d.get('uid');
+      if (typeof uid !== 'string' || uid.length === 0) { needsProxy.push(d.id); continue; }
+      const profile = profiles.get(uid);
+      if (!profile || !profile.exists) { needsProxy.push(d.id); continue; }
+      const age = evaluateAge(profile.birthday, ageBasisOf(comp), dv.data);
+      if (!age || !age.ageEligible) { needsProxy.push(d.id); continue; }
+      if (age.isMinor && d.get('isMinor') !== true) { needsProxy.push(d.id); continue; }
+      tx.update(d.ref, { ageEligible: true, ageRuleVer: ver });
+      updated += 1;
+    }
+    writeAudit(deps, tx, cid, caller, 'recheckRosterAge', { enId, updated, needsProxy: needsProxy.length });
+  });
+  return { cid, enId, updated, needsProxy };
+}
+
 export const ENTRY_ACTIONS = {
   registerEntry, reviewEntry, withdrawEntry, joinRoster, addRosterByRep, leaveRoster, confirmRoster, unconfirmRoster, lockRosters, unlockRosters,
   updateRosterNickname, syncRosterName,
   setPaymentStatus,
   removeProxyPlayerData,
-  bulkAddRoster
+  bulkAddRoster,
+  recheckRosterAge
 } as const;
 
 export async function handleCpEntry(deps: CpDeps, caller: Caller, data: unknown) {

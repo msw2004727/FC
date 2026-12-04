@@ -82,7 +82,7 @@ function fakeDeps(mainDocs: Record<string, DocVal> = {}, cpDocs: Record<string, 
   return { deps, meter, reads };
 }
 
-const GATE: GateResult = { isPublic: true, privileged: false, bannedWords: [] };
+const GATE: GateResult = { isPublic: true, privileged: false, bannedWords: [], ageNoLimitSkip: false };
 function input(over: Record<string, unknown> = {}) {
   return {
     action: 'create', name: '測試盃', hostType: 'personal', hostDisplay: '王示範', sport: 'football', timezone: 'Asia/Taipei',

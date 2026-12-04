@@ -12,7 +12,7 @@ const DVID = 'dv_' + 'b'.repeat(20);
 const untouchable = new Proxy({}, { get() { throw new Error('不應碰到資料庫'); } });
 const deps = { db: untouchable, mainDb: untouchable, now: () => new Date() } as unknown as CpDeps;
 const caller = { uid: 'u1', role: null };
-const gate = { isPublic: true, privileged: false, bannedWords: [] };
+const gate = { isPublic: true, privileged: false, bannedWords: [], ageNoLimitSkip: false };
 
 function gen(over: Record<string, unknown>) {
   return MATCH_HOST_ACTIONS.generateSchedule(deps, caller, gate, {

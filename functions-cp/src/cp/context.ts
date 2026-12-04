@@ -43,6 +43,8 @@ export interface CpDeps {
     unlockClear?: (stage: 'afterPrecheck' | 'afterDivisions') => Promise<void>;
     /** lockRosters 階段 B：每組補位交易開始前呼叫（籤位模型 S2-A5／A12 用）；丟錯＝模擬中途失敗 */
     lockFill?: (dvId: string) => Promise<void>;
+    /** withdraw-job 每批交易開始前呼叫；丟錯＝模擬該批失敗 */
+    withdrawBatch?: (batchNo: number) => Promise<void>;
   };
 }
 
@@ -95,6 +97,8 @@ export interface GateResult {
   privileged: boolean;
   /** 管理員設定的禁用詞（cpConfig/launch.bannedWords；預設空清單＝不擋） */
   bannedWords: string[];
+  /** cpConfig/launch.ageNoLimitSkip === true 才啟用「沒開年齡限制不看生日」；缺值＝false */
+  ageNoLimitSkip: boolean;
 }
 
 /**
@@ -105,11 +109,12 @@ export async function launchGate(deps: CpDeps, caller: Caller): Promise<GateResu
   const launch = await readDoc(deps, null, deps.db.doc('cpConfig/launch'));
   const isPublic = launch.exists && launch.get('isPublic') === true;
   const bannedWords = launch.exists ? bannedWordsOf(launch.get('bannedWords')) : [];
-  if (isAdmin(caller)) return { isPublic, privileged: true, bannedWords };
-  if (isPublic) return { isPublic, privileged: false, bannedWords };
+  const ageNoLimitSkip = launch.exists && launch.get('ageNoLimitSkip') === true;
+  if (isAdmin(caller)) return { isPublic, privileged: true, bannedWords, ageNoLimitSkip };
+  if (isPublic) return { isPublic, privileged: false, bannedWords, ageNoLimitSkip };
   const tester = await readDoc(deps, null, deps.db.doc(`cpConfig/launch/testers/${caller.uid}`));
   if (!tester.exists) throw deny('INTERNAL_PERIOD');
-  return { isPublic, privileged: true, bannedWords };
+  return { isPublic, privileged: true, bannedWords, ageNoLimitSkip };
 }
 
 /** 內部賽事（visibility == 'internal'）只有管理員與測試者可操作（與 Rules internalGate 一致）。 */
@@ -163,6 +168,8 @@ export interface CompDoc {
   inviteSeq?: number;
   /** 第 4 步共同主辦：已加入人數（缺值視 0；上限 COHOST_MAX）。 */
   coHostCount?: number;
+  /** 批次退件工作鎖（withdraw-job.ts；存在時報名類動作一律 WITHDRAW_IN_PROGRESS） */
+  withdrawJob?: { id: string; cause: string; dvIds: string[]; at?: unknown } | null;
   [k: string]: unknown;
 }
 

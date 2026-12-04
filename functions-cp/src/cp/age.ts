@@ -49,3 +49,9 @@ export function evaluateAge(birthday: unknown, firstMatchAt: Date, rule: AgeRule
   const maxOk = rule.maxAge == null || age <= rule.maxAge;
   return { age, isMinor: age < 18, ageEligible: minOk && maxOk };
 }
+
+export function hasAgeLimit(dv: { minAge?: number | null; maxAge?: number | null }): boolean {
+  return dv.minAge != null || dv.maxAge != null;
+}
+
+export const ADULT_RESULT = { isMinor: false, ageEligible: true } as const;

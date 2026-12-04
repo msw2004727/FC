@@ -25,7 +25,7 @@ const CLUB_ID = 'club_a';
 const UID_HOST = 'uHost';
 const UID_OTHER = 'uOther';
 
-const GATE: GateResult = { isPublic: true, privileged: false, bannedWords: [] };
+const GATE: GateResult = { isPublic: true, privileged: false, bannedWords: [], ageNoLimitSkip: false };
 const CALLER_SUPER: Caller = { uid: UID_HOST, role: 'super_admin' };
 const INPUT = { action: 'switchHostToClub', cid: CID, hostTeamId: CLUB_ID };
 

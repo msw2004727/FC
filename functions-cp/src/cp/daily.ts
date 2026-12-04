@@ -17,6 +17,7 @@ import {
   type CpDeps
 } from './context.js';
 import { runRemovalJob } from './removal-actions.js';
+import { runWithdrawJob } from './withdraw-job.js';
 import {
   DAILY_MAX_JOBS,
   REPORT_PURGE_BATCH,
@@ -66,6 +67,8 @@ export interface DailyReport {
   removalProcessed: number;
   /** 卡在 error、要人工處理的移除工作筆數（Opus 複審 P3-c） */
   removalError: number;
+  /** cpDaily 後備續跑的退件工作筆數（§5.4） */
+  withdrawResumed: number;
   reportPurged: number;
   reportQueueDropped: number;
   auditBackfillComps: number;
@@ -114,12 +117,48 @@ export function dailyOptionsFromEnv(env: Record<string, string | undefined>): Da
   };
 }
 
+/**
+ * cpDaily 後備（定稿 §5.4）：撿 15 分鐘以上沒更新的 running 工作續跑（每件上限 60 秒）。
+ * 排程沒有 gate，bannedWords 傳 []；名稱不過禁用詞濾（可接受）。任何失敗只 warn，不影響後續階段。
+ */
+async function phase6WithdrawJobs(deps: CpDeps, opts: DailyOptions, report: DailyReport): Promise<void> {
+  try {
+    const now = deps.now().getTime();
+    const snap = await readQuery(deps, null, deps.db.collection('cpWithdrawJobs')
+      .where('status', '==', 'running').limit(10));
+    const stale: Array<{ cid: string; id: string }> = [];
+    for (const d of snap.docs) {
+      const u = d.get('updatedAt') as { toMillis?: () => number } | undefined;
+      if (!u || typeof u.toMillis !== 'function') continue;
+      if (u.toMillis() >= now - 15 * 60 * 1000) continue;
+      const cid = d.get('cid');
+      if (typeof cid !== 'string' || !cid) continue;
+      stale.push({ cid, id: d.id });
+    }
+    if (opts.dryRun) {
+      report.withdrawResumed += stale.length;
+      return;
+    }
+    for (const s of stale) {
+      await runWithdrawJob(deps, s.cid, s.id, {
+        deadlineMs: now + 60_000,
+        bannedWords: [],
+        fromDaily: true
+      });
+      report.withdrawResumed += 1;
+    }
+  } catch (e) {
+    logger.warn('cpDaily withdrawJobs', { error: (e as Error)?.name ?? 'Error' });
+  }
+}
+
 export async function runDaily(deps: CpDeps, opts: DailyOptions): Promise<DailyReport> {
   const report: DailyReport = {
     removalQueued: 0,
     removalWaiting: 0,
     removalProcessed: 0,
     removalError: 0,
+    withdrawResumed: 0,
     reportPurged: 0,
     reportQueueDropped: 0,
     auditBackfillComps: 0,
@@ -137,6 +176,7 @@ export async function runDaily(deps: CpDeps, opts: DailyOptions): Promise<DailyR
     stoppedEarly: []
   };
   await phase12RemovalJobs(deps, opts, report);
+  await phase6WithdrawJobs(deps, opts, report);
   await phase3ReportPurge(deps, opts, report);
   await phase4Backfill(deps, opts, report);
   const autoWrite = !(opts.autoEndDryRun ?? true) && !opts.dryRun;

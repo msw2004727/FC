@@ -152,7 +152,7 @@ describe('編輯、發布、狀態', () => {
     await fails(call(handleCpHost, TESTER, { action: 'update', cid, name: '官方盃' }), 'BANNED_WORD');
     await fails(call(handleCpHost, TESTER, { action: 'update', cid }), 'NOTHING_TO_UPDATE');
   });
-  it('組別：新增、更新、刪除；有報隊時不能刪、不能改年齡規則、上限不能低於已核准', async () => {
+  it('組別：新增、更新、刪除；有報隊時不能刪、不能改人制（年齡與真名改走收緊流程）、上限不能低於已核准', async () => {
     await ok(call(handleCpHost, TESTER, { action: 'update', cid, divisions: [
       { dvId, name: '成人組', playersOnField: 5, maxTeams: 6, rosterMin: 1, rosterMax: 5 },
       { name: '青少年組', playersOnField: 5, maxTeams: 4, rosterMin: 1, rosterMax: 5, minAge: 12, maxAge: 15 }
@@ -165,7 +165,7 @@ describe('編輯、發布、狀態', () => {
       { dvId: divs.docs[1].id, name: '青少年組', playersOnField: 5, maxTeams: 4, rosterMin: 1, rosterMax: 5, minAge: 12, maxAge: 15 }
     ] }), 'DIVISION_HAS_ENTRIES');
     await fails(call(handleCpHost, TESTER, { action: 'update', cid, divisions: [
-      { dvId, name: '成人組', playersOnField: 5, maxTeams: 6, rosterMin: 1, rosterMax: 5, minAge: 18 }
+      { dvId, name: '成人組', playersOnField: 7, maxTeams: 6, rosterMin: 1, rosterMax: 8 }
     ] }), 'DIVISION_RULES_LOCKED');
     await adminDb().doc(`competitions/${cid}/divisions/${dvId}`).update({ approvedCount: 3 });
     await fails(call(handleCpHost, TESTER, { action: 'update', cid, divisions: [

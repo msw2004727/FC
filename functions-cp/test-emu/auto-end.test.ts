@@ -20,6 +20,7 @@ const mtOf = (n: number) => `mt_ae${String(n).padStart(18, '0')}`;
 function emptyReport(over: Partial<DailyReport> = {}): DailyReport {
   return {
     removalQueued: 0, removalWaiting: 0, removalProcessed: 0, removalError: 0,
+    withdrawResumed: 0,
     reportPurged: 0, reportQueueDropped: 0,
     auditBackfillComps: 0, auditBackfillDocs: 0, reportBackfillDocs: 0,
     dryRun: false, autoEndDryRun: false,

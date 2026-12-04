@@ -24,6 +24,7 @@ import {
 } from '../engine/index.js';
 import { AUTO_END_AFTER_MS } from '../engine/phase.js';
 import { CpError, bad, deny, pre } from './errors.js';
+import { assertNoWithdrawJob } from './withdraw-job.js';
 import {
   CID_RE,
   DVID_RE,
@@ -130,6 +131,7 @@ export async function hostComp(deps: CpDeps, tx: Transaction, caller: Caller, ga
   await assertHostOrCo(deps, tx, cid, comp, caller);
   if (comp.hidden && !isAdmin(caller)) throw pre('COMPETITION_HIDDEN');
   if (comp.deletingAt) throw pre('COMPETITION_DELETING');
+  assertNoWithdrawJob(comp);
   return comp;
 }
 

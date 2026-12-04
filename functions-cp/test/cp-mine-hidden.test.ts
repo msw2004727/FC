@@ -114,7 +114,7 @@ class FakeDb {
 
 const CID = 'cp_' + 'a'.repeat(20);
 const ADMIN: Caller = { uid: 'adminUidX', role: 'admin' };
-const GATE: GateResult = { isPublic: true, privileged: true, bannedWords: [] };
+const GATE: GateResult = { isPublic: true, privileged: true, bannedWords: [], ageNoLimitSkip: false };
 const depsOf = (db: FakeDb) => ({ db, mainDb: db, now: () => new Date(Date.UTC(2027, 0, 1)) }) as unknown as CpDeps;
 const minePath = (u: string) => `cpMine/${u}/items/${CID}`;
 const mineDoc = (roles: string[], over: Data = {}) => ({ cid: CID, name: '測試盃', roles, host: roles.includes('host'), entryIds: [], plIds: [], ...over });

@@ -5,15 +5,17 @@
  * 第 4 步最小指派 assignStaff、removeStaff 與邀請記分員 createInvite、revokeInvite 在 staff-host.ts（接受邀請 acceptInvite 在 participant.ts）。
  */
 import type { DocumentReference, Transaction } from 'firebase-admin/firestore';
-import { CpError, bad, deny, pre } from './errors.js';
+import { CpError, bad, deny, notFound, pre } from './errors.js';
 import {
   CID_RE,
+  DVID_RE,
   FieldValue,
   TEAM_ID_RE,
   Timestamp,
   actorHash,
   assertCompVisible,
   assertHostOrCo,
+  hostAccess,
   isAdmin,
   isClubRep,
   isPrimaryHost,
@@ -32,7 +34,10 @@ import {
   type CpDeps,
   type GateResult
 } from './context.js';
+import { assertNoWithdrawJob, continueWithdrawJob, runWithdrawJob, startWithdrawJob, WITHDRAW_RUN_MS } from './withdraw-job.js';
+import { anyTighten, entryNeedsFix, tightenFlags, type DivisionRuleSnap, type TightenFlags } from './division-tighten.js';
 import {
+  LIMITS,
   SPORTS,
   TIMEZONES,
   asRecord,
@@ -241,7 +246,8 @@ export async function createCompetition(deps: CpDeps, caller: Caller, gate: Gate
  */
 function isNameOnlyDivisionEdit(
   existing: Map<string, { get(field: string): unknown }>,
-  divisions: DivisionInput[]
+  divisions: DivisionInput[],
+  ignoreOrder = false
 ): boolean {
   if (divisions.length !== existing.size) return false;
   const seen = new Set<string>();
@@ -251,7 +257,7 @@ function isNameOnlyDivisionEdit(
     seen.add(d.dvId);
     const old = existing.get(d.dvId);
     if (!old) return false;
-    if ((old.get('order') ?? i) !== i) return false;
+    if (!ignoreOrder && (old.get('order') ?? i) !== i) return false;
     if (old.get('playersOnField') !== d.playersOnField) return false;
     if (old.get('maxTeams') !== d.maxTeams) return false;
     if (old.get('rosterMin') !== d.rosterMin) return false;
@@ -262,6 +268,20 @@ function isNameOnlyDivisionEdit(
     if ((old.get('feePerTeam') ?? 0) !== d.feePerTeam) return false;
   }
   return seen.size === existing.size;
+}
+
+/** §4.1 時間窗：首場開始或有任何已開始場次後，禁止增刪組／改規則（管理員亦同）。 */
+async function assertDivisionsEditable(
+  deps: CpDeps, tx: Transaction, cid: string, comp: CompDoc, nowMs: number
+): Promise<void> {
+  if (nowMs >= comp.firstMatchAt.toMillis()) {
+    throw pre('COMPETITION_STARTED', { field: 'divisions' });
+  }
+  const started = await readCount(deps, tx, deps.db.collection(`competitions/${cid}/matches`)
+    .where('status', 'in', STARTED_MATCH_STATUSES).limit(1).count());
+  if (started > 0) {
+    throw pre('COMPETITION_STARTED', { field: 'divisions' });
+  }
 }
 
 /** 積分文件的 groupId。第 3 步只有 A；沒有賽程時也試 A，才能對上已存在的那一份。 */
@@ -280,7 +300,7 @@ function standingGroupIds(schedule: unknown): string[] {
 // ── update ─────────────────────────────────────────────────────────────
 const UPDATE_KEYS = [
   'action', 'cid', 'name', 'category', 'hostDisplay', 'regOpenAt', 'regCloseAt', 'firstMatchAt', 'lastMatchAt',
-  'venues', 'feeNote', 'liveLinks', 'divisions', 'contactNote', 'cover'
+  'venues', 'feeNote', 'liveLinks', 'divisions', 'contactNote', 'cover', 'dryRun', 'ackAffected'
 ];
 const SCHEDULE_KEYS = ['regOpenAt', 'regCloseAt', 'firstMatchAt', 'lastMatchAt'];
 
@@ -289,6 +309,11 @@ export async function updateCompetition(deps: CpDeps, caller: Caller, gate: Gate
   const cid = requireId(input.cid, CID_RE, 'cid');
   const nowMs = deps.now().getTime();
   const has = (k: string) => Object.prototype.hasOwnProperty.call(input, k);
+  if (has('dryRun') && typeof input.dryRun !== 'boolean') throw bad('FIELD_TYPE', { field: 'dryRun' });
+  if (has('ackAffected') && typeof input.ackAffected !== 'boolean') throw bad('FIELD_TYPE', { field: 'ackAffected' });
+  if ((input.dryRun === true || input.ackAffected === true) && !has('divisions')) {
+    throw bad('FIELD_REQUIRED', { field: 'divisions' });
+  }
   const schedKeys = SCHEDULE_KEYS.filter(has);
   if (schedKeys.length > 0 && schedKeys.length < 4) throw bad('SCHEDULE_ALL_REQUIRED', { field: 'schedule' });
   const divisions = has('divisions') ? divisionsOf(input.divisions) : null;
@@ -298,15 +323,18 @@ export async function updateCompetition(deps: CpDeps, caller: Caller, gate: Gate
   const removeCoverOnly = cover === null && Object.keys(input).every(k => k === 'action' || k === 'cid' || k === 'cover');
   let mineSync: { name: string; firstMatchAt: Timestamp; category: 'league' | 'cup' | 'friendly' } | null = null;
   let restampLastMatchAtMs: number | null = null;
+  let jobId: string | null = null;
+  let dryRunResult: { cid: string; dryRun: true; affected: Array<{ dvId: string; enId: string; name: string; players: number }> } | null = null;
 
   await deps.db.runTransaction(async tx => {
     const comp = await loadComp(deps, tx, cid);
     assertCompVisible(comp, gate);
-    await assertHostOrCo(deps, tx, cid, comp, caller);
+    const access = await hostAccess(deps, tx, cid, comp, caller);
     if ((comp.status === 'cancelled' || comp.endedAt) && !removeCoverOnly) {
       throw pre('COMPETITION_CLOSED', cover ? { field: 'cover' } : undefined);
     }
     if (comp.hidden && !isAdmin(caller)) throw pre('COMPETITION_HIDDEN');
+    if (divisions) assertNoWithdrawJob(comp);
     if (divisions) assertFeeAllowed(divisions, comp.hostType);
 
     const patch: Record<string, unknown> = {};
@@ -359,6 +387,10 @@ export async function updateCompetition(deps: CpDeps, caller: Caller, gate: Gate
     let divisionWrites: (() => void)[] = [];
     const standingNameWrites: Array<{ ref: DocumentReference; divisionName: string }> = [];
     const renamedDivisions: string[] = [];
+    let pendingTightenIds: string[] | null = null;
+    let pendingTighten: Record<string, TightenFlags> | null = null;
+    let auditTightened: string[] = [];
+    let auditAffected = 0;
     if (divisions) {
       const snap = await readQuery(deps, tx, deps.db.collection(`competitions/${cid}/divisions`).limit(20));
       const existing = new Map(snap.docs.map(d => [d.id, d]));
@@ -366,10 +398,16 @@ export async function updateCompetition(deps: CpDeps, caller: Caller, gate: Gate
       if (comp.rostersLockedAt && !isNameOnlyDivisionEdit(existing, divisions)) {
         throw pre('ROSTERS_LOCKED', { field: 'divisions' });
       }
+      // §4.1 時間窗：除只改名／順序外，首場後或有已開始場次一律 COMPETITION_STARTED（管理員亦同）
+      if (!isNameOnlyDivisionEdit(existing, divisions, true)) {
+        await assertDivisionsEditable(deps, tx, cid, comp, nowMs);
+      }
       const keep = new Set(divisions.filter(d => d.dvId).map(d => d.dvId!));
       for (const id of keep) if (!existing.has(id)) throw bad('BAD_ID', { field: 'divisions' });
       for (const [id, d] of existing) {
         if (keep.has(id)) continue;
+        // §5.4：只有主辦或管理員可刪組
+        if (!access.primary) throw deny('NOT_PRIMARY_HOST');
         // 籤位模型 §3.5：有賽程的組不能刪（未鎖定也可能有待定賽程）；要先清除賽程
         if (d.get('schedule') != null) throw pre('DIVISION_SCHEDULED', { field: 'divisions', dvId: id });
         if ((d.get('entryCount') ?? 0) > 0) throw pre('DIVISION_HAS_ENTRIES', { field: 'divisions' });
@@ -379,6 +417,7 @@ export async function updateCompetition(deps: CpDeps, caller: Caller, gate: Gate
       }
       const now = FieldValue.serverTimestamp();
       divisionWrites = [];
+      const tightened = new Map<string, TightenFlags>();
       divisions.forEach((d, i) => {
         if (d.dvId) {
           const old = existing.get(d.dvId)!;
@@ -389,16 +428,35 @@ export async function updateCompetition(deps: CpDeps, caller: Caller, gate: Gate
             throw pre('DIVISION_SCHEDULED', { field: `divisions.${i}`, dvId: d.dvId });
           }
           if (d.maxTeams < approvedCount) throw pre('DIVISION_BELOW_APPROVED', { field: `divisions.${i}.maxTeams` });
+          // §4.1：有報隊時只鎖人制與報名費；年齡／真名改動走收緊流程
           if (entryCount > 0 && (
-            old.get('minAge') !== d.minAge || old.get('maxAge') !== d.maxAge
-            || old.get('requireRealName') !== d.requireRealName || old.get('playersOnField') !== d.playersOnField
+            old.get('playersOnField') !== d.playersOnField
             || (old.get('feePerTeam') ?? 0) !== d.feePerTeam
           )) {
-            // 已有報隊時改年齡或真名規則，會讓已登錄的資格結果失真
             throw pre('DIVISION_RULES_LOCKED', { field: `divisions.${i}` });
           }
+          const oldRules: DivisionRuleSnap = {
+            minAge: (old.get('minAge') ?? null) as number | null,
+            maxAge: (old.get('maxAge') ?? null) as number | null,
+            requireRealName: Boolean(old.get('requireRealName')),
+            rosterMin: (old.get('rosterMin') as number) ?? 0,
+            rosterMax: (old.get('rosterMax') as number) ?? 0
+          };
+          const nextRules: DivisionRuleSnap = {
+            minAge: d.minAge,
+            maxAge: d.maxAge,
+            requireRealName: d.requireRealName,
+            rosterMin: d.rosterMin,
+            rosterMax: d.rosterMax
+          };
+          const flags = tightenFlags(oldRules, nextRules);
+          if (anyTighten(flags)) tightened.set(d.dvId, flags);
           const ref = old.ref;
-          divisionWrites.push(() => tx.update(ref, { ...divisionDoc(d, i), updatedAt: now }));
+          divisionWrites.push(() => tx.update(ref, {
+            ...divisionDoc(d, i),
+            ...(flags.age ? { ageRuleVer: FieldValue.increment(1) } : {}),
+            updatedAt: now
+          }));
         } else {
           const ref = deps.db.doc(`competitions/${cid}/divisions/${newId('dv')}`);
           divisionWrites.push(() => tx.create(ref, {
@@ -407,6 +465,75 @@ export async function updateCompetition(deps: CpDeps, caller: Caller, gate: Gate
         }
       });
       for (const [id, d] of existing) if (!keep.has(id)) divisionWrites.push(() => tx.delete(d.ref));
+      // §4.2 收緊分析（仍在讀階段）：對 tightened 的組掃描報隊，篩出需調整的隊伍
+      const affected: Array<{ dvId: string; enId: string; name: string; players: number }> = [];
+      for (const d of divisions) {
+        if (!d.dvId) continue;
+        const flags = tightened.get(d.dvId);
+        if (!flags) continue;
+        const entrySnap = await readQuery(deps, tx, deps.db.collection(`competitions/${cid}/entries`)
+          .where('dvId', '==', d.dvId)
+          .where('status', 'in', ['pending', 'approved'])
+          .select('name', 'rosterCount', 'rosterConfirmed')
+          .limit(LIMITS.teamsMax * 2 + 1));
+        if (entrySnap.size > LIMITS.teamsMax * 2) {
+          throw new CpError('resource-exhausted', 'TIGHTEN_SCAN_LIMIT');
+        }
+        const missingSet = new Set<string>();
+        if (flags.realName) {
+          const rp = await readQuery(deps, tx, deps.db.collection(`competitions/${cid}/rosterPrivate`)
+            .where('dvId', '==', d.dvId)
+            .where('realName', '==', null)
+            .select('enId')
+            .limit(1001));
+          if (rp.size > 1000) {
+            throw new CpError('resource-exhausted', 'TIGHTEN_SCAN_LIMIT');
+          }
+          rp.docs.forEach(x => {
+            const enId = x.get('enId');
+            if (typeof enId === 'string') missingSet.add(enId);
+          });
+        }
+        const next = { rosterMin: d.rosterMin, rosterMax: d.rosterMax };
+        for (const e of entrySnap.docs) {
+          const ec = (e.get('rosterCount') as number | undefined) ?? 0;
+          const rc = Boolean(e.get('rosterConfirmed'));
+          if (entryNeedsFix({ rosterCount: ec, rosterConfirmed: rc }, flags, next, missingSet.has(e.id))) {
+            affected.push({
+              dvId: d.dvId,
+              enId: e.id,
+              name: (e.get('name') as string) ?? '',
+              players: ec
+            });
+          }
+        }
+      }
+      // dryRun：在任何寫入前結束交易
+      if (input.dryRun === true) {
+        dryRunResult = { cid, dryRun: true, affected };
+        return;
+      }
+      if (affected.length > 0 && input.ackAffected !== true) {
+        throw pre('TIGHTEN_ACK_REQUIRED', { teams: affected.length });
+      }
+      // §4.2 寫階段：affected 不為空時啟動共用退件工作（交易外續跑）
+      if (affected.length > 0) {
+        const ids: string[] = [];
+        const tighten: Record<string, TightenFlags> = {};
+        for (const d of divisions) {
+          if (!d.dvId) continue;
+          const f = tightened.get(d.dvId);
+          if (!f) continue;
+          ids.push(d.dvId);
+          tighten[d.dvId] = f;
+        }
+        pendingTightenIds = ids;
+        pendingTighten = tighten;
+      }
+      if (tightened.size > 0) {
+        auditTightened = Array.from(tightened.keys());
+        auditAffected = affected.length;
+      }
       // 改名的組別：積分文件用已讀到的 schedule 算出 id，同一筆交易更新 divisionName。
       // 第 3 步每組別一份（group A），寫入數 ≤ 組別數。沒有那份文件就不寫。
       for (const d of divisions) {
@@ -425,13 +552,21 @@ export async function updateCompetition(deps: CpDeps, caller: Caller, gate: Gate
     if (Object.keys(patch).length === 0 && !divisions) throw bad('NOTHING_TO_UPDATE');
     divisionWrites.forEach(w => w());
     for (const s of standingNameWrites) tx.update(s.ref, { divisionName: s.divisionName, updatedAt: FieldValue.serverTimestamp() });
+    if (pendingTightenIds && pendingTighten) {
+      jobId = startWithdrawJob(deps, tx, cid, caller, {
+        cause: 'rulesTightened',
+        dvIds: pendingTightenIds,
+        tighten: pendingTighten
+      });
+    }
     tx.update(deps.db.doc(`competitions/${cid}`), {
       ...patch, stateVersion: FieldValue.increment(1), updatedAt: FieldValue.serverTimestamp()
     });
     writeAudit(deps, tx, cid, caller, 'update', {
       fields: Object.keys(patch),
       divisions: divisions ? divisions.length : null,
-      ...(renamedDivisions.length ? { renamedDivisions } : {})
+      ...(renamedDivisions.length ? { renamedDivisions } : {}),
+      ...(auditTightened.length ? { tightened: auditTightened, affected: auditAffected } : {})
     });
     if (patch.name !== undefined || patch.firstMatchAt !== undefined || patch.category !== undefined) {
       mineSync = {
@@ -442,6 +577,7 @@ export async function updateCompetition(deps: CpDeps, caller: Caller, gate: Gate
     }
   });
   // cpMine 索引同步名稱、首場、分類（顧問 §3.254、§3.264）：交易外盡力而為，找不到索引的略過
+  if (dryRunResult) return dryRunResult;
   if (mineSync) await syncMineIndex(deps, cid, mineSync);
   // 賽事已在上面的交易改好；重蓋稽核到期日失敗不回錯給主辦（Opus 複審 P3-b），記 log 由每日回填與人工補。
   if (restampLastMatchAtMs != null) {
@@ -450,6 +586,13 @@ export async function updateCompetition(deps: CpDeps, caller: Caller, gate: Gate
     } catch (e) {
       logger.error('cp restampAuditExpiry failed', { cid, error: (e as Error)?.name ?? 'Error' });
     }
+  }
+  if (jobId) {
+    const r = await runWithdrawJob(deps, cid, jobId, {
+      deadlineMs: deps.now().getTime() + WITHDRAW_RUN_MS,
+      bannedWords: gate.bannedWords
+    });
+    return { cid, job: { id: jobId, done: r.done, processed: r.processed } };
   }
   return { cid };
 }
@@ -469,6 +612,7 @@ export async function publishCompetition(deps: CpDeps, caller: Caller, gate: Gat
     const comp = await loadComp(deps, tx, cid);
     assertCompVisible(comp, gate);
     await assertHostOrCo(deps, tx, cid, comp, caller);
+    assertNoWithdrawJob(comp);
     if (comp.status !== 'draft') throw pre('NOT_DRAFT');
     if (comp.hidden) throw pre('COMPETITION_HIDDEN');
     if (comp.regCloseAt.toMillis() <= nowMs) throw pre('REG_CLOSED');
@@ -498,6 +642,7 @@ export async function setCompetitionStatus(deps: CpDeps, caller: Caller, gate: G
     const comp = await loadComp(deps, tx, cid);
     assertCompVisible(comp, gate);
     await assertHostOrCo(deps, tx, cid, comp, caller);
+    assertNoWithdrawJob(comp);
     if (comp.endedAt) throw pre('COMPETITION_CLOSED');
     // 下架期間主辦不能改狀態（Flash 交叉審 P2；與 update 一致）
     if (comp.hidden && !isAdmin(caller)) throw pre('COMPETITION_HIDDEN');
@@ -532,6 +677,7 @@ export async function deleteCompetition(deps: CpDeps, caller: Caller, gate: Gate
     // 主辦：俱樂部主辦＝目前代表、個人主辦＝staff host；共同主辦不能刪（Flash P1、§3.251 (a)）
     const primary = await isPrimaryHost(deps, tx, cid, c, caller);
     if (!admin && !primary) throw deny('NOT_PRIMARY_HOST');
+    if (!admin) assertNoWithdrawJob(c);
     // 下架（被檢舉）中主辦不能自刪，避免檢舉證據隨子集合消失（Opus 終審 P2-6）；刪除中重跑例外
     if (!admin && c.hidden && !c.deletingAt) throw pre('COMPETITION_HIDDEN');
     if (!admin && deps.now().getTime() >= c.firstMatchAt.toMillis()) throw pre('DELETE_AFTER_START');
@@ -618,6 +764,7 @@ export async function switchHostToClub(
     const hostRoles = stringList(hostStaff, 'roles');
     if (!hostRoles.includes('host') && !hostRoles.includes('coHost')) throw deny('NOT_PRIMARY_HOST');
     if (comp.deletingAt) throw pre('COMPETITION_DELETING');                   // R3
+    assertNoWithdrawJob(comp);
     // R5、R6 排在「必須含 host」判斷之前：成功切換後原主辦的 staff 已是 coHost，重送要回 HOST_ALREADY_CLUB（冪等），不是 NOT_PRIMARY_HOST
     if (comp.hostType === 'club') throw pre('HOST_ALREADY_CLUB');             // R5
     if (comp.hostType !== 'personal') throw bad('HOST_TYPE_NOT_SUPPORTED', { field: 'hostType' }); // R6
@@ -675,6 +822,67 @@ export async function switchHostToClub(
   });
 }
 
+/**
+ * §5.6 刪除組別（cpHost，需 ack）：只有主辦或管理員、首場前、未鎖名單、沒有賽程或場次可刪。
+ * 標記 removingAt、啟動共用退件工作（divisionRemoved），交易外續跑。
+ */
+export async function removeDivision(
+  deps: CpDeps, caller: Caller, gate: GateResult, input: Record<string, unknown>
+): Promise<{ cid: string; dvId: string; job: { id: string; done: boolean; processed: number } }> {
+  onlyKeys(input, ['action', 'cid', 'dvId', 'ack']);
+  const cid = requireId(input.cid, CID_RE, 'cid');
+  const dvId = requireId(input.dvId, DVID_RE, 'dvId');
+  if (input.ack !== true) throw bad('ACK_REQUIRED');
+  const nowMs = deps.now().getTime();
+  let jobId: string | null = null;
+  await deps.db.runTransaction(async (tx: Transaction) => {
+    // 1. 賽事
+    const comp = await loadComp(deps, tx, cid);
+    assertCompVisible(comp, gate);
+    // 2. 權限（必須排在所有狀態判斷之前）
+    let access;
+    try {
+      access = await hostAccess(deps, tx, cid, comp, caller);
+    } catch (e) {
+      if (e instanceof CpError && e.reason === 'NOT_HOST') throw deny('NOT_PRIMARY_HOST');
+      throw e;
+    }
+    if (!access.primary) throw deny('NOT_PRIMARY_HOST');
+    // 3. 狀態
+    if (comp.deletingAt) throw pre('COMPETITION_DELETING');
+    assertNoWithdrawJob(comp);
+    if (comp.status === 'cancelled' || comp.endedAt) throw pre('COMPETITION_CLOSED');
+    if (comp.hidden && !isAdmin(caller)) throw pre('COMPETITION_HIDDEN');
+    if (comp.rostersLockedAt) throw pre('ROSTERS_LOCKED');
+    // 4. 時間窗
+    await assertDivisionsEditable(deps, tx, cid, comp, nowMs);
+    // 5. 讀組別
+    const snap = await readQuery(deps, tx, deps.db.collection(`competitions/${cid}/divisions`).limit(20));
+    const target = snap.docs.find(d => d.id === dvId);
+    if (!target) throw notFound('DIVISION_NOT_FOUND');
+    const remaining = snap.docs.filter(d => d.id !== dvId && d.get('removingAt') == null);
+    if (remaining.length === 0) throw pre('DIVISION_LAST');
+    // 6. 賽程／場次阻擋
+    if (target.get('schedule') != null) throw pre('DIVISION_SCHEDULED', { dvId });
+    const m = await readQuery(deps, tx, deps.db.collection(`competitions/${cid}/matches`).where('divisionId', '==', dvId).limit(1));
+    if (!m.empty) throw pre('DIVISION_SCHEDULED', { dvId });
+    // 7. 寫
+    const now = FieldValue.serverTimestamp();
+    tx.update(target.ref, { removingAt: now, updatedAt: now });
+    jobId = startWithdrawJob(deps, tx, cid, caller, { cause: 'divisionRemoved', dvIds: [dvId] });
+    writeAudit(deps, tx, cid, caller, 'removeDivision', {
+      dvId,
+      entries: (target.get('entryCount') as number | undefined) ?? 0
+    });
+  });
+  if (!jobId) throw pre('DIVISION_NOT_FOUND');
+  const r = await runWithdrawJob(deps, cid, jobId, {
+    deadlineMs: deps.now().getTime() + WITHDRAW_RUN_MS,
+    bannedWords: gate.bannedWords
+  });
+  return { cid, dvId, job: { id: jobId, done: r.done, processed: r.processed } };
+}
+
 const DELETE_CLEANUP_COLLECTION = 'cpDeleteCleanup';
 
 /**
@@ -723,6 +931,8 @@ export const HOST_ACTIONS = {
   setStatus: setCompetitionStatus,
   delete: deleteCompetition,
   switchHostToClub,
+  removeDivision,
+  continueWithdrawJob,
   ...MATCH_HOST_ACTIONS,
   setDivisionRules,
   ...STAFF_ACTIONS,
