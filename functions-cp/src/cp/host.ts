@@ -875,7 +875,8 @@ export async function removeDivision(
       entries: (target.get('entryCount') as number | undefined) ?? 0
     });
   });
-  if (!jobId) throw pre('DIVISION_NOT_FOUND');
+  // 交易成功必已賦值（交易內找不到組別會先 throw DIVISION_NOT_FOUND）；這行只給型別收斂
+  if (!jobId) throw new Error('removeDivision: jobId missing');
   const r = await runWithdrawJob(deps, cid, jobId, {
     deadlineMs: deps.now().getTime() + WITHDRAW_RUN_MS,
     bannedWords: gate.bannedWords

@@ -711,6 +711,29 @@ describe('刪組與批次退件（定稿 §5）', () => {
     }
   });
 
+  it('E20c：divisionsRemoved 已有同一工作的封存文件（重跑）→ 不 throw，工作完成且組別刪除、封存文件不被覆寫', async () => {
+    await setupHost();
+    const jobRef = adminDb().collection('cpWithdrawJobs').doc();
+    const old = Timestamp.fromMillis(Date.now() - 20 * 60_000);
+    await jobRef.set({
+      cid, cause: 'divisionRemoved', dvIds: [dvId2],
+      actor: 'stub', actorIsAdmin: false,
+      status: 'running', cursor: null, dvIdx: 0, processed: 0,
+      notifiedHashes: [], failCount: 0, lastFailAt: null,
+      startedAt: old, updatedAt: old
+    });
+    await adminDb().doc(`competitions/${cid}`).update({
+      withdrawJob: { id: jobRef.id, cause: 'divisionRemoved', dvIds: [dvId2], at: old }
+    });
+    await adminDb().doc(`competitions/${cid}/divisions/${dvId2}`).update({ removingAt: old });
+    await adminDb().doc(`competitions/${cid}/divisionsRemoved/${dvId2}`).set({ name: '先前封存', removeJobId: jobRef.id });
+    const r = await runWithdrawJob(makeDeps(), cid, jobRef.id, { deadlineMs: Date.now() + 20_000, bannedWords: [] });
+    expect(r.done).toBe(true);
+    expect((await jobRef.get()).data()!.status).toBe('done');
+    expect((await adminDb().doc(`competitions/${cid}/divisions/${dvId2}`).get()).exists).toBe(false);
+    expect((await adminDb().doc(`competitions/${cid}/divisionsRemoved/${dvId2}`).get()).get('name')).toBe('先前封存');
+  });
+
   // ===== E23 =====
   it('E23：連續失敗 → failCount 遞增、達到 N=3 記一次 ERROR（只記 cid, jobId）、後續只 warn；之後成功歸零', async () => {
     await setupHost();

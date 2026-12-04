@@ -6,6 +6,7 @@ import { adminDb } from '../test-rules/_harness.js';
 import { newId } from '../src/cp/context.js';
 import { handleCpEntry } from '../src/cp/entry.js';
 import { handleCpHost } from '../src/cp/host.js';
+import { runWithdrawJob } from '../src/cp/withdraw-job.js';
 import {
   ADMIN, DAY, MAIN, STRANGER, TESTER, TESTER2, alignQuota, call, createInput, makeDeps, ok, resetAll, scanAll,
 } from './_cp.js';
@@ -316,6 +317,30 @@ describe('組別編輯／收緊／鎖定', () => {
     expect(out.ok).toBe(false);
     if (!out.ok) expect(out.error.reason).not.toBe('MAIN_DB_UNAVAILABLE');
     if (!out.ok) expect(out.error.reason).toBe('INTERNAL');
+  });
+
+  it('E9d：收緊工作遇到組別文件已不存在 → 跳過該組，不用 rosterMax=0 誤標該組殘留報隊；後面的組照常處理', async () => {
+    const { cid, dvIds } = await createComp(ADMIN, { divisions: [div('現存組')] });
+    const dv = dvIds[0];
+    const orphan = await makeEntry(cid, 'dv_gone_xxxxxxxxxxxx', { name: '孤兒隊', rosterCount: 3, rosterConfirmed: true, status: 'approved' }, { registeredByUid: 'tester' });
+    const real = await makeEntry(cid, dv, { name: '現存隊', rosterCount: 9, rosterConfirmed: true, status: 'approved' }, { registeredByUid: 'tester' });
+    await adminDb().doc(`competitions/${cid}/divisions/${dv}`).update({ rosterMax: 5 });
+    const flags = { age: false, realName: false, rosterMax: true, rosterMin: false };
+    const jobRef = adminDb().collection('cpWithdrawJobs').doc();
+    await jobRef.set({
+      cid, cause: 'rulesTightened', dvIds: ['dv_gone_xxxxxxxxxxxx', dv],
+      tighten: { dv_gone_xxxxxxxxxxxx: flags, [dv]: flags },
+      actor: 'stub', actorIsAdmin: false, status: 'running', cursor: null, dvIdx: 0, processed: 0,
+      notifiedHashes: [], failCount: 0, lastFailAt: null, startedAt: new Date(), updatedAt: new Date()
+    });
+    await adminDb().doc(`competitions/${cid}`).update({ withdrawJob: { id: jobRef.id, cause: 'rulesTightened', dvIds: ['dv_gone_xxxxxxxxxxxx', dv], at: new Date() } });
+    const r = await runWithdrawJob(makeDeps(), cid, jobRef.id, { deadlineMs: Date.now() + 20_000, bannedWords: [] });
+    expect(r.done).toBe(true);
+    const o = await adminDb().doc(`competitions/${cid}/entries/${orphan}`).get();
+    expect(o.get('fixNeeded')).toBeUndefined();
+    expect(o.get('rosterConfirmed')).toBe(true);
+    const e = await adminDb().doc(`competitions/${cid}/entries/${real}`).get();
+    expect(e.get('fixNeeded')).toBe(true);
   });
 
   it('E9b：新發現未成年但當初沒遮字（符合年齡限制）→ needsProxy 不放行；原本就是未成年已同意者放行（P8）', async () => {

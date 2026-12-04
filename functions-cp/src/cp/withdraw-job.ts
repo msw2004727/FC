@@ -26,13 +26,6 @@ import { entryNeedsFix } from './division-tighten.js';
 
 export type WithdrawCause = 'divisionRemoved' | 'unpublished' | 'rulesTightened';
 
-export interface CompWithdrawLock {
-  id: string;
-  cause: WithdrawCause;
-  dvIds: string[];
-  at: unknown;
-}
-
 export const WITHDRAW_WRITE_BUDGET = 420;
 export const WITHDRAW_SCAN = 20;
 export const WITHDRAW_RUN_MS = 40_000;
@@ -208,11 +201,16 @@ async function finishDivRemoved(
   const processed = (job.get('processed') as number | undefined) ?? 0;
   if (dv.exists) {
     const data = dv.data() ?? {};
-    tx.create(deps.db.doc(`competitions/${cid}/divisionsRemoved/${dvId}`), {
-      ...data,
-      removedAt: FieldValue.serverTimestamp(),
-      removeJobId: jobId
-    });
+    // 冪等：封存文件已存在（同一工作重跑，或 dvId 已封存過）就不重建、不覆寫，只繼續刪組別；tx.create 會 throw 而卡住工作。
+    const archiveRef = deps.db.doc(`competitions/${cid}/divisionsRemoved/${dvId}`);
+    const archived = await readDoc(deps, tx, archiveRef);
+    if (!archived.exists) {
+      tx.create(archiveRef, {
+        ...data,
+        removedAt: FieldValue.serverTimestamp(),
+        removeJobId: jobId
+      });
+    }
     tx.delete(dvRef);
   }
   tx.update(deps.db.doc(`competitions/${cid}`), {
@@ -348,6 +346,7 @@ async function handleWithdrawBatch(
   return { done: false, processed: written };
 }
 
+// 協辦可收緊，已知允許（§3.1266 只限制刪組）：收緊只標「需調整」並通知代表，不退件；協辦本來就有編輯組別規則的權限。
 async function handleTightenBatch(
   deps: CpDeps, tx: Transaction, cid: string, jobId: string, jobRef: DocumentReference,
   comp: CompDoc, job: DocumentSnapshot, bannedWords: readonly string[]
@@ -365,9 +364,19 @@ async function handleTightenBatch(
   const flags = tighten[dvId] ?? { age: false, realName: false, rosterMax: false, rosterMin: false };
   const dvRef = deps.db.doc(`competitions/${cid}/divisions/${dvId}`);
   const dv = await readDoc(deps, tx, dvRef);
-  const rosterMin = dv.exists ? Number(dv.get('rosterMin') ?? 0) : 0;
-  const rosterMax = dv.exists ? Number(dv.get('rosterMax') ?? 0) : 0;
-  const dvName = dv.exists ? String(dv.get('name') ?? '') : '';
+  if (!dv.exists) {
+    // 組別已不在（被別的路徑移走）：跳過這一組，不拿 rosterMax=0 去誤判該組殘留的報隊
+    tx.update(jobRef, {
+      dvIdx: dvIdx + 1,
+      cursor: null,
+      failCount: 0,
+      updatedAt: FieldValue.serverTimestamp()
+    });
+    return { done: false, processed: 0 };
+  }
+  const rosterMin = Number(dv.get('rosterMin') ?? 0);
+  const rosterMax = Number(dv.get('rosterMax') ?? 0);
+  const dvName = String(dv.get('name') ?? '');
 
   let q: Query = deps.db.collection(`competitions/${cid}/entries`)
     .where('dvId', '==', dvId)
