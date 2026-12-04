@@ -486,7 +486,7 @@ describe('賽事個資移除審查補測（PII-P8c）', () => {
     });
     await db.doc(`competitions/${cid}/rosterPrivate/${PLID}`).set({
       uid: 'someplayer', realName: '林小華', enId: ENID, dvId: DVID,
-      teamId: 'club_b', source: 'rep', addedByUid: TESTER.uid
+      teamId: 'club_b', source: 'rep', addedByUid: TESTER.uid, note: '左腳，可踢定位球'
     });
     await db.doc(`competitions/${cid}/entries/${ENID}`).set({ rosterCount: 1, rosterConfirmed: true });
 
@@ -505,8 +505,16 @@ describe('賽事個資移除審查補測（PII-P8c）', () => {
     const privAfter = await db.doc(`competitions/${cid}/rosterPrivate/${PLID}`).get();
     expect(privAfter.get('realName')).toBeNull();
     expect(privAfter.get('addedByUid')).toBeNull();
+    expect(privAfter.get('note')).toBeNull(); // 備註一併清掉（顧問 §3.1282 條件 2）
     const rosterAfter = await db.doc(`competitions/${cid}/roster/${PLID}`).get();
     expect(rosterAfter.get('displayName')).toBe(ANON_PLAYER);
+
+    // 已去識別後又被寫了備註：再執行一次要清掉，不能因冪等直接略過
+    await db.doc(`competitions/${cid}/rosterPrivate/${PLID}`).update({ note: '之後補的備註' });
+    await ok(call(proxyHandler, TESTER2, {
+      action: 'removeProxyPlayerData', cid, plId: PLID, confirm: 'REMOVE'
+    }));
+    expect((await db.doc(`competitions/${cid}/rosterPrivate/${PLID}`).get()).get('note')).toBeNull();
   });
 
   // ── 9：invites.createdBy（P2-7）─────────────────────────────────

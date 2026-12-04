@@ -176,6 +176,7 @@ describe('賽事個資移除（PII-P7 e2e）', () => {
   it('球員本人開賽後移除 → 名單去識別、stats 名字換、稽核假名化、無 uid 原文', async () => {
     const cid = await seedRoot({});
     const { plId, dvId } = await seedPlayer({ cid, uid: TESTER.uid, withStats: true });
+    await adminDb().doc(`competitions/${cid}/rosterPrivate/${plId}`).update({ note: '左腳，可踢定位球' });
     await seedMine(TESTER.uid, cid, ['player']);
     const h = actorHash(cid, TESTER.uid);
     await adminDb().doc(`competitions/${cid}/audits/old1`).set({
@@ -192,6 +193,7 @@ describe('賽事個資移除（PII-P7 e2e）', () => {
     const priv = await adminDb().doc(`competitions/${cid}/rosterPrivate/${plId}`).get();
     expect(priv.get('uid')).toBeNull();
     expect(priv.get('realName')).toBeNull();
+    expect(priv.get('note')).toBeNull(); // 代表寫的備註一併清掉（顧問 §3.1282 條件 2）
     expect(priv.get('removedAt')).toBeTruthy();
 
     const stats = await adminDb().doc(`competitions/${cid}/stats/${dvId}`).get();

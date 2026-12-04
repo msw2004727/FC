@@ -578,7 +578,9 @@ export async function removeProxyPlayerData(
     const dvId = rpSnap.get('dvId');
     const curRealName = rpSnap.get('realName');
     const curDisplayName = rosterSnap.exists ? rosterSnap.get('displayName') : null;
-    const alreadyDeid = curRealName === null && curDisplayName === ANON_PLAYER;
+    // 備註（代表寫、本人可見）也屬個資，去識別時一併清掉（顧問 §3.1282 條件 2）；已去識別但後來又被寫了備註的列，要再清一次
+    const curNote = rpSnap.get('note');
+    const alreadyDeid = curRealName === null && curDisplayName === ANON_PLAYER && (curNote === undefined || curNote === null);
 
     if (alreadyDeid) return { cid, plId, deidentified: true };
 
@@ -610,6 +612,7 @@ export async function removeProxyPlayerData(
     tx.update(rpRef, {
       realName: null,
       addedByUid: null,
+      note: null,
       removedAt: FieldValue.serverTimestamp()
     });
     if (statsSnap && statsSnap.exists && statsHits.length > 0) {
