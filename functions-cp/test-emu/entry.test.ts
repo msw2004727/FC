@@ -139,7 +139,10 @@ describe('成員登錄（joinRoster）', () => {
     await fails(join(TESTER3, { number: 13 }), 'ROSTER_FULL', 'resource-exhausted');
   });
   it('背號範圍與位置列舉', async () => {
-    await fails(join(TESTER2, { number: 100 }), 'FIELD_RANGE');
+    // 背號第二階段：上限 99 → 999（測試同步更新）
+    await fails(join(TESTER2, { number: 1000 }), 'FIELD_RANGE');
+    await fails(join(TESTER2, { number: -1 }), 'FIELD_RANGE');
+    await fails(join(TESTER2, { number: '7' }), 'FIELD_RANGE');
     await fails(join(TESTER2, { number: 1.5 }), 'FIELD_RANGE');
     await fails(join(TESTER2, { position: 'ST' }), 'FIELD_ENUM');
   });

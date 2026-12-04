@@ -5,9 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   BULK_MAX,
-  BULK_NUMBER_START,
   BULK_SOURCES,
-  assignBulkNumbers,
   bulkUidsInput,
   decideBulkSkip
 } from '../src/cp/entry.js';
@@ -39,9 +37,7 @@ describe('常數', () => {
   it('BULK_MAX 為 100', () => {
     expect(BULK_MAX).toBe(100);
   });
-  it('BULK_NUMBER_START 為 1', () => {
-    expect(BULK_NUMBER_START).toBe(1);
-  });
+
   it('BULK_SOURCES 三個值', () => {
     expect(BULK_SOURCES).toHaveLength(3);
     expect([...BULK_SOURCES].sort()).toEqual(['bulk-club', 'bulk-group', 'manual-pick']);
@@ -104,44 +100,7 @@ describe('bulkUidsInput', () => {
   });
 });
 
-describe('assignBulkNumbers', () => {
-  const oneTo = (n: number) => new Set(Array.from({ length: n }, (_, i) => i + 1));
 
-  it('空 used 取 3 個 → [1,2,3]', () => {
-    expect(assignBulkNumbers(new Set(), 3)).toEqual([1, 2, 3]);
-  });
-
-  it('used {1,2,5} 取 3 個 → [3,4,6]', () => {
-    expect(assignBulkNumbers(new Set([1, 2, 5]), 3)).toEqual([3, 4, 6]);
-  });
-
-  it('count 0 → []', () => {
-    expect(assignBulkNumbers(new Set(), 0)).toEqual([]);
-    expect(assignBulkNumbers(new Set([1, 2, 3]), 0)).toEqual([]);
-  });
-
-  it('used 含 1～99 且不含 0、取 1 個 → [0]', () => {
-    expect(assignBulkNumbers(oneTo(99), 1)).toEqual([0]);
-  });
-
-  it('used 含 1～99 且含 0 → null', () => {
-    expect(assignBulkNumbers(new Set([...oneTo(99), 0]), 1)).toBeNull();
-  });
-
-  it('used 含 1～98、取 2 個 → [99,0]', () => {
-    expect(assignBulkNumbers(oneTo(98), 2)).toEqual([99, 0]);
-  });
-
-  it('used 含 1～98、取 3 個 → null', () => {
-    expect(assignBulkNumbers(oneTo(98), 3)).toBeNull();
-  });
-
-  it('[0,…] 的 0 一定排在最後', () => {
-    const out = assignBulkNumbers(oneTo(98), 2)!;
-    expect(out.at(-1)).toBe(0);
-    expect(out.slice(0, -1).every(n => n !== 0)).toBe(true);
-  });
-});
 
 describe('decideBulkSkip', () => {
   const base = {

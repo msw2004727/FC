@@ -16,6 +16,8 @@ import type { DocumentReference, Transaction } from 'firebase-admin/firestore';
 import { logger } from 'firebase-functions/v2';
 import { evaluateAge, ADULT_RESULT, hasAgeLimit } from './age.js';
 import {
+  clubJerseyOf,
+  mainTeamKeysOf,
   SUBGROUP_ID_RE,
   isMainTeamCoachUid,
   isLiveClubMember,
@@ -28,6 +30,7 @@ import {
   subgroupStateOf,
   type MainProfileForBulk
 } from './main-profile.js';
+import { numberInputOf, pickClubNumbers } from './jersey.js';
 import { prepareMine, type MineChange } from './mine.js';
 import { removeProxyPlayerData } from './removal-actions.js';
 import { assertNotEnded, clearDivisionInTx, fillDivisionInTx, newDrawSeed, unfillDivisionInTx } from './match-host.js';
@@ -78,8 +81,7 @@ const PREV_ENTRY_SCAN = ENTRY_RETRY_MAX + 1;
 export type BulkSkipReason = 'NEEDS_PROXY' | 'ALREADY_JOINED' | 'ALREADY_IN_ROSTER' | 'NOT_MEMBER' | 'SELF_LEFT' | 'ROSTER_FULL';
 /** 一次最多處理 100 人（單交易寫入上限 500 的預算，見檔頭）。 */
 export const BULK_MAX = 100;
-/** 自動配號起始；1～99 用完才補 0。 */
-export const BULK_NUMBER_START = 1;
+
 /** 一鍵來源（rosterPrivate.source 也用這個字串）：俱樂部、小組、手動勾選。 */
 export const BULK_SOURCES = ['bulk-club', 'bulk-group', 'manual-pick'] as const;
 
@@ -404,7 +406,7 @@ export async function withdrawEntry(deps: CpDeps, caller: Caller, gate: GateResu
 
 // ── 名單：共用驗證 ─────────────────────────────────────────────────────
 interface PlayerInput {
-  number: number;
+  number: number | null | undefined;
   position: string | null;
   positionText: string | null;
   realName: string | null;
@@ -413,10 +415,7 @@ interface PlayerInput {
 }
 
 function playerInputOf(input: Record<string, unknown>, bannedWords: readonly string[]): PlayerInput {
-  const number = input.number;
-  if (typeof number !== 'number' || !Number.isInteger(number) || number < 0 || number > 99) {
-    throw bad('FIELD_RANGE', { field: 'number', min: 0, max: 99 });
-  }
+  const number = numberInputOf(input);
   // 位置：null＝無；custom 時 positionText 必填（≤ POSITION_TEXT_MAX 字），其餘不得帶 positionText
   const position = input.position == null ? null : requireEnum(input.position, POSITIONS, 'position');
   let positionText: string | null = null;
@@ -571,6 +570,7 @@ export async function joinRoster(deps: CpDeps, caller: Caller, gate: GateResult,
   let preSg: { id: string; gen: number } | null = null;
   let sgData: Record<string, unknown> | null = null;
   let sgTeamData: Record<string, unknown> | null = null;
+  let teamDataForJersey: Record<string, unknown> | null = null;
   const t = preSnap.exists ? preSnap.get('teamId') : null;
   if (typeof t === 'string' && TEAM_ID_RE.test(t)) {
     preTeamId = t;
@@ -580,15 +580,33 @@ export async function joinRoster(deps: CpDeps, caller: Caller, gate: GateResult,
       const sgRef = { id: sgId, gen: sgGen };
       preSg = sgRef;
       const inList = mainTeamIds.includes(t);
+      const needTeam = !inList || p.number === undefined;
       [sgData, sgTeamData] = await readMainOrUnavailable('joinRoster', () => Promise.all([
         readMainSubgroup(deps, t, sgRef.id),
-        inList ? Promise.resolve(null) : readMainTeam(deps, t)
+        needTeam ? readMainTeam(deps, t) : Promise.resolve(null)
       ]));
+      teamDataForJersey = sgTeamData;
     } else if (mainTeamIds.length > 0) {
-      teamKeys = mainTeamIds.includes(t) ? [t] : await readMainOrUnavailable('joinRoster', () => readMainTeamKeys(deps, t));
+      if (mainTeamIds.includes(t)) {
+        teamKeys = [t];
+        if (p.number === undefined) {
+          teamDataForJersey = await readMainOrUnavailable('joinRoster', () => readMainTeam(deps, t));
+        }
+      } else if (p.number === undefined) {
+        const td = await readMainOrUnavailable('joinRoster', () => readMainTeam(deps, t));
+        teamDataForJersey = td;
+        teamKeys = mainTeamKeysOf(t, td ? td.id : undefined);
+      } else {
+        teamKeys = await readMainOrUnavailable('joinRoster', () => readMainTeamKeys(deps, t));
+      }
+    } else if (p.number === undefined) {
+      teamDataForJersey = await readMainOrUnavailable('joinRoster', () => readMainTeam(deps, t));
     }
   }
   const plId = newId('pl');
+  const autoNumber = p.number === undefined
+    ? clubJerseyOf(teamDataForJersey, profile.uidField, caller.uid)
+    : null;
   let isMinorOut = false;
 
   await deps.db.runTransaction(async tx => {
@@ -637,13 +655,32 @@ export async function joinRoster(deps: CpDeps, caller: Caller, gate: GateResult,
     const dupUid = await readQuery(deps, tx, deps.db.collection(`competitions/${cid}/rosterPrivate`)
       .where('uid', '==', caller.uid).limit(1));
     if (!dupUid.empty) throw new CpError('already-exists', 'ALREADY_IN_ROSTER');
-    await assertNumberFree(deps, tx, cid, enId, p.number);
+    let numberToWrite: number | null;
+    let numberSource: 'club' | 'none' | 'self';
+    if (p.number === undefined) {
+      if (autoNumber !== null) {
+        const taken = !(await readQuery(deps, tx, deps.db.collection(`competitions/${cid}/roster`)
+          .where('enId', '==', enId).where('number', '==', autoNumber).limit(1))).empty;
+        if (taken) { numberToWrite = null; numberSource = 'none'; }
+        else { numberToWrite = autoNumber; numberSource = 'club'; }
+      } else {
+        numberToWrite = null;
+        numberSource = 'none';
+      }
+    } else if (p.number === null) {
+      numberToWrite = null;
+      numberSource = 'none';
+    } else {
+      await assertNumberFree(deps, tx, cid, enId, p.number);
+      numberToWrite = p.number;
+      numberSource = 'self';
+    }
     const writeMine = await prepareMine(deps, tx, caller.uid, cid, comp, { addPlayer: plId });
 
     const now = FieldValue.serverTimestamp();
     tx.create(deps.db.doc(`competitions/${cid}/roster/${plId}`), {
       enId, dvId: entry.data.dvId, displayName: selfNames ? selfNames.displayName : names.displayName,
-      number: p.number, position: p.position, positionText: p.positionText, isMinor: age.isMinor, createdAt: now,
+      number: numberToWrite, position: p.position, positionText: p.positionText, isMinor: age.isMinor, createdAt: now,
       role: age.isMinor ? 'user' : mainRole,
       ...(selfNames ? {
         originalName: selfNames.originalName, nickname: selfNames.nickname, nameSource: selfNames.nameSource
@@ -653,7 +690,7 @@ export async function joinRoster(deps: CpDeps, caller: Caller, gate: GateResult,
       enId, dvId: entry.data.dvId, teamId: entry.data.teamId, uid: caller.uid, realName: names.realName,
       isMinor: age.isMinor, ageEligible: age.ageEligible, guardianConsent: age.isMinor ? true : null,
       ageRuleVer: dv.data.ageRuleVer ?? 0,
-      source: 'self', addedByUid: null, privacyAckAt: now, createdAt: now
+      source: 'self', addedByUid: null, privacyAckAt: now, createdAt: now, numberSource
     });
     tx.update(entry.ref, { rosterCount: FieldValue.increment(1), rosterConfirmed: false, updatedAt: now });
     fixAgeBasis(deps, tx, cid, comp);
@@ -705,7 +742,8 @@ export async function addRosterByRep(deps: CpDeps, caller: Caller, gate: GateRes
     } else {
       names = resolveNames(p, age.isMinor, true, null, true);
     }
-    await assertNumberFree(deps, tx, cid, enId, p.number);
+    const number = p.number ?? null;
+    if (number !== null) await assertNumberFree(deps, tx, cid, enId, number);
     // 同隊同真名不重複代填（Flash 交叉審 P2：連按兩次或換背號重填）
     const dupName = await readQuery(deps, tx, deps.db.collection(`competitions/${cid}/rosterPrivate`)
       .where('enId', '==', enId).where('realName', '==', p.realName).limit(1));
@@ -713,14 +751,14 @@ export async function addRosterByRep(deps: CpDeps, caller: Caller, gate: GateRes
 
     const now = FieldValue.serverTimestamp();
     tx.create(deps.db.doc(`competitions/${cid}/roster/${plId}`), {
-      enId, dvId: entry.data.dvId, displayName: names.displayName, number: p.number,
+      enId, dvId: entry.data.dvId, displayName: names.displayName, number,
       position: p.position, positionText: p.positionText, isMinor: age.isMinor, createdAt: now, role: 'user'
     });
     tx.create(deps.db.doc(`competitions/${cid}/rosterPrivate/${plId}`), {
       enId, dvId: entry.data.dvId, teamId: entry.data.teamId, uid: null, realName: names.realName,
       isMinor: age.isMinor, ageEligible: age.ageEligible, guardianConsent: age.isMinor ? true : null,
       ageRuleVer: dv.data.ageRuleVer ?? 0,
-      source: 'rep', addedByUid: caller.uid, privacyAckAt: now, createdAt: now
+      source: 'rep', addedByUid: caller.uid, privacyAckAt: now, createdAt: now, numberSource: number === null ? 'none' : 'rep'
     });
     tx.update(entry.ref, { rosterCount: FieldValue.increment(1), rosterConfirmed: false, updatedAt: now });
     fixAgeBasis(deps, tx, cid, comp);
@@ -753,20 +791,7 @@ export function bulkUidsInput(v: unknown): string[] {
   return out;
 }
 
-/**
- * 配號：從 BULK_NUMBER_START 到 99 由小到大取不在 used 的號；1～99 不足才補 0（放最後）。
- * count 為 0 回 []；仍不足 count 回 null（呼叫端整批不寫）。
- */
-export function assignBulkNumbers(used: ReadonlySet<number>, count: number): number[] | null {
-  if (count === 0) return [];
-  const out: number[] = [];
-  for (let n = BULK_NUMBER_START; n <= 99 && out.length < count; n++) {
-    if (!used.has(n)) out.push(n);
-  }
-  if (out.length < count && !used.has(0)) out.push(0);
-  if (out.length < count) return null;
-  return out;
-}
+
 
 /**
  * 逐人跳過原因（順序固定）：不存在或停權 → NOT_MEMBER；非本隊成員 → NOT_MEMBER；
@@ -821,7 +846,7 @@ export async function bulkAddRoster(deps: CpDeps, caller: Caller, gate: GateResu
       : Promise.resolve(null)
   ]));
 
-  const added: Array<{ uid: string; plId: string; number: number }> = [];
+  const added: Array<{ uid: string; plId: string; number: number | null }> = [];
   const skipped: Array<{ uid: string; reason: BulkSkipReason }> = [];
 
   await deps.db.runTransaction(async tx => {
@@ -928,9 +953,12 @@ export async function bulkAddRoster(deps: CpDeps, caller: Caller, gate: GateResu
       for (const tail of eligible.slice(room)) skipped.push({ uid: tail.uid, reason: 'ROSTER_FULL' });
     }
 
-    // 7. 背號：兩種模式都整批不寫
-    const nums = assignBulkNumbers(usedNumbers, toAdd.length);
-    if (nums === null) throw pre('NUMBER_EXHAUSTED');
+    // 7. 背號：依 toAdd 順序配俱樂部背號；俱樂部背號非 null 且未佔用才寫入，否則寫 null（不報錯）
+    const jerseyNumbers = pickClubNumbers(
+      toAdd.map(i => i.uid),
+      uid => clubJerseyOf(teamData, profiles.get(uid)?.uidField ?? null, uid),
+      usedNumbers
+    );
 
     // 8. 沒人可加：不寫 entry、audit、entryPrivate
     if (toAdd.length === 0) return;
@@ -950,7 +978,7 @@ export async function bulkAddRoster(deps: CpDeps, caller: Caller, gate: GateResu
     for (let idx = 0; idx < toAdd.length; idx++) {
       const item = toAdd[idx];
       const plId = plIds[idx];
-      const number = nums[idx];
+      const number = jerseyNumbers[idx];
       tx.create(deps.db.doc(`competitions/${cid}/roster/${plId}`), {
         enId, dvId: entry.data.dvId, displayName: item.names.displayName,
         originalName: item.names.originalName, nickname: null, nameSource: item.names.nameSource,
@@ -959,6 +987,7 @@ export async function bulkAddRoster(deps: CpDeps, caller: Caller, gate: GateResu
       tx.create(deps.db.doc(`competitions/${cid}/rosterPrivate/${plId}`), {
         enId, dvId: entry.data.dvId, teamId: entry.data.teamId, uid: item.uid, realName: null,
         isMinor: false, ageEligible: true, guardianConsent: null, ageRuleVer: dv.data.ageRuleVer ?? 0, source,
+        numberSource: number === null ? 'none' : 'club',
         addedByUid: caller.uid, privacyAckAt: now, createdAt: now
       });
       writeMines[idx]();
@@ -1394,6 +1423,122 @@ export async function unlockRosters(deps: CpDeps, caller: Caller, gate: GateResu
   return { cid, locked: false };
 }
 
+// ── updateRosterPlayer（名單內編輯【四】；權限只用 canManageEntry）────────────
+export async function updateRosterPlayer(deps: CpDeps, caller: Caller, gate: GateResult, input: Record<string, unknown>) {
+  onlyKeys(input, ['action', 'cid', 'plId', 'number', 'nickname', 'position', 'positionText', 'note']);
+  const cid = requireId(input.cid, CID_RE, 'cid');
+  const plId = requireId(input.plId, PLID_RE, 'plId');
+  const has = (k: string) => Object.prototype.hasOwnProperty.call(input, k);
+  const hasNumber = has('number');
+  const hasNickname = has('nickname');
+  const hasPosition = has('position');
+  const hasPositionText = has('positionText');
+  const hasNote = has('note');
+  if (!hasNumber && !hasNickname && !hasPosition && !hasPositionText && !hasNote) {
+    throw pre('NOTHING_TO_UPDATE');
+  }
+  const nowMs = nowMsOf(deps);
+  await deps.db.runTransaction(async tx => {
+    const comp = await loadComp(deps, tx, cid);
+    assertCompVisible(comp, gate);
+    assertRosterPhase(comp, nowMs);
+    const privRef = deps.db.doc(`competitions/${cid}/rosterPrivate/${plId}`);
+    const rp = await readDoc(deps, tx, privRef);
+    if (!rp.exists) throw notFound('PLAYER_NOT_FOUND');
+    const enIdRaw = rp.get('enId');
+    if (typeof enIdRaw !== 'string' || !ENID_RE.test(enIdRaw)) throw notFound('PLAYER_NOT_FOUND');
+    const enId = enIdRaw;
+    const entry = await loadEntry(deps, tx, cid, enId);
+    const mgr = await canManageEntry(deps, tx, cid, enId, entry.data, caller.uid);
+    if (!mgr.ok) throw deny(mgr.denyReason);
+    if (entry.data.status !== 'pending' && entry.data.status !== 'approved') {
+      throw pre('ENTRY_STATE', { status: entry.data.status });
+    }
+    const rosterRef = deps.db.doc(`competitions/${cid}/roster/${plId}`);
+    const roster = await readDoc(deps, tx, rosterRef);
+    if (!roster.exists) throw notFound('PLAYER_NOT_FOUND');
+
+    const rosterPatch: Record<string, unknown> = {};
+    const privPatch: Record<string, unknown> = {};
+    const fields: string[] = [];
+
+    if (hasNumber) {
+      const nextNumber = numberInputOf(input) ?? null;
+      const curRaw = roster.get('number');
+      const cur = typeof curRaw === 'number' && Number.isInteger(curRaw) ? curRaw : null;
+      if (nextNumber !== null && nextNumber !== cur) {
+        const dup = await readQuery(deps, tx, deps.db.collection(`competitions/${cid}/roster`)
+          .where('enId', '==', enId).where('number', '==', nextNumber).limit(2));
+        if (dup.docs.some(d => d.id !== plId)) throw new CpError('already-exists', 'NUMBER_TAKEN');
+      }
+      rosterPatch.number = nextNumber;
+      privPatch.numberSource = 'edited';
+      privPatch.numberEditedAt = FieldValue.serverTimestamp();
+      fields.push('number');
+    }
+
+    if (hasNickname) {
+      if (roster.get('isMinor') === true) throw pre('NICKNAME_NOT_ALLOWED');
+      const nickname = optionalLine(input.nickname, 'nickname', ROSTER_NAME_MAX);
+      assertNicknameShape(input.nickname, nickname);
+      if (nickname && findBannedWord(nickname, gate.bannedWords)) throw bad('BANNED_WORD', { field: 'nickname' });
+      const originalNameRaw = roster.get('originalName');
+      const originalName = typeof originalNameRaw === 'string' && originalNameRaw ? originalNameRaw : null;
+      const curNickRaw = roster.get('nickname');
+      const curNick = typeof curNickRaw === 'string' ? curNickRaw : null;
+      if (originalName) {
+        const nextNick = nickname && nickname !== originalName ? nickname : null;
+        rosterPatch.nickname = nextNick;
+        rosterPatch.displayName = composeRosterName(nextNick, originalName);
+        if (nextNick !== curNick) {
+          const editsRaw = rp.get('nickEdits');
+          if (typeof editsRaw === 'number' && editsRaw >= NICK_EDIT_MAX) {
+            privPatch.nickEdits = NICK_EDIT_MAX - 1;
+          }
+        }
+      } else {
+        const nextNick = nickname && nickname.length > 0 ? nickname : null;
+        rosterPatch.nickname = nextNick;
+        const realName = rp.get('realName');
+        rosterPatch.displayName = nextNick ?? (typeof realName === 'string' ? (maskedPublicName(realName) || '球員') : '球員');
+      }
+      fields.push('nickname');
+    }
+
+    if (hasPosition || hasPositionText) {
+      let position: string | null;
+      if (hasPosition) {
+        position = input.position == null ? null : requireEnum(input.position, POSITIONS, 'position');
+      } else {
+        const curPos = roster.get('position');
+        position = typeof curPos === 'string' && (POSITIONS as readonly string[]).includes(curPos) ? curPos : null;
+      }
+      let positionText: string | null = null;
+      if (position === 'custom') {
+        positionText = requireLine(input.positionText, 'positionText', 1, POSITION_TEXT_MAX);
+        if (findBannedWord(positionText, gate.bannedWords)) throw bad('BANNED_WORD', { field: 'positionText' });
+      } else if (input.positionText != null) {
+        throw bad('UNKNOWN_FIELD', { field: 'positionText' });
+      }
+      rosterPatch.position = position;
+      rosterPatch.positionText = positionText;
+      if (hasPosition) fields.push('position');
+      if (positionText !== null || hasPositionText) fields.push('positionText');
+    }
+
+    if (hasNote) {
+      const note = optionalLine(input.note, 'note', 80);
+      privPatch.note = note;
+      fields.push('note');
+    }
+
+    if (Object.keys(rosterPatch).length > 0) tx.update(rosterRef, rosterPatch);
+    if (Object.keys(privPatch).length > 0) tx.update(privRef, privPatch);
+    writeAudit(deps, tx, cid, caller, 'updateRosterPlayer', { enId, plId, fields });
+  });
+  return { ok: true as const };
+}
+
 // ── setPaymentStatus（§8.4 支付接點：只主辦可改；站長 11-18「繳費標籤＋標示已繳費開關」，不接金流）──
 export const PAYMENT_STATUSES = ['none', 'paid'] as const;
 export async function setPaymentStatus(deps: CpDeps, caller: Caller, gate: GateResult, input: Record<string, unknown>) {
@@ -1469,6 +1614,7 @@ export async function recheckRosterAge(deps: CpDeps, caller: Caller, gate: GateR
 export const ENTRY_ACTIONS = {
   registerEntry, reviewEntry, withdrawEntry, joinRoster, addRosterByRep, leaveRoster, confirmRoster, unconfirmRoster, lockRosters, unlockRosters,
   updateRosterNickname, syncRosterName,
+  updateRosterPlayer,
   setPaymentStatus,
   removeProxyPlayerData,
   bulkAddRoster,

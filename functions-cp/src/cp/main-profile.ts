@@ -11,6 +11,7 @@
 import { logger } from 'firebase-functions/v2';
 import { TEAM_ID_RE, readDoc, type CpDeps } from './context.js';
 import { CpError, unavailable } from './errors.js';
+import { parseJersey } from './jersey.js';
 
 /** 名單身分快照白名單（與 FC-B src/data/user-roles.ts KNOWN_ROLES 相同）。 */
 export const ROSTER_ROLES = ['user', 'coach', 'captain', 'team_leader', 'venue_owner', 'admin', 'super_admin'] as const;
@@ -31,6 +32,8 @@ export interface MainProfileForAge {
   teamIds: string[];
   /** 名單身分快照用（已套白名單與隱身）；users 不存在時為 'user'。 */
   role: RosterRole;
+  /** users 文件的 uid 欄位；非空字串才回，否則 null（俱樂部 memberMatchData 查找鍵）。 */
+  uidField: string | null;
 }
 
 /**
@@ -48,15 +51,18 @@ export function teamIdsOfMainUser(teamIds: unknown, teamId: unknown): string[] {
 
 export async function readMainProfileForAge(deps: CpDeps, uid: string): Promise<MainProfileForAge> {
   const user = await readDoc(deps, null, deps.mainDb.doc(`users/${uid}`));
-  if (!user.exists) return { birthday: null, displayName: null, lineDisplayName: null, teamIds: [], role: 'user' };
+  if (!user.exists) return { birthday: null, displayName: null, lineDisplayName: null, teamIds: [], role: 'user', uidField: null };
   const displayName = user.get('displayName');
   const lineDisplayName = user.get('lineDisplayName');
+  const uidFieldRaw = user.get('uid');
+  const uidField = typeof uidFieldRaw === 'string' && uidFieldRaw.length > 0 ? uidFieldRaw : null;
   return {
     birthday: user.get('birthday') ?? null,
     displayName: typeof displayName === 'string' ? displayName : null,
     lineDisplayName: typeof lineDisplayName === 'string' ? lineDisplayName : null,
     teamIds: teamIdsOfMainUser(user.get('teamIds'), user.get('teamId')),
-    role: rosterRoleOf(user.get('role'), user.get('stealth'))
+    role: rosterRoleOf(user.get('role'), user.get('stealth')),
+    uidField
   };
 }
 
@@ -69,6 +75,8 @@ export interface MainProfileForBulk {
   teamIds: string[];
   role: RosterRole;
   restricted: boolean;
+  /** users 文件的 uid 欄位；非空字串才回，否則 null（俱樂部 memberMatchData 查找鍵）。 */
+  uidField: string | null;
 }
 
 /**
@@ -88,12 +96,14 @@ export async function readMainProfilesForBulk(
     if (!snap.exists) {
       out.set(uid, {
         exists: false, birthday: null, displayName: null, lineDisplayName: null,
-        teamIds: [], role: 'user', restricted: false
+        teamIds: [], role: 'user', restricted: false, uidField: null
       });
       continue;
     }
     const displayName = snap.get('displayName');
     const lineDisplayName = snap.get('lineDisplayName');
+    const uidFieldRaw = snap.get('uid');
+    const uidField = typeof uidFieldRaw === 'string' && uidFieldRaw.length > 0 ? uidFieldRaw : null;
     out.set(uid, {
       exists: true,
       birthday: snap.get('birthday') ?? null,
@@ -101,7 +111,8 @@ export async function readMainProfilesForBulk(
       lineDisplayName: typeof lineDisplayName === 'string' ? lineDisplayName : null,
       teamIds: teamIdsOfMainUser(snap.get('teamIds'), snap.get('teamId')),
       role: rosterRoleOf(snap.get('role'), snap.get('stealth')),
-      restricted: snap.get('isRestricted') === true || snap.get('restricted') === true
+      restricted: snap.get('isRestricted') === true || snap.get('restricted') === true,
+      uidField
     });
   }
   return out;
@@ -203,4 +214,23 @@ export async function readMainSubgroup(deps: CpDeps, teamId: string, sgId: strin
 export async function readMainTeam(deps: CpDeps, teamId: string): Promise<Record<string, unknown> | null> {
   const snap = await readDoc(deps, null, deps.mainDb.doc(`teams/${teamId}`));
   return snap.exists ? (snap.data() as Record<string, unknown>) : null;
+}
+
+/** 俱樂部背號查找：鍵順序與兩站寫入相同（users.uid 欄位 → users 文件 id）；只讀 teams 文件的 memberMatchData。 */
+export function clubJerseyOf(teamData: Record<string, unknown> | null, uidField: string | null, docId: string): number | null {
+  const map = teamData?.memberMatchData;
+  if (!map || typeof map !== 'object' || Array.isArray(map)) return null;
+  const keys = [uidField, docId].filter((k, i, a): k is string => typeof k === 'string' && k.length > 0 && a.indexOf(k) === i);
+  for (const k of keys) {
+    const rec = (map as Record<string, unknown>)[k];
+    if (!rec || typeof rec !== 'object' || Array.isArray(rec)) continue;
+    // 與兩站讀取一致：jerseyNumber → jerseyNo → shirtNumber → number，第一個非空文字
+    for (const f of ['jerseyNumber', 'jerseyNo', 'shirtNumber', 'number']) {
+      const v = (rec as Record<string, unknown>)[f];
+      if (v == null || String(v).trim() === '') continue;
+      return parseJersey(v);
+    }
+    return null;
+  }
+  return null;
 }
