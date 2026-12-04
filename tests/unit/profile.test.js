@@ -494,6 +494,15 @@ describe('user profile card auth readiness', () => {
     expect(profileCoreSource).toContain("message: '請先登入查看完整用戶資料'");
     expect(profileCoreSource).toContain('const unavailableMessage = options?.message');
   });
+
+  test('站長 12-04：他人名片的生日列只給本人（uid 比對）或全域管理員', () => {
+    const profileCoreSource = readProjectFile('js/modules/profile/profile-core.js');
+
+    expect(profileCoreSource).toContain('const canSeeBirthday = Boolean(currentUser && user && user.uid && user.uid === currentUser.uid)');
+    expect(profileCoreSource).toContain('|| (ROLE_LEVEL_MAP[this.currentRole] || 0) >= ROLE_LEVEL_MAP.admin;');
+    expect(profileCoreSource).toContain('${canSeeBirthday ? `<div class="info-row"><span>生日</span>');
+    expect(profileCoreSource).not.toContain('        <div class="info-row"><span>生日</span><span>${escapeHTML(birthday)}</span></div>');
+  });
 });
 
 describe('_getAvatarCandidateUrls (profile-avatar.js:63-73)', () => {

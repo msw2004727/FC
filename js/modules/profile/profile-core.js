@@ -464,6 +464,9 @@ Object.assign(App, {
     const expPct = Math.min(100, Math.round((progress / needed) * 100));
     const gender = (user && user.gender) || '-';
     const birthday = (user && user.birthday) || '-';
+    // 站長 12-04：生日只給本人或全域管理員
+    const canSeeBirthday = Boolean(currentUser && user && user.uid && user.uid === currentUser.uid)
+      || (ROLE_LEVEL_MAP[this.currentRole] || 0) >= ROLE_LEVEL_MAP.admin;
     const region = (user && user.region) || '-';
     const sports = (user && user.sports) || '-';
     const phone = (user && user.phone) || '-';
@@ -538,7 +541,7 @@ Object.assign(App, {
       <div class="info-card">
         <div class="info-title">基本資料</div>
         <div class="info-row"><span>性別</span><span>${escapeHTML(gender)}</span></div>
-        <div class="info-row"><span>生日</span><span>${escapeHTML(birthday)}</span></div>
+        ${canSeeBirthday ? `<div class="info-row"><span>生日</span><span>${escapeHTML(birthday)}</span></div>` : ''}
         <div class="info-row"><span>地區</span><span>${escapeHTML(region)}</span></div>
         <div class="info-row"><span>運動類別</span><span>${escapeHTML(sports)}</span></div>
         <div class="info-row"><span>所屬俱樂部</span><span class="uc-team-list">${teamHtml}</span></div>
