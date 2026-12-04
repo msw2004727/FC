@@ -1,5 +1,5 @@
 /**
- * 一鍵報名（bulkAddRoster）模擬器測試：代表／教練批次加入名單、配號、跳過原因、站內信、稽核、權限、
+ * 一鍵報名（bulkAddRoster）模擬器測試：代表／教練批次加入名單、俱樂部背號帶入、跳過原因、站內信、稽核、權限、
  * 階段狀態、主站讀取 fail-closed、並發。
  * 身分代號（不含真實 uid）：tester（club_a 代表）、tester2（club_a 成員）、tester3（非 club_a 的測試者）、
  * coach／coach2（club_a 教練）、m01…（俱樂部成員，測試用 caller 一律種成內部期測試者）。
@@ -152,8 +152,17 @@ describe('bulkAddRoster', () => {
     enId = (await ok<{ enId: string }>(register())).enId;
   });
 
-  it('1. 代表全隊 10 人（bulk-club）成功：名單、cpMine、背號、站內信、稽核皆正確', async () => {
+  it('1. 代表全隊 10 人（bulk-club）成功：名單、cpMine、俱樂部背號帶入、站內信、稽核皆正確', async () => {
     const uids = Array.from({ length: 10 }, (_, i) => `m${String(i + 1).padStart(2, '0')}`);
+    const teamId = (await entryOf()).teamId;
+    await adminDb(MAIN).doc(`teams/${teamId}`).set({
+      memberMatchData: {
+        m01: { jerseyNumber: '7' },
+        m02: { jerseyNumber: '#10' },
+        m03: { jerseyNumber: '０８' }
+      }
+    }, { merge: true });
+
     const r = await ok<any>(bulk(uids));
     expect(r.mode).toBe('bulk');
     expect(r.added).toHaveLength(10);
@@ -180,9 +189,19 @@ describe('bulkAddRoster', () => {
       expect(mine.plIds).toHaveLength(1);
     }
 
-    // 背號 1～10 不重複
-    expect(r.added.map((a: any) => a.number).sort((a: number, b: number) => a - b))
-      .toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    // 背號：依俱樂部背號帶入；未給俱樂部背號的人是 null
+    const byUid = new Map(r.added.map((a: any) => [a.uid, a.number]));
+    expect(byUid.get('m01')).toBe(7);
+    expect(byUid.get('m02')).toBe(10);
+    expect(byUid.get('m03')).toBe(8);
+    for (const uid of uids.slice(3)) expect(byUid.get(uid)).toBeNull();
+
+    const privs = await rosterPrivs();
+    const privByUid = new Map(privs.map(p => [p.uid, p]));
+    expect(privByUid.get('m01')!.numberSource).toBe('club');
+    expect(privByUid.get('m02')!.numberSource).toBe('club');
+    expect(privByUid.get('m03')!.numberSource).toBe('club');
+    for (const uid of uids.slice(3)) expect(privByUid.get(uid)!.numberSource).toBe('none');
 
     // roster 文件欄位與內容
     const rosterKeys = ['createdAt', 'displayName', 'dvId', 'enId', 'isMinor', 'nameSource', 'nickname', 'number', 'originalName', 'position', 'positionText', 'role'];
@@ -210,49 +229,65 @@ describe('bulkAddRoster', () => {
     for (const uid of uids) expect(json).not.toContain(uid);
   });
 
-  it('2. 空號：已用 1、2、5，一鍵加入 3 人配 3、4、6', async () => {
+  it('2. 已用 1、2、5；俱樂部背號 2、3、空 → 2 被佔寫 null、3、null', async () => {
     await ok(join({ uid: 'm01' }, 1));
     await ok(join({ uid: 'm02' }, 2));
     await ok(join({ uid: 'm03' }, 5));
+    const teamId = (await entryOf()).teamId;
+    await adminDb(MAIN).doc(`teams/${teamId}`).set({
+      memberMatchData: { m04: { jerseyNumber: '2' }, m05: { jerseyNumber: '3' } }
+    }, { merge: true });
+
     const r = await ok<any>(bulk(['m04', 'm05', 'm06']));
-    expect(r.added.map((x: any) => x.number).sort((x: number, y: number) => x - y)).toEqual([3, 4, 6]);
+    const byUid = new Map(r.added.map((a: any) => [a.uid, a.number]));
+    expect(byUid.get('m04')).toBeNull();
+    expect(byUid.get('m05')).toBe(3);
+    expect(byUid.get('m06')).toBeNull();
+
+    const privByUid = new Map((await rosterPrivs()).map(p => [p.uid, p]));
+    expect(privByUid.get('m04')!.numberSource).toBe('none');
+    expect(privByUid.get('m05')!.numberSource).toBe('club');
+    expect(privByUid.get('m06')!.numberSource).toBe('none');
     expect((await entryOf()).rosterCount).toBe(6);
   });
 
-  it('3. 99 用完才配 0；再加 1 人 → NUMBER_EXHAUSTED 不寫入', async () => {
-    const db = adminDb();
-    const b = db.batch();
-    for (let n = 1; n <= 99; n++) {
-      b.set(db.doc(`competitions/${cid}/roster/pl_seed${String(n).padStart(3, '0')}`), { enId, number: n });
-    }
-    await b.commit();
-    await db.doc(`competitions/${cid}/entries/${enId}`).update({ rosterCount: 99 });
-    await db.doc(`competitions/${cid}/divisions/${dvId}`).update({ rosterMax: 150 });
+  it('3. 同批兩人的俱樂部背號都是 7：依 uids 順序前者拿 7、後者 null，整批成功', async () => {
+    const teamId = (await entryOf()).teamId;
+    await adminDb(MAIN).doc(`teams/${teamId}`).set({
+      memberMatchData: { m01: { jerseyNumber: '7' }, m02: { jerseyNumber: '7' } }
+    }, { merge: true });
 
-    const r1 = await ok<any>(bulk(['m01']));
-    expect(r1.added).toHaveLength(1);
-    expect(r1.added[0].number).toBe(0);
-    expect((await entryOf()).rosterCount).toBe(100);
+    const r = await ok<any>(bulk(['m01', 'm02']));
+    expect(r.added.map((a: any) => a.uid)).toEqual(['m01', 'm02']);
+    expect(r.added.map((a: any) => a.number)).toEqual([7, null]);
 
-    const before = (await bulkOutbox()).length;
-    await fails(bulk(['m02']), 'NUMBER_EXHAUSTED', 'failed-precondition');
-    expect((await entryOf()).rosterCount).toBe(100);
-    expect((await bulkOutbox()).length).toBe(before);
+    const privByUid = new Map((await rosterPrivs()).map(p => [p.uid, p]));
+    expect(privByUid.get('m01')!.numberSource).toBe('club');
+    expect(privByUid.get('m02')!.numberSource).toBe('none');
+    expect((await entryOf()).rosterCount).toBe(2);
   });
 
-  it('4. 1～99 與 0 全滿：bulk-club 與 manual-pick 都 NUMBER_EXHAUSTED 不寫', async () => {
-    const db = adminDb();
-    const b = db.batch();
-    for (let n = 0; n <= 99; n++) {
-      b.set(db.doc(`competitions/${cid}/roster/pl_seed${String(n).padStart(3, '0')}`), { enId, number: n });
-    }
-    await b.commit();
-    await db.doc(`competitions/${cid}/entries/${enId}`).update({ rosterCount: 100 });
-    await db.doc(`competitions/${cid}/divisions/${dvId}`).update({ rosterMax: 150 });
+  it('4. 無效俱樂部背號 1000、7a、- 都帶成 null；0 帶成 0', async () => {
+    const teamId = (await entryOf()).teamId;
+    await adminDb(MAIN).doc(`teams/${teamId}`).set({
+      memberMatchData: {
+        m01: { jerseyNumber: '1000' },
+        m02: { jerseyNumber: '7a' },
+        m03: { jerseyNumber: '-' },
+        m04: { jerseyNumber: '0' }
+      }
+    }, { merge: true });
 
-    await fails(bulk(['m01']), 'NUMBER_EXHAUSTED', 'failed-precondition');
-    await fails(bulk(['m01'], { source: 'manual-pick' }), 'NUMBER_EXHAUSTED', 'failed-precondition');
-    expect((await entryOf()).rosterCount).toBe(100);
+    const r = await ok<any>(bulk(['m01', 'm02', 'm03', 'm04']));
+    expect(r.added.map((a: any) => a.uid)).toEqual(['m01', 'm02', 'm03', 'm04']);
+    expect(r.added.map((a: any) => a.number)).toEqual([null, null, null, 0]);
+
+    const privByUid = new Map((await rosterPrivs()).map(p => [p.uid, p]));
+    expect(privByUid.get('m01')!.numberSource).toBe('none');
+    expect(privByUid.get('m02')!.numberSource).toBe('none');
+    expect(privByUid.get('m03')!.numberSource).toBe('none');
+    expect(privByUid.get('m04')!.numberSource).toBe('club');
+    expect((await entryOf()).rosterCount).toBe(4);
   });
 
   it('5. bulk-club 101 人 → BULK_TOO_MANY（params.max===100），什麼都不寫', async () => {
@@ -269,7 +304,7 @@ describe('bulkAddRoster', () => {
     expect((await entryOf()).rosterCount).toBe(0);
   });
 
-  it('6. manual-pick 100 人成功（rosterMax 調 150），背號 1～99 加 0', async () => {
+  it('6. manual-pick 100 人成功（rosterMax 調 150），沒有俱樂部背號時 100 人全部是 null（不再 NUMBER_EXHAUSTED）', async () => {
     const uids = Array.from({ length: 100 }, (_, i) => `m${String(i + 1).padStart(3, '0')}`);
     await seedMembers(uids);
     await adminDb().doc(`competitions/${cid}/divisions/${dvId}`).update({ rosterMax: 150 });
@@ -278,8 +313,11 @@ describe('bulkAddRoster', () => {
     expect(r.mode).toBe('manual');
     expect(r.added).toHaveLength(100);
     expect((await entryOf()).rosterCount).toBe(100);
-    const expected = [...Array.from({ length: 99 }, (_, i) => i + 1), 0].sort((a, b) => a - b);
-    expect(r.added.map((a: any) => a.number).sort((a: number, b: number) => a - b)).toEqual(expected);
+    expect(r.added.every((a: any) => a.number === null)).toBe(true);
+
+    const privs = await rosterPrivs();
+    expect(privs).toHaveLength(100);
+    for (const p of privs) expect(p.numberSource).toBe('none');
   });
 
   it('7. 全隊超額整批不寫；剛好額滿可；超額 1 人也整批拒', async () => {
@@ -635,34 +673,53 @@ describe('bulkAddRoster', () => {
     expect((await entryOf()).rosterCount).toBe(success);
   });
 
-  it('25. 並發 2：兩個 bulk 各 5 人同報隊 → 都成功、共 10 人、背號 1～10 不重複', async () => {
+  it('25. 並發 2：兩個 bulk 各 5 人同報隊 → 都成功、共 10 人、俱樂部背號不重複', async () => {
     const a = ['m01', 'm02', 'm03', 'm04', 'm05'];
     const b = ['m06', 'm07', 'm08', 'm09', 'm10'];
+    const teamId = (await entryOf()).teamId;
+    const memberMatchData: Record<string, unknown> = {};
+    [...a, ...b].forEach((uid, i) => { memberMatchData[uid] = { jerseyNumber: String(i + 1) }; });
+    await adminDb(MAIN).doc(`teams/${teamId}`).set({ memberMatchData }, { merge: true });
+
     const [ra, rb] = await Promise.all([bulk(a), bulk(b)]);
     expect(ra.ok).toBe(true);
     expect(rb.ok).toBe(true);
     expect((await entryOf()).rosterCount).toBe(10);
     const roster = await rosterDocs();
-    expect(roster.map(d => d.number).sort((x: number, y: number) => x - y))
-      .toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    expect(roster).toHaveLength(10);
+
+    const nums = roster.map(d => d.number).filter((n: unknown) => n !== null);
+    expect(nums).toHaveLength(10);
+    expect(new Set(nums).size).toBe(10);
+    const successCount = (ra.ok ? (ra.result as any).added.length : 0) + (rb.ok ? (rb.result as any).added.length : 0);
+    expect(nums.length).toBe(successCount);
   });
 
-  it('26. 並發 3：bulk 自動配號與代表代填（addRosterByRep）同時搶同一批背號 → 不重號、人數與名單一致', async () => {
-    const uids = ['m01', 'm02', 'm03', 'm04', 'm05'];
-    const proxy = (number: number, i: number) =>
-      call(handleCpEntry, TESTER, {
-        action: 'addRosterByRep', cid, enId, number, realName: `代填${i}`, privacyAck: true
-      });
-    // bulk 會從 1 起配 1～5；同時代填搶 1～5，必有衝突。
-    const [rb, ...reps] = await Promise.all([bulk(uids), ...[1, 2, 3, 4, 5].map((n, i) => proxy(n, i))]);
+  it('26. 並發 3：bulk 俱樂部背號 7 與代填 7 同時搶號 → 7 至多一人、人數與 rosterCount 一致', async () => {
+    const teamId = (await entryOf()).teamId;
+    await adminDb(MAIN).doc(`teams/${teamId}`).set({
+      memberMatchData: { m01: { jerseyNumber: '7' } }
+    }, { merge: true });
+
+    const proxy = call(handleCpEntry, TESTER, {
+      action: 'addRosterByRep', cid, enId, number: 7, realName: '代填七', privacyAck: true
+    });
+    // 模擬器偶發把落敗交易回成「Transaction is invalid or closed」（正式環境是 ABORTED、SDK 自動重試；
+    // 先例見 host-switch.test.ts 的 settleEmuQuirk）：該方沒有寫入，重送一次再判斷，其他失敗照原樣斷言。
+    const quirk = (out: Awaited<ReturnType<typeof call>>) => {
+      const cause = (out as { cause?: { message?: unknown } }).cause;
+      return !out.ok && out.error.reason === 'INTERNAL' && /Transaction is invalid or closed/.test(String(cause?.message ?? ''));
+    };
+    let [rb, rr] = await Promise.all([bulk(['m01']), proxy]);
+    if (quirk(rb)) rb = await bulk(['m01']);
+    if (quirk(rr)) rr = await call(handleCpEntry, TESTER, {
+      action: 'addRosterByRep', cid, enId, number: 7, realName: '代填七', privacyAck: true
+    });
     expect(rb.ok).toBe(true);
+    if (!rr.ok) expect(rr.error.reason).toBe('NUMBER_TAKEN');
+
     const roster = await rosterDocs();
-    const numbers = roster.map(d => d.number);
-    expect(new Set(numbers).size).toBe(numbers.length);
+    expect(roster.filter(d => d.number === 7).length).toBeLessThanOrEqual(1);
     expect((await entryOf()).rosterCount).toBe(roster.length);
-    const bulkAdded = rb.ok ? (rb.result as any).added.length : 0;
-    const repAdded = reps.filter(r => r.ok).length;
-    expect(roster.length).toBe(bulkAdded + repAdded);
-    for (const r of reps) if (!r.ok) expect(r.error.reason).toBe('NUMBER_TAKEN');
   });
 });

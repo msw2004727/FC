@@ -1,6 +1,6 @@
 /**
  * cpEntry 第 2 步動作（§6.1）：registerEntry、reviewEntry、withdrawEntry、joinRoster、addRosterByRep、
- * leaveRoster、confirmRoster、unconfirmRoster、lockRosters、updateRosterNickname、syncRosterName、bulkAddRoster。
+ * leaveRoster、confirmRoster、unconfirmRoster、lockRosters、updateRosterNickname、syncRosterName、bulkAddRoster、updateRosterPlayer。
  * 流程：代表報隊 → 成員登錄（或代表代填）→ 代表確認 → 主辦審核與鎖定（檢錄）。
  *
  * 個資（§4.3、§4.4、§15）：生日只用來算 isMinor／ageEligible，不寫進賽事庫；真名只在 rosterPrivate；
@@ -768,7 +768,7 @@ export async function addRosterByRep(deps: CpDeps, caller: Caller, gate: GateRes
   return { cid, enId, plId, isMinor: isMinorOut };
 }
 
-// ── 一鍵報名純函式（輸入驗證、配號、逐人判定）───────────────────────────
+// ── 一鍵報名純函式（輸入驗證、逐人判定）───────────────────────────
 
 const BULK_UID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 
@@ -1466,15 +1466,18 @@ export async function updateRosterPlayer(deps: CpDeps, caller: Caller, gate: Gat
       const nextNumber = numberInputOf(input) ?? null;
       const curRaw = roster.get('number');
       const cur = typeof curRaw === 'number' && Number.isInteger(curRaw) ? curRaw : null;
-      if (nextNumber !== null && nextNumber !== cur) {
-        const dup = await readQuery(deps, tx, deps.db.collection(`competitions/${cid}/roster`)
-          .where('enId', '==', enId).where('number', '==', nextNumber).limit(2));
-        if (dup.docs.some(d => d.id !== plId)) throw new CpError('already-exists', 'NUMBER_TAKEN');
+      // 背號與現值相同視為沒改：保留原本的 numberSource，稽核也不記（Opus 審查 P2-1）。
+      if (nextNumber !== cur) {
+        if (nextNumber !== null) {
+          const dup = await readQuery(deps, tx, deps.db.collection(`competitions/${cid}/roster`)
+            .where('enId', '==', enId).where('number', '==', nextNumber).limit(2));
+          if (dup.docs.some(d => d.id !== plId)) throw new CpError('already-exists', 'NUMBER_TAKEN');
+        }
+        rosterPatch.number = nextNumber;
+        privPatch.numberSource = 'edited';
+        privPatch.numberEditedAt = FieldValue.serverTimestamp();
+        fields.push('number');
       }
-      rosterPatch.number = nextNumber;
-      privPatch.numberSource = 'edited';
-      privPatch.numberEditedAt = FieldValue.serverTimestamp();
-      fields.push('number');
     }
 
     if (hasNickname) {
@@ -1534,7 +1537,7 @@ export async function updateRosterPlayer(deps: CpDeps, caller: Caller, gate: Gat
 
     if (Object.keys(rosterPatch).length > 0) tx.update(rosterRef, rosterPatch);
     if (Object.keys(privPatch).length > 0) tx.update(privRef, privPatch);
-    writeAudit(deps, tx, cid, caller, 'updateRosterPlayer', { enId, plId, fields });
+    if (fields.length > 0) writeAudit(deps, tx, cid, caller, 'updateRosterPlayer', { enId, plId, fields });
   });
   return { ok: true as const };
 }
