@@ -15,6 +15,7 @@
  *
  * CP 協辦通知 kind=cpCoHostAdded → 收件人 users/{toUid} 一封站內信 cpo_{outId}，只發站內信（不讀 featureFlags、不寫 linePushQueue、不動 cpLineThrottle）。
  * CP 一鍵加入名單 kind=cpBulkRosterAdded → 同 cpCoHostAdded 路徑（只發站內信），只有標題與內文不同；一樣不讀 featureFlags、不寫 linePushQueue、不動 cpLineThrottle。
+ * CP 退件通知 kind=cpEntryWithdrawn（cause=divisionRemoved｜unpublished）、名單需調整通知 kind=cpRosterNeedsFix → 同路徑，只發站內信（不發 LINE）。
  * 所有結束狀態一律刪 toUid。
  */
 
@@ -46,6 +47,11 @@ const KIND_COHOST = "cpCoHostAdded";
 const COHOST_TITLE = "你已成為賽事協辦人";
 const KIND_BULK = "cpBulkRosterAdded";
 const BULK_TITLE = "你已被加入賽事名單";
+const KIND_WITHDRAWN = "cpEntryWithdrawn";
+const WITHDRAWN_TITLE = "賽事報名已退件";
+const WITHDRAWN_CAUSES = Object.freeze(["divisionRemoved", "unpublished"]);
+const KIND_NEEDS_FIX = "cpRosterNeedsFix";
+const NEEDS_FIX_TITLE = "賽事名單需要調整";
 const TO_UID_MAX = 128;
 const INBOX_ID_PREFIX = "cpo_";
 const LINE_SOURCE = "cp_report";
@@ -186,6 +192,43 @@ function parseOutbox(data) {
     };
   }
 
+  if (data.kind === KIND_WITHDRAWN || data.kind === KIND_NEEDS_FIX) {
+    const { cid, toUid, channels } = data;
+    if (typeof cid !== "string" || !CID_RE.test(cid)) return { ok: false, reason: "bad_shape" };
+    if (
+      typeof toUid !== "string"
+      || toUid.length < 1
+      || toUid.length > TO_UID_MAX
+      || toUid.includes("/")
+    ) {
+      return { ok: false, reason: "bad_shape" };
+    }
+    if (!Array.isArray(channels) || channels.length !== 1 || channels[0] !== "inbox") {
+      return { ok: false, reason: "bad_shape" };
+    }
+    if (data.kind === KIND_WITHDRAWN && !WITHDRAWN_CAUSES.includes(data.cause)) {
+      return { ok: false, reason: "bad_shape" };
+    }
+
+    const compRead = readOptionalName(data, "compName");
+    if (!compRead.ok) return { ok: false, reason: "bad_shape" };
+    const entryRead = readOptionalName(data, "entryName");
+    if (!entryRead.ok) return { ok: false, reason: "bad_shape" };
+    const divisionRead = readOptionalName(data, "divisionName");
+    if (!divisionRead.ok) return { ok: false, reason: "bad_shape" };
+
+    return {
+      ok: true,
+      kind: data.kind,
+      cid,
+      toUid,
+      compName: compRead.value,
+      entryName: entryRead.value,
+      divisionName: divisionRead.value,
+      ...(data.kind === KIND_WITHDRAWN ? { cause: data.cause } : {}),
+    };
+  }
+
   return { ok: false, reason: "unknown_kind" };
 }
 
@@ -211,6 +254,23 @@ function buildBulkBody(compName, entryName) {
     return `你已被代表加入一場賽事的「${entryName}」名單。如果不想參加，可以到賽事頁自行退出。`;
   }
   return "你已被代表加入一場賽事的名單。如果不想參加，可以到賽事頁自行退出。";
+}
+
+function buildWithdrawnBody({ cause, compName, entryName, divisionName }) {
+  const comp = compName || "一場賽事";
+  const team = entryName || "你的隊伍";
+  if (cause === "divisionRemoved") {
+    const division = divisionName || "一個組別";
+    return `賽事「${comp}」的「${division}」組別已由主辦刪除，你報名的「${team}」已自動退件，名單一併清除。線下已繳的費用請直接與主辦聯繫。`;
+  }
+  return `賽事「${comp}」已由主辦退回籌備，你報名的「${team}」已自動退件，名單一併清除。主辦再次發布後可以重新報名；線下已繳的費用請直接與主辦聯繫。`;
+}
+
+function buildNeedsFixBody({ compName, entryName, divisionName }) {
+  const comp = compName || "一場賽事";
+  const division = divisionName || "一個組別";
+  const team = entryName || "你的隊伍";
+  return `賽事「${comp}」調整了「${division}」的名單規則，「${team}」的名單需要調整後重新確認，請到賽事頁查看。`;
 }
 
 function planLineReservation({ monthCount, alreadyReserved, wanted }) {
@@ -246,10 +306,20 @@ async function deliverCoHost({
   nowMs,
 }) {
   const { cid, toUid } = parsed;
-  const title = parsed.kind === KIND_BULK ? BULK_TITLE : COHOST_TITLE;
-  const body = parsed.kind === KIND_BULK
-    ? buildBulkBody(parsed.compName, parsed.entryName)
-    : buildCoHostBody(parsed.compName);
+  let title = COHOST_TITLE;
+  let body;
+  if (parsed.kind === KIND_BULK) {
+    title = BULK_TITLE;
+    body = buildBulkBody(parsed.compName, parsed.entryName);
+  } else if (parsed.kind === KIND_WITHDRAWN) {
+    title = WITHDRAWN_TITLE;
+    body = buildWithdrawnBody(parsed);
+  } else if (parsed.kind === KIND_NEEDS_FIX) {
+    title = NEEDS_FIX_TITLE;
+    body = buildNeedsFixBody(parsed);
+  } else {
+    body = buildCoHostBody(parsed.compName);
+  }
 
   // 1. 讀收件人（1 讀）
   const userSnap = await db.collection("users").doc(toUid).get();
@@ -524,7 +594,8 @@ function createCpOutboxRelayHandler({
       }
 
       const { parsed } = claim;
-      if (parsed.kind === KIND_COHOST || parsed.kind === KIND_BULK) {
+      if (parsed.kind === KIND_COHOST || parsed.kind === KIND_BULK
+        || parsed.kind === KIND_WITHDRAWN || parsed.kind === KIND_NEEDS_FIX) {
         await deliverCoHost({ db, FieldValue, logger, outboxRef, outId, parsed, nowMs });
         return;
       }
@@ -679,6 +750,10 @@ module.exports = {
   INBOX_RECIPIENT_MAX,
   KIND_BULK,
   KIND_COHOST,
+  KIND_NEEDS_FIX,
+  KIND_WITHDRAWN,
+  NEEDS_FIX_TITLE,
+  WITHDRAWN_TITLE,
   LINE_CATEGORY,
   LINE_FLAG_FIELD,
   LINE_MONTHLY_MAX,
@@ -694,6 +769,8 @@ module.exports = {
   buildBody,
   buildBulkBody,
   buildCoHostBody,
+  buildNeedsFixBody,
+  buildWithdrawnBody,
   createCpOutboxRelayExports,
   createCpOutboxRelayHandler,
   parseOutbox,

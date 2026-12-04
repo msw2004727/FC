@@ -190,4 +190,39 @@ describe("cpOutboxRelay × 真 Emulator", () => {
     expect(outbox.get("lineSkipped")).toBe("monthly_cap");
     expect(outbox.get("lineQueued")).toBe(0);
   });
+
+  // E21（組別編輯定稿 5.7）：cpEntryWithdrawn／cpRosterNeedsFix 只發站內信，刪 toUid，不碰 LINE 與 featureFlags。
+  test.each([
+    ["cpEntryWithdrawn", { cause: "divisionRemoved" }, "賽事報名已退件"],
+    ["cpEntryWithdrawn", { cause: "unpublished" }, "賽事報名已退件"],
+    ["cpRosterNeedsFix", {}, "賽事名單需要調整"],
+  ])("(e) %s %j：寫站內信、outbox sent 且刪 toUid、不寫 linePushQueue／月計數", async (kind, extra, title) => {
+    await db.collection("users").doc("u_rep1").set({ role: "user", lineNotify: { bound: true }, lineUserId: "UlineRep1" });
+    await db.collection("siteConfig").doc("featureFlags").set({ cpReportLineEnabled: true });
+    await cpDb.collection("cpOutbox").doc("out1").set({
+      kind,
+      channels: ["inbox"],
+      cid: "cp_abc123",
+      toUid: "u_rep1",
+      compName: "測試賽",
+      entryName: "甲隊",
+      divisionName: "U12",
+      ...extra,
+      status: "pending",
+      createdAt: FieldValue.serverTimestamp(),
+    });
+
+    await handler()(eventFor("out1"));
+
+    const inbox = await db.collection("users").doc("u_rep1").collection("inbox").doc("cpo_out1").get();
+    expect(inbox.exists).toBe(true);
+    expect(inbox.get("title")).toBe(title);
+    expect(inbox.get("body")).toContain("甲隊");
+    expect((await db.collection("linePushQueue").get()).size).toBe(0);
+    expect((await cpDb.collection("cpLineThrottle").get()).size).toBe(0);
+    const outbox = await cpDb.collection("cpOutbox").doc("out1").get();
+    expect(outbox.get("status")).toBe("sent");
+    expect(outbox.get("inboxWritten")).toBe(1);
+    expect(outbox.data()).not.toHaveProperty("toUid");
+  });
 });
