@@ -602,6 +602,26 @@ describe("B1 adjustTeamReservation 真實 callback 職員路徑", () => {
     await expect(call({ reservedSlots: 2 })).rejects.toMatchObject({ code: "permission-denied", message: "HOST_RELEASE_ONLY" });
     expect(store.writes.map((w) => w.path)).toEqual(["_regDedupe/request_test"]);
   });
+  test("活動建立者非幹部對沒有保留的隊送 0 拒絕 HOST_RELEASE_ONLY，不替該隊打團隊標記", async () => {
+    const { store, call } = setup({
+      createdVia: "user_capability",
+      team: { captainUid: "uidOther" },
+      event: { creatorUid: "uidCaller" },
+    });
+    await expect(call({ reservedSlots: 0 })).rejects.toMatchObject({ code: "permission-denied", message: "HOST_RELEASE_ONLY" });
+    expect(store.writes.map((w) => w.path)).toEqual(["_regDedupe/request_test"]);
+  });
+  test("活動建立者非幹部送與現有相同的保留數（3→3）拒絕 HOST_RELEASE_ONLY", async () => {
+    const { store, call } = setup({
+      createdVia: "user_capability",
+      team: { captainUid: "uidOther" },
+      event: { creatorUid: "uidCaller", teamReservationSummaries: [
+        { teamId: "tm_test", teamName: "tm_test", reservedSlots: 3, usedSlots: 0, remainingSlots: 3, occupiedSlots: 3 },
+      ] },
+    });
+    await expect(call({ reservedSlots: 3 })).rejects.toMatchObject({ code: "permission-denied", message: "HOST_RELEASE_ONLY" });
+    expect(store.writes.map((w) => w.path)).toEqual(["_regDedupe/request_test"]);
+  });
   test("與活動無關的陌生人減少仍 PERMISSION_DENIED", async () => {
     const { store, call } = setup({
       createdVia: "user_capability",

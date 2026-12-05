@@ -16062,7 +16062,8 @@ exports.adjustTeamReservation = onCall(
         remainingSlots: 0,
         occupiedSlots: 0,
       };
-      if (hostReleaseOnly && safeReservedSlots > (Number(beforeSummary.reservedSlots) || 0)) {
+      // 只能「減少」：等於或多於現有保留（含該隊本來沒有保留）一律拒絕，避免主辦替沒保留的隊打上團隊標記（顧問 §3.1302 P3）。
+      if (hostReleaseOnly && safeReservedSlots >= (Number(beforeSummary.reservedSlots) || 0)) {
         throw new HttpsError("permission-denied", "HOST_RELEASE_ONLY");
       }
       const usedSlots = beforeSummary.usedSlots || 0;
