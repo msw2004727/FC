@@ -15996,9 +15996,13 @@ exports.adjustTeamReservation = onCall(
       if (!teamInfo) throw new HttpsError("not-found", "TEAM_NOT_FOUND");
       const isAdmin = isRoleAdminOrAbove(callerRole);
       // 取代 T-090f B1「自建俱樂部幹部須同時是活動主辦或委託人」：站長 2026-12-05 親選放寬，自建俱樂部幹部也能在別人的活動設團隊名額；幹部身分仍必要。
-      if (!isAdmin && !isTeamStaffForData(teamInfo.data, callerUid)) {
+      const isTeamStaff = isTeamStaffForData(teamInfo.data, callerUid);
+      const isEventManager = isEventOwnerForUid(ed, callerUid) || isEventDelegateForUid(ed, callerUid);
+      if (!isAdmin && !isTeamStaff && !isEventManager) {
         throw new HttpsError("permission-denied", "PERMISSION_DENIED");
       }
+      // 主辦／委託人但不是該隊幹部：只能減少該隊保留名額（釋出未使用佔位），不能增加（站長 2026-12-06）。
+      const hostReleaseOnly = !isAdmin && !isTeamStaff;
       const teamName = String(teamInfo.data?.name || teamInfo.data?.teamName || safeTeamId).trim();
 
       const allRegsSnap = await transaction.get(eventRef.collection("registrations"));
@@ -16058,6 +16062,9 @@ exports.adjustTeamReservation = onCall(
         remainingSlots: 0,
         occupiedSlots: 0,
       };
+      if (hostReleaseOnly && safeReservedSlots > (Number(beforeSummary.reservedSlots) || 0)) {
+        throw new HttpsError("permission-denied", "HOST_RELEASE_ONLY");
+      }
       const usedSlots = beforeSummary.usedSlots || 0;
       if (safeReservedSlots < usedSlots) {
         throw new HttpsError("failed-precondition", "RESERVED_BELOW_USED");

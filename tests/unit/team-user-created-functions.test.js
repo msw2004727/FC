@@ -538,11 +538,12 @@ describe("B1 adjustTeamReservation 真實 callback 職員路徑", () => {
   test.each(["admin", undefined])("管理端／legacy %s：原有跨活動職員預留不變", async (createdVia) => {
     await expect(setup({ createdVia }).call({ createdVia: "user_capability" })).resolves.toMatchObject({ success: true });
   });
-  test("僅活動擁有者但不是自建俱樂部職員仍拒絕", async () => {
+  // 站長 2026-12-06：主辦／委託人非幹部可減少保留；此案為「增加（0→2）」故仍被拒，但改以 HOST_RELEASE_ONLY 呈現。
+  test("僅活動擁有者但不是自建俱樂部職員：增加仍被拒 HOST_RELEASE_ONLY", async () => {
     const { call } = setup({
       createdVia: "user_capability", team: { captainUid: "uidOther" }, event: { ownerUid: "uidCaller" },
     });
-    await expect(call()).rejects.toMatchObject({ code: "permission-denied" });
+    await expect(call()).rejects.toMatchObject({ code: "permission-denied", message: "HOST_RELEASE_ONLY" });
   });
   test("同名舊 id 重複在名額讀寫前拒絕", async () => {
     const { store, call } = setup({ teamId: "tm_alias", seed: {
@@ -555,5 +556,59 @@ describe("B1 adjustTeamReservation 真實 callback 職員路徑", () => {
   });
   test.each(["admin", "super_admin"])("既有 %s 全域分支保持原碼行為（擴大限制待裁定）", async (role) => {
     await expect(setup({ createdVia: "user_capability", role }).call()).resolves.toMatchObject({ success: true });
+  });
+  // 站長 2026-12-06：活動主辦／委託人非該隊幹部可「減少」該隊保留名額（釋出未使用佔位），不能增加。
+  test("活動建立者非幹部釋出：reservedSlots 3→0 成功，teamReservations 被移除或歸零", async () => {
+    const { store, call } = setup({
+      createdVia: "user_capability",
+      team: { captainUid: "uidOther" },
+      event: { creatorUid: "uidCaller", teamReservationSummaries: [
+        { teamId: "tm_test", teamName: "tm_test", reservedSlots: 3, usedSlots: 0, remainingSlots: 3, occupiedSlots: 3 },
+      ] },
+    });
+    await expect(call({ reservedSlots: 0 })).resolves.toMatchObject({ success: true });
+    const trDoc = store.data.get("events/ev_test/teamReservations/tm_test");
+    expect(trDoc === undefined || Number(trDoc.reservedSlots || 0) === 0).toBe(true);
+  });
+  test("活動委託人非幹部釋出：reservedSlots 3→1 成功", async () => {
+    const { store, call } = setup({
+      createdVia: "user_capability",
+      team: { captainUid: "uidOther" },
+      event: { creatorUid: "uidOther", delegateUids: ["uidCaller"], teamReservationSummaries: [
+        { teamId: "tm_test", teamName: "tm_test", reservedSlots: 3, usedSlots: 0, remainingSlots: 3, occupiedSlots: 3 },
+      ] },
+    });
+    await expect(call({ reservedSlots: 1 })).resolves.toMatchObject({ success: true });
+    const trDoc = store.data.get("events/ev_test/teamReservations/tm_test");
+    expect(trDoc?.reservedSlots).toBe(1);
+  });
+  test("活動建立者非幹部增加：reservedSlots 3→4 拒絕 HOST_RELEASE_ONLY，業務文件零寫入", async () => {
+    const { store, call } = setup({
+      createdVia: "user_capability",
+      team: { captainUid: "uidOther" },
+      event: { creatorUid: "uidCaller", teamReservationSummaries: [
+        { teamId: "tm_test", teamName: "tm_test", reservedSlots: 3, usedSlots: 0, remainingSlots: 3, occupiedSlots: 3 },
+      ] },
+    });
+    await expect(call({ reservedSlots: 4 })).rejects.toMatchObject({ code: "permission-denied", message: "HOST_RELEASE_ONLY" });
+    expect(store.writes.map((w) => w.path)).toEqual(["_regDedupe/request_test"]);
+  });
+  test("活動建立者非幹部在無保留時送 2 拒絕 HOST_RELEASE_ONLY", async () => {
+    const { store, call } = setup({
+      createdVia: "user_capability",
+      team: { captainUid: "uidOther" },
+      event: { creatorUid: "uidCaller" },
+    });
+    await expect(call({ reservedSlots: 2 })).rejects.toMatchObject({ code: "permission-denied", message: "HOST_RELEASE_ONLY" });
+    expect(store.writes.map((w) => w.path)).toEqual(["_regDedupe/request_test"]);
+  });
+  test("與活動無關的陌生人減少仍 PERMISSION_DENIED", async () => {
+    const { store, call } = setup({
+      createdVia: "user_capability",
+      team: { captainUid: "uidOther" },
+      event: { creatorUid: "uidOther" },
+    });
+    await expect(call({ reservedSlots: 0 })).rejects.toMatchObject({ code: "permission-denied", message: "PERMISSION_DENIED" });
+    expect(store.writes.map((w) => w.path)).toEqual(["_regDedupe/request_test"]);
   });
 });
