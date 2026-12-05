@@ -501,8 +501,23 @@ describe("B1 adjustTeamReservation 真實 callback 職員路徑", () => {
       createdVia: "admin", teamData: { createdVia: "admin" }, creatorUid: "uidCaller", ...extra,
     })) };
   }
-  test.each(["user", "coach", "captain"])("自建隊伍職員 %s 對別人活動拒絕，請求 owner／marker 偽造無效", async (role) => {
+  // 取代原「自建隊伍職員對別人活動拒絕」：站長 2026-12-05 親選放寬，自建俱樂部幹部可在別人的活動設團隊名額（測試同步更新）。
+  test.each(["user", "coach", "captain"])("自建隊伍職員 %s 在別人活動可預留", async (role) => {
     const { store, call } = setup({ createdVia: "user_capability", role });
+    await expect(call()).resolves.toMatchObject({ success: true });
+    expect(store.writes.map((w) => w.path)).toEqual([
+      "_regDedupe/request_test", "events/ev_test/teamReservations/tm_test", "events/ev_test", "operationLogs/auto_1",
+    ]);
+  });
+  test.each([
+    ["leaderUids", { leaderUids: ["uidCaller"] }],
+    ["coachUids", { coachUids: ["uidCaller"] }],
+  ])("自建隊伍 %s 幹部在別人活動可預留", async (_name, staff) => {
+    const { call } = setup({ createdVia: "user_capability", team: { captainUid: "uidOther", ...staff } });
+    await expect(call()).resolves.toMatchObject({ success: true });
+  });
+  test("自建隊伍非幹部在別人活動仍拒絕，請求 owner／marker 偽造無效", async () => {
+    const { store, call } = setup({ createdVia: "user_capability", team: { captainUid: "uidOther" } });
     await expect(call()).rejects.toMatchObject({ code: "permission-denied" });
     expect(store.reads.map((r) => r.path)).toEqual(["events/ev_test", "teams/tm_test"]);
     // 原流程先建 dedupe 文件，不能宣稱拒絕時零總寫入；業務文件零寫入。

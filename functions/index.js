@@ -15995,9 +15995,8 @@ exports.adjustTeamReservation = onCall(
       const teamInfo = await getTeamDocByTeamIdInTransaction(transaction, safeTeamId);
       if (!teamInfo) throw new HttpsError("not-found", "TEAM_NOT_FOUND");
       const isAdmin = isRoleAdminOrAbove(callerRole);
-      if (!isAdmin && (!isTeamStaffForData(teamInfo.data, callerUid)
-        || (isUserCreatedTeam(teamInfo.data)
-          && !isEventOwnerForUid(ed, callerUid) && !isEventDelegateForUid(ed, callerUid)))) {
+      // 取代 T-090f B1「自建俱樂部幹部須同時是活動主辦或委託人」：站長 2026-12-05 親選放寬，自建俱樂部幹部也能在別人的活動設團隊名額；幹部身分仍必要。
+      if (!isAdmin && !isTeamStaffForData(teamInfo.data, callerUid)) {
         throw new HttpsError("permission-denied", "PERMISSION_DENIED");
       }
       const teamName = String(teamInfo.data?.name || teamInfo.data?.teamName || safeTeamId).trim();
