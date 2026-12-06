@@ -1445,6 +1445,8 @@ export async function updateRosterPlayer(deps: CpDeps, caller: Caller, gate: Gat
     const privRef = deps.db.doc(`competitions/${cid}/rosterPrivate/${plId}`);
     const rp = await readDoc(deps, tx, privRef);
     if (!rp.exists) throw notFound('PLAYER_NOT_FOUND');
+    // 已去識別的列（removedAt 有值）不再接受寫入：避免代表事後寫回備註或改暱稱蓋掉匿名名稱（背號第三階段 Opus 審 P3-1）。
+    if (rp.get('removedAt') != null) throw notFound('PLAYER_NOT_FOUND');
     const enIdRaw = rp.get('enId');
     if (typeof enIdRaw !== 'string' || !ENID_RE.test(enIdRaw)) throw notFound('PLAYER_NOT_FOUND');
     const enId = enIdRaw;

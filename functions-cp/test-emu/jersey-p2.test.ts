@@ -255,5 +255,15 @@ describe('jersey P2', () => {
       const plId = await addM01();
       await fails(updatePlayer(plId, { number: 8 }, TESTER, makeDeps(25 * DAY)), 'COMPETITION_STARTED', 'failed-precondition');
     });
+
+    it('6k. 已去識別的列（removedAt 有值）一律 PLAYER_NOT_FOUND，不寫入（背號第三階段 Opus 審 P3-1）', async () => {
+      const plId = await addM01();
+      await adminDb().doc(`competitions/${cid}/rosterPrivate/${plId}`).update({ removedAt: Timestamp.fromMillis(Date.now()), note: null });
+      const before = await rosterOf(plId);
+      await fails(updatePlayer(plId, { note: '寫回' }), 'PLAYER_NOT_FOUND', 'not-found');
+      await fails(updatePlayer(plId, { number: 9 }), 'PLAYER_NOT_FOUND', 'not-found');
+      expect((await privOf(plId)).note).toBeNull();
+      expect(await rosterOf(plId)).toEqual(before);
+    });
   });
 });
