@@ -16156,10 +16156,20 @@ exports.adjustTeamReservation = onCall(
         status: occupancy.status,
       });
 
+      // 主辦釋出別隊名額：交易外以站內信通知該隊幹部（站長 2026-12-06 選「加站內信通知」；不發 LINE）。上限 20 人防大量寫入。
+      let releaseNotifyUids = [];
+      if (hostReleaseOnly) {
+        const staffSet = new Set();
+        addTeamStaffUidsToSet(staffSet, teamInfo.data);
+        staffSet.delete(callerUid);
+        releaseNotifyUids = [...staffSet].slice(0, 20);
+      }
+
       return {
         event: occupancy,
         teamId: safeTeamId,
         teamName,
+        releaseNotifyUids,
         eventData: { title: ed.title || "", date: ed.date || "", location: ed.location || "", type: ed.type || "" },
         before: beforeSummary,
         after: afterSummary,
@@ -16203,6 +16213,21 @@ exports.adjustTeamReservation = onCall(
           ruleKey: "register_activity",
           operatorUid: callerUid,
           dedupKey: `regexp_${candidate.userId}_${safeEventId}`,
+        })
+      );
+    }
+    for (const staffUid of result.releaseNotifyUids) {
+      postOps.push(
+        writeInboxNotification({
+          recipientUid: staffUid,
+          title: "團隊名額已調整",
+          body:
+            `活動主辦調整了「${result.teamName}」在這場活動保留的團隊名額：${beforeSlots} → ${afterSlots}。\n\n` +
+            `活動名稱：${result.eventData.title}\n` +
+            `活動時間：${result.eventData.date}\n` +
+            `活動地點：${result.eventData.location}`,
+          category: "activity",
+          categoryLabel: "活動",
         })
       );
     }

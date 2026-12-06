@@ -474,7 +474,14 @@ describe("入隊審核同步 OWNER_FIELDS 例外", () => {
 });
 
 describe("B1 adjustTeamReservation 真實 callback 職員路徑", () => {
-  function setup({ createdVia, event = {}, team = {}, role = "user", teamId = "tm_test", seed = {} } = {}) {
+  function realAddTeamStaffUidsToSet(targetSet, teamData = {}) {
+    const addUid = (value) => { const v = String(value || "").trim(); if (v) targetSet.add(v); };
+    addUid(teamData?.captainUid); addUid(teamData?.creatorUid); addUid(teamData?.ownerUid); addUid(teamData?.leaderUid);
+    if (Array.isArray(teamData?.leaderUids)) teamData.leaderUids.forEach(addUid);
+    if (Array.isArray(teamData?.coachUids)) teamData.coachUids.forEach(addUid);
+  }
+  function setup({ createdVia, event = {}, team = {}, role = "user", teamId = "tm_test", seed = {}, realStaff = false } = {}) {
+    const inbox = [];
     const store = createStore({
       "teams/tm_test": { id: "tm_test", captainUid: "uidCaller", createdVia, ...team },
       "events/ev_test": { id: "ev_test", max: 10, status: "open", creatorUid: "uidOther", ...event },
@@ -486,7 +493,8 @@ describe("B1 adjustTeamReservation 真實 callback 職員路徑", () => {
       findUserDocByUidOrLineUserId: async () => ({ data: { displayName: "test" } }),
       getEventDocByPublicIdInTransaction: (tx, id) => tx.get(store.db.collection("events").doc(id)),
       isCourseLinkedEventData: () => false,
-      addTeamStaffUidsToSet: () => {},
+      addTeamStaffUidsToSet: realStaff ? realAddTeamStaffUidsToSet : () => {},
+      writeInboxNotification: async (msg) => { inbox.push(msg); },
       normalizeTeamReservationSummaries: () => [],
       rebuildOccupancy: (ed) => ({
         current: 0, waitlist: 0, realCurrent: 0, participants: [], waitlistNames: [],
@@ -496,7 +504,7 @@ describe("B1 adjustTeamReservation 真實 callback 職員路徑", () => {
       promoteWaitlistForAvailableSeats: () => [],
       settleBestEffortPostCommitOps: async (_name, ops) => Promise.all(ops),
     });
-    return { store, call: (extra = {}) => ctx.exports.adjustTeamReservation(request({
+    return { store, inbox, call: (extra = {}) => ctx.exports.adjustTeamReservation(request({
       eventId: "ev_test", teamId, reservedSlots: 2, requestId: "request_test",
       createdVia: "admin", teamData: { createdVia: "admin" }, creatorUid: "uidCaller", ...extra,
     })) };
@@ -569,6 +577,45 @@ describe("B1 adjustTeamReservation 真實 callback 職員路徑", () => {
     await expect(call({ reservedSlots: 0 })).resolves.toMatchObject({ success: true });
     const trDoc = store.data.get("events/ev_test/teamReservations/tm_test");
     expect(trDoc === undefined || Number(trDoc.reservedSlots || 0) === 0).toBe(true);
+  });
+  // 站長 2026-12-06 選「加站內信通知」：主辦釋出別隊名額後通知該隊幹部（不發 LINE）。
+  const releaseEvent = { creatorUid: "uidCaller", title: "週六友誼賽", location: "河濱球場", teamReservationSummaries: [
+    { teamId: "tm_test", teamName: "tm_test", reservedSlots: 3, usedSlots: 0, remainingSlots: 3, occupiedSlots: 3 },
+  ] };
+  test("主辦非幹部釋出 3→1：站內信通知該隊全部幹部（隊長、leaderUids、coachUids 去重），內文含前後名額與活動資訊", async () => {
+    const { inbox, call } = setup({
+      createdVia: "user_capability", realStaff: true,
+      team: { name: "海風隊", captainUid: "uidCap", leaderUids: ["uidLead", "uidCap"], coachUids: ["uidCoach"] },
+      event: releaseEvent,
+    });
+    await expect(call({ reservedSlots: 1 })).resolves.toMatchObject({ success: true });
+    expect(inbox.map((m) => m.recipientUid)).toEqual(["uidCap", "uidLead", "uidCoach"]);
+    for (const m of inbox) {
+      expect(m).toMatchObject({ title: "團隊名額已調整", category: "activity", categoryLabel: "活動" });
+      expect(m.body).toContain("「海風隊」");
+      expect(m.body).toContain("3 → 1");
+      expect(m.body).toContain("週六友誼賽");
+      expect(m.body).toContain("河濱球場");
+    }
+  });
+  test("主辦釋出通知上限 20 人", async () => {
+    const coachUids = Array.from({ length: 30 }, (_, i) => `uidC${i}`);
+    const { inbox, call } = setup({ createdVia: "user_capability", realStaff: true, team: { captainUid: "uidCap", coachUids }, event: releaseEvent });
+    await expect(call({ reservedSlots: 0 })).resolves.toMatchObject({ success: true });
+    expect(inbox).toHaveLength(20);
+  });
+  test("該隊幹部自己調整、管理員調整：不發釋出通知", async () => {
+    const own = setup({ createdVia: "user_capability", realStaff: true, team: { captainUid: "uidCaller", coachUids: ["uidCoach"] }, event: releaseEvent });
+    await expect(own.call({ reservedSlots: 1 })).resolves.toMatchObject({ success: true });
+    expect(own.inbox).toHaveLength(0);
+    const admin = setup({ createdVia: "user_capability", realStaff: true, role: "admin", team: { captainUid: "uidCap" }, event: { ...releaseEvent, creatorUid: "uidOther" } });
+    await expect(admin.call({ reservedSlots: 1 })).resolves.toMatchObject({ success: true });
+    expect(admin.inbox).toHaveLength(0);
+  });
+  test("主辦增加被拒 HOST_RELEASE_ONLY：不發通知", async () => {
+    const { inbox, call } = setup({ createdVia: "user_capability", realStaff: true, team: { captainUid: "uidCap" }, event: releaseEvent });
+    await expect(call({ reservedSlots: 4 })).rejects.toMatchObject({ message: "HOST_RELEASE_ONLY" });
+    expect(inbox).toHaveLength(0);
   });
   test("活動委託人非幹部釋出：reservedSlots 3→1 成功", async () => {
     const { store, call } = setup({
