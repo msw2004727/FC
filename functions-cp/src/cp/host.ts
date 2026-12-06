@@ -604,12 +604,14 @@ export async function syncMineIndex(deps: CpDeps, cid: string, fields: { name: s
 }
 
 // ── publish ────────────────────────────────────────────────────────────
+// 再次發布（退回籌備後）保留第一次的 publishedAt，另寫 republishedAt；稽核 details 帶 republish:true
 export async function publishCompetition(deps: CpDeps, caller: Caller, gate: GateResult, input: Record<string, unknown>) {
   onlyKeys(input, ['action', 'cid']);
   const cid = requireId(input.cid, CID_RE, 'cid');
   const nowMs = deps.now().getTime();
   await deps.db.runTransaction(async tx => {
     const comp = await loadComp(deps, tx, cid);
+    const wasPublished = comp.publishedAt != null;
     assertCompVisible(comp, gate);
     await assertHostOrCo(deps, tx, cid, comp, caller);
     assertNoWithdrawJob(comp);
@@ -619,10 +621,11 @@ export async function publishCompetition(deps: CpDeps, caller: Caller, gate: Gat
     const n = await readCount(deps, tx, deps.db.collection(`competitions/${cid}/divisions`).count());
     if (n < 1) throw pre('DIVISION_REQUIRED');
     tx.update(deps.db.doc(`competitions/${cid}`), {
-      status: 'published', statusReason: null, publishedAt: FieldValue.serverTimestamp(),
+      status: 'published', statusReason: null,
+      ...(wasPublished ? { republishedAt: FieldValue.serverTimestamp() } : { publishedAt: FieldValue.serverTimestamp() }),
       stateVersion: FieldValue.increment(1), updatedAt: FieldValue.serverTimestamp()
     });
-    writeAudit(deps, tx, cid, caller, 'publish');
+    writeAudit(deps, tx, cid, caller, 'publish', wasPublished ? { republish: true } : {});
   });
   return { cid, status: 'published' };
 }
@@ -884,6 +887,85 @@ export async function removeDivision(
   return { cid, dvId, job: { id: jobId, done: r.done, processed: r.processed } };
 }
 
+/**
+ * 退回籌備（cpHost unpublish，需 ack；站長 12-03 定案、Opus 審查 P1-1／P2-1、顧問 §3.1311）：
+ * 只有主辦或管理員；published／postponed、未結束、未鎖名單、首場前且沒有已開打場次（第 11～13 步管理員也擋）。
+ * 交易內改 draft（statusReason、ageBasisAt 清成 null，寫 unpublishedAt），有待審／已核准報隊才啟動共用退件工作
+ * （cause:'unpublished'：報隊者與球員 cpMine 移除、每位報隊者一封站內信），交易外續跑。
+ * 守衛順序固定（P2-1），權限一定在任何狀態判斷之前；同一退回工作重送（賽事已是 draft）不寫任何文件、直接續跑（冪等）。
+ * 延期中退回也一樣清 statusReason，再次發布會直接變 published，不會回到 postponed（P3-8，模擬器測試有案例）。
+ * 待辦（P3-1，本批不修）：同一報隊者有多隊只收一封站內信，內文只寫第一隊隊名（withdraw-job notifiedHashes 去重）。
+ */
+export async function unpublishCompetition(
+  deps: CpDeps, caller: Caller, gate: GateResult, input: Record<string, unknown>
+): Promise<{ cid: string; status: 'draft'; entries: number; job: { id: string; done: boolean; processed: number } | null }> {
+  onlyKeys(input, ['action', 'cid', 'ack']);                                    // 1
+  const cid = requireId(input.cid, CID_RE, 'cid');
+  if (input.ack !== true) throw bad('ACK_REQUIRED');                            // 2
+  const nowMs = deps.now().getTime();
+  let jobId: string | null = null;
+  let entries = 0;
+  await deps.db.runTransaction(async (tx: Transaction) => {
+    jobId = null;
+    entries = 0;
+    const comp = await loadComp(deps, tx, cid);                                 // 3
+    assertCompVisible(comp, gate);                                              // 4
+    let access;                                                                 // 5 權限（排在所有狀態判斷之前）
+    try {
+      access = await hostAccess(deps, tx, cid, comp, caller);
+    } catch (e) {
+      if (e instanceof CpError && e.reason === 'NOT_HOST') throw deny('NOT_PRIMARY_HOST');
+      throw e;
+    }
+    if (!access.primary) throw deny('NOT_PRIMARY_HOST');
+    if (comp.deletingAt) throw pre('COMPETITION_DELETING');                     // 6
+    const wj = comp.withdrawJob;                                                // 7 冪等重送／其他工作
+    if (wj != null) {
+      if (wj.cause === 'unpublished' && comp.status === 'draft' && typeof wj.id === 'string' && wj.id) {
+        jobId = wj.id;
+        return;
+      }
+      throw pre('WITHDRAW_IN_PROGRESS');
+    }
+    if (comp.status !== 'published' && comp.status !== 'postponed') {         // 8
+      throw pre('STATUS_TRANSITION', { from: comp.status, to: 'draft' });
+    }
+    if (comp.endedAt) throw pre('COMPETITION_CLOSED');                          // 9
+    if (comp.hidden && !isAdmin(caller)) throw pre('COMPETITION_HIDDEN');       // 10
+    if (comp.rostersLockedAt) throw pre('ROSTERS_LOCKED');                      // 11（P1-1，管理員也擋）
+    if (nowMs >= comp.firstMatchAt.toMillis()) {                                // 12（管理員也擋）
+      throw pre('COMPETITION_STARTED', { field: 'firstMatchAt' });
+    }
+    const started = await readCount(deps, tx, deps.db.collection(`competitions/${cid}/matches`)
+      .where('status', 'in', STARTED_MATCH_STATUSES).limit(1).count());         // 13（管理員也擋）
+    if (started > 0) throw pre('COMPETITION_STARTED', { field: 'matches' });
+    // 讀：要退件的報隊數（1 次聚合讀；0 就不建工作，P3-2；同時當稽核的 entries）
+    entries = await readCount(deps, tx, deps.db.collection(`competitions/${cid}/entries`)
+      .where('status', 'in', ['pending', 'approved']).count());
+    // 寫
+    const now = FieldValue.serverTimestamp();
+    const patch: Record<string, unknown> = {
+      status: 'draft', statusReason: null, unpublishedAt: now,
+      // Q15（顧問 §3.1311 同意）：名單會全清，年齡基準日一併重設，再次發布後由第一筆名單重新固定
+      ageBasisAt: null,
+      updatedAt: now
+    };
+    if (entries > 0) {
+      jobId = startWithdrawJob(deps, tx, cid, caller, { cause: 'unpublished', dvIds: [] }); // 已含 stateVersion +1
+    } else {
+      patch.stateVersion = FieldValue.increment(1);
+    }
+    tx.update(deps.db.doc(`competitions/${cid}`), patch);
+    writeAudit(deps, tx, cid, caller, 'unpublish', { from: comp.status, entries });
+  });
+  if (!jobId) return { cid, status: 'draft', entries, job: null };
+  const r = await runWithdrawJob(deps, cid, jobId, {
+    deadlineMs: deps.now().getTime() + WITHDRAW_RUN_MS,
+    bannedWords: gate.bannedWords
+  });
+  return { cid, status: 'draft', entries, job: { id: jobId, done: r.done, processed: r.processed } };
+}
+
 const DELETE_CLEANUP_COLLECTION = 'cpDeleteCleanup';
 
 /**
@@ -933,6 +1015,7 @@ export const HOST_ACTIONS = {
   delete: deleteCompetition,
   switchHostToClub,
   removeDivision,
+  unpublish: unpublishCompetition,
   continueWithdrawJob,
   ...MATCH_HOST_ACTIONS,
   setDivisionRules,
