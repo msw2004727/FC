@@ -161,6 +161,18 @@ describe('isCoachOf：教練只能讀自己報的隊', () => {
     await assertSucceeds(get1(as('mo'), rp('cp_pub', 'pl_o1')));
   });
 
+  it('名單頁查詢形狀 teamId＋enId（FC-B listRosterPrivateOfEntry／listRosterMissingRealName）：代表、報隊教練可；只帶 enId 代表被拒；別隊代表、同隊沒報的教練被拒', async () => {
+    const q = (who: string, withTeam: boolean) => getDocs(query(collection(as(who), 'competitions/cp_pub/rosterPrivate'),
+      ...(withTeam ? [where('teamId', '==', 'club_c')] : []), where('enId', '==', 'en_c'), limit(100)));
+    await assertSucceeds(q('repc', true));
+    await assertSucceeds(q('coachc', true));
+    await assertSucceeds(q('host', true));
+    // 背號第三階段 Opus 審 P1-1：只帶 enId 時代表那一支證明不了，查詢被拒（原寫法）
+    await assertFails(q('repc', false));
+    await assertFails(q('repb', true));
+    await assertFails(q('coach2', true));
+  });
+
   it('教練 list 缺等值條件一律拒絕（rosterPrivate 沒帶 enId、entryPrivate 少任一條件）', async () => {
     const db = as('coachc');
     await assertFails(getDocs(query(collection(db, 'competitions/cp_pub/rosterPrivate'), limit(60))));
