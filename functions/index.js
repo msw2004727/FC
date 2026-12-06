@@ -34,6 +34,7 @@ const { createSubgroupInviteCallable } = require("./subgroup-invite");
 const { createReviewTeamJoinCallable } = require("./team-join-review");
 const { createUserTeamCallable } = require("./user-team-create");
 const { createTransferUserTeamCallable } = require("./team-transfer");
+const { createUpdateMyTeamMatchDataCallable } = require("./team-self-match-data");
 const { createDeleteTeamCallable } = require("./team-deletion");
 const { createDeleteEventCallable } = require("./event-deletion");
 const registrationGuards = require("./registration-guards");
@@ -4382,6 +4383,11 @@ exports.createUserTeam = createUserTeamCallable({ onCall, HttpsError, db, FieldV
 // T-090h：自建俱樂部轉移經理（見 team-transfer.js）；交易後站內信通知新舊經理。
 exports.transferUserTeam = createTransferUserTeamCallable({
   onCall, HttpsError, db, FieldValue, buildOperationLogPayload, logger,
+});
+
+// 站長 12-06（顧問 §3.1323）：一般成員自改本人背號／位置，同俱樂部現任成員背號先搶先贏（見 team-self-match-data.js）。
+exports.updateMyTeamMatchData = createUpdateMyTeamMatchDataCallable({
+  onCall, HttpsError, db, FieldValue, FieldPath, logger,
 });
 
 // 刪除俱樂部：可重入分批清成員 users、幹部角色重算、最後才刪 team 文件（見 team-deletion.js）。
