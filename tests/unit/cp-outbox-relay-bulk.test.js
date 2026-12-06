@@ -429,6 +429,8 @@ describe("cpOutboxRelay bulk handler（假 Firestore）", () => {
       lastError: "inbox_partial",
       toUid: "u1",
     });
+    // 重試中不是結束狀態，不寫 expireAt（顧問 §3.1263）
+    expect(db.read(OUTBOX_PATH).expireAt).toBeUndefined();
   });
 
   test("既有 kind 不受影響：cpCoHostAdded 仍用 COHOST_TITLE", async () => {

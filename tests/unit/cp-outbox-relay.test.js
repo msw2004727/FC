@@ -553,6 +553,27 @@ describe("cpOutboxRelay handler（假 Firestore）", () => {
     expect(db.paths("users/").filter((itemPath) => itemPath.includes("/inbox/"))).toEqual([]);
   });
 
+  // 顧問 §3.1263：結束狀態寫 expireAt（now＋30 天），供 cpOutbox 開 TTL 後自動清除；retrying 不寫。
+  test("結束狀態 sent／failed（max_attempts、event_too_old）／skipped 都寫 expireAt＝now＋30 天", async () => {
+    const want = T0 + 30 * 24 * 60 * 60 * 1000;
+    const { OUTBOX_RETAIN_MS } = require("../../functions/cp-outbox-relay");
+    expect(OUTBOX_RETAIN_MS).toBe(30 * 24 * 60 * 60 * 1000);
+    const cases = [
+      [validOutbox(), eventFor(), "sent"],
+      [validOutbox({ status: "retrying", attempts: 5 }), eventFor(), "failed"],
+      [validOutbox(), eventFor("out1", T0 - 7 * 60 * 60 * 1000), "failed"],
+      [validOutbox({ kind: "something_else" }), eventFor(), "skipped"],
+    ];
+    for (const [outbox, ev, status] of cases) {
+      const { db, handler } = loadRelay({ outbox });
+      await handler(ev);
+      const doc = db.read("cpOutbox/out1");
+      expect(doc.status).toBe(status);
+      // 假 Firestore 會把 Date 序列化成 ISO 字串
+      expect(new Date(doc.expireAt).getTime()).toBe(want);
+    }
+  });
+
   test("index.js 原文含 createCpOutboxRelayExports 與 require('./cp-outbox-relay')", () => {
     const src = fs.readFileSync(path.join(__dirname, "..", "..", "functions", "index.js"), "utf8");
     expect(src).toContain('require("./cp-outbox-relay")');

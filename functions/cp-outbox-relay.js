@@ -52,6 +52,12 @@ const WITHDRAWN_TITLE = "賽事報名已退件";
 const WITHDRAWN_CAUSES = Object.freeze(["divisionRemoved", "unpublished"]);
 const KIND_NEEDS_FIX = "cpRosterNeedsFix";
 const NEEDS_FIX_TITLE = "賽事名單需要調整";
+// 結束狀態（sent／failed／skipped）寫 expireAt，供 asia-main 對 cpOutbox 開 TTL 後自動清除（顧問 §3.1263）。
+// 開 TTL 與舊文件補寫是站長決定的另案；沒開 TTL 前這個欄位不會刪任何東西。
+const OUTBOX_RETAIN_MS = 30 * 24 * 60 * 60 * 1000;
+function expireAtOf(nowMs) {
+  return new Date(Number(nowMs) + OUTBOX_RETAIN_MS);
+}
 const TO_UID_MAX = 128;
 const INBOX_ID_PREFIX = "cpo_";
 const LINE_SOURCE = "cp_report";
@@ -327,6 +333,7 @@ async function deliverCoHost({
     logger.warn("[cpOutboxRelay] cohost no recipient", { outId, uid: maskUid(toUid) });
     await outboxRef.update({
       status: "sent",
+      expireAt: expireAtOf(nowMs),
       sentAt: FieldValue.serverTimestamp(),
       inboxWritten: 0,
       note: "no_recipient",
@@ -378,6 +385,7 @@ async function deliverCoHost({
 
   await outboxRef.update({
     status: "sent",
+    expireAt: expireAtOf(nowMs),
     sentAt: FieldValue.serverTimestamp(),
     inboxWritten,
     inboxDuplicate,
@@ -534,6 +542,7 @@ function createCpOutboxRelayHandler({
           if (status !== "pending" && status !== "retrying") return;
           tx.update(outboxRef, {
             status: "failed",
+            expireAt: expireAtOf(nowMs),
             failReason: "event_too_old",
             toUid: FieldValue.delete(),
             updatedAt: FieldValue.serverTimestamp(),
@@ -558,6 +567,7 @@ function createCpOutboxRelayHandler({
         if (!parsed.ok) {
           tx.update(outboxRef, {
             status: "skipped",
+            expireAt: expireAtOf(nowMs),
             failReason: parsed.reason,
             toUid: FieldValue.delete(),
             updatedAt: FieldValue.serverTimestamp(),
@@ -568,6 +578,7 @@ function createCpOutboxRelayHandler({
         if (attempts > MAX_ATTEMPTS) {
           tx.update(outboxRef, {
             status: "failed",
+            expireAt: expireAtOf(nowMs),
             failReason: "max_attempts",
             toUid: FieldValue.delete(),
             updatedAt: FieldValue.serverTimestamp(),
@@ -613,6 +624,7 @@ function createCpOutboxRelayHandler({
         logger.warn("[cpOutboxRelay] no admin recipient", { outId });
         await outboxRef.update({
           status: "sent",
+          expireAt: expireAtOf(nowMs),
           sentAt: FieldValue.serverTimestamp(),
           inboxWritten: 0,
           note: "no_recipient",
@@ -698,6 +710,7 @@ function createCpOutboxRelayHandler({
 
       await outboxRef.update({
         status: "sent",
+        expireAt: expireAtOf(nowMs),
         sentAt: FieldValue.serverTimestamp(),
         inboxWritten: inboxSummary.written,
         inboxDuplicate: inboxSummary.duplicate,
@@ -742,6 +755,7 @@ function createCpOutboxRelayExports({
 }
 
 module.exports = {
+  OUTBOX_RETAIN_MS,
   ADMIN_QUERY_LIMIT,
   BULK_TITLE,
   CP_DATABASE_ID,
