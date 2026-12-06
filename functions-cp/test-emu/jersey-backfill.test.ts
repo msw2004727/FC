@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { Timestamp } from 'firebase-admin/firestore';
 import { adminDb } from '../test-rules/_harness.js';
 import { MAIN, makeDeps, resetAll } from './_cp.js';
-import { planBackfill, applyBackfill, restoreBackfill } from '../src/cp/jersey-backfill.js';
+import { planBackfill, applyBackfill, restoreBackfill, type BackupRow } from '../src/cp/jersey-backfill.js';
 
 const DAY = 86400_000;
 const CID = 'cp_AAAAAAAAAAAAAAAAAAAA';
@@ -312,7 +312,8 @@ describe('jersey-backfill emu', () => {
 
     await adminDb().doc(`competitions/${CID}/roster/${PL1}`).update({ number: 42 });
 
-    const parsed = JSON.parse(backupContent!) as { rows: Array<{ cid: string; plId: string; from: number | null; to: number | null; updateTimeMs: number }> };
+    const parsed = JSON.parse(backupContent!) as { rows: BackupRow[] };
+    expect(parsed.rows.every(r => r.enId === EN1)).toBe(true);
     const res = await restoreBackfill(deps, parsed.rows, { limit: 500 });
     expect(res.restored).toBe(1);
     expect(res.skipped).toBe(1);
@@ -325,5 +326,62 @@ describe('jersey-backfill emu', () => {
     const p2 = (await adminDb().doc(`competitions/${CID}/rosterPrivate/${PL2}`).get()).data() as Record<string, unknown>;
     expect(p2.numberSource).toBeUndefined();
     expect(p2.numberBackfilledAt).toBeUndefined();
+  });
+
+  it('apply：規劃後該列已被其他批次補過（有 numberBackfilledAt）→ 整隊不寫、conflicts=1', async () => {
+    await seedComp();
+    await seedEntry(CID, EN1, TEAM);
+    await seedPlayer(CID, EN1, TEAM, PL1, { number: 5, createdAt: new Date(Date.now() - 2000), uid: U1 });
+    await seedPlayer(CID, EN1, TEAM, PL2, { number: 6, createdAt: new Date(Date.now() - 1000), uid: U2 });
+    await seedMain(TEAM, { [U1]: '7', [U2]: '8' }, { [U1]: {}, [U2]: {} });
+    const deps = makeDeps();
+    const plan = await planBackfill(deps, { nowMs: Date.now() });
+    expect(plan.totals.changes).toBe(2);
+    await adminDb().doc(`competitions/${CID}/rosterPrivate/${PL2}`).update({ numberBackfilledAt: Timestamp.now() });
+    const res = await applyBackfill(deps, plan, { limit: 500, backupPath: '/tmp/jersey-fake-backup.json', writeFile: () => {} });
+    expect(res.written).toBe(0);
+    expect(res.conflicts).toBe(1);
+    expect((await adminDb().doc(`competitions/${CID}/roster/${PL1}`).get()).get('number')).toBe(5);
+  });
+
+  async function applyTwoRows(): Promise<{ deps: ReturnType<typeof makeDeps>; rows: BackupRow[] }> {
+    await seedComp();
+    await seedEntry(CID, EN1, TEAM);
+    await seedPlayer(CID, EN1, TEAM, PL1, { number: 5, createdAt: new Date(Date.now() - 2000), uid: U1 });
+    await seedPlayer(CID, EN1, TEAM, PL2, { number: 6, createdAt: new Date(Date.now() - 1000), uid: U2 });
+    await seedMain(TEAM, { [U1]: '7', [U2]: '8' }, { [U1]: {}, [U2]: {} });
+    const deps = makeDeps();
+    const plan = await planBackfill(deps, { nowMs: Date.now() });
+    let backupContent = '';
+    const res = await applyBackfill(deps, plan, { limit: 500, backupPath: '/tmp/jersey-fake-backup.json', writeFile: (_p, s) => { backupContent = s; } });
+    expect(res.written).toBe(2);
+    return { deps, rows: (JSON.parse(backupContent) as { rows: BackupRow[] }).rows };
+  }
+
+  it('restore 只整隊還原：一隊 2 筆、limit 1 → 一筆都不還原', async () => {
+    const { deps, rows } = await applyTwoRows();
+    const res = await restoreBackfill(deps, rows, { limit: 1 });
+    expect(res.restored).toBe(0);
+    expect(res.stoppedAtLimit).toBe(true);
+    expect((await adminDb().doc(`competitions/${CID}/roster/${PL1}`).get()).get('number')).toBe(7);
+    expect((await adminDb().doc(`competitions/${CID}/roster/${PL2}`).get()).get('number')).toBe(8);
+  });
+
+  it('restore：舊號已被改號範圍外的列佔用 → 整隊不還原', async () => {
+    const { deps, rows } = await applyTwoRows();
+    const PL3 = 'pl_CCCCCCCCCCCCCCCCCCCC';
+    await seedPlayer(CID, EN1, TEAM, PL3, { number: 5, createdAt: new Date(), uid: 'u3', source: 'self', numberSource: 'self' });
+    const res = await restoreBackfill(deps, rows, { limit: 500 });
+    expect(res.restored).toBe(0);
+    expect(res.skipped).toBe(2);
+    expect((await adminDb().doc(`competitions/${CID}/roster/${PL1}`).get()).get('number')).toBe(7);
+    expect((await adminDb().doc(`competitions/${CID}/roster/${PL2}`).get()).get('number')).toBe(8);
+    const p1 = (await adminDb().doc(`competitions/${CID}/rosterPrivate/${PL1}`).get()).data() as Record<string, unknown>;
+    expect(p1.numberBackfilledAt).toBeTruthy();
+  });
+
+  it('restore：備份列缺 enId → 拒絕', async () => {
+    const bad = [{ cid: CID, plId: PL1, from: 5, to: 7, updateTimeMs: 0 }] as unknown as BackupRow[];
+    await expect(restoreBackfill(makeDeps(), bad, { limit: 500 })).rejects.toThrow('BAD_BACKUP_ROW');
   });
 });

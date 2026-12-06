@@ -390,6 +390,7 @@ export async function planBackfill(
 // ── 寫入 ─────────────────────────────────────────────────────────────
 export interface BackupRow {
   cid: string;
+  enId: string;
   plId: string;
   from: number | null;
   to: number | null;
@@ -430,7 +431,7 @@ export async function applyBackfill(
   const backupRows: BackupRow[] = [];
   for (const j of jobs) {
     for (const ch of j.changes) {
-      backupRows.push({ cid: j.cid, plId: ch.plId, from: ch.from, to: ch.to, updateTimeMs: ch.updateTimeMs });
+      backupRows.push({ cid: j.cid, enId: j.enId, plId: ch.plId, from: ch.from, to: ch.to, updateTimeMs: ch.updateTimeMs });
     }
   }
   opts.writeFile(opts.backupPath, JSON.stringify({
@@ -461,6 +462,8 @@ export async function applyBackfill(
         if (rp.get('numberSource') != null) return 'conflict';
         if (rp.get('numberEditedAt') != null) return 'conflict';
         if (rp.get('removedAt') != null) return 'conflict';
+        // 規劃後才被其他批次補過的列（顧問審查修正）
+        if (rp.get('numberBackfilledAt') != null) return 'conflict';
         const ut = rs.updateTime;
         if (!ut || ut.toMillis() !== ch.updateTimeMs) return 'conflict';
       }
@@ -500,33 +503,77 @@ export async function restoreBackfill(
   deps: CpDeps,
   backup: BackupRow[],
   opts: { limit: number }
-): Promise<{ restored: number; skipped: number }> {
-  if (!Number.isInteger(opts.limit) || opts.limit < 1) {
+): Promise<{ restored: number; skipped: number; stoppedAtLimit: boolean }> {
+  if (!Number.isInteger(opts.limit) || opts.limit < 1 || opts.limit > 500) {
     throw new Error('BAD_LIMIT');
   }
+  // 整隊還原（顧問審查修正）：同一隊只還原一部分時，舊流水號可能與沒還原列的俱樂部背號撞號。
+  const groups = new Map<string, BackupRow[]>();
+  for (const row of backup) {
+    if (!row || typeof row.cid !== 'string' || typeof row.enId !== 'string' || typeof row.plId !== 'string') {
+      throw new Error('BAD_BACKUP_ROW');
+    }
+    const key = `${row.cid}/${row.enId}`;
+    const list = groups.get(key);
+    if (list) list.push(row);
+    else groups.set(key, [row]);
+  }
+
   let restored = 0;
   let skipped = 0;
-  for (const row of backup) {
-    if (restored >= opts.limit) break;
-    const rosterRef = deps.db.doc(`competitions/${row.cid}/roster/${row.plId}`);
-    const rpRef = deps.db.doc(`competitions/${row.cid}/rosterPrivate/${row.plId}`);
-    const done = await deps.db.runTransaction(async (tx) => {
-      const rs = await tx.get(rosterRef);
-      const rp = await tx.get(rpRef);
-      if (!rs.exists || !rp.exists) return false;
-      const nRaw = rs.get('number');
-      const n = typeof nRaw === 'number' && Number.isInteger(nRaw) ? nRaw : null;
-      if (n !== row.to) return false;
-      if (rp.get('numberBackfilledAt') == null) return false;
-      tx.update(rosterRef, { number: row.from });
-      tx.update(rpRef, {
-        numberSource: FieldValue.delete(),
-        numberBackfilledAt: FieldValue.delete()
-      });
-      return true;
+  let collected = 0;
+  let stoppedAtLimit = false;
+  for (const rows of groups.values()) {
+    if (collected + rows.length > opts.limit) {
+      stoppedAtLimit = true;
+      continue;
+    }
+    collected += rows.length;
+    const { cid, enId } = rows[0];
+    const n = await deps.db.runTransaction(async (tx) => {
+      const rosterRefs = rows.map(r => deps.db.doc(`competitions/${cid}/roster/${r.plId}`));
+      const rpRefs = rows.map(r => deps.db.doc(`competitions/${cid}/rosterPrivate/${r.plId}`));
+      const rosterSnaps: DocumentSnapshot[] = [];
+      const rpSnaps: DocumentSnapshot[] = [];
+      for (const r of rosterRefs) rosterSnaps.push(await tx.get(r));
+      for (const r of rpRefs) rpSnaps.push(await tx.get(r));
+      // 只還原仍是腳本寫入值的列；手改過、已刪的列不動
+      const restorable: number[] = [];
+      for (let i = 0; i < rows.length; i++) {
+        const rs = rosterSnaps[i];
+        const rp = rpSnaps[i];
+        if (!rs.exists || !rp.exists) continue;
+        const nRaw = rs.get('number');
+        const cur = typeof nRaw === 'number' && Number.isInteger(nRaw) ? nRaw : null;
+        if (cur !== rows[i].to) continue;
+        if (rp.get('numberBackfilledAt') == null) continue;
+        restorable.push(i);
+      }
+      if (restorable.length === 0) return 0;
+      // 交易內重讀整隊：舊號已被不還原的列佔用就整隊不還原
+      const restoring = new Set(restorable.map(i => rows[i].plId));
+      const teamSnap = await tx.get(deps.db.collection(`competitions/${cid}/roster`).where('enId', '==', enId).limit(300));
+      const heldByOthers = new Set<number>();
+      for (const d of teamSnap.docs) {
+        if (restoring.has(d.id)) continue;
+        const v = d.get('number');
+        if (typeof v === 'number' && Number.isInteger(v)) heldByOthers.add(v);
+      }
+      for (const i of restorable) {
+        const from = rows[i].from;
+        if (from !== null && heldByOthers.has(from)) return 0;
+      }
+      for (const i of restorable) {
+        tx.update(rosterRefs[i], { number: rows[i].from });
+        tx.update(rpRefs[i], {
+          numberSource: FieldValue.delete(),
+          numberBackfilledAt: FieldValue.delete()
+        });
+      }
+      return restorable.length;
     });
-    if (done) restored += 1;
-    else skipped += 1;
+    restored += n;
+    skipped += rows.length - n;
   }
-  return { restored, skipped };
+  return { restored, skipped, stoppedAtLimit };
 }

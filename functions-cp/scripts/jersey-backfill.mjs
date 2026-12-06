@@ -113,7 +113,7 @@ async function main() {
     const raw = JSON.parse(fs.readFileSync(args.restore, 'utf8'));
     if (!raw || !Array.isArray(raw.rows)) throw new Error('BAD_BACKUP_FILE');
     const res = await restoreBackfill(deps, raw.rows, { limit: args.limit });
-    console.log(`還原 ${res.restored} 筆、略過 ${res.skipped} 筆`);
+    console.log(`還原 ${res.restored} 筆、略過 ${res.skipped} 筆${res.stoppedAtLimit ? '；有整隊超過 --limit 未處理，請加大 --limit 再跑' : ''}`);
     return;
   }
 
