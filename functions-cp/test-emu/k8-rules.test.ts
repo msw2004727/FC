@@ -344,6 +344,46 @@ describe('組別比賽規則', () => {
     await fails(call(handleCpHost, ADMIN, rulesCall(cancelled, legacyPayload())), 'COMPETITION_CLOSED');
   });
 
+  // 組別 allowDupJersey（站長 12-07）：只改開關不算計分改動，但結束／取消守門照舊在前（Opus 審查 P3-5）。
+  it('只改 allowDupJersey：寬限外主辦 COMPETITION_ENDED、已取消 COMPETITION_CLOSED，且不寫', async () => {
+    const mine = await setupComp(['甲', '乙'], { host: TESTER });
+    await adminDb().doc(`competitions/${mine.cid}`).update({
+      endedAt: Timestamp.fromMillis(Date.now() + LATER - 4 * DAY),
+      endedBy: 'confirm'
+    });
+    await fails(call(handleCpHost, TESTER, rulesCall(mine, legacyPayload(), { allowDupJersey: true }), later()), 'COMPETITION_ENDED');
+    expect((await adminDb().doc(`competitions/${mine.cid}/divisions/${mine.dvId}`).get()).get('allowDupJersey')).toBeUndefined();
+
+    const cancelled = await setupComp(['甲', '乙']);
+    await adminDb().doc(`competitions/${cancelled.cid}`).update({ status: 'cancelled' });
+    await fails(call(handleCpHost, ADMIN, rulesCall(cancelled, legacyPayload(), { allowDupJersey: true })), 'COMPETITION_CLOSED');
+    expect((await adminDb().doc(`competitions/${cancelled.cid}/divisions/${cancelled.dvId}`).get()).get('allowDupJersey')).toBeUndefined();
+  });
+
+  it('已有確認比分時只改 allowDupJersey：不要求原因、不重算、不發公告，稽核記 from／to', async () => {
+    const c = await setupComp(['甲', '乙']);
+    await generate(c);
+    await record(c, '甲', '乙', 1, 0);
+    const before = (await standingOf(c))!;
+    const res = await ok<{ recomputed: boolean }>(call(
+      handleCpHost, ADMIN, rulesCall(c, legacyPayload(), { allowDupJersey: true })
+    ));
+    expect(res.recomputed).toBe(false);
+    expect((await standingOf(c))!.version).toBe(before.version);
+    const dv = await adminDb().doc(`competitions/${c.cid}/divisions/${c.dvId}`).get();
+    expect(dv.get('allowDupJersey')).toBe(true);
+    expect(dv.get('rulesChangedAt')).toBeUndefined();
+    const notices = (await adminDb().doc(`competitions/${c.cid}`).get()).get('notices') as Array<{ text?: string }> | undefined;
+    expect((notices ?? []).some(n => String(n.text ?? '').includes('比賽規則於'))).toBe(false);
+    const audits = (await adminDb().collection(`competitions/${c.cid}/audits`).get()).docs
+      .filter(d => d.get('action') === 'setDivisionRules');
+    expect(audits).toHaveLength(1);
+    expect(audits[0].get('details.changed')).toEqual([]);
+    expect(audits[0].get('details.reason')).toBeNull();
+    expect(audits[0].get('details.recomputed')).toBe(false);
+    expect(audits[0].get('details.allowDupJersey')).toEqual({ from: false, to: true });
+  });
+
   it('先排賽程、尚未登錄比分就改勝分，隊名不變', async () => {
     const c = await setupComp(['甲', '乙']);
     await generate(c);

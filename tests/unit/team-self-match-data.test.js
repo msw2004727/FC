@@ -651,4 +651,27 @@ describe("updateMyTeamMatchData allowDupJersey（站長 12-07：缺值＝允許�
     expect(err.message).toBe("JERSEY_TAKEN");
     expect(fake.writesTo("teams/")).toHaveLength(0);
   });
+
+  test("交易外讀到不允許（已讀現任成員）、交易內已改成允許 → 依交易內的值放行，一次寫入（Opus 審查 P3-5）", async () => {
+    const seed = {
+      [`teams/${TEAM}`]: baseTeam({
+        allowDupJersey: false,
+        memberMatchData: { "U-m2": { jerseyNumber: "7" } },
+      }),
+      "users/U-m1": baseUser("U-m1"),
+      "users/U-m2": baseUser("U-m2"),
+    };
+    const { fake, call } = setup({ seed });
+    const wrappedRun = fake.db.runTransaction;
+    let runs = 0;
+    fake.db.runTransaction = (cb) => {
+      runs += 1;
+      if (runs === 1) fake.touch(`teams/${TEAM}`, { allowDupJersey: true });
+      return wrappedRun(cb);
+    };
+    const result = await call({ teamId: TEAM, jerseyNumber: "7", position: "" });
+    expect(result).toEqual({ ok: true });
+    expect(runs).toBe(1);
+    expect(fake.get(`teams/${TEAM}`).memberMatchData["U-m1"].jerseyNumber).toBe("7");
+  });
 });
