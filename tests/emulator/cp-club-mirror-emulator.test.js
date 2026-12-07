@@ -167,7 +167,7 @@ describe("回填 × 真 Emulator", () => {
       runTransaction: async (fn) => {
         if (!injected) {
           injected = true;
-          // 主站移除隊長 A，觸發器照現況判斷（無鏡像＋無代表 → 不寫）
+          // 主站移除主席 A，觸發器照現況判斷（無鏡像＋無代表 → 不寫）
           const event = await writeTeamAndEvent("tm_emu_bf_a", { name: "甲", image: ASIA_URL("a.webp") });
           await expect(handler()(event)).resolves.toEqual({ status: "skip-no-reps" });
           // 主站改了 seed 隊的代表，觸發器尚未跑（模擬延遲）

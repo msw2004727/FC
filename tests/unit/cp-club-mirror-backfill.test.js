@@ -297,7 +297,7 @@ describe("execute", () => {
     const world = baseWorld();
     const { plan } = await dryRunPlan(world);
     world.hooks.beforeTx = (id, { put, store }) => {
-      // create：隊長被移除（觸發器判 skip-no-reps 不寫）→ 回填不得再用舊資料建立
+      // create：主席被移除（觸發器判 skip-no-reps 不寫）→ 回填不得再用舊資料建立
       if (id === "tm_b") put("teams", "tm_b", { name: "乙隊" });
       // update：主站改名 → 計畫內容已過期
       if (id === "tm_cleared") put("teams", "tm_cleared", { name: "改名了" });

@@ -10,17 +10,17 @@
  *   hasString 明定字串 size() > 0，故空字串會被拒絕；此處不是 trim 驗證。
  * - update：isTeamOwner() 依既有文件的 captainUid／creatorUid／ownerUid 判斷；
  *   擁有者或 canManageAnyTeam() 可更新任意欄位。
- * - 領隊／教練的 isTeamStaffFieldsOnly() 不包含基本資料欄位；
+ * - 經理／教練的 isTeamStaffFieldsOnly() 不包含基本資料欄位；
  *   一般成員的 isTeamMemberCountOnly() 僅容許 members／updatedAt。
  * - 使用 enabled:true 的 userPermissionGrants 個別授權；
  *   不種 rolePermissions，避免將 admin 角色誤當成全隊管理授權。
  * - affectedKeys() 比較實際差異，不是 payload 的鍵清單；
- *   完整編輯 patch 的每個欄位均與種子不同，包含經理 UID、圖片及時間；
+ *   完整編輯 patch 的每個欄位均與種子不同，包含主席 UID、圖片及時間；
  *   eduSettings 先種入物件，確保 deleteField() 產生實際刪除。
  * - B 編輯 patch 不含 members，因此不對夾帶 members 寫斷言。
  *   依附件 Rules，owner／全隊管理授權分支無欄位白名單；
  *   staff／member 分支即使允許 members，也不允許夾帶本檔基本資料變更。
- * - 經理轉移後，沒有 creatorUid／ownerUid 或其他授權的原經理失去編輯權；
+ * - 主席轉移後，沒有 creatorUid／ownerUid 或其他授權的原主席失去編輯權；
  *   這是 A 既有語意，不是 B 新增限制。
  *
  * // ASSUMPTION: 本次僅依附件產碼，未執行 Rules emulator；
@@ -83,13 +83,13 @@ const CREATE_PAYLOAD = {
   name: "新俱樂部",
   nameEn: "New Club",
   nationality: "台灣",
-  captain: "原經理",
-  captainName: "原經理",
+  captain: "原主席",
+  captainName: "原主席",
   captainUid: CAP,
-  leaders: ["原領隊"],
-  leaderNames: ["原領隊"],
+  leaders: ["原經理"],
+  leaderNames: ["原經理"],
   leaderUids: [LEAD],
-  leader: "原領隊",
+  leader: "原經理",
   leaderUid: LEAD,
   coaches: ["原教練"],
   coachNames: ["原教練"],
@@ -132,7 +132,7 @@ const CREATE_PAYLOAD = {
 };
 
 // 完整非教學型編輯契約，含新圖片及寫入層轉換後的 eduSettings。
-// captainUid 也實際改變：驗證授權來自寫入前的文件，而非寫入後的新經理。
+// captainUid 也實際改變：驗證授權來自寫入前的文件，而非寫入後的新主席。
 // ASSUMPTION: sportTag 使用 football／basketball，contactLinks.platform 使用
 // website 作為固定測試值；附件 teams Rules 不驗證這些選項代碼。
 const UPDATE_PATCH = {
@@ -145,14 +145,14 @@ const UPDATE_PATCH = {
   bio: "更新後的俱樂部介紹",
   contactLinksEnabled: false,
   contactLinks: [],
-  leader: "新領隊",
+  leader: "新經理",
   leaderUid: NEXT_LEAD,
-  leaders: ["新領隊"],
+  leaders: ["新經理"],
   leaderUids: [NEXT_LEAD],
-  leaderNames: ["新領隊"],
-  captain: "新經理",
+  leaderNames: ["新經理"],
+  captain: "新主席",
   captainUid: NEXT_CAP,
-  captainName: "新經理",
+  captainName: "新主席",
   coaches: ["新教練"],
   coachUids: [NEXT_COACH],
   coachNames: ["新教練"],
@@ -176,11 +176,11 @@ const CREATE_DENIED_MATRIX = [
 ];
 
 const EDIT_MATRIX = [
-  ["經理", CAP, {}, true],
+  ["主席", CAP, {}, true],
   ["僅建立者欄位符合自己的使用者", CREATOR, { creatorUid: CREATOR }, true],
   ["僅擁有者欄位符合自己的使用者", OWNER, { ownerUid: OWNER }, true],
   ["具全隊管理個別授權的使用者", MANAGER, {}, true],
-  ["領隊", LEAD, {}, false],
+  ["經理", LEAD, {}, false],
   ["教練", COACH, {}, false],
   ["一般成員", MEM, {}, false],
   ["外部使用者", OUTSIDER, {}, false],
@@ -282,7 +282,7 @@ afterAll(async () => {
 });
 
 describe("建立俱樂部：完整契約與個別授權", () => {
-  test("一般使用者具建立授權，以自己為經理且不帶建立者或擁有者欄位可建立", async () => {
+  test("一般使用者具建立授權，以自己為主席且不帶建立者或擁有者欄位可建立", async () => {
     await assertSucceeds(createTeam(authAs(CAP), CREATE_PAYLOAD));
   });
 
@@ -296,7 +296,7 @@ describe("建立俱樂部：完整契約與個別授權", () => {
     );
   });
 
-  test("具全隊管理個別授權者可以自己為經理建立", async () => {
+  test("具全隊管理個別授權者可以自己為主席建立", async () => {
     await assertSucceeds(
       createTeam(authAs(MANAGER), {
         ...CREATE_PAYLOAD,
@@ -353,7 +353,7 @@ describe("編輯基本資料：完整欄位與既有文件身分", () => {
     async (_label, uid, ownerFields, allowed) => {
       if (Object.keys(ownerFields).length > 0) {
         // creator／owner 案例各自只加一個身分欄位；
-        // captainUid 仍是 CAP，確保成功來源不是經理身分。
+        // captainUid 仍是 CAP，確保成功來源不是主席身分。
         await testEnv.withSecurityRulesDisabled(async (ctx) => {
           await updateDoc(
             doc(ctx.firestore(), "teams", TEAM_MAIN),
@@ -371,8 +371,8 @@ describe("編輯基本資料：完整欄位與既有文件身分", () => {
   );
 });
 
-describe("經理轉移：保留既有授權語意", () => {
-  test("經理可轉移給他人，轉移後原經理不得再修改基本資料", async () => {
+describe("主席轉移：保留既有授權語意", () => {
+  test("主席可轉移給他人，轉移後原主席不得再修改基本資料", async () => {
     // 此種子沒有 creatorUid／ownerUid。
     // CAP 只有 team.create，不具有任何編輯用的全隊管理授權。
     await assertSucceeds(
@@ -380,11 +380,11 @@ describe("經理轉移：保留既有授權語意", () => {
     );
 
     // 必須再次改變基本資料，不能重送相同 patch 形成只有時間變更的寫入。
-    // 原經理仍有 users 的隊伍關聯，但成員分支不允許改 name。
+    // 原主席仍有 users 的隊伍關聯，但成員分支不允許改 name。
     // 這是 A 既有語意：isTeamOwner 讀取轉移完成後的 resource.data。
     await assertFails(
       updateDoc(doc(authAs(CAP), "teams", TEAM_MAIN), {
-        name: "原經理再次修改的名稱",
+        name: "原主席再次修改的名稱",
         updatedAt: serverTimestamp(),
       })
     );

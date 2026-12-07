@@ -1,5 +1,5 @@
 // 俱樂部小組 teams/{teamId}/subgroups/{sgId} Rules（2026-12-02，FC-B 第一段）。
-// 讀：本隊成員／幹部／全站管理；建刪改名：經理、領隊以上；貼標：教練以上，一次加一位本隊成員；sgId 限 sg01～sg20。
+// 讀：本隊成員／幹部／全站管理；建刪改名：主席、經理以上；貼標：教練以上，一次加一位本隊成員；sgId 限 sg01～sg20。
 const fs = require("fs");
 const path = require("path");
 const {
@@ -123,8 +123,8 @@ beforeEach(async () => {
 
 describe("讀取", () => {
   test.each([
-    ["經理", CAPTAIN],
-    ["領隊", LEADER],
+    ["主席", CAPTAIN],
+    ["經理", LEADER],
     ["教練", COACH],
     ["教練（users 沒寫 teamIds）", COACH_NO_KEY],
     ["成員", MEMBER],
@@ -147,8 +147,8 @@ describe("讀取", () => {
 
 describe("建立", () => {
   test.each([
-    ["經理", CAPTAIN],
-    ["領隊", LEADER],
+    ["主席", CAPTAIN],
+    ["經理", LEADER],
     ["全站管理", ADMIN],
   ])("%s可建立", async (_label, uid) => {
     await assertSucceeds(setDoc(sgRef(as(uid), "sg02"), newGroup(uid)));
@@ -200,7 +200,7 @@ describe("建立", () => {
 });
 
 describe("改名與貼標", () => {
-  test("經理、領隊可改名；教練、成員不能改名", async () => {
+  test("主席、經理可改名；教練、成員不能改名", async () => {
     await assertSucceeds(updateDoc(sgRef(as(CAPTAIN), "sg01"), { name: "甲隊", updatedAt: serverTimestamp() }));
     await assertSucceeds(updateDoc(sgRef(as(LEADER), "sg01"), { name: "乙隊", updatedAt: serverTimestamp() }));
     await assertFails(updateDoc(sgRef(as(COACH), "sg01"), { name: "丙隊", updatedAt: serverTimestamp() }));
@@ -222,7 +222,7 @@ describe("改名與貼標", () => {
     await assertSucceeds(updateDoc(sgRef(as(COACH), "sg01"), { memberUids: [MEMBER, OWNER_NO_KEY], updatedAt: serverTimestamp() }));
   });
 
-  test("經理可加成員；全站管理可貼標", async () => {
+  test("主席可加成員；全站管理可貼標", async () => {
     await assertSucceeds(updateDoc(sgRef(as(CAPTAIN), "sg01"), { memberUids: [MEMBER, MEMBER2], updatedAt: serverTimestamp() }));
     await assertSucceeds(updateDoc(sgRef(as(ADMIN), "sg01"), { memberUids: [MEMBER2], updatedAt: serverTimestamp() }));
   });
@@ -290,7 +290,7 @@ describe("改名與貼標", () => {
 });
 
 describe("刪除", () => {
-  test("經理、領隊、全站管理可刪", async () => {
+  test("主席、經理、全站管理可刪", async () => {
     await assertSucceeds(deleteDoc(sgRef(as(CAPTAIN), "sg01")));
     await testEnv.withSecurityRulesDisabled(async (ctx) => {
       const db = ctx.firestore();
@@ -330,7 +330,7 @@ describe("撤職後", () => {
     await assertFails(updateDoc(sgRef(as(COACH_NO_KEY), "sg01"), { memberUids: [], updatedAt: serverTimestamp() }));
   });
 
-  test("領隊撤職後不能建、改名、刪", async () => {
+  test("經理撤職後不能建、改名、刪", async () => {
     await revoke({ leaderUids: [] }, { uid: LEADER, data: { teamIds: [] } });
     await assertFails(getDoc(sgRef(as(LEADER), "sg01")));
     await assertFails(setDoc(sgRef(as(LEADER), "sg02"), newGroup(LEADER)));

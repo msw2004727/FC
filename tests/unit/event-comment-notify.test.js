@@ -40,7 +40,7 @@ function admin(uid, docId = uid) {
 }
 
 describe("resolveCommentNotifyRecipients：收件人與 Rules isCommentManager 一致", () => {
-  test("主辦／擁有者／隊長／委託＋管理員，先活動管理者再管理員", () => {
+  test("主辦／擁有者／captainUid／委託＋管理員，先活動管理者再管理員", () => {
     const result = resolveCommentNotifyRecipients({
       eventData: { creatorUid: "c1", ownerUid: "o1", captainUid: "k1", delegateUids: ["d1", "d2"] },
       authorUid: "u9",

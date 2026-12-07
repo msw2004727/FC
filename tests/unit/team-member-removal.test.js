@@ -31,8 +31,8 @@ function seedDocs(extra = {}) {
     },
     "teams/tm_b": { id: "tm_b", name: "B 隊" },
     "teams/tm_c": { id: "tm_c", name: "C 隊" },
-    "users/U-cap": { uid: "U-cap", displayName: "隊長", role: "captain", ...membership([TEAM]) },
-    "users/U-lead": { uid: "U-lead", displayName: "領隊", role: "coach", ...membership([TEAM]) },
+    "users/U-cap": { uid: "U-cap", displayName: "主席", role: "captain", ...membership([TEAM]) },
+    "users/U-lead": { uid: "U-lead", displayName: "經理", role: "coach", ...membership([TEAM]) },
     "users/U-coach": { uid: "U-coach", displayName: "教練", role: "coach", ...membership([TEAM]) },
     "users/U-m1": { uid: "U-m1", displayName: "小明", role: "user", ...membership([TEAM]) },
     "users/U-m2": { uid: "U-m2", name: "小華", role: "user", ...membership([TEAM]) },
@@ -64,7 +64,7 @@ function setup({
   return { fake, handler, call, logger, getCallerAccessContext };
 }
 
-// 測試同步更新：權限碼回歸案例用非擁有者領隊，保留既有門檻覆蓋。
+// 測試同步更新：權限碼回歸案例用非擁有者經理，保留既有門檻覆蓋。
 function setupNonOwner(options = {}) {
   return setup({ ...options, callerUid: "U-lead" });
 }
@@ -201,7 +201,7 @@ describe("removeTeamMember 輸入與權限（失敗一律不寫任何東西）",
     await expect(call({ teamId: TEAM, memberUid: "U-m1" })).resolves.toMatchObject({ ok: true, alreadyRemoved: false });
   });
 
-  test("領隊與教練（幹部且 coach 以上）也能剔除一般隊員", async () => {
+  test("經理與教練（幹部且 coach 以上）也能剔除一般隊員", async () => {
     for (const uid of ["U-lead", "U-coach"]) {
       const { call } = setup({ access: createAccess({ role: "coach" }) });
       await expect(call({ teamId: TEAM, memberUid: "U-m1" }, uid)).resolves.toMatchObject({ ok: true });
@@ -211,7 +211,7 @@ describe("removeTeamMember 輸入與權限（失敗一律不寫任何東西）",
 
 describe("removeTeamMember 被剔者限制", () => {
   test.each([
-    ["隊長", "U-cap"], ["領隊", "U-lead"], ["教練", "U-coach"],
+    ["主席", "U-cap"], ["經理", "U-lead"], ["教練", "U-coach"],
   ])("被剔者是%s → TARGET_IS_STAFF", async (_label, memberUid) => {
     const { call, fake } = setup();
     expect(await rejection(call({ teamId: TEAM, memberUid })))
@@ -339,8 +339,8 @@ describe("removeTeamMember 寫入內容", () => {
     expect(log.data).toMatchObject({
       type: "team_member_remove",
       typeName: "移除隊員",
-      content: `隊長 將「小明」移出「${TEAM_NAME}」`,
-      operator: "隊長",
+      content: `主席 將「小明」移出「${TEAM_NAME}」`,
+      operator: "主席",
       actorUid: "U-cap",
       source: "callable",
       createdAt: "SERVER_TS",
@@ -352,7 +352,7 @@ describe("removeTeamMember 寫入內容", () => {
     const { call, fake } = setup({ docs });
     await call({ teamId: TEAM, memberUid: "U-noname" });
     const { content } = fake.writesTo("operationLogs/")[0].data;
-    expect(content).toBe(`隊長 將「隊員」移出「${TEAM_NAME}」`);
+    expect(content).toBe(`主席 將「隊員」移出「${TEAM_NAME}」`);
     expect(content).not.toMatch(/U-/);
   });
 
@@ -418,7 +418,7 @@ describe("removeTeamMember 審查退修（P3 與測試強化）", () => {
     const withName = setup({ docs });
     await withName.call({ teamId: TEAM, memberUid: "U-m1" });
     expect(withName.fake.writesTo("operationLogs/")[0].data).toMatchObject({
-      operator: "領隊", content: `正式姓名 將「小明」移出「${TEAM_NAME}」`,
+      operator: "主席", content: `正式姓名 將「小明」移出「${TEAM_NAME}」`,
     });
 
     const docs2 = seedDocs();
@@ -432,7 +432,7 @@ describe("removeTeamMember 審查退修（P3 與測試強化）", () => {
     const docs = seedDocs({ "users/U-both": { uid: "U-both", name: "正式姓名", displayName: "LINE 暱稱", ...membership([TEAM]) } });
     const { call, fake } = setup({ docs });
     await call({ teamId: TEAM, memberUid: "U-both" });
-    expect(fake.writesTo("operationLogs/")[0].data.content).toBe(`隊長 將「正式姓名」移出「${TEAM_NAME}」`);
+    expect(fake.writesTo("operationLogs/")[0].data.content).toBe(`主席 將「正式姓名」移出「${TEAM_NAME}」`);
   });
 
   test("測試同步更新：偽造 id 欄位 → 別隊成員視為 alreadyRemoved、不被動到", async () => {

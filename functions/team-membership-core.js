@@ -85,7 +85,7 @@ function isFirestoreError(error, name) {
 
 // 對應 A js/config.js _BASE_ROLES 的 label。
 const ROLE_LABELS = Object.freeze({
-  user: "一般用戶", coach: "教練", captain: "領隊", venue_owner: "場主", admin: "管理員", super_admin: "總管",
+  user: "一般用戶", coach: "教練", captain: "主席", venue_owner: "場主", admin: "管理員", super_admin: "總管",
 });
 
 // 站內信 time 欄位：A 用 YYYY/MM/DD HH:mm；台灣固定 UTC+8、無日光節約，不依賴 Intl。
@@ -95,7 +95,7 @@ function formatTaipeiDateTime(date) {
   return `${tw.getUTCFullYear()}/${pad(tw.getUTCMonth() + 1)}/${pad(tw.getUTCDate())} ${pad(tw.getUTCHours())}:${pad(tw.getUTCMinutes())}`;
 }
 
-// 隊長／領隊（含舊欄位 leaderUid）／教練；比對時一律取聯集（保護面寧寬勿窄）。
+// 主席／經理（含舊欄位 leaderUid）／教練；比對時一律取聯集（保護面寧寬勿窄）。
 function collectStaffUids(team) {
   const uids = new Set();
   const push = (value) => {

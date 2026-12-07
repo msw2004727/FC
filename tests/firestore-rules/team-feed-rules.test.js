@@ -161,7 +161,7 @@ describe("Team Feed Rules (Phase 0 + Phase 3)", () => {
     );
   });
 
-  test("6. 俱樂部隊長可 delete 任何貼文", async () => {
+  test("6. 俱樂部主席可 delete 任何貼文", async () => {
     await assertSucceeds(
       deleteDoc(doc(captain(), "teams", TEAM_ID, "feed", POST_ID))
     );

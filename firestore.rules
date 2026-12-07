@@ -606,7 +606,7 @@ service cloud.firestore {
         );
     }
 
-    // Phase 3: 幹部超集（隊長 + 領隊 + 教練），用於 feed 管理等教練可參與的操作
+    // Phase 3: 幹部超集（主席 + 經理 + 教練），用於 feed 管理等教練可參與的操作
     // 不改名 isCurrentUserTeamCaptainOrLeader（11 處引用不變，教練不應獲得賽事建立等權限）
     function isCurrentUserTeamStaff(teamId) {
       return isCurrentUserTeamCaptainOrLeader(teamId)
@@ -2222,7 +2222,7 @@ service cloud.firestore {
           || userData.get('teamIds', []).hasAny([teamId]);
       }
 
-      // T-090i（顧問 §6.4.2）：自建俱樂部擁有者不得把非成員掛成教練／領隊（冒名掛名會觸發指派通知、團隊名額等職員能力）。
+      // T-090i（顧問 §6.4.2）：自建俱樂部擁有者不得把非成員掛成教練／經理（冒名掛名會觸發指派通知、團隊名額等職員能力）。
       // 新增的職員只能是本人，或一次一位、放在 coachUids／leaderUids 尾端且是本隊成員（對應 B buildMemberRoleUpdates 一次升一人）；
       // 保留原值、移除、在既有職員間調整職位不受限。
       function isUserCreatedStaffChangeSafe() {
@@ -2299,7 +2299,7 @@ service cloud.firestore {
 
       // ── 俱樂部小組（2026-12-02，FC-B；與上方教學 groups 無關）──
       // 代號固定 sg01～sg20（每俱樂部最多 20 組）；身分＝sgId＋gen（建立當下的伺服器時間，刪掉重建一定不同）。
-      // 讀：本隊成員、幹部、全站管理。建／刪／改名：經理、領隊以上。貼標（memberUids）：教練以上。
+      // 讀：本隊成員、幹部、全站管理。建／刪／改名：主席、經理以上。貼標（memberUids）：教練以上。
       // 新增的成員一次一位、接在尾端，且須是本隊成員或幹部名單上的人（含本人自加）；移除不限。
       match /subgroups/{sgId} {
         function isSubgroupShapeValid(data) {
@@ -2357,7 +2357,7 @@ service cloud.firestore {
           && request.resource.data.gen == resource.data.gen
           && request.resource.data.createdAt == resource.data.createdAt
           && request.resource.data.createdByUid == resource.data.createdByUid
-          // 只動 memberUids 走教練以上；有動 name 才要經理、領隊以上（三元式避免教練路徑把經理領隊判斷算兩次）。
+          // 只動 memberUids 走教練以上；有動 name 才要主席、經理以上（三元式避免教練路徑把主席經理判斷算兩次）。
           && (canManageAnyTeam()
             || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberUids', 'updatedAt'])
                 ? isCurrentUserTeamStaff(teamId)

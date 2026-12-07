@@ -4,7 +4,7 @@
  * 函式與 Rules 依據：
  * - saveTeamAvatar、saveTeamCover、saveTeamSettingsPatch：
  *   owner 依 T-090a M2 保留基本欄位編輯；canManageAnyTeam() 保留全隊管理。
- *   領隊／教練的 isTeamStaffFieldsOnly() 不包含頭像、封面、設定欄位。
+ *   經理／教練的 isTeamStaffFieldsOnly() 不包含頭像、封面、設定欄位。
  * - saveTeamRoleChange／saveTeamRoleUpdates：
  *   驗證八個職務欄位的寫入 payload，不驗證交易或前端職務計算。
  *   coaches 雖在 staff 白名單內，coachUids／coachNames 等欄位不在其中。
@@ -67,17 +67,17 @@ const NOTE_TIME = "2026-10-23T00:00:00.000Z";
 const NEW_AVATAR = "https://example.test/new.png";
 
 const OWNER_ONLY_MATRIX = [
-  ["隊長", CAP, true],
+  ["主席", CAP, true],
   ["具全隊管理授權的管理員", MANAGER, true],
-  ["領隊", LEAD, false],
+  ["經理", LEAD, false],
   ["教練", COACH, false],
   ["一般成員", MEM, false],
   ["外部使用者", OUTSIDER, false],
 ];
 
 const NOTE_MATRIX = [
-  ["隊長", CAP, true],
-  ["領隊", LEAD, true],
+  ["主席", CAP, true],
+  ["經理", LEAD, true],
   ["教練", COACH, true],
   ["具全隊管理授權的管理員", MANAGER, true],
   ["一般成員", MEM, false],
@@ -407,7 +407,7 @@ describe("活動備註：巢狀更新與既有資料保留", () => {
 });
 
 describe("幹部不得夾帶白名單以外的變更", () => {
-  test("領隊更新活動備註並夾帶頭像，整筆拒絕", async () => {
+  test("經理更新活動備註並夾帶頭像，整筆拒絕", async () => {
     const before = await readTeamWithoutRules();
 
     await assertFails(
@@ -421,7 +421,7 @@ describe("幹部不得夾帶白名單以外的變更", () => {
     expect(await readTeamWithoutRules()).toEqual(before);
   });
 
-  test("領隊單獨變更教練 UID 名單仍被拒絕", async () => {
+  test("經理單獨變更教練 UID 名單仍被拒絕", async () => {
     const before = await readTeamWithoutRules();
 
     await assertFails(
@@ -436,7 +436,7 @@ describe("幹部不得夾帶白名單以外的變更", () => {
 });
 
 describe("課程備註：同屬幹部欄位白名單", () => {
-  test("領隊可更新課程備註並保留其他紀錄與頂層欄位", async () => {
+  test("經理可更新課程備註並保留其他紀錄與頂層欄位", async () => {
     const before = await readTeamWithoutRules();
 
     await assertSucceeds(writeMemberNote(LEAD, "memberCourseData"));

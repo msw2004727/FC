@@ -118,7 +118,7 @@ function scenarioByKey(key) {
     officer: () => ({
       label: '主辦俱樂部幹部',
       allowed: true,
-      user: { uid: 'officer-uid', role: 'user', displayName: '隊長', name: '隊長' },
+      user: { uid: 'officer-uid', role: 'user', displayName: '主席', name: '主席' },
       tournament: baseTournament({
         creatorUid: 'someone-else',
         delegates: [{ uid: 'delegate-uid', name: '委託人' }],

@@ -18,7 +18,7 @@ FC-B（B 收斂版）與舊站 A 共用 Firestore／Rules／Functions，**資料
 3. **對照 A（最重要）**：對每個 ASSUMPTION、每個新增的列舉值／分支、每個寫入 payload、每個 Callable request，用 grep 找 A 的原始碼核對。本專案實際踩過的坑：
    - 編造常數（等級表門檻、上限）→ 去 `js/config.js` 找真值。
    - 語意反轉（`active !== false` vs A 的 `!!active`、無法解析的日期 A 視為未來、`teamOnly` 條件漏掉）。
-   - 多加 A 沒有的狀態或動作（隊長看不到退出鈕、核准時多呼叫角色重算）。
+   - 多加 A 沒有的狀態或動作（主席看不到退出鈕、核准時多呼叫角色重算）。
    - Callable 欄位用猜的（空 request interface）→ 對 `functions/index.js` 的 `request.data` 解析；契約型別空的就補上（`src/data/contract/callables.ts`）。
    - 直寫 Rules 會拒絕的欄位（例如收件匣本人只能改 `read`／`readAt`）→ 查 `firestore.rules`。
    - 用名字當身分（R-ID-002）、public eventId 與 docId 混用（R-ID-009／010）、讀 root 子集合（R-REG-014）。
@@ -32,7 +32,7 @@ FC-B（B 收斂版）與舊站 A 共用 Firestore／Rules／Functions，**資料
    - 受控 checkbox 被守門擋下（例如無加值權限）時，Preact 不會把 DOM 勾選狀態改回來，畫面會停在已勾；handler 擋下後要把 `e.currentTarget.checked` 設回 state 值。只有瀏覽器實測抓得到，單元測試看不出。（2026-10-22 T-013）
 5. **瀏覽器**（UI 變更必做，R-QA-010～013）：dev server 5181（emulator 模式）＋ `npm run seed:emulator`，然後
    `node ${CLAUDE_SKILL_DIR}/scripts/shots.mjs <輸出目錄> <uid|guest> <路徑...>`
-   種子 UID：user1 `U…0001`、coach `U…0002`（俱樂部 A 隊長，角色 coach）、admin `U…0003`（俱樂部 B 隊長）、blocked `U…0004`。看 report 與至少手機亮色、桌機暗色各一張圖。
+   種子 UID：user1 `U…0001`、coach `U…0002`（俱樂部 A 主席，角色 coach）、admin `U…0003`（俱樂部 B 主席）、blocked `U…0004`。看 report 與至少手機亮色、桌機暗色各一張圖。
    - 要測 Callable 流程：另起 `VITE_FIREBASE_EMULATOR=1 VITE_CALLABLE_MODE=mock` 的 dev server（FC `.claude/launch.json` 的 `fc-b-emulator-mock`，port 5183），`FCB_BASE=http://localhost:5183`；mock 定義在 FC-B `src/dev/callable-mocks.ts`，失敗情境用 `SHOTS_LOCALSTORAGE="fcb:mock:settleFail=1"` 切換。`SHOTS_MOBILE_ONLY=1` 只拍 390、`SHOTS_TAG` 區分情境檔名。
    - 要等 toast：截圖前等文字出現後再等約 700ms（淡入動畫中途截圖會看不到）。shots.mjs 不等 toast，互動流程複雜時另寫小 Playwright 腳本。（2026-10-22 T-004 新增）
    - Playwright 小坑（2026-10-22 T-013）：`aria-disabled` 的按鈕要 `click({ force: true })`；A 樣式的開關（`.toggle-switch` 內隱藏 checkbox）點父層 `locator('#id').locator('xpath=..')`；Git Bash 跑 shots.mjs 要 `MSYS_NO_PATHCONV=1` 並用 Windows 絕對路徑，否則 `/activities` 之類的參數會被改成 `C:/Program Files/Git/...`。驗「每次開表單都重置」時不要用 `page.goto` 重開（整頁重載等於重新掛載），要在同一頁關掉再按入口。

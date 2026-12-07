@@ -2496,7 +2496,7 @@ exports.createFriendlyTournament = onCall(
     }
     const isHostTeamOfficer = !!teamDoc && isTournamentTeamOfficerForData(teamDoc.data, callerUid);
     if (hostTeamId && !isAdmin && !isHostTeamOfficer) {
-      throw new HttpsError("permission-denied", "只有主辦俱樂部的隊長 / 領隊 / 創辦人可建立賽事");
+      throw new HttpsError("permission-denied", "只有主辦俱樂部的主席／經理／創辦人可建立賽事");
     }
 
     const wantsHostParticipates = tournamentInput.hostParticipates === true
@@ -4380,7 +4380,7 @@ exports.reviewTeamJoin = createReviewTeamJoinCallable({
 // T-090i：一般用戶建立俱樂部的唯一寫入路徑（見 user-team-create.js）。
 exports.createUserTeam = createUserTeamCallable({ onCall, HttpsError, db, FieldValue, logger });
 
-// T-090h：自建俱樂部轉移經理（見 team-transfer.js）；交易後站內信通知新舊經理。
+// T-090h：自建俱樂部轉移主席（見 team-transfer.js）；交易後站內信通知新舊主席。
 exports.transferUserTeam = createTransferUserTeamCallable({
   onCall, HttpsError, db, FieldValue, buildOperationLogPayload, logger,
 });
@@ -14075,7 +14075,7 @@ exports.registerForEvent = onCall(
       if (ed.teamOnly && eventLimitedTeamIds.length > 0) {
         const callerTeamIds = getUserTeamIds(callerUserDoc?.data);
         let isMember = eventLimitedTeamIds.some((tid) => callerTeamIds.includes(tid));
-        // 補充檢查：球隊職員（隊長/領隊/教練）也視為球隊成員
+        // 補充檢查：球隊職員（主席/經理/教練）也視為球隊成員
         if (!isMember && callerUserDoc) {
           const callerDocId = callerUserDoc.docId || "";
           const callerNames = [callerUserDoc.data?.name, callerUserDoc.data?.displayName].filter(Boolean);

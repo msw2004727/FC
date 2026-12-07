@@ -332,9 +332,9 @@ describe("T-090b 補帶 teamId 後的指派通知（真查詢＋決策）", () =
     source, keys, ctx: makeCtx({ ...ctx }), queries, ...inject,
   });
 
-  // 12-07 俱樂部統一（Q6 一律限本隊）：取代「legacy 經理轉移後舊經理 record 放行」——舊經理已不是幹部，
-  // 範圍收斂先擋下（log／enforce 都成功略過，不送）。新站經理轉移改由 transferUserTeam 伺服器自行通知。
-  test("經理本人轉移經理後（legacy）：舊經理已非幹部，captain 指派與 role_upgrade 成功略過，隊伍只讀一次", async () => {
+  // 12-07 俱樂部統一（Q6 一律限本隊）：取代「legacy 主席轉移後舊主席 record 放行」——舊主席已不是幹部，
+  // 範圍收斂先擋下（log／enforce 都成功略過，不送）。新站主席轉移改由 transferUserTeam 伺服器自行通知。
+  test("主席本人轉移主席後（legacy）：舊主席已非幹部，captain 指派與 role_upgrade 成功略過，隊伍只讀一次", async () => {
     const { queries, db } = setup({ "teams/t1": { ...TEAM, captainUid: "uidNewCap", creatorUid: "uidNewCap", ownerUid: "uidNewCap" } });
     const ctx = { callerUid: "uidCap", callerRole: "captain", recipientUid: "uidNewCap" };
     const assign = await run(queries, "team_role_assignment:captain", { teamId: "t1" }, ctx);
@@ -427,7 +427,7 @@ describe("recipientMatchesAssignment", () => {
     expect(await arr.queries.recipientMatchesAssignment(ctxFor("leader", "uidLead"))).toBe(true);
   });
 
-  test("不在對應欄位：拒絕（教練不能當領隊收件者）", async () => {
+  test("不在對應欄位：拒絕（教練不能當經理收件者）", async () => {
     expect(await queries.recipientMatchesAssignment(ctxFor("captain", "uidCoach"))).toBe(false);
     expect(await queries.recipientMatchesAssignment(ctxFor("coach", "uidCap"))).toBe(false);
     expect(await queries.recipientMatchesAssignment(ctxFor("leader", "uidX"))).toBe(false);

@@ -228,7 +228,7 @@ beforeEach(async () => {
       catalogVersion: 1, capabilities: [],
     });
 
-    // 團隊：小明是隊長 / 王教練是隊長
+    // 團隊：小明是主席 / 王教練是主席
     await setDoc(doc(db, "teams", TEAM_USER_ID), {
       id: TEAM_USER_ID,
       name: "小明隊",
@@ -358,7 +358,7 @@ describe("allow: 建立", () => {
     );
   });
 
-  test("13. 教練建立俱樂部限定（teamOnly true、isPublic true、creatorTeamId／Name／Ids／Names 為自己是隊長的俱樂部） → 記錄實況（預期：允許）", async () => {
+  test("13. 教練建立俱樂部限定（teamOnly true、isPublic true、creatorTeamId／Name／Ids／Names 為自己是主席的俱樂部） → 記錄實況（預期：允許）", async () => {
     // 依據 rules: canCreateEventRoot → isCoachPlus → hasActivityManageEntry 為真，
     // 且 eventCreateHasAuthorizedCreatorTeamScope 的 isCurrentUserTeamStaff(TEAM_COACH_ID) 為真 → 建立通過。
     const payload = basePayload({
@@ -463,7 +463,7 @@ describe("allow: 建立", () => {
     );
   });
 
-  test("33. 一般 user（僅 delegate_assign）＋個別授權 event.create／team.create_event，建立自己是隊長的俱樂部限定活動帶 1 位委託人 → 允許（T-016，teamOnly 第一分支）", async () => {
+  test("33. 一般 user（僅 delegate_assign）＋個別授權 event.create／team.create_event，建立自己是主席的俱樂部限定活動帶 1 位委託人 → 允許（T-016，teamOnly 第一分支）", async () => {
     await testEnv.withSecurityRulesDisabled(async (ctx) => {
       await setDoc(doc(ctx.firestore(), "roleActivityCapabilities", "user"), {
         catalogVersion: 1,

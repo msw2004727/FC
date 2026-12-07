@@ -585,7 +585,7 @@ describe("B1 adjustTeamReservation 真實 callback 職員路徑", () => {
   const releaseEvent = { creatorUid: "uidCaller", title: "週六友誼賽", location: "河濱球場", teamReservationSummaries: [
     { teamId: "tm_test", teamName: "tm_test", reservedSlots: 3, usedSlots: 0, remainingSlots: 3, occupiedSlots: 3 },
   ] };
-  test("主辦非幹部釋出 3→1：站內信通知該隊全部幹部（隊長、leaderUids、coachUids 去重），內文含前後名額與活動資訊", async () => {
+  test("主辦非幹部釋出 3→1：站內信通知該隊全部幹部（主席、經理 leaderUids、教練 coachUids 去重），內文含前後名額與活動資訊", async () => {
     const { inbox, call } = setup({
       createdVia: "user_capability", realStaff: true,
       team: { name: "海風隊", captainUid: "uidCap", leaderUids: ["uidLead", "uidCap"], coachUids: ["uidCoach"] },

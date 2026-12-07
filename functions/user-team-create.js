@@ -35,7 +35,7 @@ const BASIC_KEYS = new Set([
   "type", "sportTag", "teachingEnabled", "eduSettings",
   "image", "imageVariants",
 ]);
-// 幹部欄位（leader*／captain*／coach*）在 basicKeys 內但由伺服器決定（經理＝建立者、領隊與教練為空），
+// 幹部欄位（leader*／captain*／coach*）在 basicKeys 內但由伺服器決定（主席＝建立者、經理與教練為空），
 // sanitizeTeamInput 不讀取客戶端值。
 // 長度上限取 A pages/team.html 與 B TeamFormModal.tsx 的 maxlength；nameEn 無 UI 上限，取 50。
 const TEXT_LIMITS = Object.freeze({ nameEn: 50, nationality: 20, region: 20, contact: 100, bio: 500 });
@@ -221,7 +221,7 @@ function createUserTeamHandler({
         const teamDoc = {
           ...basic,
           id: teamId,
-          // 幹部：建立者為經理；領隊、教練之後只能從成員中指派（B T-090d）。
+          // 幹部：建立者為主席；經理、教練之後只能從成員中指派（B T-090d）。
           leader: "", leaderUid: null, leaders: [], leaderUids: [], leaderNames: [],
           captain: captainName, captainUid: callerUid, captainName,
           coaches: [], coachUids: [], coachNames: [],

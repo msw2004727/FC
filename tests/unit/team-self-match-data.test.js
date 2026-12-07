@@ -100,7 +100,7 @@ describe("updateMyTeamMatchData Callable", () => {
   test("C4/C8 本人改背號成功，寫回既有那格（uid 鍵）", async () => {
     const seed = {
       [`teams/${TEAM}`]: baseTeam({
-        memberMatchData: { "U-m1": { jerseyNumber: "5", position: "FW", notes: "隊長" } },
+        memberMatchData: { "U-m1": { jerseyNumber: "5", position: "FW", notes: "主席" } },
       }),
       "users/U-m1": baseUser("U-m1"),
     };
@@ -110,7 +110,7 @@ describe("updateMyTeamMatchData Callable", () => {
     const cell = fake.get(`teams/${TEAM}`).memberMatchData["U-m1"];
     expect(cell.jerseyNumber).toBe("10");
     expect(cell.position).toBe("MF");
-    expect(cell.notes).toBe("隊長");
+    expect(cell.notes).toBe("主席");
   });
 
   test("C4 舊資料：docId 與 uid 欄位不同，既有格在 docId → 寫回 docId", async () => {
@@ -361,8 +361,8 @@ describe("updateMyTeamMatchData Callable", () => {
     const seed = {
       [`teams/${TEAM}`]: baseTeam({
         memberMatchData: {
-          "U-m1": { jerseyNumber: "5", position: "FW", notes: "隊長" },
-          "U-m2": { jerseyNumber: "7", notes: "副隊長" },
+          "U-m1": { jerseyNumber: "5", position: "FW", notes: "主席" },
+          "U-m2": { jerseyNumber: "7", notes: "經理" },
         },
       }),
       "users/U-m1": baseUser("U-m1"),
@@ -372,9 +372,9 @@ describe("updateMyTeamMatchData Callable", () => {
     await call({ teamId: TEAM, jerseyNumber: "10", position: "MF" });
     const team = fake.get(`teams/${TEAM}`);
     expect(team.updatedAt).toBe("SERVER_TS");
-    expect(team.memberMatchData["U-m1"].notes).toBe("隊長");
+    expect(team.memberMatchData["U-m1"].notes).toBe("主席");
     expect(team.memberMatchData["U-m1"].updatedAt).toBe(ISO_AT);
-    expect(team.memberMatchData["U-m2"]).toEqual({ jerseyNumber: "7", notes: "副隊長" });
+    expect(team.memberMatchData["U-m2"]).toEqual({ jerseyNumber: "7", notes: "經理" });
   });
 
   test("C8 寫入的 FieldPath 只有指定段", async () => {

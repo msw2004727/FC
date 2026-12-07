@@ -14,7 +14,7 @@
       "nonReps": ["U_coach", "U_coach2"]
     },
     {
-      "name": "隊長加教練只收隊長",
+      "name": "主席加教練只收主席",
       "team": { "captainUid": "U_cap", "coachUids": ["U_coach"] },
       "reps": ["U_cap"],
       "nonReps": ["U_coach"]

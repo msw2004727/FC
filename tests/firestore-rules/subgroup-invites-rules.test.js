@@ -1,7 +1,7 @@
 // 小組專屬邀請連結（FC-B）：teams/{teamId}/subgroupInvites、subgroupInviteMeta 只有 Callable（Admin SDK）能存取。
 // firestore.rules 沒有萬用比對，新子集合對用戶端一律預設拒絕；本檔把這個事實鎖住，
-// 未登入、本隊成員、本隊經理、team.manage_all 持有者四種身分對兩個子集合的 get／list／create／update／delete 全部被拒。
-// 同時確認既有 subgroups 子集合的行為沒被牽動（本隊成員仍可讀、經理仍可建）。
+// 未登入、本隊成員、本隊主席、team.manage_all 持有者四種身分對兩個子集合的 get／list／create／update／delete 全部被拒。
+// 同時確認既有 subgroups 子集合的行為沒被牽動（本隊成員仍可讀、主席仍可建）。
 const fs = require("fs");
 const path = require("path");
 const {
@@ -153,7 +153,7 @@ describe("既有 subgroups 子集合回歸", () => {
     await assertSucceeds(getDoc(doc(AS.member(), "teams", TEAM_ID, "subgroups", "sg01")));
   });
 
-  test("經理仍可建立小組", async () => {
+  test("主席仍可建立小組", async () => {
     await assertSucceeds(
       setDoc(doc(AS.manager(), "teams", TEAM_ID, "subgroups", "sg02"), {
         name: "B 隊",

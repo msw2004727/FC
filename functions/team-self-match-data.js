@@ -75,7 +75,7 @@ function findSelfCellKey(memberMatchData, orderedKeys) {
   return "";
 }
 
-// C3：本人是否為本隊現任成員或職員（隊長／領隊／教練）。
+// C3：本人是否為本隊現任成員或職員（主席／經理／教練）。
 function isCurrentMember(userData, selfKeys, team, membershipTeamIds) {
   if (membershipTeamIds.some((id) => isUserInTeam(userData, id))) return true;
   const staffUids = collectStaffUids(team);
@@ -122,7 +122,7 @@ async function collectRosterKeys({ db, team, membershipTeamIds, logger, maskedTe
       if (uid) roster.add(uid);
     }
   }
-  // 職員（隊長／領隊／教練）：如果該 uid 未出現在查詢結果裡，補讀 users 文件把
+  // 職員（主席／經理／教練）：如果該 uid 未出現在查詢結果裡，補讀 users 文件把
   // 文件代號與 uid 欄位（可能不同）加入；任何狀況都把 uid 本身加入。
   for (const staffUid of collectStaffUids(team)) {
     if (!roster.has(staffUid)) {

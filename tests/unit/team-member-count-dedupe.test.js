@@ -40,8 +40,8 @@ function baseDocs(extra = {}) {
     [`teams/${TEAM}`]: {
       id: TEAM, name: TEAM_NAME, captainUid: "U-cap", leaderUids: ["U-lead"], coachUids: ["U-coach"], members: 0,
     },
-    "users/U-cap": member("U-cap", { displayName: "隊長", role: "captain" }),
-    "users/U-lead": member("U-lead", { displayName: "領隊", role: "coach" }),
+    "users/U-cap": member("U-cap", { displayName: "主席", role: "captain" }),
+    "users/U-lead": member("U-lead", { displayName: "經理", role: "coach" }),
     "users/U-coach": member("U-coach", { displayName: "教練", role: "coach" }),
     "users/U-m1": member("U-m1", { displayName: "小明", role: "user" }),
     "users/U-m2": member("U-m2", { displayName: "小華", role: "user" }),
@@ -118,14 +118,14 @@ describe.each(RECOUNT_PATHS)("%s：同一人多份 users 文件只算一次", (_
   // 幹部正本不在隊上（teamIds 空）、只有舊文件掛隊：幹部身分鍵與成員鍵一致，算 1 人。
   test("幹部正本未掛隊、只有舊文件掛隊：幹部仍只算 1 人", async () => {
     const docs = baseDocs({
-      "users/U-cap": { uid: "U-cap", lineUserId: "U-cap", displayName: "隊長", role: "captain", teamIds: [] },
+      "users/U-cap": { uid: "U-cap", lineUserId: "U-cap", displayName: "主席", role: "captain", teamIds: [] },
       "users/legacy_cap": legacyDoc("U-cap"),
     });
     await expect(recount(docs)).resolves.toEqual({ members: 5, stored: 5 });
   });
 
   test("幹部完全沒有掛隊文件時仍讀正本並計 1 人", async () => {
-    const docs = baseDocs({ "users/U-cap": { uid: "U-cap", lineUserId: "U-cap", displayName: "隊長", teamIds: [] } });
+    const docs = baseDocs({ "users/U-cap": { uid: "U-cap", lineUserId: "U-cap", displayName: "主席", teamIds: [] } });
     await expect(recount(docs)).resolves.toEqual({ members: 5, stored: 5 });
   });
 });

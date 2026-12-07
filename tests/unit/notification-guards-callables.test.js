@@ -1116,7 +1116,7 @@ describe('deliverToInbox 防護（顯示欄位由伺服器決定與節流）', (
   test('非 admin 的俱樂部廣播（本俱樂部成員）：顯示欄位同樣由伺服器決定', async () => {
     const env = load({
       users: {
-        [CALLER]: { role: 'captain', displayName: '隊長', teamId: 't1' },
+        [CALLER]: { role: 'captain', displayName: '主席', teamId: 't1' },
         [TARGET]: { role: 'user', teamId: 't1' },
       },
     });
@@ -1125,7 +1125,7 @@ describe('deliverToInbox 防護（顯示欄位由伺服器決定與節流）', (
       targetTeamId: 't1',
       targetType: 'team',
     })).resolves.toEqual({ success: true, delivered: 2 });
-    expect(env.inbox(TARGET, 'msg_1')).toMatchObject({ type: 'private', typeName: '私訊', senderName: '隊長' });
+    expect(env.inbox(TARGET, 'msg_1')).toMatchObject({ type: 'private', typeName: '私訊', senderName: '主席' });
   });
 
   test('有 actionType 的審核類訊息不套用顯示欄位覆寫（維持現行逐類檢查）', async () => {

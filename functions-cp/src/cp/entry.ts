@@ -701,7 +701,7 @@ export async function joinRoster(deps: CpDeps, caller: Caller, gate: GateResult,
   return { cid, enId, plId, isMinor: isMinorOut };
 }
 
-// ── addRosterByRep（§4.4：隊長或領隊代填無帳號球員；uid 為 null）─────────
+// ── addRosterByRep（§4.4：主席或經理代填無帳號球員；uid 為 null）─────────
 export async function addRosterByRep(deps: CpDeps, caller: Caller, gate: GateResult, input: Record<string, unknown>) {
   onlyKeys(input, ['action', 'cid', 'enId', 'number', 'position', 'positionText', 'realName', 'birthday', 'nickname', 'guardianConsent', 'privacyAck']);
   const cid = requireId(input.cid, CID_RE, 'cid');

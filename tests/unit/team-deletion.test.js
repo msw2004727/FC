@@ -40,8 +40,8 @@ function seedDocs(extra = {}) {
       creatorUid: "U-creator", ownerUid: "U-owner",
     },
     "teams/tm_other": { id: "tm_other", name: "別隊", captainUid: "U-othercap" },
-    "users/U-cap": { uid: "U-cap", displayName: "隊長", role: "captain", ...inTeam() },
-    "users/U-lead": { uid: "U-lead", displayName: "領隊", role: "coach", ...inTeam() },
+    "users/U-cap": { uid: "U-cap", displayName: "主席", role: "captain", ...inTeam() },
+    "users/U-lead": { uid: "U-lead", displayName: "經理", role: "coach", ...inTeam() },
     "users/U-coach": { uid: "U-coach", displayName: "教練", role: "coach", ...inTeam() },
     "users/U-m1": { uid: "U-m1", displayName: "小明", role: "user", ...inTeam() },
     "users/U-m2": { uid: "U-m2", role: "user", teamId: TEAM, teamName: "待刪俱樂部" },
@@ -216,7 +216,7 @@ describe("deleteTeam 邏輯 id 加固（審查 P3-1）", () => {
   test("測試同步更新：舊資料以唯一邏輯 id 呼叫 → 刪隊並清理舊成員", async () => {
     const docs = {
       "teams/doc_x": { id: "tm_logic", name: "舊制隊", captainUid: "U-cap" },
-      "users/U-cap": { uid: "U-cap", displayName: "隊長", role: "captain", teamId: "tm_logic", teamIds: ["tm_logic"], teamNames: ["舊制隊"] },
+      "users/U-cap": { uid: "U-cap", displayName: "主席", role: "captain", teamId: "tm_logic", teamIds: ["tm_logic"], teamNames: ["舊制隊"] },
     };
     const { call, fake } = setup({ docs });
     await expect(call({ teamId: "tm_logic" })).resolves.toMatchObject({ ok: true, alreadyDeleted: false });
@@ -276,7 +276,7 @@ describe("deleteTeam 權限矩陣（owner 免 coach 門檻；其餘准入不變�
     expect(fake.has(TEAM_PATH)).toBe(false);
   });
 
-  test.each([["領隊", "U-lead"], ["教練", "U-coach"], ["非幹部", "U-stranger"]])(
+  test.each([["經理", "U-lead"], ["教練", "U-coach"], ["非幹部", "U-stranger"]])(
     "%s（coach 以上但不是 owner 欄位、無 team.manage_all）→ TEAM_DELETE_DENIED",
     async (_label, uid) => {
       const { call, fake } = setup({ access: createAccess({ role: "admin" }) });
@@ -301,7 +301,7 @@ describe("deleteTeam 終驗補強（Opus 終驗 F-1／F-3／F-4／M11／M12）",
     expect(fake.has(TEAM_PATH)).toBe(true);
   });
 
-  test("F-3：team 文件沒有 id 欄位 → 角色重算仍以文件 id 排除本隊（隊長正確降級）", async () => {
+  test("F-3：team 文件沒有 id 欄位 → 角色重算仍以文件 id 排除本隊（主席正確降級）", async () => {
     const docs = withoutStaffMembership(seedDocs());
     delete docs[TEAM_PATH].id;
     const { call, fake } = setup({ docs });
@@ -334,7 +334,7 @@ describe("deleteTeam 終驗補強（Opus 終驗 F-1／F-3／F-4／M11／M12）",
   test("M11：呼叫者是非 canonical 文件（docId≠uid）→ 其降級仍延後到最後一批，角色寫在文件 id、站內信寫在 uid 路徑", async () => {
     const docs = withoutStaffMembership(seedDocs());
     delete docs["users/U-cap"];
-    docs["users/doc-cap"] = { uid: "U-cap", displayName: "隊長", role: "captain" };
+    docs["users/doc-cap"] = { uid: "U-cap", displayName: "主席", role: "captain" };
     const { call, fake } = setup({ docs });
     await call();
     const lastCommit = fake.state.commits.length;
@@ -345,13 +345,13 @@ describe("deleteTeam 終驗補強（Opus 終驗 F-1／F-3／F-4／M11／M12）",
     expect(fake.get("users/doc-cap").role).toBe("user");
   });
 
-  test("M12：被刪隊只有舊欄位 leaderUid 的領隊（沒有 leaderUids）→ 其角色重算也會被處理", async () => {
+  test("M12：被刪隊只有舊欄位 leaderUid 的經理（沒有 leaderUids）→ 其角色重算也會被處理", async () => {
     const docs = withoutStaffMembership(seedDocs({
-      "users/U-oldlead": { uid: "U-oldlead", displayName: "舊領隊", role: "coach" },
+      "users/U-oldlead": { uid: "U-oldlead", displayName: "舊經理", role: "coach" },
     }));
     docs[TEAM_PATH] = { id: TEAM, name: "待刪俱樂部", captainUid: "U-cap", leaderUid: "U-oldlead" };
     const { call, fake } = setup({ docs });
-    await expect(call()).resolves.toMatchObject({ ok: true, roleChanges: 2, roleSkipped: 0 }); // 舊領隊＋呼叫者
+    await expect(call()).resolves.toMatchObject({ ok: true, roleChanges: 2, roleSkipped: 0 }); // 舊經理＋呼叫者
     expect(fake.get("users/U-oldlead").role).toBe("user");
     expect(fake.list("users/U-oldlead/inbox")).toEqual([INBOX_ID]);
   });
@@ -623,7 +623,7 @@ describe("deleteTeam roleChangedUids（資訊性回傳欄位：本次呼叫內�
   test("(d) 契約形狀：陣列、元素為字串、是邏輯 uid（非文件 id）、不含其他個資", async () => {
     const docs = withoutStaffMembership(seedDocs());
     delete docs["users/U-cap"];
-    docs["users/doc-cap"] = { uid: "U-cap", displayName: "隊長", role: "captain" }; // 呼叫者是非 canonical 文件
+    docs["users/doc-cap"] = { uid: "U-cap", displayName: "主席", role: "captain" }; // 呼叫者是非 canonical 文件
     const { call } = setup({ docs });
     const result = await call();
     expect(Array.isArray(result.roleChangedUids)).toBe(true);
@@ -632,7 +632,7 @@ describe("deleteTeam roleChangedUids（資訊性回傳欄位：本次呼叫內�
     expect(result.roleChangedUids).not.toContain("doc-cap");
     expect(Object.keys(result).sort()).toEqual(["alreadyDeleted", "cleanedMembers", "ok", "roleChangedUids", "roleChanges", "roleSkipped", "skippedNotifies"]);
     const text = JSON.stringify(result);
-    ["隊長", "領隊", "教練", "doc-cap", "待刪俱樂部"].forEach((needle) => expect(text).not.toContain(needle));
+    ["主席", "經理", "教練", "doc-cap", "待刪俱樂部"].forEach((needle) => expect(text).not.toContain(needle));
   });
 
   test("partial 時 roleChangedUids 為空陣列（churning／失敗為拋錯，不回傳此欄位）", async () => {
@@ -893,7 +893,7 @@ describe("deleteTeam Phase 2／3：幹部角色重算（排除本隊）與站內
     expect(fake.list("users/U-cap/inbox")).toEqual([INBOX_ID]);
     expect(fake.get(`users/U-cap/inbox/${INBOX_ID}`)).toMatchObject({
       title: "身份變更通知",
-      body: "恭喜 隊長！您的身份已變更為「一般用戶」。",
+      body: "恭喜 主席！您的身份已變更為「一般用戶」。",
       type: "private",
       typeName: "私訊",
       senderName: "系統",
@@ -903,8 +903,8 @@ describe("deleteTeam Phase 2／3：幹部角色重算（排除本隊）與站內
     });
     const roleLogs = fake.writesTo("operationLogs/").map((item) => item.data).filter((item) => item.type === "role");
     expect(roleLogs).toHaveLength(3);
-    expect(roleLogOf(fake, "隊長")).toMatchObject({
-      typeName: "角色變更", content: "隊長 自動調整為「一般用戶」（原：領隊）", actorUid: "U-cap", source: "callable", operator: "隊長",
+    expect(roleLogOf(fake, "主席")).toMatchObject({
+      typeName: "角色變更", content: "主席 自動調整為「一般用戶」（原：主席）", actorUid: "U-cap", source: "callable", operator: "主席",
     });
     roleLogs.forEach((item) => expect(item.content).not.toMatch(/U-/));
   });
@@ -912,7 +912,7 @@ describe("deleteTeam Phase 2／3：幹部角色重算（排除本隊）與站內
   test("幹部文件 id 與 uid 不同（非 canonical）：角色寫在文件 id，站內信寫在 users/{uid}/inbox", async () => {
     const docs = withoutStaffMembership(seedDocs());
     delete docs["users/U-lead"];
-    docs["users/doc-lead"] = { uid: "U-lead", displayName: "領隊", role: "coach" };
+    docs["users/doc-lead"] = { uid: "U-lead", displayName: "經理", role: "coach" };
     const { call, fake } = setup({ docs });
     await call();
     expect(fake.get("users/doc-lead").role).toBe("user");
@@ -935,7 +935,7 @@ describe("deleteTeam Phase 2／3：幹部角色重算（排除本隊）與站內
     const { call, fake } = setup({ docs });
     await call();
     const teamDeleteLog = fake.writesTo("operationLogs/").map((item) => item.data).find((data) => data.type === "team_delete");
-    expect(teamDeleteLog.operator).toBe("領隊");
+    expect(teamDeleteLog.operator).toBe("主席");
   });
 
   test("Firestore 的 notifTemplates/role_upgrade 優先於內建預設", async () => {
@@ -944,7 +944,7 @@ describe("deleteTeam Phase 2／3：幹部角色重算（排除本隊）與站內
     }));
     const { call, fake } = setup({ docs });
     await call();
-    expect(fake.get(`users/U-cap/inbox/${INBOX_ID}`)).toMatchObject({ title: "自訂標題", body: "隊長 現為 一般用戶" });
+    expect(fake.get(`users/U-cap/inbox/${INBOX_ID}`)).toMatchObject({ title: "自訂標題", body: "主席 現為 一般用戶" });
   });
 
   test("完全沒有樣板 → 角色照改、opLog 照寫，只是不發站內信", async () => {
@@ -960,7 +960,7 @@ describe("deleteTeam Phase 2／3：幹部角色重算（排除本隊）與站內
     expect(fake.writesTo("linePushQueue")).toHaveLength(0);
   });
 
-  test("同時是另一隊隊長 → 角色不降級、不發通知（排除的是本隊，不是這個人）", async () => {
+  test("同時是另一隊主席 → 角色不降級、不發通知（排除的是本隊，不是這個人）", async () => {
     const docs = withoutStaffMembership(seedDocs());
     docs["teams/tm_other"] = { id: "tm_other", name: "別隊", captainUid: "U-cap" };
     const { call, fake } = setup({ docs });
@@ -971,9 +971,9 @@ describe("deleteTeam Phase 2／3：幹部角色重算（排除本隊）與站內
 
   test.each([
     ["別隊的教練（coachUids）", { coachUids: ["U-cap"] }],
-    ["別隊的領隊（leaderUids）", { leaderUids: ["U-cap"] }],
+    ["別隊的經理（leaderUids）", { leaderUids: ["U-cap"] }],
     ["別隊的舊欄位 leaderUid", { leaderUid: "U-cap" }],
-  ])("隊長在%s 仍有職務 → 降為教練而非一般用戶", async (_label, patch) => {
+  ])("主席在%s 仍有職務 → 降為教練而非一般用戶", async (_label, patch) => {
     const docs = withoutStaffMembership(seedDocs());
     docs["teams/tm_other"] = { id: "tm_other", name: "別隊", captainUid: "U-othercap", ...patch };
     const { call, fake } = setup({ docs });
@@ -982,7 +982,7 @@ describe("deleteTeam Phase 2／3：幹部角色重算（排除本隊）與站內
     expect(fake.get(`users/U-cap/inbox/${INBOX_ID}`).body).toContain("教練");
   });
 
-  test("manualRole 當底線：manualRole=coach 的隊長降為教練", async () => {
+  test("manualRole 當底線：manualRole=coach 的主席降為教練", async () => {
     const docs = withoutStaffMembership(seedDocs());
     docs["users/U-cap"] = { ...docs["users/U-cap"], manualRole: "coach" };
     const { call, fake } = setup({ docs });
@@ -1107,7 +1107,7 @@ describe("deleteTeam 站內信 origin、截斷與 log 遮罩（T-062-2b）", () 
         creatorUid: "U-cap",
         ownerUid: "U-cap",
       },
-      "users/U-cap": { uid: "U-cap", displayName: "隊長", role: "captain" },
+      "users/U-cap": { uid: "U-cap", displayName: "主席", role: "captain" },
     };
     for (let i = 0; i < extraCount; i += 1) {
       const uid = `U-n${String(i).padStart(4, "0")}`;
@@ -1200,7 +1200,7 @@ describe("deleteTeam 站內信 origin、截斷與 log 遮罩（T-062-2b）", () 
     const docs = withoutStaffMembership(seedDocs());
     docs[TEAM_PATH] = { ...docs[TEAM_PATH], captainUid: CALLER };
     delete docs["users/U-cap"];
-    docs[`users/${CALLER}`] = { uid: CALLER, displayName: "隊長", role: "captain" };
+    docs[`users/${CALLER}`] = { uid: CALLER, displayName: "主席", role: "captain" };
     docs["users/U-lead"] = { ...docs["users/U-lead"], role: "user" };
     docs["teams/tm_other"] = { id: "tm_other", name: "別隊", captainUid: "U-lead" };
     const logger = createLogger();
@@ -1332,7 +1332,7 @@ describe("deleteTeam 冪等、可重入與「最後才刪 team」", () => {
     expect(logs.filter((type) => type === "role")).toHaveLength(3);
   });
 
-  test("P1-1：隊長呼叫、最後一批失敗一次後重試要成功（角色讀自文件，呼叫者文件上的角色仍是舊的）", async () => {
+  test("P1-1：主席呼叫、最後一批失敗一次後重試要成功（角色讀自文件，呼叫者文件上的角色仍是舊的）", async () => {
     const { call, fake, getCallerAccessContext } = setup({ accessFromDocs: true, accessPermissions: ["team.create"] });
     let failuresLeft = 1;
     fake.state.failCommit = ({ ops }) => {

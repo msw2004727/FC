@@ -9,7 +9,7 @@
  *    刪隊本來就不該讓任何人升級，這裡直接略過並記 log。
  *  - 降級他人的範圍比照 autoPromoteTeamRole 的 canCallerRecalculateRole：只有 super_admin／team.manage_all／team.create
  *    才能降別人，其餘呼叫者只降自己（A 實況：其他幹部伺服器端角色不變）。
- *  - 呼叫者本人的降級不在這裡提交，而是交給 Phase 4 與「刪 team」同一個 batch：呼叫者通常就是隊長，若先降了自己，
+ *  - 呼叫者本人的降級不在這裡提交，而是交給 Phase 4 與「刪 team」同一個 batch：呼叫者通常就是主席，若先降了自己，
  *    之後任何一步失敗都會因 getCallerAccessContext 讀到 role=user 而永遠 COACH_PLUS_REQUIRED、無法重試。
  *  - 每位的 users.role＋站內信＋operationLog 同一個 batch；先 ensureAuthUser／setRoleClaimMerged 再寫文件。
  *    重跑時「現況角色是否已是目標」是唯一冪等依據：若文件先改、後面才失敗，重跑會看到 no_change 而漏發通知；

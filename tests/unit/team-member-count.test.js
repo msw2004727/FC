@@ -44,7 +44,7 @@ describe('team member count', () => {
     });
     const users = [
       { uid: 'member', name: '正式隊員', teamId: 'teamA' },
-      { uid: 'captain', name: '經理' },
+      { uid: 'captain', name: '主席' },
     ];
     const team = {
       id: 'teamA',

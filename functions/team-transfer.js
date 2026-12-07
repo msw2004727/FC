@@ -1,17 +1,17 @@
 "use strict";
 
 /**
- * T-090h 自建俱樂部轉移經理 Callable（transferUserTeam）。
+ * T-090h 自建俱樂部轉移主席 Callable（transferUserTeam）。
  * 顧問裁定（§6.3.16）：只限 createdVia==='user_capability'；呼叫者須為 OWNER_FIELDS 本人；
- * 新經理須為現有成員（users.teamIds 含該隊）且非本人；直接轉移、不需新經理同意；舊經理降為一般成員（保留會籍）。
+ * 新主席須為現有成員（users.teamIds 含該隊）且非本人；直接轉移、不需新主席同意；舊主席降為一般成員（保留會籍）。
  * 同一個 transaction（先讀後寫）：去重文件、俱樂部、兩位使用者都在交易內讀，並發轉移只會成功一次。
  * users 形狀比照 reviewTeamJoin：teamIds 不變，teamId／teamName 空才補；不觸發角色自動升級（B5）。
  * 站內信在交易提交後發出，失敗不回滾轉移（R-CF-003）。
  * 2026-12-07 俱樂部統一（站長 Q3，取代上段「只限 user_capability、只限擁有者本人」）：
- *  - 所有俱樂部都能用；呼叫者須為現任經理本人（captainUid），或 admin／super_admin／有效 team.manage_all（代轉）。
+ *  - 所有俱樂部都能用；呼叫者須為現任主席本人（captainUid），或 admin／super_admin／有效 team.manage_all（代轉）。
  *    顧問 §3.1371（站長 §3.1370「只認現任主席」，取代「OWNER_FIELDS 任一」）：captainUid 空時才認 creatorUid／ownerUid。
- *  - 代轉時「舊經理」＝文件 captainUid（可為空），降級與通知對象是舊經理，不是呼叫者。
- *  - 新經理的自建上限只在被轉的俱樂部是自建時檢查（防繞過 createUserTeam 上限）。
+ *  - 代轉時「舊主席」＝文件 captainUid（可為空），降級與通知對象是舊主席，不是呼叫者。
+ *  - 新主席的自建上限只在被轉的俱樂部是自建時檢查（防繞過 createUserTeam 上限）。
  *  - 會籍比對文件 id 或舊格式公開 id（teams.id 欄位）；users 主隊補值沿用比對到的那個 id。
  */
 
@@ -21,7 +21,7 @@ const { buildInboxMessageDoc } = require("./inbox-message-doc");
 const { formatTaipeiDateTime } = require("./notification-fields");
 const { MAX_USER_CREATED_TEAMS } = require("./user-team-create");
 
-// 與 team-member-removal.js／deleteTeam 的 OWNER_FIELDS 相同；轉移後三欄都改為新經理，舊經理才真正失去擁有者身分。
+// 與 team-member-removal.js／deleteTeam 的 OWNER_FIELDS 相同；轉移後三欄都改為新主席，舊主席才真正失去擁有者身分。
 const OWNER_FIELDS = Object.freeze(["captainUid", "creatorUid", "ownerUid"]);
 const REQUEST_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 // 沿用 _regDedupe（已有 expiresAt TTL）；文件 id 含 callerUid，不同使用者同一 requestId 互不影響。
@@ -34,8 +34,8 @@ const isPlainObject = value => value !== null && typeof value === "object" && !A
 const isBlank = value => value === undefined || value === null || (typeof value === "string" && !value.trim());
 const ADMIN_ROLES = new Set(["admin", "super_admin"]);
 
-// 可自行發起轉移的人（顧問 §3.1371，取代 OWNER_FIELDS 任一）：只認現任經理 captainUid；
-// captainUid 空時才認 creatorUid／ownerUid（嚴格相等）。發起人因此一定是舊經理本人。
+// 可自行發起轉移的人（顧問 §3.1371，取代 OWNER_FIELDS 任一）：只認現任主席 captainUid；
+// captainUid 空時才認 creatorUid／ownerUid（嚴格相等）。發起人因此一定是舊主席本人。
 function isTransferOwner(team, uid) {
   if (typeof uid !== "string" || !uid) return false;
   if (normalizeId(team.captainUid)) return team.captainUid === uid;
@@ -119,23 +119,23 @@ function buildTransferNotices({ teamName, oldName, newName, byAdmin = false }) {
   if (byAdmin) {
     return {
       newOwner: {
-        title: "俱樂部經理轉移",
-        body: `管理員已將「${teamName}」俱樂部的經理轉移給您。`,
+        title: "俱樂部主席轉移",
+        body: `管理員已將「${teamName}」俱樂部的主席轉移給您。`,
       },
       oldOwner: {
-        title: "俱樂部經理轉移",
-        body: `管理員已將「${teamName}」俱樂部的經理轉移給「${newName}」，您仍保留一般成員身分。`,
+        title: "俱樂部主席轉移",
+        body: `管理員已將「${teamName}」俱樂部的主席轉移給「${newName}」，您仍保留一般成員身分。`,
       },
     };
   }
   return {
     newOwner: {
-      title: "俱樂部經理轉移",
-      body: `「${oldName}」已將「${teamName}」俱樂部的經理轉移給您。`,
+      title: "俱樂部主席轉移",
+      body: `「${oldName}」已將「${teamName}」俱樂部的主席轉移給您。`,
     },
     oldOwner: {
-      title: "俱樂部經理轉移",
-      body: `您已將「${teamName}」俱樂部的經理轉移給「${newName}」，您仍保留一般成員身分。`,
+      title: "俱樂部主席轉移",
+      body: `您已將「${teamName}」俱樂部的主席轉移給「${newName}」，您仍保留一般成員身分。`,
     },
   };
 }
@@ -220,7 +220,7 @@ function createTransferUserTeamHandler({
       // 保留 SDK retry：交易內不得把 ABORTED 轉成 HttpsError。
       committed = await db.runTransaction(async tx => {
         attempts += 1;
-        // 先全部讀（擁有者本人：4 次單文件讀；代轉另加角色權限、個別授權、舊經理各 1 次；自建俱樂部另加 1 次上限查詢；舊格式俱樂部的建立者／擁有者另加最多 2 份 users），再寫。
+        // 先全部讀（擁有者本人：4 次單文件讀；代轉另加角色權限、個別授權、舊主席各 1 次；自建俱樂部另加 1 次上限查詢；舊格式俱樂部的建立者／擁有者另加最多 2 份 users），再寫。
         stage = "dedupe";
         const dedupe = await tx.get(dedupeRef);
         // 冪等先於權限：已成功的請求重送時呼叫者已不是擁有者，仍回同一結果、不重寫、不重發通知。
@@ -263,7 +263,7 @@ function createTransferUserTeamHandler({
           }
           byAdmin = true;
         }
-        // 舊經理＝文件 captainUid；captainUid 空時，擁有者本人轉移＝呼叫者，代轉＝無（只設新經理）。
+        // 舊主席＝文件 captainUid；captainUid 空時，擁有者本人轉移＝呼叫者，代轉＝無（只設新主席）。
         // 本人轉移時 oldOwnerUid 一定等於呼叫者（isTransferOwner），呼叫者不會落入下方 formerHolders（§3.1371）。
         const oldOwnerUid = normalizeId(team.captainUid) || (callerIsOwner ? callerUid : "");
         if (newOwnerUid === oldOwnerUid) fail("invalid-argument", "TRANSFER_TO_SELF");
@@ -281,7 +281,7 @@ function createTransferUserTeamHandler({
         }
         const oldOwnerData = oldOwnerUid === callerUid ? callerData
           : (oldOwnerSnap?.exists ? oldOwnerSnap.data() || {} : {});
-        // 顧問 §3.1367 第 1 點（F2 採 a）：三欄一律改成新經理；被移除的建立者／擁有者（和舊經理、新經理不同人）也要通知。
+        // 顧問 §3.1367 第 1 點（F2 採 a）：三欄一律改成新主席；被移除的建立者／擁有者（和舊主席、新主席不同人）也要通知。
         // 交易讀在寫之前：最多再讀 2 份 users 文件（舊格式俱樂部才會發生）。
         // 同一人同時是建立者與擁有者只讀一次、只發一則（Flash 初審 F2-#3）；normalizeId 已擋非法路徑段。
         stage = "formerHolders";
@@ -304,11 +304,11 @@ function createTransferUserTeamHandler({
 
         const teamName = typeof team.name === "string" && team.name.trim() ? team.name.trim() : teamSnap.id;
         const newName = displayNameOf(newOwnerData);
-        const oldName = displayNameOf(oldOwnerData) || "經理";
+        const oldName = displayNameOf(oldOwnerData) || "主席";
         const operator = String(callerData.displayName || "").trim() || ROLE_LABELS[role] || "系統";
 
-        // 舊經理降為一般成員：三個擁有者欄位與經理名字改為新經理；舊經理與新經理若在領隊／教練名單一併移除
-        // （新經理只剩經理身分，審查 P3）。代轉時呼叫者（管理員）不動。
+        // 舊主席降為一般成員：三個擁有者欄位與主席名字改為新主席；舊主席與新主席若在經理／教練名單一併移除
+        // （新主席只剩主席身分，審查 P3）。代轉時呼叫者（管理員）不動。
         const oldRemoval = oldOwnerUid ? buildStaffRemoval(team, oldOwnerUid) : {};
         const afterOld = { ...team, ...oldRemoval };
         const teamUpdate = {
@@ -324,7 +324,7 @@ function createTransferUserTeamHandler({
         tx.update(teamRef, nullifyUndefined(teamUpdate));
         const newOwnerFill = buildPrimaryTeamFill(newOwnerData, newOwnerMemberId, teamName);
         if (newOwnerFill) tx.update(newOwnerRef, nullifyUndefined(newOwnerFill));
-        // 舊經理保留會籍：只在 users 文件存在且本來就是成員時補主隊（代轉時讀的是舊經理文件，不是呼叫者）。
+        // 舊主席保留會籍：只在 users 文件存在且本來就是成員時補主隊（代轉時讀的是舊主席文件，不是呼叫者）。
         const oldOwnerExists = oldOwnerUid === callerUid ? callerSnap.exists : !!oldOwnerSnap?.exists;
         const oldOwnerMemberId = oldOwnerUid ? findMembershipId(oldOwnerData, teamSnap.id, team) : "";
         const oldOwnerFill = oldOwnerExists && oldOwnerMemberId
@@ -334,10 +334,10 @@ function createTransferUserTeamHandler({
           ...buildOperationLogPayload({
             operator,
             type: "team_transfer",
-            typeName: "轉移俱樂部經理",
+            typeName: "轉移俱樂部主席",
             content: byAdmin
-              ? `${operator} 代為將「${teamName}」的經理由「${oldName}」轉移給「${newName || "成員"}」`
-              : `${oldName} 將「${teamName}」的經理轉移給「${newName || "成員"}」`,
+              ? `${operator} 代為將「${teamName}」的主席由「${oldName}」轉移給「${newName || "成員"}」`
+              : `${oldName} 將「${teamName}」的主席轉移給「${newName || "成員"}」`,
             now: issuedAt,
           }),
           actorUid: callerUid,
@@ -363,15 +363,15 @@ function createTransferUserTeamHandler({
 
         const text = buildTransferNotices({ teamName, oldName, newName: newName || "成員", byAdmin });
         const notices = [{ kind: "newOwner", recipientUid: newOwnerUid, fromUid: callerUid, ...text.newOwner }];
-        // 舊經理通知：代轉且原本沒有經理（captainUid 空）時不發；舊經理 users 文件不存在也不發。
+        // 舊主席通知：代轉且原本沒有主席（captainUid 空）時不發；舊主席 users 文件不存在也不發。
         if (oldOwnerUid && oldOwnerExists) {
           notices.push({ kind: "oldOwner", recipientUid: oldOwnerUid, fromUid: callerUid, ...text.oldOwner });
         }
         for (const { kind, uid } of formerHolders) {
           notices.push({
             kind, recipientUid: uid, fromUid: callerUid,
-            title: "俱樂部經理轉移",
-            body: `「${teamName}」俱樂部的經理已轉移給「${newName || "成員"}」，您不再是這個俱樂部的建立者／擁有者。`,
+            title: "俱樂部主席轉移",
+            body: `「${teamName}」俱樂部的主席已轉移給「${newName || "成員"}」，您不再是這個俱樂部的建立者／擁有者。`,
           });
         }
         return {

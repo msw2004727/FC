@@ -24,16 +24,16 @@ describe("getSavedTeamRoleExcludingTeam（T-027 7b(A) 新增，deleteTeam 專用
   });
 
   test.each([
-    ["只在被排除的隊當隊長", { del: { captainUid: "U-x" } }, "user"],
+    ["只在被排除的隊當主席", { del: { captainUid: "U-x" } }, "user"],
     ["只在被排除的隊當教練", { del: { coachUids: ["U-x"] } }, "user"],
-    ["只在被排除的隊當領隊（leaderUids）", { del: { leaderUids: ["U-x"] } }, "user"],
-    ["只在被排除的隊當領隊（舊 leaderUid）", { del: { leaderUid: "U-x" } }, "user"],
-    ["被排除的隊與別隊都是隊長", { del: { captainUid: "U-x" }, other: { captainUid: "U-x" } }, "captain"],
-    ["被排除的隊當隊長、別隊當教練", { del: { captainUid: "U-x" }, other: { coachUids: ["U-x"] } }, "coach"],
-    ["被排除的隊當隊長、別隊當領隊", { del: { captainUid: "U-x" }, other: { leaderUids: ["U-x"] } }, "coach"],
-    ["被排除的隊當隊長、別隊是舊 leaderUid", { del: { captainUid: "U-x" }, other: { leaderUid: "U-x" } }, "coach"],
-    ["別隊當隊長", { del: {}, other: { captainUid: "U-x" } }, "captain"],
-    ["別隊隊長是別人", { del: { captainUid: "U-x" }, other: { captainUid: "U-y" } }, "user"],
+    ["只在被排除的隊當經理（leaderUids）", { del: { leaderUids: ["U-x"] } }, "user"],
+    ["只在被排除的隊當經理（舊 leaderUid）", { del: { leaderUid: "U-x" } }, "user"],
+    ["被排除的隊與別隊都是主席", { del: { captainUid: "U-x" }, other: { captainUid: "U-x" } }, "captain"],
+    ["被排除的隊當主席、別隊當教練", { del: { captainUid: "U-x" }, other: { coachUids: ["U-x"] } }, "coach"],
+    ["被排除的隊當主席、別隊當經理", { del: { captainUid: "U-x" }, other: { leaderUids: ["U-x"] } }, "coach"],
+    ["被排除的隊當主席、別隊是舊 leaderUid 經理", { del: { captainUid: "U-x" }, other: { leaderUid: "U-x" } }, "coach"],
+    ["別隊當主席", { del: {}, other: { captainUid: "U-x" } }, "captain"],
+    ["別隊主席是別人", { del: { captainUid: "U-x" }, other: { captainUid: "U-y" } }, "user"],
   ])("%s → %s", async (_label, teams, expected) => {
     await expect(roleOf(teams, "del")).resolves.toBe(expected);
   });
@@ -60,11 +60,11 @@ describe("getSavedTeamRoleExcludingTeam（T-027 7b(A) 新增，deleteTeam 專用
 
   // T-090i：自建俱樂部（createdVia=='user_capability'）的職員欄位一律不算。
   test.each([
-    ["只在自建隊當隊長", { other: { createdVia: "user_capability", captainUid: "U-x" } }, "user"],
+    ["只在自建隊當主席", { other: { createdVia: "user_capability", captainUid: "U-x" } }, "user"],
     ["只在自建隊當教練", { other: { createdVia: "user_capability", coachUids: ["U-x"] } }, "user"],
-    ["只在自建隊當領隊（leaderUids）", { other: { createdVia: "user_capability", leaderUids: ["U-x"] } }, "user"],
-    ["只在自建隊當領隊（舊 leaderUid）", { other: { createdVia: "user_capability", leaderUid: "U-x" } }, "user"],
-    ["自建隊隊長＋legacy 隊教練", { a: { createdVia: "user_capability", captainUid: "U-x" }, b: { coachUids: ["U-x"] } }, "coach"],
+    ["只在自建隊當經理（leaderUids）", { other: { createdVia: "user_capability", leaderUids: ["U-x"] } }, "user"],
+    ["只在自建隊當經理（舊 leaderUid）", { other: { createdVia: "user_capability", leaderUid: "U-x" } }, "user"],
+    ["自建隊主席＋legacy 隊教練", { a: { createdVia: "user_capability", captainUid: "U-x" }, b: { coachUids: ["U-x"] } }, "coach"],
     ["createdVia 非精確標記視為 legacy", { other: { createdVia: "admin", captainUid: "U-x" } }, "captain"],
   ])("T-090i %s → %s", async (_label, teams, expected) => {
     await expect(roleOf(teams, "del")).resolves.toBe(expected);

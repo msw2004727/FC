@@ -38,14 +38,14 @@ let testEnv;
 const TEAM_MAIN = "team_main";
 const TEAM_OTHER = "team_other";
 
-const CAP = "cap_role_captain";            // team_main 隊長，users.role=captain（coach 以上）
+const CAP = "cap_role_captain";            // team_main 主席，users.role=captain（coach 以上）
 const COACH_OUTSIDER = "coach_outsider";   // users.role=coach，但不是 team_main 任何幹部
 const ADMIN = "admin_user";
 const SUPER = "super_user";
-const LOW_CAP = "low_cap";                 // team_low 隊長，但 users.role=user
-const LOW_LEADER = "low_leader";           // team_low 領隊，users.role=user
+const LOW_CAP = "low_cap";                 // team_low 主席，但 users.role=user
+const LOW_LEADER = "low_leader";           // team_low 經理，users.role=user
 const LOW_COACH = "low_coach";             // team_low 教練，users.role=user
-const GRANT_LEADER = "grant_leader";       // team_main 領隊，users.role=user，持 team.review_join 個別授權
+const GRANT_LEADER = "grant_leader";       // team_main 經理，users.role=user，持 team.review_join 個別授權
 const STRANGER = "stranger_user";          // 一般 user，不是任何隊的幹部
 
 const MEMBER_ONE = "member_one";           // 只在 team_main
@@ -162,7 +162,7 @@ describe("allow（鎖住現況）：Callable 上線後前端直寫路徑維持�
 
 describe("deny（新增）：users.role 低於 coach 的隊內幹部不能直寫他人隊伍欄位", () => {
   test.each([
-    ["隊長", LOW_CAP], ["領隊", LOW_LEADER], ["教練", LOW_COACH],
+    ["主席", LOW_CAP], ["經理", LOW_LEADER], ["教練", LOW_COACH],
   ])("8. users.role=user 的%s清空自己隊上成員 → 拒（所以 Callable 的 coach 以上條件沒有放寬）", async (_label, actor) => {
     await assertFails(write(actor, MEMBER_LOW, CLEARED));
   });
@@ -235,12 +235,12 @@ describe("T-090k：非 admin 的 coach 以上只能增減自己當職員的那�
   });
 
   describe("allow", () => {
-    test("20. 隊長（coach 以上）核准：在尾端加入自己那隊", async () => {
+    test("20. 主席（coach 以上）核准：在尾端加入自己那隊", async () => {
       await assertSucceeds(write(CAP, EMPTY_USER, membership([TEAM_MAIN])));
       await assertSucceeds(write(CAP, MEMBER_LOW, membership(["team_low", TEAM_MAIN])));
     });
 
-    test("21. coachUids 內的教練、leaderUids 內的領隊（coach 以上）可加入／移除自己那隊", async () => {
+    test("21. coachUids 內的教練、leaderUids 內的經理（coach 以上）可加入／移除自己那隊", async () => {
       await assertSucceeds(write(COACH_MAIN, EMPTY_USER, membership([TEAM_MAIN])));
       await assertSucceeds(write(LEADER_MAIN, MEMBER_TWO, membership([TEAM_OTHER])));
     });
@@ -329,7 +329,7 @@ describe("T-090k：非 admin 的 coach 以上只能增減自己當職員的那�
       await assertSucceeds(write(CREATOR_ONLY, MEMBER_ONE, membership([TEAM_MAIN, "team_creator_only"])));
     });
 
-    test("33. 舊欄位 leaderUid 的領隊（coach 以上）可移除自己那隊、不能移除別隊", async () => {
+    test("33. 舊欄位 leaderUid 的經理（coach 以上）可移除自己那隊、不能移除別隊", async () => {
       await assertFails(write(LEGACY_LEADER, "member_legacy_leader", membership(["team_legacy_leader"])));
       await assertSucceeds(write(LEGACY_LEADER, "member_legacy_leader", membership([TEAM_OTHER])));
     });
@@ -570,7 +570,7 @@ describe("T-090k：非 admin 的 coach 以上只能增減自己當職員的那�
     const { L, D } = LEGACY_MAP[0];
     const LEG_CAP = "leg_cap";                   // users.role=captain，teams/D 的 captainUid
     const LEG_COACH = "leg_coach";               // users.role=coach，teams/D 的 coachUids 內
-    const SHADOW_CAP = "shadow_cap";             // users.role=captain，只是 teams/L（非 D）文件的隊長
+    const SHADOW_CAP = "shadow_cap";             // users.role=captain，只是 teams/L（非 D）文件的主席
     const MEMBER_LEG = "member_leg";             // teamIds:[L]、teamId:L
     const MEMBER_LEG_TWO = "member_leg_two";     // 同上，給第二位橋接職員剔除
     const MEMBER_LEG_EMPTY = "member_leg_empty"; // 8 人那種形狀：teamIds:[]、teamId:L
@@ -604,7 +604,7 @@ describe("T-090k：非 admin 的 coach 以上只能增減自己當職員的那�
       expect(source).toContain(`teamKey >= '${keys[0]}' && teamKey <= '${keys[keys.length - 1]}'`);
     });
 
-    test("42. 橋接職員（D 的隊長／教練）剔除 teamIds 含 L 的成員 → 通過", async () => {
+    test("42. 橋接職員（D 的主席／教練）剔除 teamIds 含 L 的成員 → 通過", async () => {
       // 兩筆剔除不同成員：同一人第二次清空時隊伍鍵沒有增減（delta 0），本來就會被拒。
       await assertSucceeds(write(LEG_COACH, MEMBER_LEG, CLEARED));
       await assertSucceeds(write(LEG_CAP, MEMBER_LEG_TWO, CLEARED));
@@ -615,7 +615,7 @@ describe("T-090k：非 admin 的 coach 以上只能增減自己當職員的那�
       await assertSucceeds(write(LEG_CAP, MEMBER_LOW, membership(["team_low", L])));
     });
 
-    test("44. 不是 D 職員的 coach 以上帶鍵 L 增減 → 拒（含只當 teams/L 文件隊長者）", async () => {
+    test("44. 不是 D 職員的 coach 以上帶鍵 L 增減 → 拒（含只當 teams/L 文件主席者）", async () => {
       await testEnv.withSecurityRulesDisabled(async (ctx) => {
         await setDoc(doc(ctx.firestore(), "teams", L), { id: L, name: "Shadow", captainUid: SHADOW_CAP });
       });

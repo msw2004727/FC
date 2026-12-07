@@ -18,8 +18,8 @@ export async function setupA(p, { role = 'member', pickType = 'competitive', per
     const teams = ApiService.getTeams();
     const t = teams.find((x) => x.active && (x.type === pickType)) || teams[0];
     const demoUsers = [
-      { uid: DEMO.captain, _docId: DEMO.captain, name: '示意隊長', displayName: '示意隊長', role: 'captain', teamIds: [t.id], exp: 3200 },
-      { uid: DEMO.leader, _docId: DEMO.leader, name: '示意領隊', displayName: '示意領隊', role: 'user', teamIds: [t.id], exp: 1500 },
+      { uid: DEMO.captain, _docId: DEMO.captain, name: '示意主席', displayName: '示意主席', role: 'captain', teamIds: [t.id], exp: 3200 },
+      { uid: DEMO.leader, _docId: DEMO.leader, name: '示意經理', displayName: '示意經理', role: 'user', teamIds: [t.id], exp: 1500 },
       { uid: DEMO.coach, _docId: DEMO.coach, name: '示意教練', displayName: '示意教練', role: 'coach', teamIds: [t.id], exp: 2100 },
       { uid: DEMO.member, _docId: DEMO.member, name: '示意隊員甲', displayName: '示意隊員甲', role: 'user', teamIds: [t.id], exp: 800 },
       { uid: 'Udemo0000000000000000000000mem2', _docId: 'Udemo0000000000000000000000mem2', name: '示意隊員乙', displayName: '示意隊員乙', role: 'user', teamIds: [t.id], exp: 450 },
@@ -27,8 +27,8 @@ export async function setupA(p, { role = 'member', pickType = 'competitive', per
     ];
     Object.assign(t, {
       name: '示意足球俱樂部', nameEn: 'Demo FC', region: '台北市', bio: '這是示意用的俱樂部簡介，每週六早上在河濱球場練習，歡迎新朋友加入。',
-      captainUid: DEMO.captain, captain: '示意隊長', captainName: '示意隊長', creatorUid: DEMO.captain, ownerUid: DEMO.captain,
-      leaderUids: [DEMO.leader], leaders: ['示意領隊'], leaderNames: ['示意領隊'],
+      captainUid: DEMO.captain, captain: '示意主席', captainName: '示意主席', creatorUid: DEMO.captain, ownerUid: DEMO.captain,
+      leaderUids: [DEMO.leader], leaders: ['示意經理'], leaderNames: ['示意經理'],
       coachUids: [DEMO.coach], coaches: ['示意教練'], coachNames: ['示意教練'],
       members: demoUsers.length, teamExp: 3200, wins: 12, losses: 4, draws: 2, gamesPlayed: 18,
       image: '', contact: '', active: true,

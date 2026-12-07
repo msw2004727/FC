@@ -25,7 +25,7 @@ function setup(kind, extra = {}) {
     ...permissionDocsFor(access, CAPTAIN),
     ["teams/" + DOC_ID]: { id: LOGICAL_ID, name: "舊格式俱樂部", captainUid: CAPTAIN },
     ["teams/" + KEEP_ID]: { id: KEEP_ID, name: "保留俱樂部" },
-    ["users/" + CAPTAIN]: { uid: CAPTAIN, role: "captain", displayName: "隊長" },
+    ["users/" + CAPTAIN]: { uid: CAPTAIN, role: "captain", displayName: "主席" },
     ["users/" + MEMBER]: { uid: MEMBER, role: "user", ...membership([DOC_ID, LOGICAL_ID, KEEP_ID]) },
     ...extra,
   });

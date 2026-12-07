@@ -389,16 +389,16 @@ describe("inbox：審核者不得直寫 actionStatus", () => {
     });
   });
 
-  test("14. 隊長改自己訊息的 actionStatus → 拒", async () => {
+  test("14. 主席改自己訊息的 actionStatus → 拒", async () => {
     await assertFails(
       updateDoc(doc(authAs(CAP_UID), "users", CAP_UID, "inbox", MSG_ID), {
         actionStatus: "approved",
-        reviewerName: "隊長",
+        reviewerName: "主席",
       })
     );
   });
 
-  test("15. 隊長標記已讀（read／readAt）→ 允許", async () => {
+  test("15. 主席標記已讀（read／readAt）→ 允許", async () => {
     await assertSucceeds(
       updateDoc(doc(authAs(CAP_UID), "users", CAP_UID, "inbox", MSG_ID), {
         read: true,
