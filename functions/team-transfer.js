@@ -290,6 +290,15 @@ function createTransferUserTeamHandler({
         }
         const oldOwnerData = oldOwnerUid === callerUid ? callerData
           : (oldOwnerSnap?.exists ? oldOwnerSnap.data() || {} : {});
+        // 顧問 §3.1367 第 1 點（F2 採 a）：三欄一律改成新經理；被移除的建立者／擁有者（和舊經理、新經理不同人）也要通知。
+        // 交易讀在寫之前：最多再讀 2 份 users 文件（舊格式俱樂部才會發生）。
+        const formerHolders = [];
+        for (const [kind, field] of [["formerCreator", "creatorUid"], ["formerOwner", "ownerUid"]]) {
+          const uid = normalizeId(team[field]);
+          if (!uid || uid === oldOwnerUid || uid === newOwnerUid || formerHolders.some(h => h.uid === uid)) continue;
+          const snap = uid === callerUid ? callerSnap : await tx.get(db.collection("users").doc(uid));
+          if (snap.exists) formerHolders.push({ kind, uid });
+        }
         // 審查 P2：轉移不得繞過 createUserTeam 的每人自建上限；只在被轉的是自建俱樂部時檢查（官方俱樂部不計入上限）。
         if (userCreated) {
           stage = "quota";
@@ -340,6 +349,12 @@ function createTransferUserTeamHandler({
           targetUid: newOwnerUid,
           teamId: teamSnap.id,
           source: "callable",
+          // 顧問 §3.1367：轉移前三個擁有者欄位原值，供管理員復原。
+          previousOwners: {
+            captainUid: normalizeId(team.captainUid) || null,
+            creatorUid: normalizeId(team.creatorUid) || null,
+            ownerUid: normalizeId(team.ownerUid) || null,
+          },
         }));
         tx.create(dedupeRef, nullifyUndefined({
           callerUid,
@@ -356,6 +371,13 @@ function createTransferUserTeamHandler({
         // 舊經理通知：代轉且原本沒有經理（captainUid 空）時不發；舊經理 users 文件不存在也不發。
         if (oldOwnerUid && oldOwnerExists) {
           notices.push({ kind: "oldOwner", recipientUid: oldOwnerUid, fromUid: callerUid, ...text.oldOwner });
+        }
+        for (const { kind, uid } of formerHolders) {
+          notices.push({
+            kind, recipientUid: uid, fromUid: callerUid,
+            title: "俱樂部經理轉移",
+            body: `「${teamName}」俱樂部的經理已轉移給「${newName || "成員"}」，您不再是這個俱樂部的建立者／擁有者。`,
+          });
         }
         return {
           response: { ok: true, teamId: teamSnap.id, newOwnerUid, deduplicated: false },

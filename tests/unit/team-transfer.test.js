@@ -239,6 +239,8 @@ describe("transferUserTeam 稽核與通知", () => {
       time: "fixed", operator: "Owner", type: "team_transfer", typeName: "轉移俱樂部經理",
       content: "Owner 將「雷霆隊」的經理轉移給「Newbie」", createdAt: "SERVER_TS", nowMs: NOW,
       actorUid: "owner", targetUid: "newbie", teamId: TEAM_ID, source: "callable",
+      // 顧問 §3.1367：轉移前三個擁有者欄位原值，供管理員復原。
+      previousOwners: { captainUid: "owner", creatorUid: "owner", ownerUid: "owner" },
     });
   });
 
@@ -484,15 +486,32 @@ describe("transferUserTeam 管理員代轉（12-07 俱樂部統一 Q3）", () =>
     seed["users/founder"] = { uid: "founder", role: "user", displayName: "Founder", teamIds: [TEAM_ID] };
     const h = harness(seed);
     const result = await h.handler(call({}, "founder"));
-    expect(result.notification).toEqual({ newOwner: "written", oldOwner: "written" });
     expect(h.get(TEAM)).toMatchObject({ captainUid: "newbie", creatorUid: "newbie", ownerUid: "newbie", coachUids: [] });
     expect(h.get("users/founder")).toEqual(seed["users/founder"]);
     const inbox = h.state.inboxWrites.map(w => [w.path.split("/")[1], w.data.body]);
     expect(inbox).toEqual([
       ["newbie", "「Founder」已將「雷霆隊」俱樂部的經理轉移給您。"],
       ["owner", "「Founder」已將「雷霆隊」俱樂部的經理轉移給「Newbie」，您仍保留一般成員身分。"],
+      // 顧問 §3.1367（F2 採 a）：被移除擁有者身分的建立者也收到通知（含發起者本人）。
+      ["founder", "「雷霆隊」俱樂部的經理已轉移給「Newbie」，您不再是這個俱樂部的建立者／擁有者。"],
     ]);
+    expect(result.notification).toEqual({ newOwner: "written", oldOwner: "written", formerCreator: "written" });
+    expect(opLogs(h)[0].data.previousOwners).toEqual({ captainUid: "owner", creatorUid: "founder", ownerUid: null });
     expect(opLogs(h)[0].data.content).toBe("Founder 代為將「雷霆隊」的經理由「Owner」轉移給「Newbie」");
+  });
+  test("管理員代轉舊格式俱樂部：建立者與擁有者是另兩人時各收一則通知；不存在的 users 不發；與新經理同人不發", async () => {
+    const seed = officialSeed();
+    seed[TEAM].ownerUid = "keeper";
+    seed["users/founder"] = { uid: "founder", role: "user", displayName: "Founder" };
+    seed["users/keeper"] = { uid: "keeper", role: "user", displayName: "Keeper" };
+    const h = harness(seed);
+    const result = await h.handler(call({}, "boss"));
+    expect(result.notification).toEqual({ newOwner: "written", oldOwner: "written", formerCreator: "written", formerOwner: "written" });
+    expect(opLogs(h)[0].data.previousOwners).toEqual({ captainUid: "owner", creatorUid: "founder", ownerUid: "keeper" });
+    const noDoc = officialSeed(); // founder 沒有 users 文件
+    expect((await harness(noDoc).handler(call({}, "boss"))).notification).toEqual({ newOwner: "written", oldOwner: "written" });
+    const same = officialSeed(); same[TEAM].creatorUid = "newbie";
+    expect((await harness(same).handler(call({}, "boss"))).notification).toEqual({ newOwner: "written", oldOwner: "written" });
   });
   test("管理員的 users 身分不符時 fail-closed", async () => {
     const h = harness(officialSeed()); h.change("users/boss", { lineUserId: "someone" });
