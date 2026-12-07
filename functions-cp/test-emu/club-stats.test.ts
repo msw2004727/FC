@@ -66,6 +66,27 @@ async function settleEmuQuirk<T>(run: () => Promise<T>): Promise<T> {
   }
 }
 
+/** 數主庫交易內的寫入（set／update／delete），驗「0 寫」路徑。 */
+function countingWrites(db: Firestore): { db: Firestore; writes: () => number } {
+  let n = 0;
+  const proxy = new Proxy(db, {
+    get(t, p) {
+      if (p === 'runTransaction') {
+        return (fn: (tx: unknown) => unknown) => t.runTransaction(tx => fn(new Proxy(tx, {
+          get(tt, q) {
+            const v = (tt as unknown as Record<string | symbol, unknown>)[q];
+            if (q === 'set' || q === 'update' || q === 'delete') n += 1;
+            return typeof v === 'function' ? (v as (...a: unknown[]) => unknown).bind(tt) : v;
+          }
+        })));
+      }
+      const v = (t as unknown as Record<string | symbol, unknown>)[p];
+      return typeof v === 'function' ? (v as (...a: unknown[]) => unknown).bind(t) : v;
+    }
+  }) as Firestore;
+  return { db: proxy, writes: () => n };
+}
+
 function openable(): { gate: Promise<void>; open: () => void } {
   let open!: () => void;
   const gate = new Promise<void>(r => { open = r; });
@@ -190,7 +211,9 @@ describe('俱樂部賽事數據：重算與投影', () => {
 
   it('沒有正本也沒有投影的俱樂部成員異動（最常見）：回 none、主庫 0 寫', async () => {
     await adminDb().doc(`cpClubDirty/${TEAM}__proj`).set({ kind: 'proj', teamId: TEAM, dirtyAt: FieldValue.serverTimestamp() });
-    expect(await drain()).toEqual(['proj:none']);
+    const main = countingWrites(adminDb(MAIN));
+    expect(await drain(deps({ mainDb: main.db }))).toEqual(['proj:none']);
+    expect(main.writes()).toBe(0);
     expect(await pub()).toBeNull();
     expect(await mem()).toBeNull();
   });
@@ -339,9 +362,13 @@ describe('成員異動、刪帳號、俱樂部刪除（投影只收目前成員�
     expect(Object.keys(p!).sort()).toEqual(['deleted', 'stamp', 'updatedAt', 'version']);
     expect(await mem()).toBeNull();
     // 再來一輪：同版本墓碑只推進戳記
+    const stamp0 = p!.stamp as number;
     await projMark();
     expect(await drain()).toEqual(['proj:stamp-only']);
-    expect(await pub()).toMatchObject({ deleted: true, version: 1 });
+    const p2 = await pub();
+    expect(p2).toMatchObject({ deleted: true, version: 1 });
+    expect(p2!.stamp as number).toBeGreaterThan(stamp0);
+    expect(Object.keys(p2!).sort()).toEqual(['deleted', 'stamp', 'updatedAt', 'version']);
     expect(await mem()).toBeNull();
     const r = await runClubStatsDaily(deps(), false);
     expect(r.clubStatsMemberCountDrift).toBe(0);
