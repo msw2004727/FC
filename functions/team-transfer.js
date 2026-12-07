@@ -11,7 +11,8 @@
  *  - 所有俱樂部都能用；呼叫者須為現任主席本人（captainUid），或 admin／super_admin／有效 team.manage_all（代轉）。
  *    顧問 §3.1371（站長 §3.1370「只認現任主席」，取代「OWNER_FIELDS 任一」）：captainUid 空時才認 creatorUid／ownerUid。
  *  - 代轉時「舊主席」＝文件 captainUid（可為空），降級與通知對象是舊主席，不是呼叫者。
- *  - 新主席的自建上限只在被轉的俱樂部是自建時檢查（防繞過 createUserTeam 上限）。
+ *  - 顧問 §3.1391（取代「新主席的自建上限只在被轉的俱樂部是自建時檢查」）：非代轉時新主席不得已是任一俱樂部的
+ *    現任主席（captainUid），否則 NEW_OWNER_ALREADY_OWNS_TEAM；代轉不受限。防護文件 teamOwnerGuards/{新主席} 一律讀並寫。
  *  - 會籍比對文件 id 或舊格式公開 id（teams.id 欄位）；users 主隊補值沿用比對到的那個 id。
  */
 
@@ -19,7 +20,7 @@ const { normalizeId, isUserCreatedTeam, ROLE_LABELS } = require("./team-membersh
 const { hasEffectivePermission } = require("./team-permission");
 const { buildInboxMessageDoc } = require("./inbox-message-doc");
 const { formatTaipeiDateTime } = require("./notification-fields");
-const { MAX_USER_CREATED_TEAMS } = require("./user-team-create");
+const { MAX_OWNED_TEAMS, OWNER_GUARD_COLLECTION } = require("./user-team-create");
 
 // 與 team-member-removal.js／deleteTeam 的 OWNER_FIELDS 相同；轉移後三欄都改為新主席，舊主席才真正失去擁有者身分。
 const OWNER_FIELDS = Object.freeze(["captainUid", "creatorUid", "ownerUid"]);
@@ -175,7 +176,6 @@ async function sendTransferNotices({ db, FieldValue, logger, now }, notices) {
 
 function createTransferUserTeamHandler({
   db, HttpsError, FieldValue, buildOperationLogPayload, logger = console, now = Date.now,
-  maxUserCreatedTeams = MAX_USER_CREATED_TEAMS,
 }) {
   return async function transferUserTeamHandler(request) {
     let stage = "input";
@@ -220,7 +220,7 @@ function createTransferUserTeamHandler({
       // 保留 SDK retry：交易內不得把 ABORTED 轉成 HttpsError。
       committed = await db.runTransaction(async tx => {
         attempts += 1;
-        // 先全部讀（擁有者本人：4 次單文件讀；代轉另加角色權限、個別授權、舊主席各 1 次；自建俱樂部另加 1 次上限查詢；舊格式俱樂部的建立者／擁有者另加最多 2 份 users），再寫。
+        // 先全部讀（擁有者本人：5 次單文件讀＋1 次新主席主席查詢；代轉另加角色權限、個別授權、舊主席各 1 次、不查詢；舊格式俱樂部的建立者／擁有者另加最多 2 份 users），再寫。
         stage = "dedupe";
         const dedupe = await tx.get(dedupeRef);
         // 冪等先於權限：已成功的請求重送時呼叫者已不是擁有者，仍回同一結果、不重寫、不重發通知。
@@ -237,7 +237,6 @@ function createTransferUserTeamHandler({
         if (!teamSnap.exists) fail("not-found", "TEAM_NOT_FOUND");
         const team = teamSnap.data() || {};
         // 12-07 俱樂部統一：不再拒絕 legacy 與管理端建立的俱樂部（站長 Q3）。
-        const userCreated = isUserCreatedTeam(team);
 
         stage = "users";
         const callerSnap = await tx.get(callerRef);
@@ -294,12 +293,15 @@ function createTransferUserTeamHandler({
           const snap = uid === callerUid ? callerSnap : await tx.get(db.collection("users").doc(uid));
           if (snap.exists) formerHolders.push({ kind, uid });
         }
-        // 審查 P2：轉移不得繞過 createUserTeam 的每人自建上限；只在被轉的是自建俱樂部時檢查（官方俱樂部不計入上限）。
-        if (userCreated) {
-          stage = "quota";
-          const newOwnerOwned = await tx.get(db.collection("teams").where("creatorUid", "==", newOwnerUid)
-            .where("createdVia", "==", "user_capability").limit(maxUserCreatedTeams + 1));
-          if (newOwnerOwned.docs.length >= maxUserCreatedTeams) fail("resource-exhausted", "NEW_OWNER_TEAM_LIMIT");
+        // 顧問 §3.1391：接收者上限＝已是任一俱樂部的現任主席（captainUid），不分自建／官方；管理員以上代轉不受限。
+        // 防護文件 teamOwnerGuards/{新主席} 一律讀（代轉也讀），與新主席自己同時建立、或另一個轉給他的交易互相衝突重試。
+        stage = "quota";
+        const guardRef = db.collection(OWNER_GUARD_COLLECTION).doc(newOwnerUid);
+        await tx.get(guardRef);
+        if (!byAdmin) {
+          const newOwnerOwned = await tx.get(db.collection("teams").where("captainUid", "==", newOwnerUid)
+            .limit(MAX_OWNED_TEAMS));
+          if (newOwnerOwned.docs.length >= MAX_OWNED_TEAMS) fail("resource-exhausted", "NEW_OWNER_ALREADY_OWNS_TEAM");
         }
 
         const teamName = typeof team.name === "string" && team.name.trim() ? team.name.trim() : teamSnap.id;
@@ -360,6 +362,11 @@ function createTransferUserTeamHandler({
           createdAt: FieldValue.serverTimestamp(),
           expiresAt: new Date(now() + DEDUPE_TTL_MS),
         }));
+        tx.set(guardRef, {
+          updatedAt: FieldValue.serverTimestamp(),
+          lastAction: "transfer_in",
+          teamId: teamSnap.id,
+        }, { merge: true });
 
         const text = buildTransferNotices({ teamName, oldName, newName: newName || "成員", byAdmin });
         const notices = [{ kind: "newOwner", recipientUid: newOwnerUid, fromUid: callerUid, ...text.newOwner }];

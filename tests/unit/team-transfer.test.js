@@ -6,14 +6,14 @@ const vm = require("vm");
 const {
   createTransferUserTeamCallable, createTransferUserTeamHandler, buildStaffRemoval, buildDedupeId,
 } = require("../../functions/team-transfer");
-const { MAX_USER_CREATED_TEAMS } = require("../../functions/user-team-create");
+const { MAX_OWNED_TEAMS, createUserTeamHandler } = require("../../functions/user-team-create");
 
 // T-090h transferUserTeam：記憶體版交易模型（同 user-team-create.test.js，非 emulator／真 SDK 驗收）。
 // 修正前 functions/team-transfer.js 不存在、index.js 無 transferUserTeam 匯出，本檔全部失敗。
 const indexSource = fs.readFileSync(path.join(__dirname, "../../functions/index.js"), "utf8");
 
 class HttpsError extends Error {
-  constructor(code, message) { super(message); this.code = code; }
+  constructor(code, message, details) { super(message); this.code = code; if (details !== undefined) this.details = details; }
 }
 const clone = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value));
 const NOW = 1790000000000;
@@ -32,7 +32,7 @@ const base = () => ({
   [NEW]: { uid: "newbie", role: "user", displayName: "Newbie", teamIds: ["tm_other", TEAM_ID], teamNames: ["Other", "雷霆隊"], teamId: "tm_other", teamName: "Other" },
 });
 
-function harness(seed = base()) {
+function harness(seed = base(), options = {}) {
   const store = new Map(Object.entries(clone(seed)));
   const versions = new Map([...store.keys()].map(key => [key, 1]));
   let serial = 1;
@@ -56,7 +56,8 @@ function harness(seed = base()) {
   });
   const keysFor = q => [...store.keys()].filter(key => key.split("/").slice(0, -1).join("/") === q.name)
     .filter(key => q.filters.every(f => store.get(key)[f.field] === f.value)).sort().slice(0, q.cap);
-  const fingerprint = t => t.kind === "doc" ? (versions.get(t.path) || 0) : JSON.stringify(keysFor(t).map(k => [k, versions.get(k)]));
+  const fingerprint = t => t.kind === "doc" ? (versions.get(t.path) || 0)
+    : options.phantomQueries ? "phantom" : JSON.stringify(keysFor(t).map(k => [k, versions.get(k)]));
   const db = {
     collection: name => ({ ...query(name), doc: id => doc(name + "/" + id) }),
     runTransaction: jest.fn(async callback => {
@@ -121,6 +122,15 @@ async function denied(h, req, code, reason) {
   expect(JSON.stringify(h.logger.error.mock.calls)).not.toMatch(/owner"|newbie|tm_1789|req_000000001/);
 }
 
+// 兩個交易都讀完、都到提交前才放行（promise 互斥替身）；第 2 次以後的 attempt 不等待。
+function commitBarrier(count) {
+  let arrived = 0, release;
+  const gate = new Promise(resolve => { release = resolve; });
+  return async ({ attempt }) => { if (attempt !== 1) return; arrived += 1; if (arrived === count) release(); await gate; };
+}
+const errorOf = async promise => promise.then(() => null, error => error);
+const NEW_GUARD = "teamOwnerGuards/newbie";
+
 describe("transferUserTeam 正常轉移", () => {
   test("三個擁有者欄位改為新主席、舊主席降為一般成員、單一交易", async () => {
     const h = harness();
@@ -138,30 +148,31 @@ describe("transferUserTeam 正常轉移", () => {
     expect(h.get(NEW)).toEqual(base()[NEW]);
     expect(new Set(h.state.writes.map(w => w.attempt)).size).toBe(1);
     expect(h.state.writes.map(w => `${w.op}:${w.path.split("/")[0]}`).sort())
-      .toEqual(["create:_regDedupe", "set:operationLogs", "update:teams"]);
+      .toEqual(["create:_regDedupe", "set:operationLogs", "set:teamOwnerGuards", "update:teams"]);
+    expect(h.get(NEW_GUARD)).toEqual({ updatedAt: "SERVER_TS", lastAction: "transfer_in", teamId: TEAM_ID });
     // 不觸發角色升級：users 沒有 role 寫入。
     expect(h.state.writes.some(w => w.path.startsWith("users/"))).toBe(false);
   });
 
-  test("讀 5 次（去重＋俱樂部＋兩位使用者＋新主席自建上限查詢），查詢在所有寫入之前", async () => {
+  test("讀 6 次（去重＋俱樂部＋兩位使用者＋防護文件＋新主席主席查詢），查詢在所有寫入之前", async () => {
     const h = harness();
     await h.handler(call());
     expect(h.state.reads.map(r => r.path)).toEqual([
-      `_regDedupe/${buildDedupeId("owner", "req_000000001")}`, TEAM, OWNER, NEW, "query:teams",
+      `_regDedupe/${buildDedupeId("owner", "req_000000001")}`, TEAM, OWNER, NEW, NEW_GUARD, "query:teams",
     ]);
-    expect(h.state.reads[4].cap).toBe(MAX_USER_CREATED_TEAMS + 1);
+    expect(h.state.reads[5].cap).toBe(MAX_OWNED_TEAMS);
   });
 
-  test("最壞計費讀取：4 份單文件＋上限查詢回傳 MAX-1 份（再多就被拒）", async () => {
+  test("計費讀取：5 份單文件＋主席查詢 1 份", async () => {
     const h = harness();
-    for (let i = 0; i < MAX_USER_CREATED_TEAMS - 1; i++) h.change(`teams/tm_n${i}`, { creatorUid: "newbie", createdVia: "user_capability" });
     await h.handler(call());
-    expect(h.state.reads.reduce((s, r) => s + r.documents, 0)).toBe(4 + (MAX_USER_CREATED_TEAMS - 1));
+    expect(h.state.reads.reduce((s, r) => s + r.documents, 0)).toBe(6);
   });
 
-  test("新主席已有 MAX-1 隊自建俱樂部：可轉移", async () => {
+  test("新主席只是別隊的建立者／擁有者／經理／教練（不是主席）：可轉移", async () => {
     const h = harness();
-    for (let i = 0; i < MAX_USER_CREATED_TEAMS - 1; i++) h.change(`teams/tm_n${i}`, { creatorUid: "newbie", createdVia: "user_capability" });
+    h.change("teams/tm_n1", { creatorUid: "newbie", ownerUid: "newbie", captainUid: "third" });
+    h.change("teams/tm_n2", { leaderUids: ["newbie"], coachUids: ["newbie"], captainUid: "third" });
     await expect(h.handler(call())).resolves.toMatchObject({ ok: true, deduplicated: false });
     expect(h.get(TEAM).creatorUid).toBe("newbie");
   });
@@ -304,23 +315,38 @@ describe("transferUserTeam 拒絕條件", () => {
     const h = harness(); h.change(NEW, { uid: "someone" });
     await denied(h, call(), "failed-precondition", "NEW_OWNER_IDENTITY_MISMATCH");
   });
-  test("新主席自建俱樂部已達上限（MAX 隊）拒絕；legacy 與他人的隊不計", async () => {
-    const seed = base();
-    for (let i = 0; i < MAX_USER_CREATED_TEAMS; i++) seed[`teams/tm_n${i}`] = { creatorUid: "newbie", createdVia: "user_capability" };
-    await denied(harness(seed), call(), "resource-exhausted", "NEW_OWNER_TEAM_LIMIT");
-    delete seed["teams/tm_n0"];
-    seed["teams/tm_legacy"] = { creatorUid: "newbie" };
-    seed["teams/tm_others"] = { creatorUid: "third", createdVia: "user_capability" };
-    await expect(harness(seed).handler(call())).resolves.toMatchObject({ ok: true });
-  });
-  test("新主席在交易期間自建到上限：重試時重讀查詢而拒絕", async () => {
-    const seed = base();
-    for (let i = 0; i < MAX_USER_CREATED_TEAMS - 1; i++) seed[`teams/tm_n${i}`] = { creatorUid: "newbie", createdVia: "user_capability" };
-    const h = harness(seed);
-    h.state.beforeCommit = ({ attempt }) => { if (attempt === 1) h.change("teams/tm_race", { creatorUid: "newbie", createdVia: "user_capability" }); };
-    await expect(h.handler(call())).rejects.toMatchObject({ code: "resource-exhausted", message: "NEW_OWNER_TEAM_LIMIT" });
+  test("新主席在交易期間成為主席：重試時被拒", async () => {
+    const h = harness(base(), { phantomQueries: true });
+    h.state.beforeCommit = ({ attempt }) => {
+      if (attempt === 1) { h.change("teams/tm_race", { captainUid: "newbie" }); h.change(NEW_GUARD, { lastAction: "create", teamId: "tm_race" }); }
+    };
+    await expect(h.handler(call())).rejects.toMatchObject({ code: "resource-exhausted", message: "NEW_OWNER_ALREADY_OWNS_TEAM" });
     expect(h.state.attempts).toBe(2);
     expect(h.get(TEAM).captainUid).toBe("owner");
+  });
+  test("新主席已是自建俱樂部主席：拒絕，不帶 details", async () => {
+    const seed = base(); seed["teams/tm_mine"] = { name: "新主席的隊", captainUid: "newbie", createdVia: "user_capability" };
+    const h = harness(seed);
+    await denied(h, call(), "resource-exhausted", "NEW_OWNER_ALREADY_OWNS_TEAM");
+    const error = await errorOf(harness(seed).handler(call()));
+    expect(error.details).toBeUndefined();
+    expect(JSON.stringify(h.logger.error.mock.calls)).not.toMatch(/新主席的隊/);
+  });
+  test("新主席已是官方俱樂部主席也被拒", async () => {
+    const seed = base(); seed["teams/tm_official"] = { captainUid: "newbie" };
+    await denied(harness(seed), call(), "resource-exhausted", "NEW_OWNER_ALREADY_OWNS_TEAM");
+  });
+  test("官方俱樂部被轉、新主席已是別隊主席也被拒", async () => {
+    const seed = base(); delete seed[TEAM].createdVia;
+    seed["teams/tm_mine"] = { captainUid: "newbie" };
+    await denied(harness(seed), call(), "resource-exhausted", "NEW_OWNER_ALREADY_OWNS_TEAM");
+  });
+  test("防護文件 merge：保留新主席建立時的冪等欄位", async () => {
+    const seed = base();
+    seed[NEW_GUARD] = { createRequestId: "req_x_000001", createTeamId: "tm_1789000000000_zzzzzz", lastAction: "create", teamId: "tm_1789000000000_zzzzzz" };
+    const h = harness(seed);
+    await h.handler(call());
+    expect(h.get(NEW_GUARD)).toEqual({ createRequestId: "req_x_000001", createTeamId: "tm_1789000000000_zzzzzz", lastAction: "transfer_in", teamId: TEAM_ID, updatedAt: "SERVER_TS" });
   });
   test("新主席＝自己", async () => {
     await denied(harness(), call({ newOwnerUid: "owner" }), "invalid-argument", "TRANSFER_TO_SELF");
@@ -331,14 +357,14 @@ describe("transferUserTeam 拒絕條件", () => {
     ["管理端標記", "admin"],
     ["大小寫變體", "USER_CAPABILITY"],
     ["含空白變體", "user_capability "],
-  ])("非自建俱樂部的擁有者可轉移、不查自建上限：%s", async (_label, createdVia) => {
+  ])("非自建俱樂部的擁有者可轉移，仍查新主席是否已是主席：%s", async (_label, createdVia) => {
     const seed = base();
     if (createdVia === undefined) delete seed[TEAM].createdVia; else seed[TEAM].createdVia = createdVia;
     const h = harness(seed);
-    for (let i = 0; i < MAX_USER_CREATED_TEAMS; i++) h.change(`teams/tm_n${i}`, { creatorUid: "newbie", createdVia: "user_capability" });
+    h.change("teams/tm_n0", { creatorUid: "newbie", createdVia: "user_capability", captainUid: "third" });
     await expect(h.handler(call())).resolves.toMatchObject({ ok: true, deduplicated: false });
     expect(h.get(TEAM)).toMatchObject({ captainUid: "newbie", creatorUid: "newbie", ownerUid: "newbie" });
-    expect(h.state.reads.some(r => r.path === "query:teams")).toBe(false);
+    expect(h.state.reads.some(r => r.path === "query:teams")).toBe(true);
   });
   test("俱樂部不存在", async () => {
     await denied(harness(), call({ teamId: "tm_1789000000000_zzzzzz" }), "not-found", "TEAM_NOT_FOUND");
@@ -437,6 +463,26 @@ describe("transferUserTeam 管理員代轉（12-07 俱樂部統一 Q3）", () =>
     ]);
     expect(opLogs(h)[0].data).toMatchObject({ actorUid: "boss", targetUid: "newbie", type: "team_transfer" });
     expect(opLogs(h)[0].data.content).toBe("Boss 代為將「雷霆隊」的主席由「Owner」轉移給「Newbie」");
+    expect(h.state.reads.some(r => r.path === "query:teams")).toBe(false);
+    expect(h.get(NEW_GUARD)).toMatchObject({ lastAction: "transfer_in", teamId: TEAM_ID });
+  });
+  test.each([
+    ["admin", seed => seed],
+    ["super_admin", seed => { seed["users/boss"].role = "super_admin"; return seed; }],
+    ["rolePermissions 有 team.manage_all", seed => {
+      seed["users/boss"].role = "staff_x"; seed["rolePermissions/staff_x"] = { permissions: ["team.manage_all"] }; return seed;
+    }],
+    ["個別授權有 team.manage_all", seed => {
+      seed["users/boss"].role = "user"; seed["userPermissionGrants/boss"] = { permissions: ["team.manage_all"] }; return seed;
+    }],
+  ])("%s 代轉給已是別隊主席的人：成功", async (_label, tweak) => {
+    const seed = tweak(officialSeed());
+    seed["teams/tm_mine"] = { captainUid: "newbie" };
+    const h = harness(seed);
+    await expect(h.handler(call({}, "boss"))).resolves.toMatchObject({ ok: true });
+    expect(h.get(TEAM).captainUid).toBe("newbie");
+    expect(h.state.reads.some(r => r.path === "query:teams")).toBe(false);
+    expect(h.get(NEW_GUARD)).toMatchObject({ lastAction: "transfer_in", teamId: TEAM_ID });
   });
   test("代轉給現任主席回 TRANSFER_TO_SELF", async () => {
     await denied(harness(officialSeed()), call({ newOwnerUid: "owner" }, "boss"), "invalid-argument", "TRANSFER_TO_SELF");
@@ -448,11 +494,12 @@ describe("transferUserTeam 管理員代轉（12-07 俱樂部統一 Q3）", () =>
     expect(result.notification).toEqual({ newOwner: "written" });
     expect(h.get(TEAM)).toMatchObject({ captainUid: "newbie", creatorUid: "newbie", ownerUid: "newbie" });
   });
-  test("代轉自建俱樂部仍檢查新主席的自建上限", async () => {
+  test("代轉自建俱樂部給已是主席的人：成功", async () => {
     const seed = base(); seed["users/boss"] = { uid: "boss", role: "admin" };
     const h = harness(seed);
-    for (let i = 0; i < MAX_USER_CREATED_TEAMS; i++) h.change(`teams/tm_n${i}`, { creatorUid: "newbie", createdVia: "user_capability" });
-    await denied(h, call({}, "boss"), "resource-exhausted", "NEW_OWNER_TEAM_LIMIT");
+    h.change("teams/tm_mine", { captainUid: "newbie" });
+    await expect(h.handler(call({}, "boss"))).resolves.toMatchObject({ ok: true });
+    expect(h.get(TEAM).captainUid).toBe("newbie");
   });
   test("代轉仍要求新主席是成員", async () => {
     const h = harness(officialSeed()); h.change("users/outsider", { uid: "outsider", role: "user", teamIds: ["tm_other"] });
@@ -641,6 +688,54 @@ describe("transferUserTeam 冪等與並發", () => {
     h.state.beforeCommit = ({ attempt }) => { if (attempt === 1) h.change(NEW, { teamIds: ["tm_other"] }); };
     await expect(h.handler(call())).rejects.toMatchObject({ code: "failed-precondition", message: "NEW_OWNER_NOT_MEMBER" });
     expect(h.get(TEAM).captainUid).toBe("owner");
+  });
+  test("兩個不同俱樂部同時轉給同一人：只成功一個", async () => {
+    const TEAM2_ID = "tm_1789000000000_def456";
+    const seed = base();
+    seed[`teams/${TEAM2_ID}`] = { ...base()[TEAM], id: TEAM2_ID, name: "第二隊", creatorUid: "owner2", ownerUid: "owner2", captainUid: "owner2", captain: "Owner2", captainName: "Owner2" };
+    seed["users/owner2"] = { uid: "owner2", role: "user", displayName: "Owner2", teamIds: [TEAM2_ID], teamId: TEAM2_ID, teamName: "第二隊" };
+    seed[NEW] = { ...base()[NEW], teamIds: ["tm_other", TEAM_ID, TEAM2_ID], teamNames: ["Other", "雷霆隊", "第二隊"] };
+    const h = harness(seed, { phantomQueries: true });
+    h.state.beforeCommit = commitBarrier(2);
+    const results = await Promise.allSettled([
+      h.handler(call()),
+      h.handler(call({ teamId: TEAM2_ID, requestId: "req_000000002" }, "owner2")),
+    ]);
+    expect(results.filter(r => r.status === "fulfilled")).toHaveLength(1);
+    expect(results.find(r => r.status === "rejected").reason).toMatchObject({ code: "resource-exhausted", message: "NEW_OWNER_ALREADY_OWNS_TEAM" });
+    expect([h.get(TEAM).captainUid, h.get(`teams/${TEAM2_ID}`).captainUid].filter(uid => uid === "newbie")).toHaveLength(1);
+  });
+  test("管理員兩個代轉同時給同一人：都成功（不受限，但仍排隊）", async () => {
+    const TEAM2_ID = "tm_1789000000000_def456";
+    const seed = base();
+    seed[`teams/${TEAM2_ID}`] = { ...base()[TEAM], id: TEAM2_ID, name: "第二隊", creatorUid: "owner2", ownerUid: "owner2", captainUid: "owner2", captain: "Owner2", captainName: "Owner2" };
+    seed["users/owner2"] = { uid: "owner2", role: "user", displayName: "Owner2", teamIds: [TEAM2_ID], teamId: TEAM2_ID, teamName: "第二隊" };
+    seed["users/boss"] = { uid: "boss", role: "admin", displayName: "Boss" };
+    seed[NEW] = { ...base()[NEW], teamIds: ["tm_other", TEAM_ID, TEAM2_ID], teamNames: ["Other", "雷霆隊", "第二隊"] };
+    const h = harness(seed, { phantomQueries: true });
+    h.state.beforeCommit = commitBarrier(2);
+    const results = await Promise.allSettled([
+      h.handler(call({}, "boss")),
+      h.handler(call({ teamId: TEAM2_ID, requestId: "req_000000002" }, "boss")),
+    ]);
+    expect(results.filter(r => r.status === "fulfilled")).toHaveLength(2);
+    expect([h.get(TEAM).captainUid, h.get(`teams/${TEAM2_ID}`).captainUid]).toEqual(["newbie", "newbie"]);
+    expect(h.state.attempts).toBe(3);
+  });
+  test.each([["建立先送", 0], ["轉移先送", 1]])("建立與轉入同送只成功一個：%s", async (_label, order) => {
+    const h = harness(base(), { phantomQueries: true });
+    const create = createUserTeamHandler({ ...h.dependencies, randomSuffix: () => "crt001" });
+    h.state.beforeCommit = commitBarrier(2);
+    const jobs = [
+      () => create({ auth: { uid: "newbie" }, data: { requestId: "req_create_0001", team: { name: "新隊" } } }),
+      () => h.handler(call()),
+    ];
+    if (order === 1) jobs.reverse();
+    const results = await Promise.allSettled(jobs.map(job => job()));
+    expect(results.filter(r => r.status === "fulfilled")).toHaveLength(1);
+    expect(["USER_TEAM_OWNER_LIMIT", "NEW_OWNER_ALREADY_OWNS_TEAM"])
+      .toContain(results.find(r => r.status === "rejected").reason.message);
+    expect(h.keys().filter(k => k.startsWith("teams/") && h.get(k).captainUid === "newbie")).toHaveLength(1);
   });
 });
 

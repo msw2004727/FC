@@ -3,8 +3,14 @@
 /**
  * T-090i 一般用戶建立俱樂部 Callable（createUserTeam）。
  * 顧問裁定（6.3.5 第 1 點）：一般用戶建俱樂部的唯一寫入路徑；教練以上與 team.create 持有者仍走既有建立機制。
- * 同一個 transaction 內完成：身分（users.role 必須明確為 user）、開關（roleActivityCapabilities/user）、
- * 每人自建上限與冪等（同一查詢）、伺服器產生 id、teams create、建立者 users 四欄追加。
+ * 同一個 transaction 內完成：身分（users.role 為 user，或持有有效 team.create）、開關（roleActivityCapabilities/user）、
+ * 每人主席上限、冪等、伺服器產生 id、teams create、建立者 users 四欄追加、防護文件 teamOwnerGuards/{uid}。
+ * 2026-12-07 顧問 §3.1391（站長 §3.1366，取代「只限 role==user」與「每人自建 3 個」）：
+ *  - 資格：role == 'user'，或有效 team.create（team-permission.js hasEffectivePermission；role=user 不讀角色文件）。
+ *  - 上限：非管理員同時最多是 MAX_OWNED_TEAMS 個俱樂部的現任主席（teams where captainUid == 本人），不分自建／官方；
+ *    admin、super_admin、有效 team.manage_all 不受限。超過回 USER_TEAM_OWNER_LIMIT，details 只帶既有俱樂部名稱。
+ *  - 冪等：先看防護文件的 createRequestId（轉走後仍有效），再看主席查詢結果的 createRequestId（部署前已建立的舊請求）。
+ *  - 並發：讀並寫 teamOwnerGuards/{本人}；與同一人的另一個建立、或轉入給他的轉移交易衝突重試。
  * 欄位語意對齊 A js/modules/team/team-form.js#handleSaveTeam 建立分支與 B teams-create.ts basicKeys；
  * 幹部欄位、管理員專屬欄位與身分欄位一律由伺服器決定。
  * T-090d（P2-1）：教學功能（B2）對自建俱樂部一律不開放，故拒絕 type==='education'、任何 eduSettings 與
@@ -15,10 +21,15 @@
 const crypto = require("crypto");
 const { normalizeId } = require("./team-membership-core");
 const { buildJoinedMembership } = require("./team-join-review");
+const { hasEffectivePermission } = require("./team-permission");
 
 const TEAM_CREATE_CAPABILITY = "user.activity.team_create";
-// 每人經本 Callable 自建的俱樂部上限（可調；早報給站長改數字）。
-const MAX_USER_CREATED_TEAMS = 3;
+// 非管理員同時最多擔任幾個俱樂部的現任主席（captainUid），不分自建／官方（站長 §3.1366，取代原「每人自建 3 個」）。
+const MAX_OWNED_TEAMS = 1;
+// 以 uid 為文件 id 的並發防護文件；建立與轉入都讀並寫同一份，同一人的兩個交易必定衝突重試（顧問 §3.1369／§3.1391）。
+const OWNER_GUARD_COLLECTION = "teamOwnerGuards";
+// 管理員以上不受主席上限（另加有效 team.manage_all）；與 team-transfer.js 代轉判斷同一組角色。
+const ADMIN_ROLES = new Set(["admin", "super_admin"]);
 // 同 Rules isSafeGrantedTeamReviewJoinUpdate 的 oldTeamIds.size() <= 10 上限：建立後最多 10 個。
 const MAX_MEMBERSHIP_TEAMS = 10;
 const MAX_ID_ATTEMPTS = 5;
@@ -138,15 +149,14 @@ function readCapabilityDecision(capSnap) {
 
 function createUserTeamHandler({
   db, HttpsError, FieldValue, logger = console, now = Date.now, randomSuffix = defaultRandomSuffix,
-  maxUserCreatedTeams = MAX_USER_CREATED_TEAMS,
 }) {
   return async function createUserTeamHandlerImpl(request) {
     let stage = "input";
     let attempts = 0;
     // 只有本模組固定的原因碼可以回給前端；SDK／底層錯誤一律不外洩。
     const safeErrors = new Set();
-    const fail = (code, reason) => {
-      const error = new HttpsError(code, reason);
+    const fail = (code, reason, details) => {
+      const error = new HttpsError(code, reason, details);
       safeErrors.add(error);
       throw error;
     };
@@ -182,25 +192,59 @@ function createUserTeamHandler({
           return value !== undefined && value !== null && value !== "" && value !== callerUid;
         })) fail("failed-precondition", "USER_IDENTITY_MISMATCH");
         if (typeof userData.role !== "string" || !userData.role.trim()) fail("permission-denied", "CREATE_USER_TEAM_ROLE_UNVERIFIED");
-        if (userData.role.trim() !== "user") fail("permission-denied", "CREATE_USER_TEAM_ROLE_DENIED");
         if (userData.teamIds != null && !Array.isArray(userData.teamIds)) fail("failed-precondition", "INVALID_MEMBERSHIP");
         if (userData.teamNames != null && !Array.isArray(userData.teamNames)) fail("failed-precondition", "INVALID_MEMBERSHIP");
+        const role = userData.role.trim();
 
+        // 先全部讀（交易讀在寫之前）。role=user 時不讀角色文件（Rules hasPerm 對 user 永遠 false，同 team-transfer 代轉）。
+        stage = "permission";
+        const roleId = normalizeId(role);
+        const roleSnap = role !== "user" && roleId ? await tx.get(db.collection("rolePermissions").doc(roleId)) : null;
+        const grantSnap = await tx.get(db.collection("userPermissionGrants").doc(callerUid));
+        const sources = {
+          role,
+          roleDoc: roleSnap?.exists ? roleSnap.data() || {} : null,
+          grantDoc: grantSnap.exists ? grantSnap.data() || {} : null,
+        };
         stage = "quota";
+        // 開關只看 roleActivityCapabilities/user（一般用戶與 team.create 持有者都看這一份，顧問 §3.1391 第 2 點）。
         const capSnap = await tx.get(db.collection("roleActivityCapabilities").doc("user"));
-        // 同一查詢兼做冪等與上限：兩個等值條件可用單欄位索引合併，不需複合索引；在交易內讀，併發建立會互相 ABORT。
-        const owned = await tx.get(teams.where("creatorUid", "==", callerUid)
-          .where("createdVia", "==", "user_capability").limit(maxUserCreatedTeams + 1));
-        // 冪等先於開關與上限：已成功的請求重送時回同一個俱樂部，不因之後關開關或達上限而報錯。
+        const guardRef = db.collection(OWNER_GUARD_COLLECTION).doc(callerUid);
+        const guardSnap = await tx.get(guardRef);
+        // 擁有＝現任主席（captainUid），不分自建／官方；單欄位等值查詢，不需新索引。
+        const owned = await tx.get(teams.where("captainUid", "==", callerUid).limit(MAX_OWNED_TEAMS + 1));
+
+        // 冪等先於資格、開關與上限：已成功的請求重送時回同一個俱樂部，不因之後關開關、達上限或已轉走而報錯。
+        // 防護文件記最後一次成功建立（轉走後仍在）；查詢結果補部署前舊程式建立、尚未寫防護文件的請求。
+        const guard = guardSnap.exists ? guardSnap.data() || {} : {};
+        if (guard.createRequestId === requestId) {
+          if (typeof guard.createTeamId !== "string" || !TEAM_ID_RE.test(guard.createTeamId)) {
+            fail("failed-precondition", "TEAM_OWNER_GUARD_INVALID");
+          }
+          return { ok: true, teamId: guard.createTeamId, created: false };
+        }
         const duplicate = owned.docs.find(doc => (doc.data() || {}).createRequestId === requestId);
         if (duplicate) return { ok: true, teamId: duplicate.id, created: false };
+
+        stage = "permission";
+        // 資格（顧問 §3.1391 第 1 點）：role == 'user'，或有效 team.create（只看角色權限文件與個別授權，不回退預設權限）。
+        if (role !== "user" && !hasEffectivePermission(sources, "team.create")) {
+          fail("permission-denied", "CREATE_USER_TEAM_ROLE_DENIED");
+        }
+        const unlimited = ADMIN_ROLES.has(role) || hasEffectivePermission(sources, "team.manage_all");
 
         stage = "capability";
         const decision = readCapabilityDecision(capSnap);
         if (decision === "invalid") fail("permission-denied", "TEAM_CREATE_CAPABILITY_INVALID");
         if (decision !== "allow") fail("permission-denied", "TEAM_CREATE_CAPABILITY_DISABLED");
         stage = "quota";
-        if (owned.docs.length >= maxUserCreatedTeams) fail("resource-exhausted", "USER_TEAM_CREATE_LIMIT");
+        if (!unlimited && owned.docs.length >= MAX_OWNED_TEAMS) {
+          // 只回本人擔任主席的俱樂部名稱（前端提示用）；不回 teamId、UID 或其他欄位。
+          const ownedName = (owned.docs[0].data() || {}).name;
+          fail("resource-exhausted", "USER_TEAM_OWNER_LIMIT", {
+            teamName: typeof ownedName === "string" ? ownedName.trim().slice(0, 50) : "",
+          });
+        }
         // 追加後的筆數＝既有（teamIds ∪ teamId 去重）＋1。
         if (buildJoinedMembership(userData, "", basic.name).teamIds.length > MAX_MEMBERSHIP_TEAMS) {
           fail("resource-exhausted", "TEAM_MEMBERSHIP_LIMIT");
@@ -239,6 +283,13 @@ function createUserTeamHandler({
         stage = "commit";
         tx.create(teams.doc(teamId), teamDoc);
         tx.update(userRef, membership);
+        tx.set(guardRef, {
+          updatedAt: FieldValue.serverTimestamp(),
+          lastAction: "create",
+          teamId,
+          createRequestId: requestId,
+          createTeamId: teamId,
+        }, { merge: true });
         return { ok: true, teamId, created: true };
       });
     } catch (error) {
@@ -248,7 +299,7 @@ function createUserTeamHandler({
       const reason = known ? error.message : (aborted ? "CREATE_USER_TEAM_RETRY" : "CREATE_USER_TEAM_FAILED");
       // 結構化 log 只留固定欄位，不寫 UID、teamId、requestId 或底層錯誤訊息。
       logger.error("[createUserTeam] failed", { function: "createUserTeam", stage, attempts, code, reason });
-      throw new HttpsError(code, reason);
+      throw new HttpsError(code, reason, known ? error.details : undefined);
     }
   };
 }
@@ -262,7 +313,8 @@ module.exports = {
   createUserTeamHandler,
   sanitizeTeamInput,
   BASIC_KEYS,
-  MAX_USER_CREATED_TEAMS,
+  MAX_OWNED_TEAMS,
   MAX_MEMBERSHIP_TEAMS,
+  OWNER_GUARD_COLLECTION,
   TEAM_CREATE_CAPABILITY,
 };

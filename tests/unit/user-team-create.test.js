@@ -4,7 +4,7 @@ const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
 const {
-  createUserTeamCallable, createUserTeamHandler, MAX_USER_CREATED_TEAMS,
+  createUserTeamCallable, createUserTeamHandler, MAX_OWNED_TEAMS,
 } = require("../../functions/user-team-create");
 
 // T-090i createUserTeam：記憶體版交易模型（非 emulator／真 SDK 驗收）。
@@ -12,11 +12,12 @@ const {
 const indexSource = fs.readFileSync(path.join(__dirname, "../../functions/index.js"), "utf8");
 
 class HttpsError extends Error {
-  constructor(code, message) { super(message); this.code = code; }
+  constructor(code, message, details) { super(message); this.code = code; if (details !== undefined) this.details = details; }
 }
 const clone = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value));
 const ME = "users/me";
 const CAP = "roleActivityCapabilities/user";
+const GUARD = "teamOwnerGuards/me";
 const NOW = 1790000000000;
 const TEAM = { name: " 雷霆隊 ", sportTag: "football", region: "台北市", type: "none" };
 const call = (data = {}, uid = "me") => ({ auth: { uid }, data: { requestId: "req_000000001", team: { ...TEAM }, ...data } });
@@ -37,7 +38,8 @@ function harness(seed = base(), options = {}) {
   });
   const keysFor = q => [...store.keys()].filter(key => key.split("/").slice(0, -1).join("/") === q.name)
     .filter(key => q.filters.every(f => store.get(key)[f.field] === f.value)).sort().slice(0, q.cap);
-  const fingerprint = t => t.kind === "doc" ? (versions.get(t.path) || 0) : JSON.stringify(keysFor(t).map(k => [k, versions.get(k)]));
+  const fingerprint = t => t.kind === "doc" ? (versions.get(t.path) || 0)
+    : options.phantomQueries ? "phantom" : JSON.stringify(keysFor(t).map(k => [k, versions.get(k)]));
   const db = {
     collection: name => ({ ...query(name), doc: id => doc(name + "/" + id) }),
     runTransaction: jest.fn(async callback => {
@@ -50,11 +52,12 @@ function harness(seed = base(), options = {}) {
               if (writes.length) throw new Error("Read after write");
               reads.push([target, fingerprint(target)]);
               const keys = target.kind === "doc" ? [target.path] : keysFor(target);
-              state.reads.push({ attempt, documents: Math.max(1, keys.length) });
+              state.reads.push({ attempt, path: target.kind === "doc" ? target.path : `query:${target.name}`, cap: target.cap, documents: Math.max(1, keys.length) });
               return target.kind === "doc" ? snap(target.path) : { docs: keys.map(snap) };
             },
             create: (ref, data) => writes.push({ op: "create", path: ref.path, data: clone(data) }),
             update: (ref, data) => writes.push({ op: "update", path: ref.path, data: clone(data) }),
+            set: (ref, data) => writes.push({ op: "set", path: ref.path, data: clone(data) }),
           };
           const result = await callback(tx);
           await state.beforeCommit?.({ attempt, writes });
@@ -82,6 +85,15 @@ function harness(seed = base(), options = {}) {
 }
 
 const teamKeys = h => h.keys().filter(k => k.startsWith("teams/"));
+
+// 兩個交易都讀完、都到提交前才放行（promise 互斥替身）；第 2 次以後的 attempt 不等待。
+function commitBarrier(count) {
+  let arrived = 0, release;
+  const gate = new Promise(resolve => { release = resolve; });
+  return async ({ attempt }) => { if (attempt !== 1) return; arrived += 1; if (arrived === count) release(); await gate; };
+}
+const errorOf = async promise => promise.then(() => null, error => error);
+
 async function denied(h, req, code, reason) {
   const before = h.get(ME);
   await expect(h.handler(req)).rejects.toMatchObject({ code, message: reason });
@@ -107,9 +119,13 @@ describe("createUserTeam happy path and server-forced fields", () => {
     ["teamExp", "viewCount", "views", "attentionEffectEnabled", "attentionEffectColor"].forEach(k => expect(team).not.toHaveProperty(k));
     expect(h.get(ME)).toMatchObject({ teamId: "tm_old", teamName: "Old", teamIds: ["tm_old", result.teamId], teamNames: ["Old", "雷霆隊"] });
     expect(new Set(h.state.writes.map(w => w.attempt)).size).toBe(1);
-    expect(h.state.writes.map(w => w.op).sort()).toEqual(["create", "update"]);
+    expect(h.state.writes.map(w => w.op).sort()).toEqual(["create", "set", "update"]);
     expect(h.state.writes.find(w => w.op === "update").data).toEqual({
       teamId: "tm_old", teamName: "Old", teamIds: ["tm_old", result.teamId], teamNames: ["Old", "雷霆隊"],
+    });
+    expect(h.get(GUARD)).toEqual({
+      updatedAt: "SERVER_TS", lastAction: "create", teamId: result.teamId,
+      createRequestId: "req_000000001", createTeamId: result.teamId,
     });
   });
   test("legacy single teamId is preserved in the union", async () => {
@@ -188,7 +204,8 @@ describe("createUserTeam caller role and capability", () => {
   test("unauthenticated is rejected", async () => {
     const h = harness(); await expect(h.handler({ data: call().data })).rejects.toMatchObject({ code: "unauthenticated", message: "AUTH_REQUIRED" });
   });
-  test.each(["coach", "captain", "venue_owner", "admin", "super_admin", "team_leader"])("stored role %s is denied", async role => {
+  // 沒有 rolePermissions 文件也沒有個別授權：admin、super_admin 也照字面判斷（顧問 §3.1391 第 1 點）。
+  test.each(["coach", "captain", "venue_owner", "admin", "super_admin", "team_leader"])("stored role %s without team.create is denied", async role => {
     const h = harness(); h.change(ME, { role });
     await denied(h, call(), "permission-denied", "CREATE_USER_TEAM_ROLE_DENIED");
   });
@@ -229,7 +246,7 @@ describe("createUserTeam limits, idempotency, collisions", () => {
     const second = await h.handler(call({ team: { ...TEAM, name: "另一隊" } }));
     expect(second).toEqual({ ok: true, teamId: first.teamId, created: false });
     expect(teamKeys(h)).toHaveLength(1);
-    expect(h.state.writes).toHaveLength(2);
+    expect(h.state.writes).toHaveLength(3);
     expect(h.get(ME).teamIds).toEqual(["tm_old", first.teamId]);
   });
   test("retry of a succeeded request still returns the team after the switch is closed", async () => {
@@ -240,7 +257,10 @@ describe("createUserTeam limits, idempotency, collisions", () => {
   test("concurrent duplicate request aborts and dedups on retry", async () => {
     const h = harness();
     h.state.beforeCommit = ({ attempt }) => {
-      if (attempt === 1) h.change("teams/tm_1790000000000_zzzzzz", { creatorUid: "me", createdVia: "user_capability", createRequestId: "req_000000001" });
+      if (attempt === 1) {
+        h.change(GUARD, { createRequestId: "req_000000001", createTeamId: "tm_1790000000000_zzzzzz" });
+        h.change("teams/tm_1790000000000_zzzzzz", { captainUid: "me", createRequestId: "req_000000001" });
+      }
     };
     await expect(h.handler(call())).resolves.toEqual({ ok: true, teamId: "tm_1790000000000_zzzzzz", created: false });
     expect(h.state.attempts).toBe(2); expect(h.state.writes).toEqual([]);
@@ -259,21 +279,16 @@ describe("createUserTeam limits, idempotency, collisions", () => {
     const h = harness(); h.change(ME, patch);
     await denied(h, call(), "failed-precondition", "INVALID_MEMBERSHIP");
   });
-  test("fourth user-created team is rejected; others' and legacy teams do not count", async () => {
-    const seed = base();
-    for (let i = 0; i < MAX_USER_CREATED_TEAMS; i++) seed[`teams/tm_mine${i}`] = { creatorUid: "me", createdVia: "user_capability", createRequestId: "old_req_" + i };
-    seed["teams/tm_legacy"] = { creatorUid: "me" };
-    const h = harness(seed);
-    await denied(h, call(), "resource-exhausted", "USER_TEAM_CREATE_LIMIT");
-    delete seed["teams/tm_mine0"]; seed["teams/tm_other"] = { creatorUid: "other", createdVia: "user_capability" };
-    await expect(harness(seed).handler(call())).resolves.toMatchObject({ created: true });
-  });
+
   test("concurrent create by the same user is serialized against the limit", async () => {
-    const seed = base();
-    for (let i = 0; i < MAX_USER_CREATED_TEAMS - 1; i++) seed[`teams/tm_mine${i}`] = { creatorUid: "me", createdVia: "user_capability" };
-    const h = harness(seed);
-    h.state.beforeCommit = ({ attempt }) => { if (attempt === 1) h.change("teams/tm_race", { creatorUid: "me", createdVia: "user_capability" }); };
-    await denied(h, call(), "resource-exhausted", "USER_TEAM_CREATE_LIMIT");
+    const h = harness(base(), { phantomQueries: true });
+    h.state.beforeCommit = ({ attempt }) => {
+      if (attempt === 1) {
+        h.change("teams/tm_race", { captainUid: "me", name: "搶先隊" });
+        h.change(GUARD, { lastAction: "create", teamId: "tm_race" });
+      }
+    };
+    await denied(h, call(), "resource-exhausted", "USER_TEAM_OWNER_LIMIT");
     expect(h.state.attempts).toBe(2);
   });
   test("id collision regenerates within the transaction", async () => {
@@ -299,12 +314,7 @@ describe("createUserTeam limits, idempotency, collisions", () => {
     const result = await createUserTeamHandler(deps)(call());
     expect(result.teamId).toMatch(/^tm_\d{13}_[a-z0-9]{6}$/);
   });
-  test("worst case reads: user + capability + quota query + id get", async () => {
-    const seed = base();
-    for (let i = 0; i < MAX_USER_CREATED_TEAMS - 1; i++) seed[`teams/tm_mine${i}`] = { creatorUid: "me", createdVia: "user_capability" };
-    const h = harness(seed); await h.handler(call());
-    expect(h.state.reads.reduce((s, r) => s + r.documents, 0)).toBe(1 + 1 + (MAX_USER_CREATED_TEAMS - 1) + 1);
-  });
+
 });
 
 describe("createUserTeam error sanitizing and export", () => {
@@ -320,6 +330,13 @@ describe("createUserTeam error sanitizing and export", () => {
     expect(JSON.stringify(h.logger.error.mock.calls)).not.toMatch(/private/);
     expect(teamKeys(h)).toEqual([]);
   });
+  // Opus 審查 P3-3：未知錯誤的 details（可能含 UID）不得外送；只有本模組固定原因碼（如 USER_TEAM_OWNER_LIMIT）才帶 details。
+  test("non-retryable failure never forwards underlying details", async () => {
+    const h = harness(); h.state.commitError = () => new HttpsError("private-code", "x", { uid: "me" });
+    const error = await h.handler(call()).catch(e => e);
+    expect(error.message).toBe("CREATE_USER_TEAM_FAILED");
+    expect(error.details).toBeUndefined();
+  });
   test("index export uses factory and canonical region", () => {
     const h = harness(), onCall = jest.fn((options, handler) => ({ options, handler }));
     const callable = createUserTeamCallable({ onCall, ...h.dependencies });
@@ -332,5 +349,239 @@ describe("createUserTeam error sanitizing and export", () => {
     expect(scope.createUserTeamCallable).toHaveBeenCalledWith(expect.objectContaining({
       onCall, HttpsError, db: h.db, FieldValue: h.dependencies.FieldValue, logger: h.logger,
     }));
+  });
+});
+
+describe("createUserTeam eligibility (顧問 §3.1391)", () => {
+  test("role user 照舊可建", async () => {
+    const h = harness();
+    const result = await h.handler(call());
+    expect(result.created).toBe(true);
+    expect(h.get(`teams/${result.teamId}`)).toMatchObject({ captainUid: "me", createdVia: "user_capability" });
+  });
+  test("coach 的角色權限文件有 team.create 可建", async () => {
+    const h = harness();
+    h.change(ME, { role: "coach" });
+    h.change("rolePermissions/coach", { permissions: ["team.create"] });
+    const result = await h.handler(call());
+    expect(result.created).toBe(true);
+    expect(h.get(`teams/${result.teamId}`)).toMatchObject({
+      createdVia: "user_capability", creatorUid: "me", ownerUid: "me", captainUid: "me",
+    });
+  });
+  test("個別授權有 team.create 的 coach 可建", async () => {
+    const h = harness();
+    h.change(ME, { role: "coach" });
+    h.change("userPermissionGrants/me", { permissions: ["team.create"] });
+    await expect(h.handler(call())).resolves.toMatchObject({ created: true });
+  });
+  test("個別授權 enabled:false 不算", async () => {
+    const h = harness();
+    h.change(ME, { role: "coach" });
+    h.change("userPermissionGrants/me", { permissions: ["team.create"], enabled: false });
+    await denied(h, call(), "permission-denied", "CREATE_USER_TEAM_ROLE_DENIED");
+  });
+  test("coach 的角色權限文件沒有 team.create 被拒", async () => {
+    const h = harness();
+    h.change(ME, { role: "coach" });
+    h.change("rolePermissions/coach", { permissions: ["event.create"] });
+    await denied(h, call(), "permission-denied", "CREATE_USER_TEAM_ROLE_DENIED");
+  });
+  test("角色權限文件 permissions 不是陣列被拒", async () => {
+    const h = harness();
+    h.change(ME, { role: "coach" });
+    h.change("rolePermissions/coach", { permissions: "team.create" });
+    await denied(h, call(), "permission-denied", "CREATE_USER_TEAM_ROLE_DENIED");
+  });
+  test("role user 不讀角色權限文件", async () => {
+    const h = harness();
+    await h.handler(call());
+    expect(h.state.reads.some(r => r.path.startsWith("rolePermissions/"))).toBe(false);
+  });
+});
+
+describe("createUserTeam capability switch (顧問 §3.1391)", () => {
+  test("開關關閉：持 team.create 的 coach 也被拒", async () => {
+    const h = harness();
+    h.change(ME, { role: "coach" });
+    h.change("rolePermissions/coach", { permissions: ["team.create"] });
+    h.change(CAP, { capabilities: ["user.activity.basic_create"] });
+    await denied(h, call(), "permission-denied", "TEAM_CREATE_CAPABILITY_DISABLED");
+  });
+  test("coach 不讀 roleActivityCapabilities/coach", async () => {
+    const h = harness();
+    h.change(ME, { role: "coach" });
+    h.change("rolePermissions/coach", { permissions: ["team.create"] });
+    await h.handler(call());
+    expect(h.state.reads.some(r => r.path === "roleActivityCapabilities/coach")).toBe(false);
+    expect(h.state.reads.some(r => r.path === CAP)).toBe(true);
+  });
+});
+
+describe("createUserTeam owner limit (每人 1 個)", () => {
+  test("已是自建俱樂部主席：拒絕並只回名稱", async () => {
+    const seed = base();
+    seed["teams/tm_mine"] = { name: " 我的隊 ", captainUid: "me", creatorUid: "me", ownerUid: "me", createdVia: "user_capability", createRequestId: "old_req_1" };
+    const h = harness(seed);
+    const error = await errorOf(h.handler(call()));
+    expect(error).toMatchObject({ code: "resource-exhausted", message: "USER_TEAM_OWNER_LIMIT" });
+    expect(error.details).toEqual({ teamName: "我的隊" });
+    expect(JSON.stringify(h.logger.error.mock.calls)).not.toMatch(/我的隊|tm_mine/);
+    expect(h.state.writes).toEqual([]);
+  });
+  test("已是官方俱樂部主席（無 createdVia、建立者是管理員）也被拒", async () => {
+    const seed = base();
+    seed["teams/tm_official"] = { name: "官方隊", captainUid: "me", creatorUid: "admin1" };
+    const error = await errorOf(harness(seed).handler(call()));
+    expect(error).toMatchObject({ code: "resource-exhausted", message: "USER_TEAM_OWNER_LIMIT" });
+    expect(error.details).toEqual({ teamName: "官方隊" });
+  });
+  test("俱樂部名稱非字串時 teamName 為空字串、超過 50 字截斷", async () => {
+    const seed = base();
+    seed["teams/tm_bad_name"] = { name: 5, captainUid: "me" };
+    const error1 = await errorOf(harness(seed).handler(call()));
+    expect(error1.details).toEqual({ teamName: "" });
+    const seed2 = base();
+    seed2["teams/tm_long_name"] = { name: "x".repeat(60), captainUid: "me" };
+    const error2 = await errorOf(harness(seed2).handler(call()));
+    expect(error2.details.teamName).toHaveLength(50);
+  });
+  test("只是建立者／擁有者、經理、教練（不是主席）不算擁有", async () => {
+    const seed = base();
+    seed["teams/tm_a"] = { creatorUid: "me", ownerUid: "me", captainUid: "other" };
+    seed["teams/tm_b"] = { leaderUids: ["me"], coachUids: ["me"], captainUid: "other" };
+    await expect(harness(seed).handler(call())).resolves.toMatchObject({ created: true });
+  });
+  test("主席轉走或俱樂部刪除後名額釋出", async () => {
+    const seed = base();
+    seed["teams/tm_mine"] = { name: "我的隊", captainUid: "me" };
+    const h = harness(seed);
+    await denied(h, call(), "resource-exhausted", "USER_TEAM_OWNER_LIMIT");
+    h.change("teams/tm_mine", { captainUid: "other" });
+    await expect(h.handler(call({ requestId: "req_000000002" }))).resolves.toMatchObject({ created: true });
+  });
+  test.each([
+    ["admin", { role: "admin", rolePermission: ["team.create"] }],
+    ["super_admin", { role: "super_admin", rolePermission: ["team.create"] }],
+    ["staff_x", { role: "staff_x", rolePermission: ["team.create", "team.manage_all"] }],
+    ["user", { role: "user", grant: ["team.manage_all"] }],
+  ])("管理員以上不受限：%s", async (_label, tweak) => {
+    const seed = base();
+    seed["teams/tm_existing"] = { name: "既有", captainUid: "me" };
+    seed[ME] = { ...seed[ME], role: tweak.role };
+    if (tweak.rolePermission) seed[`rolePermissions/${tweak.role}`] = { permissions: tweak.rolePermission };
+    if (tweak.grant) seed["userPermissionGrants/me"] = { permissions: tweak.grant };
+    await expect(harness(seed).handler(call())).resolves.toMatchObject({ created: true });
+  });
+  test("role user 的角色權限文件列 team.manage_all 不算管理員", async () => {
+    const seed = base();
+    seed["teams/tm_existing"] = { name: "既有", captainUid: "me" };
+    seed["rolePermissions/user"] = { permissions: ["team.manage_all"] };
+    await denied(harness(seed), call(), "resource-exhausted", "USER_TEAM_OWNER_LIMIT");
+  });
+  test("主席查詢 limit 為 MAX_OWNED_TEAMS + 1", async () => {
+    const h = harness();
+    await h.handler(call());
+    expect(h.state.reads.find(r => r.path === "query:teams").cap).toBe(MAX_OWNED_TEAMS + 1);
+    expect(MAX_OWNED_TEAMS).toBe(1);
+  });
+});
+
+describe("createUserTeam idempotency after owner limit", () => {
+  test("轉走後重送同一 requestId 回同一俱樂部", async () => {
+    const h = harness();
+    const first = await h.handler(call());
+    h.change(`teams/${first.teamId}`, { captainUid: "other", creatorUid: "other", ownerUid: "other" });
+    const writes = h.state.writes.length;
+    await expect(h.handler(call())).resolves.toEqual({ ok: true, teamId: first.teamId, created: false });
+    expect(h.state.writes).toHaveLength(writes);
+  });
+  test("成為別隊主席後重送：仍回原結果（冪等先於上限）", async () => {
+    const h = harness();
+    const first = await h.handler(call());
+    h.change("teams/tm_other_team", { captainUid: "me", name: "別隊" });
+    await expect(h.handler(call())).resolves.toEqual({ ok: true, teamId: first.teamId, created: false });
+  });
+  test("失去 team.create 後重送仍回原結果", async () => {
+    const h = harness();
+    h.change(ME, { role: "coach" });
+    h.change("rolePermissions/coach", { permissions: ["team.create"] });
+    const first = await h.handler(call());
+    h.change("rolePermissions/coach", { permissions: [] });
+    await expect(h.handler(call())).resolves.toEqual({ ok: true, teamId: first.teamId, created: false });
+  });
+  test("俱樂部刪除後重送：回原 teamId，不再建", async () => {
+    const h = harness();
+    const first = await h.handler(call());
+    h.change(`teams/${first.teamId}`, { captainUid: "gone" });
+    await expect(h.handler(call())).resolves.toEqual({ ok: true, teamId: first.teamId, created: false });
+  });
+  test("部署前舊程式建立的請求（沒有防護文件）由主席查詢補上", async () => {
+    const seed = base();
+    seed["teams/tm_legacy_req"] = { captainUid: "me", createRequestId: "req_000000001", name: "舊請求" };
+    const h = harness(seed);
+    await expect(h.handler(call())).resolves.toEqual({ ok: true, teamId: "tm_legacy_req", created: false });
+    expect(h.state.writes).toEqual([]);
+  });
+  test("防護文件 requestId 相符但 teamId 壞：fail-closed", async () => {
+    const seed = base();
+    seed[GUARD] = { createRequestId: "req_000000001", createTeamId: "bad" };
+    const h = harness(seed);
+    await denied(h, call(), "failed-precondition", "TEAM_OWNER_GUARD_INVALID");
+    expect(teamKeys(h)).toEqual([]);
+  });
+  test("防護文件是別的 requestId 時照常判斷", async () => {
+    const seed = base();
+    seed[GUARD] = { createRequestId: "req_other_0001", createTeamId: "tm_1789000000000_aaaaaa" };
+    const h = harness(seed);
+    await expect(h.handler(call())).resolves.toMatchObject({ created: true });
+    expect(h.get(GUARD).createRequestId).toBe("req_000000001");
+  });
+});
+
+describe("createUserTeam reads (順序與份數)", () => {
+  test("一般用戶：讀取順序與 6 份", async () => {
+    const h = harness();
+    const { teamId } = await h.handler(call());
+    expect(h.state.reads.map(r => r.path)).toEqual([
+      ME, "userPermissionGrants/me", CAP, GUARD, "query:teams", `teams/${teamId}`,
+    ]);
+    expect(h.state.reads.reduce((s, r) => s + r.documents, 0)).toBe(6);
+  });
+  test("team.create 持有者：多讀角色權限文件，共 7 份", async () => {
+    const h = harness();
+    h.change(ME, { role: "coach" });
+    h.change("rolePermissions/coach", { permissions: ["team.create"] });
+    const { teamId } = await h.handler(call());
+    expect(h.state.reads.map(r => r.path)).toEqual([
+      ME, "rolePermissions/coach", "userPermissionGrants/me", CAP, GUARD, "query:teams", `teams/${teamId}`,
+    ]);
+    expect(h.state.reads.reduce((s, r) => s + r.documents, 0)).toBe(7);
+  });
+});
+
+describe("createUserTeam concurrency (teamOwnerGuards)", () => {
+  test("同一人兩個建立同送只成功一個", async () => {
+    const h = harness(base(), { phantomQueries: true });
+    h.state.beforeCommit = commitBarrier(2);
+    const results = await Promise.allSettled([
+      h.handler(call({ requestId: "req_aaaaaaaa1" })),
+      h.handler(call({ requestId: "req_bbbbbbbb2" })),
+    ]);
+    expect(results.filter(r => r.status === "fulfilled")).toHaveLength(1);
+    const rejected = results.find(r => r.status === "rejected").reason;
+    expect(rejected).toMatchObject({ code: "resource-exhausted", message: "USER_TEAM_OWNER_LIMIT" });
+    expect(teamKeys(h).filter(k => h.get(k).captainUid === "me")).toHaveLength(1);
+    expect(h.state.attempts).toBe(3);
+  });
+  test("同一 requestId 兩次同送：一個建立、一個回 created:false 同 teamId", async () => {
+    const h = harness(base(), { phantomQueries: true });
+    h.state.beforeCommit = commitBarrier(2);
+    const results = await Promise.allSettled([h.handler(call()), h.handler(call())]);
+    expect(results.every(r => r.status === "fulfilled")).toBe(true);
+    const values = results.map(r => r.value);
+    expect(values[0].teamId).toBe(values[1].teamId);
+    expect(values.filter(v => v.created)).toHaveLength(1);
+    expect(teamKeys(h).filter(k => h.get(k).captainUid === "me")).toHaveLength(1);
   });
 });

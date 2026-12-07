@@ -12,10 +12,11 @@ let testEnv;
 
 jest.setTimeout(30000);
 
-// 通知發送授權強化：兩個內部集合只由 Admin SDK 讀寫，客戶端（含訪客、一般登入者、管理員）一律拒絕。
+// 內部集合只由 Admin SDK 讀寫（teamOwnerGuards：每人 1 個俱樂部的並發防護，§13.4），客戶端（含訪客、一般登入者、管理員）一律拒絕。
 const INTERNAL_COLLECTIONS = [
   ['notificationGuardCounters', '20261027_target_abc'],
   ['linePushDedupe', 'abc123'],
+  ['teamOwnerGuards', 'uidA'],
 ];
 
 beforeAll(async () => {
