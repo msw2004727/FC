@@ -271,6 +271,16 @@ describe('友誼賽分類變更（顧問 §3.1365 第 4 點，兩個方向）', 
     expect((await pub(TEAM_B))?.club).toMatchObject({ comps: 1, l: 1 });
   });
 
+  it('整場不計的賽事：重算只讀標記與賽事根，不讀報隊／積分榜／射手榜／場次／名單', async () => {
+    await seed({ category: 'friendly' });
+    await markEntryApproved();
+    const m = await adminDb().doc(`cpClubDirty/${TEAM}__${CID}`).get();
+    const meter = new ReadMeter();
+    expect(await recomputePair(deps({ meter }), TEAM, CID, m.get('dirtyAt'), SINCE)).toBe('unchanged');
+    // 交易外：標記 1＋賽事根 1；交易內：標記、貢獻、正本各 1
+    expect(meter.reads).toBe(5);
+  });
+
   it('聯賽改成友誼賽：整場移出', async () => {
     await seed({ category: 'league' });
     await markEntryApproved();
@@ -313,12 +323,17 @@ describe('成員異動、刪帳號、俱樂部刪除（投影只收目前成員�
     expect(Object.keys((await mem())!).sort()).toEqual(['u2', 'u3']);
   });
 
-  it('俱樂部刪除：主庫兩份投影都刪', async () => {
+  it('俱樂部刪除：公開那份變墓碑（只剩戳記、沒有數字）、成員那份刪掉；對帳不再每天重寫', async () => {
     await adminDb(MAIN).doc(`teams/${TEAM}`).delete();
     await projMark();
     await drain();
-    expect(await pub()).toBeNull();
+    const p = await pub();
+    expect(p).toMatchObject({ deleted: true, version: 1 });
+    expect(Object.keys(p!).sort()).toEqual(['deleted', 'stamp', 'updatedAt', 'version']);
     expect(await mem()).toBeNull();
+    const r = await runClubStatsDaily(deps(), false);
+    expect(r.clubStatsMemberCountDrift).toBe(0);
+    expect(r.clubStatsVersionLag).toBe(0);
   });
 
   it('個資移除去識別（沒有進球也沒有牌的球員）：必寫標記，正本與投影都扣掉', async () => {
@@ -396,6 +411,49 @@ describe(`並行與晚提交（各連跑 ${REPEAT} 次）`, () => {
       expect(Object.keys((await mem())!).sort()).toEqual(['u1', 'u3']);
       // 同一輪重試：戳記相同不寫
       expect(await projectClub(deps(), TEAM, p2.get('dirtyAt'))).toBe('stale');
+    }
+  });
+});
+
+describe(`投影刪除分支的晚提交（Opus 審 F1；各連跑 ${REPEAT} 次）`, () => {
+  it('俱樂部刪除後，刪除前讀到成員的舊一輪晚提交 → 被墓碑戳記擋下，不會把數字與 uid 寫回', async () => {
+    for (let i = 0; i < REPEAT; i++) {
+      await seed();
+      await markEntryApproved();
+      await drain();
+      await adminDb().doc(`cpClubDirty/${TEAM}__proj`).set({ kind: 'proj', teamId: TEAM, dirtyAt: Timestamp.fromMillis(Date.now()) });
+      const p1 = await adminDb().doc(`cpClubDirty/${TEAM}__proj`).get();
+      const { gate, open } = openable();
+      const slow = projectClub(deps({ mainDb: gated(adminDb(MAIN), gate) }), TEAM, p1.get('dirtyAt'));
+      await new Promise(r => setTimeout(r, 300));
+      await adminDb(MAIN).doc(`teams/${TEAM}`).delete();
+      await adminDb().doc(`cpClubDirty/${TEAM}__proj`).set({ kind: 'proj', teamId: TEAM, dirtyAt: Timestamp.fromMillis(Date.now() + 1) });
+      const p2 = await adminDb().doc(`cpClubDirty/${TEAM}__proj`).get();
+      expect(await projectClub(deps(), TEAM, p2.get('dirtyAt'))).toBe('deleted');
+      open();
+      expect(await slow).toBe('stale');
+      expect(await pub()).toMatchObject({ deleted: true });
+      expect((await pub())!.club).toBeUndefined();
+      expect(await mem()).toBeNull();
+    }
+  });
+
+  it('還沒有正本時的一輪（agg＝null）晚提交 → 不會刪掉後來寫好的投影', async () => {
+    for (let i = 0; i < REPEAT; i++) {
+      await seed();
+      await adminDb().doc(`cpClubDirty/${TEAM}__proj`).set({ kind: 'proj', teamId: TEAM, dirtyAt: Timestamp.fromMillis(Date.now() - 1000) });
+      const p0 = await adminDb().doc(`cpClubDirty/${TEAM}__proj`).get();
+      const { gate, open } = openable();
+      const slow = projectClub(deps({ mainDb: gated(adminDb(MAIN), gate) }), TEAM, p0.get('dirtyAt'));
+      await new Promise(r => setTimeout(r, 300));
+      // 第一次重算提交正本 v1，同交易重寫投影標記；下一輪寫好投影
+      await markEntryApproved();
+      await drain();
+      expect((await pub())?.club.g).toBe(2);
+      open();
+      expect(await slow).toBe('stale');
+      expect((await pub())?.club.g).toBe(2);
+      expect((await mem())!.u1.g).toBe(2);
     }
   });
 });

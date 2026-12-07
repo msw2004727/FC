@@ -66,6 +66,12 @@ describe("writeProjMarks", () => {
     await expect(marks.writeProjMarks(cpDb, FieldValue, [TEAM_ID, TEAM_ID, "bad/id", ""])).resolves.toBe(1);
     expect(cpDb.commits).toEqual([[{ path: `cpClubDirty/${TEAM_ID}__proj`, data: { kind: "proj", teamId: TEAM_ID, dirtyAt: SERVER_TS } }]]);
   });
+  test("超過單批上限分批 commit（每批 ≤ 400）", async () => {
+    const cpDb = fakeCpDb();
+    const ids = Array.from({ length: 401 }, (_, i) => `tm_${String(i).padStart(4, "0")}`);
+    await expect(marks.writeProjMarks(cpDb, FieldValue, ids)).resolves.toBe(401);
+    expect(cpDb.commits.map((c) => c.length)).toEqual([400, 1]);
+  });
   test("沒有隊伍不 commit", async () => {
     const cpDb = fakeCpDb();
     await expect(marks.writeProjMarks(cpDb, FieldValue, [])).resolves.toBe(0);
@@ -83,7 +89,8 @@ describe("onUserDeletedForClubStats", () => {
           limit: (n) => ({
             get: async () => {
               queries.push({ field, op, value, n });
-              return { docs: (teamsByField[field] || []).map((id) => ({ id })) };
+              const docs = (teamsByField[field] || []).slice(0, n).map((id) => ({ id }));
+              return { docs, size: docs.length };
             },
           }),
         }),
@@ -109,6 +116,28 @@ describe("onUserDeletedForClubStats", () => {
     expect(db.queries.map((q) => `${q.field} ${q.op}`)).toEqual([
       "captainUid ==", "creatorUid ==", "ownerUid ==", "leaderUid ==", "leaderUids array-contains", "coachUids array-contains",
     ]);
+  });
+
+  test("幹部查詢多抓一筆偵測超量（R-QUERY-001）：記 error（uid 遮罩），抓到的全部照寫", async () => {
+    const cpDb = fakeCpDb();
+    const many = Array.from({ length: 30 }, (_, i) => `tm_cap_${i}`);
+    const db = fakeMainDb({ captainUid: many });
+    const log = logger();
+    const handler = marks.createOnUserDeletedForClubStatsHandler({ db, getCpDb: () => cpDb, FieldValue, logger: log });
+    await expect(handler({ params: { uid: "U_secret_2" }, data: { data: () => ({}) } })).resolves.toEqual({ written: 21 });
+    expect(db.queries.every((q) => q.n === 21)).toBe(true);
+    expect(log.error).toHaveBeenCalledWith("[onUserDeletedForClubStats] staff team query overflow", expect.any(Object));
+    expect(JSON.stringify(log.error.mock.calls)).not.toContain("U_secret_2");
+  });
+
+  test("錯誤訊息裡帶 uid 原文 → 遮罩後才記", async () => {
+    const cpDb = fakeCpDb();
+    cpDb.batch = () => ({ set: () => {}, commit: async () => { throw new Error("query where captainUid == U_secret_3 failed"); } });
+    const log = logger();
+    const handler = marks.createOnUserDeletedForClubStatsHandler({ db: fakeMainDb({}), getCpDb: () => cpDb, FieldValue, logger: log });
+    await expect(handler({ params: { uid: "U_secret_3" }, data: { data: () => ({ teamId: "tm_a" }) } })).rejects.toThrow();
+    expect(JSON.stringify(log.error.mock.calls)).not.toContain("U_secret_3");
+    expect(log.error.mock.calls[0][1].message).toContain("U_s***");
   });
 
   test("寫入失敗 → 記錯誤（不含 uid 原文）並重拋讓平台重試", async () => {

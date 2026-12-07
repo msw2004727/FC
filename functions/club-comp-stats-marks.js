@@ -25,6 +25,8 @@ const MEMBER_FIELDS = Object.freeze(["members", "id", "captainUid", "creatorUid"
 const STAFF_STRING_FIELDS = Object.freeze(["captainUid", "creatorUid", "ownerUid", "leaderUid"]);
 const STAFF_LIST_FIELDS = Object.freeze(["leaderUids", "coachUids"]);
 const STAFF_SCAN = 20;
+// 單一 batch 寫入上限 500；留餘裕
+const MARK_BATCH = 400;
 
 function projKey(teamId) {
   return `${teamId}${PROJ_SUFFIX}`;
@@ -61,21 +63,29 @@ function teamIdsOfUser(data) {
 async function writeProjMarks(cpDb, FieldValue, teamIds) {
   const ids = [...new Set(teamIds)].filter((t) => typeof t === "string" && TEAM_ID_RE.test(t)).sort();
   if (ids.length === 0) return 0;
-  const batch = cpDb.batch();
-  for (const teamId of ids) {
-    batch.set(cpDb.collection(DIRTY_COLLECTION).doc(projKey(teamId)), {
-      kind: "proj",
-      teamId,
-      dirtyAt: FieldValue.serverTimestamp(),
-    });
+  for (let i = 0; i < ids.length; i += MARK_BATCH) {
+    const batch = cpDb.batch();
+    for (const teamId of ids.slice(i, i + MARK_BATCH)) {
+      batch.set(cpDb.collection(DIRTY_COLLECTION).doc(projKey(teamId)), {
+        kind: "proj",
+        teamId,
+        dirtyAt: FieldValue.serverTimestamp(),
+      });
+    }
+    await batch.commit();
   }
-  await batch.commit();
   return ids.length;
 }
 
 function maskUid(uid) {
   const s = String(uid || "");
   return s.length <= 6 ? "***" : `${s.slice(0, 3)}***`;
+}
+
+/** 錯誤訊息可能帶查詢值（uid 原文）：一律換成遮罩。 */
+function maskUidInText(text, uid) {
+  if (typeof uid !== "string" || uid.length === 0) return text;
+  return text.split(uid).join(maskUid(uid));
 }
 
 /** users 刪除事件處理函式（可注入，供單元測試）。失敗重拋讓平台重試（標記盲寫，冪等）。 */
@@ -88,10 +98,14 @@ function createOnUserDeletedForClubStatsHandler({ db, getCpDb, FieldValue, logge
     try {
       if (typeof uid === "string" && uid.length > 0) {
         const queries = [
-          ...STAFF_STRING_FIELDS.map((f) => db.collection("teams").where(f, "==", uid).limit(STAFF_SCAN)),
-          ...STAFF_LIST_FIELDS.map((f) => db.collection("teams").where(f, "array-contains", uid).limit(STAFF_SCAN)),
+          ...STAFF_STRING_FIELDS.map((f) => db.collection("teams").where(f, "==", uid).limit(STAFF_SCAN + 1)),
+          ...STAFF_LIST_FIELDS.map((f) => db.collection("teams").where(f, "array-contains", uid).limit(STAFF_SCAN + 1)),
         ];
         const snaps = await Promise.all(queries.map((q) => q.get()));
+        // 多抓一筆偵測超量（R-QUERY-001）：超量仍全部寫標記，另記 error 讓人工看到
+        if (snaps.some((s) => s.size > STAFF_SCAN)) {
+          logger.error("[onUserDeletedForClubStats] staff team query overflow", { uid: maskUid(uid) });
+        }
         for (const s of snaps) s.docs.forEach((d) => teamIds.add(d.id));
       }
       const written = await writeProjMarks(getCpDb(), FieldValue, [...teamIds]);
@@ -101,7 +115,10 @@ function createOnUserDeletedForClubStatsHandler({ db, getCpDb, FieldValue, logge
       logger.error("[onUserDeletedForClubStats] failed; will retry", {
         uid: maskUid(uid),
         code: err?.code ?? null,
-        message: String(err?.message || err).replace(/projects\/[^\s"'`]*?\/documents\/[^\s"'`]+/g, "<doc-path>").slice(0, 300),
+        message: maskUidInText(
+          String(err?.message || err).replace(/projects\/[^\s"'`]*?\/documents\/[^\s"'`]+/g, "<doc-path>"),
+          uid,
+        ).slice(0, 300),
       });
       throw err;
     }
