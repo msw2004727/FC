@@ -7,6 +7,7 @@
  * 公告只列影響計分且值有變的項目，格式是「顯示名 改前→改後」，不列區塊標題、不出現鍵名。
  * 確認或棄權是否存在用聚合 count，不靠場次清單。重算改為每組各查一次，上限 240，多讀 1 筆用來發現截斷。
  * 取消（status==='cancelled'）在結束寬限之前擋下，連管理員都是 COMPETITION_CLOSED。
+ * 組別 allowDupJersey 與規則同交易寫入，不算計分改動。
  */
 import type { Transaction } from 'firebase-admin/firestore';
 import {
@@ -214,9 +215,12 @@ function namesFor(matches: readonly MatchRow[], prevRows: unknown): Record<strin
 }
 
 export async function setDivisionRules(deps: CpDeps, caller: Caller, gate: GateResult, input: Record<string, unknown>) {
-  onlyKeys(input, ['action', 'cid', 'dvId', 'rules', 'reason']);
+  onlyKeys(input, ['action', 'cid', 'dvId', 'rules', 'reason', 'allowDupJersey']);
   const cid = requireId(input.cid, CID_RE, 'cid');
   const dvId = requireId(input.dvId, DVID_RE, 'dvId');
+  // 組別 allowDupJersey 與規則同交易寫入，不算計分改動；型別錯一律 FIELD_TYPE。
+  const dupIn = input.allowDupJersey;
+  if (dupIn !== undefined && typeof dupIn !== 'boolean') throw bad('FIELD_TYPE', { field: 'allowDupJersey' });
   const checked = validateRulesInput(input.rules);
   if (checked.errors.length > 0) {
     const issue = checked.errors[0];
@@ -237,6 +241,9 @@ export async function setDivisionRules(deps: CpDeps, caller: Caller, gate: GateR
     if (!dv.exists) throw notFound('DIVISION_NOT_FOUND');
     const raw = (dv.data() ?? {}) as Record<string, unknown>;
     const old = resolveRules(raw);
+    // 組別 allowDupJersey 與規則同交易寫入，不算計分改動。
+    const oldDup = raw.allowDupJersey === true;
+    const dupChanged = typeof dupIn === 'boolean' && dupIn !== oldDup;
     const nextDivision: Record<string, unknown> = { ...raw, playersOnField: stored.playersOnField, rules: stored.rules };
     const next = resolveRules(nextDivision);
     const changed = changedLeaves(old, next);
@@ -313,6 +320,7 @@ export async function setDivisionRules(deps: CpDeps, caller: Caller, gate: GateR
       rules: stored.rules,
       updatedAt: FieldValue.serverTimestamp()
     };
+    if (dupChanged) divisionPatch.allowDupJersey = dupIn;
     if (transparent) divisionPatch.rulesChangedAt = FieldValue.serverTimestamp();
     tx.update(dvRef, divisionPatch);
 
@@ -347,7 +355,8 @@ export async function setDivisionRules(deps: CpDeps, caller: Caller, gate: GateR
     }
 
     writeAudit(deps, tx, cid, caller, 'setDivisionRules', {
-      dvId, changed, changes: scoringChangesOf(old, next), reason, recomputed
+      dvId, changed, changes: scoringChangesOf(old, next), reason, recomputed,
+      ...(dupChanged ? { allowDupJersey: { from: oldDup, to: dupIn } } : {})
     });
     return { dvId, recomputed, warnings: checked.warnings };
   });

@@ -211,9 +211,10 @@ function createUpdateMyTeamMatchDataHandler({
       }
 
       // C5/C7：交易外先判斷「背號是否有變」，有變才查現任成員鍵集合。
+      // 俱樂部 allowDupJersey（站長 12-07）：缺值＝允許，只有 false 才查同俱樂部撞號。
       const preCheck = evaluateSelfCell(teamData, selfDocId, uidField, newKey, newJersey);
       let roster = null;
-      if (preCheck.changed) {
+      if (preCheck.changed && teamData.allowDupJersey === false) {
         roster = await collectRosterKeys({
           db, team: teamData, membershipTeamIds, logger, maskedTeamId, HttpsError,
         });
@@ -244,11 +245,12 @@ function createUpdateMyTeamMatchDataHandler({
           // C4/C5：以交易內的資料重新決定寫入鍵與 changed。
           const inner = evaluateSelfCell(freshTeam, selfDocId, uidField, newKey, newJersey);
 
-          if (inner.changed && roster === null) {
+          // 俱樂部 allowDupJersey（站長 12-07）：缺值＝允許，只有 false 才查同俱樂部撞號。
+          if (inner.changed && freshTeam.allowDupJersey === false && roster === null) {
             return { needRoster: true };
           }
 
-          if (inner.changed) {
+          if (inner.changed && freshTeam.allowDupJersey === false) {
             const target = Number(newJersey);
             for (const [key, cell] of Object.entries(inner.memberMatchData)) {
               if (selfKeys.has(key)) continue; // 本人兩種鍵都排除

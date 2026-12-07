@@ -174,6 +174,7 @@ describe("updateMyTeamMatchData Callable", () => {
   test("C8 \"07\" 與現任成員 \"7\" 撞號 → JERSEY_TAKEN，未寫入", async () => {
     const seed = {
       [`teams/${TEAM}`]: baseTeam({
+        allowDupJersey: false,
         memberMatchData: { "U-m2": { jerseyNumber: "7" } },
       }),
       "users/U-m1": baseUser("U-m1"),
@@ -195,6 +196,7 @@ describe("updateMyTeamMatchData Callable", () => {
   ])("C6 別人背號 %p → 撞號 %p", async (value, taken) => {
     const seed = {
       [`teams/${TEAM}`]: baseTeam({
+        allowDupJersey: false,
         memberMatchData: { "U-m2": { jerseyNumber: value } },
       }),
       "users/U-m1": baseUser("U-m1"),
@@ -215,6 +217,7 @@ describe("updateMyTeamMatchData Callable", () => {
   test("顧問指定案例：離隊者留著 \"10\"，現任成員可以存 \"10\"", async () => {
     const seed = {
       [`teams/${TEAM}`]: baseTeam({
+        allowDupJersey: false,
         memberMatchData: { "U-left": { jerseyNumber: "10" } },
       }),
       "users/U-m1": baseUser("U-m1"),
@@ -229,6 +232,7 @@ describe("updateMyTeamMatchData Callable", () => {
   test("鍵不在任何 users 文件的孤兒格留 \"10\" 也不擋", async () => {
     const seed = {
       [`teams/${TEAM}`]: baseTeam({
+        allowDupJersey: false,
         memberMatchData: { "U-orphan": { jerseyNumber: "10" } },
       }),
       "users/U-m1": baseUser("U-m1"),
@@ -241,6 +245,7 @@ describe("updateMyTeamMatchData Callable", () => {
   test("本人另一種鍵（docId 格）留著舊 \"5\"，本人存 \"5\" 不算撞（兩種鍵都排除）", async () => {
     const seed = {
       [`teams/${TEAM}`]: baseTeam({
+        allowDupJersey: false,
         memberMatchData: {
           "U-m1": { jerseyNumber: "10" },
           "doc-m1": { jerseyNumber: "5" },
@@ -417,7 +422,7 @@ describe("updateMyTeamMatchData Callable", () => {
 
   test("C7 成員超過 500 且背號有變 → TEAM_ROSTER_TOO_LARGE", async () => {
     const seed = {
-      [`teams/${TEAM}`]: baseTeam(),
+      [`teams/${TEAM}`]: baseTeam({ allowDupJersey: false }),
       "users/U-m1": baseUser("U-m1"),
     };
     for (let i = 1; i <= 501; i += 1) {
@@ -464,6 +469,7 @@ describe("updateMyTeamMatchData Callable", () => {
   test("C8 交易外看到沒變、交易內已變（並發改過本人格）→ 補查現任成員後重跑交易，仍擋重號", async () => {
     const seed = {
       [`teams/${TEAM}`]: baseTeam({
+        allowDupJersey: false,
         memberMatchData: {
           "U-m1": { jerseyNumber: "10" },
           "U-m2": { jerseyNumber: "10" },
@@ -496,6 +502,7 @@ describe("updateMyTeamMatchData Callable", () => {
     const logger = createLogger();
     const seed = {
       [`teams/${TEAM}`]: baseTeam({
+        allowDupJersey: false,
         memberMatchData: { "U-m2": { jerseyNumber: "77" } },
       }),
       "users/U-m1": baseUser("U-m1"),
@@ -557,5 +564,91 @@ describe("normalizeJerseyInput", () => {
     [undefined, null],
   ])("normalizeJerseyInput(%p) === %p", (input, expected) => {
     expect(normalizeJerseyInput(input)).toBe(expected);
+  });
+});
+
+describe("updateMyTeamMatchData allowDupJersey（站長 12-07：缺值＝允許）", () => {
+  test("欄位缺 → 改成其他現任成員已用的號也成功寫入，不丟 JERSEY_TAKEN", async () => {
+    const seed = {
+      [`teams/${TEAM}`]: baseTeam({
+        memberMatchData: { "U-m2": { jerseyNumber: "7" } },
+      }),
+      "users/U-m1": baseUser("U-m1"),
+      "users/U-m2": baseUser("U-m2"),
+    };
+    const { fake, call } = setup({ seed });
+    const result = await call({ teamId: TEAM, jerseyNumber: "7", position: "" });
+    expect(result).toEqual({ ok: true });
+    expect(fake.get(`teams/${TEAM}`).memberMatchData["U-m1"].jerseyNumber).toBe("7");
+  });
+
+  test("allowDupJersey: true → 撞號也成功寫入", async () => {
+    const seed = {
+      [`teams/${TEAM}`]: baseTeam({
+        allowDupJersey: true,
+        memberMatchData: { "U-m2": { jerseyNumber: "7" } },
+      }),
+      "users/U-m1": baseUser("U-m1"),
+      "users/U-m2": baseUser("U-m2"),
+    };
+    const { fake, call } = setup({ seed });
+    const result = await call({ teamId: TEAM, jerseyNumber: "7", position: "" });
+    expect(result).toEqual({ ok: true });
+    expect(fake.get(`teams/${TEAM}`).memberMatchData["U-m1"].jerseyNumber).toBe("7");
+  });
+
+  test("allowDupJersey: false → 撞號丟 JERSEY_TAKEN（與既有案例同期望）", async () => {
+    const seed = {
+      [`teams/${TEAM}`]: baseTeam({
+        allowDupJersey: false,
+        memberMatchData: { "U-m2": { jerseyNumber: "7" } },
+      }),
+      "users/U-m1": baseUser("U-m1"),
+      "users/U-m2": baseUser("U-m2"),
+    };
+    const { fake, call } = setup({ seed });
+    const err = await rejection(call({ teamId: TEAM, jerseyNumber: "7", position: "" }));
+    expect(err.code).toBe("already-exists");
+    expect(err.message).toBe("JERSEY_TAKEN");
+    expect(fake.writesTo("teams/")).toHaveLength(0);
+  });
+
+  test("欄位缺時不讀 roster：改成別的成員已用的號不增加 users 查詢", async () => {
+    const seed = {
+      [`teams/${TEAM}`]: baseTeam({
+        memberMatchData: { "U-m2": { jerseyNumber: "7" } },
+      }),
+      "users/U-m1": baseUser("U-m1"),
+      "users/U-m2": baseUser("U-m2"),
+    };
+    const { fake, call } = setup({ seed });
+    const before = fake.state.queryPages;
+    await call({ teamId: TEAM, jerseyNumber: "7", position: "" });
+    const after = fake.state.queryPages;
+    // resolveStrictUserIdentity 本身 2 次查詢；allowDupJersey 缺值時不查 roster，總數仍是 2。
+    expect(after - before).toBe(2);
+  });
+
+  test("交易外讀到允許、交易內已改成不允許（主席剛關掉）→ 補查現任成員後重跑，仍擋重號", async () => {
+    const seed = {
+      [`teams/${TEAM}`]: baseTeam({
+        memberMatchData: { "U-m2": { jerseyNumber: "7" } },
+      }),
+      "users/U-m1": baseUser("U-m1"),
+      "users/U-m2": baseUser("U-m2"),
+    };
+    const { fake, call } = setup({ seed });
+    const wrappedRun = fake.db.runTransaction;
+    let runs = 0;
+    fake.db.runTransaction = (cb) => {
+      runs += 1;
+      if (runs === 1) fake.touch(`teams/${TEAM}`, { allowDupJersey: false });
+      return wrappedRun(cb);
+    };
+    const err = await rejection(call({ teamId: TEAM, jerseyNumber: "7", position: "" }));
+    expect(runs).toBe(2);
+    expect(err.code).toBe("already-exists");
+    expect(err.message).toBe("JERSEY_TAKEN");
+    expect(fake.writesTo("teams/")).toHaveLength(0);
   });
 });

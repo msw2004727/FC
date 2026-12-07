@@ -98,6 +98,8 @@ function divisionDoc(d: DivisionInput, order: number) {
     maxAge: d.maxAge,
     requireRealName: d.requireRealName,
     feePerTeam: d.feePerTeam,
+    // 組別允許重複背號（站長 12-07）：update 時 undefined 不帶就保留舊值；create 缺鍵＝讀取時當 false。
+    ...(d.allowDupJersey !== undefined ? { allowDupJersey: d.allowDupJersey } : {}),
     order
   };
 }
@@ -266,6 +268,7 @@ function isNameOnlyDivisionEdit(
     if ((old.get('minAge') ?? null) !== d.minAge) return false;
     if ((old.get('maxAge') ?? null) !== d.maxAge) return false;
     if (Boolean(old.get('requireRealName')) !== d.requireRealName) return false;
+    if (d.allowDupJersey !== undefined && Boolean(old.get('allowDupJersey')) !== d.allowDupJersey) return false;
     if ((old.get('feePerTeam') ?? 0) !== d.feePerTeam) return false;
   }
   return seen.size === existing.size;

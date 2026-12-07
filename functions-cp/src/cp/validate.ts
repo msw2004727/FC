@@ -57,6 +57,8 @@ export interface DivisionInput {
   requireRealName: boolean;
   /** 每隊報名費（新台幣，整數，可為 0；站長 11-18） */
   feePerTeam: number;
+  /** 允許同隊重複背號（站長 12-07）：缺鍵＝update 沿用舊值、create 寫 false（讀取時當 false）。 */
+  allowDupJersey?: boolean;
 }
 export interface Schedule { regOpenAt: number; regCloseAt: number; firstMatchAt: number; lastMatchAt: number }
 
@@ -283,7 +285,7 @@ export function divisionOf(v: unknown, i: number): DivisionInput {
   if (!v || typeof v !== 'object' || Array.isArray(v)) throw bad('FIELD_TYPE', { field: `divisions.${i}` });
   const o = v as Record<string, unknown>;
   const p = `divisions.${i}`;
-  onlyKeys(o, ['dvId', 'name', 'playersOnField', 'maxTeams', 'rosterMin', 'rosterMax', 'minAge', 'maxAge', 'requireRealName', 'feePerTeam']);
+  onlyKeys(o, ['dvId', 'name', 'playersOnField', 'maxTeams', 'rosterMin', 'rosterMax', 'minAge', 'maxAge', 'requireRealName', 'feePerTeam', 'allowDupJersey']);
   const playersOnField = o.playersOnField;
   if (!(PLAYERS_ON_FIELD as readonly unknown[]).includes(playersOnField)) throw bad('FIELD_ENUM', { field: `${p}.playersOnField` });
   const maxTeams = intIn(o.maxTeams, `${p}.maxTeams`, LIMITS.teamsMin, LIMITS.teamsMax);
@@ -298,12 +300,17 @@ export function divisionOf(v: unknown, i: number): DivisionInput {
     if (typeof o.requireRealName !== 'boolean') throw bad('FIELD_TYPE', { field: `${p}.requireRealName` });
     requireRealName = o.requireRealName;
   }
+  // 組別允許重複背號（站長 12-07）：缺鍵時 out 不帶此屬性（update 沿用舊值、create 讀取時當 false）。
+  if (o.allowDupJersey !== undefined) {
+    if (typeof o.allowDupJersey !== 'boolean') throw bad('FIELD_TYPE', { field: `${p}.allowDupJersey` });
+  }
   const out: DivisionInput = {
     name: requireLine(o.name, `${p}.name`, 1, LIMITS.divisionNameMax),
     playersOnField: playersOnField as number,
     maxTeams, rosterMin, rosterMax, minAge, maxAge, requireRealName,
     feePerTeam: o.feePerTeam == null ? 0 : intIn(o.feePerTeam, `${p}.feePerTeam`, 0, LIMITS.feePerTeamMax)
   };
+  if (o.allowDupJersey !== undefined) out.allowDupJersey = o.allowDupJersey as boolean;
   if (o.dvId != null) {
     if (typeof o.dvId !== 'string' || !/^dv_[A-Za-z0-9]{20}$/.test(o.dvId)) throw bad('BAD_ID', { field: `${p}.dvId` });
     out.dvId = o.dvId;

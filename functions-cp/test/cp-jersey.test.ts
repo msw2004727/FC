@@ -122,4 +122,14 @@ describe('pickClubNumbers', () => {
   it('已被佔的號給 null', () => {
     expect(pickClubNumbers(['A'], () => 7, new Set([7]))).toEqual([null]);
   });
+
+  it('allowDup=true：同號兩人都拿到號、used 內的號也照帶、null 仍是 null', () => {
+    const jerseyOf = (uid: string) => (uid === 'A' || uid === 'B' ? 7 : uid === 'C' ? 9 : null);
+    expect(pickClubNumbers(['A', 'B', 'C', 'D'], jerseyOf, new Set([9]), true)).toEqual([7, 7, 9, null]);
+  });
+
+  it('allowDup 省略時與既有案例相同：同號回 null', () => {
+    const jerseyOf = (uid: string) => (uid === 'A' || uid === 'B' ? 7 : null);
+    expect(pickClubNumbers(['A', 'B'], jerseyOf, new Set())).toEqual([7, null]);
+  });
 });

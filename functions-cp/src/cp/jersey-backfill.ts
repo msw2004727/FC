@@ -2,6 +2,7 @@
  * 背號第四階段：舊名單批次改號腳本核心。
  * 只處理舊流水號列（source ∈ BACKFILL_SOURCES、沒有 numberSource／numberEditedAt／numberBackfilledAt／removedAt），
  * 改成俱樂部背號（撞號或沒有就 null）。
+ * 組別 allowDupJersey 為 true 的組不要跑去重回填（站長 12-07：允許同隊同號）。
  * 不 import 任何 handler／index；只依賴 context／main-profile／jersey 與 firebase-admin。
  */
 import {

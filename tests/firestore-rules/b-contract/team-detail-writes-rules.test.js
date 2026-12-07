@@ -314,6 +314,11 @@ const SETTINGS_CASES = [
     payload: () => ({ allowMemberInvite: false }),
   },
   {
+    // 俱樂部 allowDupJersey（站長 12-07）：Rules 不改，主席與全隊管理可寫、經理／教練／成員被擋。
+    name: "關閉允許重複背號",
+    payload: () => ({ allowDupJersey: false }),
+  },
+  {
     name: "設定主題色",
     payload: () => ({ themeColor: "#112233" }),
   },

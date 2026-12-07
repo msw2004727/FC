@@ -107,6 +107,7 @@ interface DivisionDoc {
   preSlotsVer?: number;
   /** 正在刪除中（不為 null 就擋下異動） */
   removingAt?: unknown;
+  allowDupJersey?: boolean;
 }
 
 const nowMsOf = (deps: CpDeps) => deps.now().getTime();
@@ -782,6 +783,8 @@ export async function joinRoster(deps: CpDeps, caller: Caller, gate: GateResult,
     assertRosterPhase(comp, nowMs);
     const entry = await loadEntry(deps, tx, cid, enId);
     const dv = await loadDivision(deps, tx, cid, entry.data.dvId);
+    // 組別允許重複背號（站長 12-07）：同隊不查撞號
+    const allowDup = dv.data.allowDupJersey === true;
     assertEntryAcceptsRoster(entry.data, dv.data);
     // 俱樂部小組第二段：「代表一律可登錄」擴大為「能管理這一隊的人」（canManageEntry：代表，或報這隊且仍是教練的人）。
     const teamId = entry.data.teamId;
@@ -826,10 +829,16 @@ export async function joinRoster(deps: CpDeps, caller: Caller, gate: GateResult,
     let numberSource: 'club' | 'none' | 'self';
     if (p.number === undefined) {
       if (autoNumber !== null) {
-        const taken = !(await readQuery(deps, tx, deps.db.collection(`competitions/${cid}/roster`)
-          .where('enId', '==', enId).where('number', '==', autoNumber).limit(1))).empty;
-        if (taken) { numberToWrite = null; numberSource = 'none'; }
-        else { numberToWrite = autoNumber; numberSource = 'club'; }
+        // 組別允許重複背號（站長 12-07）：同隊不查撞號
+        if (allowDup) {
+          numberToWrite = autoNumber;
+          numberSource = 'club';
+        } else {
+          const taken = !(await readQuery(deps, tx, deps.db.collection(`competitions/${cid}/roster`)
+            .where('enId', '==', enId).where('number', '==', autoNumber).limit(1))).empty;
+          if (taken) { numberToWrite = null; numberSource = 'none'; }
+          else { numberToWrite = autoNumber; numberSource = 'club'; }
+        }
       } else {
         numberToWrite = null;
         numberSource = 'none';
@@ -838,7 +847,8 @@ export async function joinRoster(deps: CpDeps, caller: Caller, gate: GateResult,
       numberToWrite = null;
       numberSource = 'none';
     } else {
-      await assertNumberFree(deps, tx, cid, enId, p.number);
+      // 組別允許重複背號（站長 12-07）：同隊不查撞號
+      if (!allowDup) await assertNumberFree(deps, tx, cid, enId, p.number);
       numberToWrite = p.number;
       numberSource = 'self';
     }
@@ -891,6 +901,8 @@ export async function addRosterByRep(deps: CpDeps, caller: Caller, gate: GateRes
     const mgr = await canManageEntry(deps, tx, cid, enId, entry.data, caller.uid);
     if (!mgr.ok) throw deny(mgr.denyReason);
     const dv = await loadDivision(deps, tx, cid, entry.data.dvId);
+    // 組別允許重複背號（站長 12-07）：同隊不查撞號
+    const allowDup = dv.data.allowDupJersey === true;
     assertEntryAcceptsRoster(entry.data, dv.data);
     const limited = dv.data.minAge != null || dv.data.maxAge != null;
     const skip = skipAgeCheck(gate, dv.data);
@@ -910,7 +922,8 @@ export async function addRosterByRep(deps: CpDeps, caller: Caller, gate: GateRes
       names = resolveNames(p, age.isMinor, true, null, true);
     }
     const number = p.number ?? null;
-    if (number !== null) await assertNumberFree(deps, tx, cid, enId, number);
+    // 組別允許重複背號（站長 12-07）：同隊不查撞號
+    if (number !== null && !allowDup) await assertNumberFree(deps, tx, cid, enId, number);
     // 同隊同真名不重複代填（Flash 交叉審 P2：連按兩次或換背號重填）
     const dupName = await readQuery(deps, tx, deps.db.collection(`competitions/${cid}/rosterPrivate`)
       .where('enId', '==', enId).where('realName', '==', p.realName).limit(1));
@@ -1121,10 +1134,13 @@ export async function bulkAddRoster(deps: CpDeps, caller: Caller, gate: GateResu
     }
 
     // 7. 背號：依 toAdd 順序配俱樂部背號；俱樂部背號非 null 且未佔用才寫入，否則寫 null（不報錯）
+    // 組別允許重複背號（站長 12-07）：同隊不查撞號
+    const allowDup = dv.data.allowDupJersey === true;
     const jerseyNumbers = pickClubNumbers(
       toAdd.map(i => i.uid),
       uid => clubJerseyOf(teamData, profiles.get(uid)?.uidField ?? null, uid),
-      usedNumbers
+      usedNumbers,
+      allowDup
     );
 
     // 8. 沒人可加：不寫 entry、audit、entryPrivate
@@ -1638,9 +1654,14 @@ export async function updateRosterPlayer(deps: CpDeps, caller: Caller, gate: Gat
       // 背號與現值相同視為沒改：保留原本的 numberSource，稽核也不記（Opus 審查 P2-1）。
       if (nextNumber !== cur) {
         if (nextNumber !== null) {
-          const dup = await readQuery(deps, tx, deps.db.collection(`competitions/${cid}/roster`)
-            .where('enId', '==', enId).where('number', '==', nextNumber).limit(2));
-          if (dup.docs.some(d => d.id !== plId)) throw new CpError('already-exists', 'NUMBER_TAKEN');
+          // 組別允許重複背號（站長 12-07）：同隊不查撞號
+          // 省讀取：不改號或清空號時不多讀組別；先讀後寫，這行放在原撞號查詢的位置。
+          const dv = await loadDivision(deps, tx, cid, entry.data.dvId);
+          if (dv.data.allowDupJersey !== true) {
+            const dup = await readQuery(deps, tx, deps.db.collection(`competitions/${cid}/roster`)
+              .where('enId', '==', enId).where('number', '==', nextNumber).limit(2));
+            if (dup.docs.some(d => d.id !== plId)) throw new CpError('already-exists', 'NUMBER_TAKEN');
+          }
         }
         rosterPatch.number = nextNumber;
         privPatch.numberSource = 'edited';

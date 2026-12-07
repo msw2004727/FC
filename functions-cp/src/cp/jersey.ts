@@ -24,16 +24,20 @@ export function numberInputOf(input: Record<string, unknown>): number | null | u
 /**
  * 依 toAdd 順序配俱樂部背號：俱樂部背號非 null 且未被佔用才寫入，否則該人寫 null。
  * used 會被複製，函式不修改傳入的集合；null 不佔號。
+ * allowDup 為 true 時（組別允許重複背號，站長 12-07）：俱樂部背號非 null 就照帶，不檢查也不加入 taken。
  */
 export function pickClubNumbers(
   order: readonly string[],
   jerseyOf: (uid: string) => number | null,
-  used: ReadonlySet<number>
+  used: ReadonlySet<number>,
+  allowDup = false
 ): Array<number | null> {
   const taken = new Set(used);
   return order.map(uid => {
     const n = jerseyOf(uid);
-    if (n !== null && !taken.has(n)) {
+    if (n === null) return null;
+    if (allowDup) return n;
+    if (!taken.has(n)) {
       taken.add(n);
       return n;
     }
