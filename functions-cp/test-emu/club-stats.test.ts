@@ -20,7 +20,7 @@ import {
 import { processCompetition } from '../src/cp/removal.js';
 
 const MAIN = '(default)';
-const SINCE = Date.parse('2026-12-08T00:00:00+08:00');
+const SINCE = Date.parse('2026-12-07T00:00:00+08:00');
 const DAY = 86400_000;
 const CID = 'cp_' + 'C'.repeat(20);
 const DV = 'dv_' + 'D'.repeat(20);

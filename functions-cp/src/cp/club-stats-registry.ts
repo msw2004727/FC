@@ -134,7 +134,7 @@ export function parseDirtyKey(key: string): { kind: 'cid'; teamId: string; cid: 
  * 上線切點（計畫書 §3.6）：endedAt 早於這個時間的賽事整場不算（即使之後有變動）。不回填。
  * 部署當天改成實際上線時間（台北時間）；改了不會回頭重算已計入的賽事（只影響之後重算的那幾場）。
  */
-export const CLUB_STATS_SINCE_MS = Date.parse('2026-12-08T00:00:00+08:00');
+export const CLUB_STATS_SINCE_MS = Date.parse('2026-12-07T00:00:00+08:00');
 
 /** 投影卡片與進行中清單上限（計畫書 §3.2）。 */
 export const COMPS_LIST_MAX = 20;
