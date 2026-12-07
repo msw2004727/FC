@@ -229,7 +229,7 @@ function createTransferUserTeamHandler({
       // 保留 SDK retry：交易內不得把 ABORTED 轉成 HttpsError。
       committed = await db.runTransaction(async tx => {
         attempts += 1;
-        // 先全部讀（擁有者本人：4 次單文件讀；代轉另加角色權限、個別授權、舊經理各 1 次；自建俱樂部另加 1 次上限查詢），再寫。
+        // 先全部讀（擁有者本人：4 次單文件讀；代轉另加角色權限、個別授權、舊經理各 1 次；自建俱樂部另加 1 次上限查詢；舊格式俱樂部的建立者／擁有者另加最多 2 份 users），再寫。
         stage = "dedupe";
         const dedupe = await tx.get(dedupeRef);
         // 冪等先於權限：已成功的請求重送時呼叫者已不是擁有者，仍回同一結果、不重寫、不重發通知。

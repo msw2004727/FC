@@ -525,6 +525,13 @@ describe("transferUserTeam 管理員代轉（12-07 俱樂部統一 Q3）", () =>
     const h2 = harness(raw);
     await h2.handler(call({}, "boss"));
     expect(opLogs(h2)[0].data.previousOwners).toEqual({ captainUid: "owner", creatorUid: "founder", ownerUid: null });
+    // Opus 審 F2-#3：原值帶空白或非字串時照原樣保存；通知仍依正規化後的 uid 發。
+    const odd = officialSeed(); odd[TEAM].creatorUid = " founder "; odd[TEAM].ownerUid = 42;
+    odd["users/founder"] = { uid: "founder", role: "user", displayName: "Founder" };
+    const h3 = harness(odd);
+    const r3 = await h3.handler(call({}, "boss"));
+    expect(r3.notification).toEqual({ newOwner: "written", oldOwner: "written", formerCreator: "written" });
+    expect(opLogs(h3)[0].data.previousOwners).toEqual({ captainUid: "owner", creatorUid: " founder ", ownerUid: 42 });
   });
   test("管理員的 users 身分不符時 fail-closed", async () => {
     const h = harness(officialSeed()); h.change("users/boss", { lineUserId: "someone" });
