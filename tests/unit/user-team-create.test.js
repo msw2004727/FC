@@ -170,8 +170,8 @@ describe("createUserTeam happy path and server-forced fields", () => {
   });
   // T-090d：自建俱樂部不開教學。修正前 type:"education"＋eduSettings 會建出 teachingEnabled:true 的俱樂部（resolves），
   // 單獨的 teachingEnabled:true／eduSettings 回 CREATE_USER_TEAM_INVALID_FIELD，故以下 reason 斷言修正前皆失敗。
+  // 12-07 俱樂部統一 Q1：education 分類本身改為允許（見下方 type 案例），只拒課程功能欄位。
   test.each([
-    ["education type", { type: "education" }],
     ["education with matching teaching fields", { type: "education", teachingEnabled: true, eduSettings: { acceptingStudents: false, teachingEnabled: true } }],
     ["eduSettings on a non-education team", { eduSettings: { acceptingStudents: true, teachingEnabled: true } }],
     ["eduSettings even when null", { eduSettings: null }],
@@ -181,7 +181,7 @@ describe("createUserTeam happy path and server-forced fields", () => {
     await denied(h, call({ team: { ...TEAM, ...patch } }), "invalid-argument", "CREATE_USER_TEAM_TYPE_NOT_ALLOWED");
     expect(teamKeys(h)).toEqual([]);
   });
-  test.each([undefined, "none", "competitive", "leisure"])("type %p is allowed and teachingEnabled is written false", async type => {
+  test.each([undefined, "none", "competitive", "leisure", "education"])("type %p is allowed and teachingEnabled is written false", async type => {
     const team = { ...TEAM, type };
     if (type === undefined) delete team.type;
     const h = harness();

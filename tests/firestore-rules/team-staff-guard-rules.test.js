@@ -1,4 +1,6 @@
-/** T-090i: user-created team owners cannot list non-members as staff or turn on teaching; legacy and manage_all are unchanged. */
+/** T-090i: team owners cannot list non-members as staff; manage_all is unchanged.
+ * D1（顧問 §3.1388）：擁有者不能單獨開關教學，只能隨分類一起改；eduSettings／isTeaching／educationTag 仍只限管理員。
+ * 12-07 俱樂部統一：legacy／managed 擁有者也受同一組限制，type 'education' 對所有俱樂部開放（取代原「legacy 不受影響」與「自建不得改教學分類」）。 */
 const { assertFails, assertSucceeds } = require('@firebase/rules-unit-testing');
 const { doc, updateDoc, setDoc, serverTimestamp, arrayUnion } = require('firebase/firestore');
 const { DEFAULTS, team, profile, harness } = require('./t090a-fixtures');
@@ -84,7 +86,7 @@ describe('T-090i user-created staff assignment needs membership', () => {
 
 describe('T-090i user-created teaching lock', () => {
   test.each([
-    ['type education', { type: 'education' }],
+    // 12-07 俱樂部統一：單獨改 type 'education' 已開放，該案例移到下方 assertSucceeds（取代原 assertFails）。
     ['teachingEnabled true', { teachingEnabled: true }],
     ['eduSettings', { eduSettings: { teachingEnabled: true } }],
     ['isTeaching', { isTeaching: true }],
@@ -94,6 +96,11 @@ describe('T-090i user-created teaching lock', () => {
     await assertFails(write({ ...patch, updatedAt: serverTimestamp() }));
   });
 
+  test('owner may pick the education category label alone', async () => {
+    // 12-07 俱樂部統一：教學分類標籤對所有俱樂部開放（取代原「owner cannot switch on type education」）。
+    await assertSucceeds(write({ type: 'education', updatedAt: serverTimestamp() }));
+  });
+
   test('owner can still pick non-teaching categories', async () => {
     await assertSucceeds(write({ type: 'competitive', teachingEnabled: false, updatedAt: serverTimestamp() }));
     await assertSucceeds(write({ type: 'leisure' }));
@@ -101,18 +108,23 @@ describe('T-090i user-created teaching lock', () => {
   });
 });
 
-describe('T-090i legacy and global managers are not affected', () => {
-  test('legacy owner may still list a non-member and switch on teaching', async () => {
+describe('T-090i staff guard: legacy／managed owners follow the same rules, global managers unaffected', () => {
+  test('legacy owner cannot list a non-member or switch on teaching', async () => {
     await seedLegacy();
-    await assertSucceeds(write(asCoach(['coach', 'outsider', 'ghost'])));
-    await assertSucceeds(write(asLeader(['outsider'])));
-    await assertSucceeds(write({ type: 'education', teachingEnabled: true, eduSettings: { teachingEnabled: true } }));
+    // 12-07 俱樂部統一：官方擁有者同受職員成員檢查與教學鎖（取代原 legacy 三筆 assertSucceeds）。
+    await assertFails(write(asCoach(['coach', 'outsider', 'ghost'])));
+    await assertFails(write(asLeader(['outsider'])));
+    await assertFails(write({ type: 'education', teachingEnabled: true, eduSettings: { teachingEnabled: true } }));
+    await assertSucceeds(write({ type: 'education' }));
   });
 
-  test('managed marker behaves as legacy', async () => {
+  test('managed marker behaves the same as user-created', async () => {
     await seedLegacy({ createdVia: 'managed' });
-    await assertSucceeds(write(asCoach(['coach', 'outsider'])));
+    // 12-07 俱樂部統一：同上（取代原 managed 兩筆 assertSucceeds）。
+    await assertFails(write(asCoach(['coach', 'outsider'])));
+    // D1：teachingEnabled 須不變，或這次有改 type、且改前或改後有一邊是 education 時等於改後 type == 'education'（顧問 §3.1388，取代 §3.1385）；這筆是 competitive→education 送 true，放行。eduSettings 仍只限管理員。
     await assertSucceeds(write({ type: 'education', teachingEnabled: true }));
+    await assertFails(write({ type: 'education', teachingEnabled: true, eduSettings: { teachingEnabled: true } }));
   });
 
   test.each(['admin', 'super', 'manager'])('%s may still assign anyone and enable teaching on a user-created team', async uid => {

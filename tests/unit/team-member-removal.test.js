@@ -548,8 +548,12 @@ describe("T-090b removeTeamMember 擁有者免 coach+", () => {
 
   function ownerSetup(field, teamExtra = {}, options = {}) {
     const docs = seedDocs();
+    const { captainUid: _omit, ...teamWithoutCaptain } = docs['teams/' + TEAM];
+    // 12-07 §13.7 只認現任主席（取代三欄任一）：creatorUid／ownerUid 案例改在 captainUid 為空的舊格式俱樂部上測，
+    // 保留「沒主席時建立者／擁有者仍是擁有者」的原意；captainUid 案例維持原 seed。
+    const baseTeam = field === 'captainUid' ? docs['teams/' + TEAM] : teamWithoutCaptain;
     docs['teams/' + TEAM] = {
-      ...docs['teams/' + TEAM], [field]: 'U-owner-user', ...teamExtra,
+      ...baseTeam, [field]: 'U-owner-user', ...teamExtra,
     };
     docs['users/U-owner-user'] = { uid: 'U-owner-user', role: 'user' };
     return setup({ docs, callerUid: 'U-owner-user', access: createAccess({ role: 'user' }), ...options });
@@ -661,6 +665,87 @@ describe("T-090b removeTeamMember 擁有者免 coach+", () => {
     await expect(call({ teamId: TEAM, memberUid: 'U-m1' })).resolves.toEqual({ ok: true, alreadyRemoved: true });
     expect(fake.get('users/U-m1').teamIds).toEqual(['tm_b']);
     expect(fake.state.writes).toHaveLength(0);
+  });
+});
+
+// 12-07 §13.7 只認現任主席（取代三欄任一）：captainUid 有值時 creatorUid／ownerUid 本人不是擁有者；
+// 本人若另是該隊幹部且 coach 以上（或持入隊修復權限）照原規則通過。
+describe("removeTeamMember 12-07 §13.7 只認現任主席", () => {
+  function captainedSetup(field, teamExtra = {}, role = 'user') {
+    const docs = seedDocs();
+    docs['teams/' + TEAM] = { ...docs['teams/' + TEAM], [field]: 'U-owner-user', ...teamExtra };
+    docs['users/U-owner-user'] = { uid: 'U-owner-user', role };
+    return setup({ docs, callerUid: 'U-owner-user', access: createAccess({ role }) });
+  }
+
+  // 12-07 §13.7 只認現任主席（取代三欄任一）：反向案例，captainUid=U-cap 時 creatorUid／ownerUid 本人 role=user 被拒。
+  test.each(['creatorUid', 'ownerUid'])('captainUid 有值：%s 本人 role=user、非幹部 → TEAM_MANAGE_DENIED，不寫', async field => {
+    const { call, fake } = captainedSetup(field);
+    await expect(call({ teamId: TEAM, memberUid: 'U-m1' }))
+      .rejects.toMatchObject({ code: 'permission-denied', message: 'TEAM_MANAGE_DENIED' });
+    expect(fake.state.writes).toHaveLength(0);
+  });
+
+  // 12-07 §13.7 只認現任主席（取代三欄任一）：不再免 coach+，隊內教練身分仍要 coach 以上。
+  test.each(['creatorUid', 'ownerUid'])('captainUid 有值：%s 本人也在 coachUids 但 role=user → COACH_PLUS_REQUIRED，不寫', async field => {
+    const { call, fake } = captainedSetup(field, { coachUids: ['U-coach', 'U-owner-user'] });
+    await expect(call({ teamId: TEAM, memberUid: 'U-m1' }))
+      .rejects.toMatchObject({ code: 'permission-denied', message: 'COACH_PLUS_REQUIRED' });
+    expect(fake.state.writes).toHaveLength(0);
+  });
+
+  // 12-07 §13.7 只認現任主席（取代三欄任一）：本人同時是隊內教練且 coach 以上 → 照原幹部規則通過。
+  test.each(['creatorUid', 'ownerUid'])('captainUid 有值：%s 本人也在 coachUids 且 role=coach → 照原規則可剔除', async field => {
+    const { call, fake } = captainedSetup(field, { coachUids: ['U-coach', 'U-owner-user'] }, 'coach');
+    await expect(call({ teamId: TEAM, memberUid: 'U-m1' })).resolves.toMatchObject({ ok: true, alreadyRemoved: false });
+    expect(fake.get('users/U-m1')).toMatchObject({ teamId: null, teamIds: [] });
+  });
+
+  // 12-07 §13.7 只認現任主席（取代三欄任一）：captainUid 不是非空白字串（只有空白、數字、null）時改認建立者；
+  // captainUid 前後帶空白仍算有主席，本人 U-x 不 trim、不算擁有者，也不退回 creatorUid／ownerUid。
+  test.each([
+    ['captainUid 只有空白', '  ', true],
+    ['captainUid 是數字', 123, true],
+    ['captainUid 是 null', null, true],
+    ['captainUid 前後空白（本人 U-x）', ' U-x ', false],
+  ])('%s，creatorUid＝ownerUid＝U-x、role=user → 可剔除=%s', async (_label, captainUid, allowed) => {
+    const docs = seedDocs();
+    docs['teams/' + TEAM] = { ...docs['teams/' + TEAM], captainUid, creatorUid: 'U-x', ownerUid: 'U-x' };
+    docs['users/U-x'] = { uid: 'U-x', role: 'user' };
+    const { call, fake } = setup({ docs, callerUid: 'U-x', access: createAccess({ role: 'user' }) });
+    if (allowed) {
+      await expect(call({ teamId: TEAM, memberUid: 'U-m1' })).resolves.toMatchObject({ ok: true, alreadyRemoved: false });
+      expect(fake.get('users/U-m1')).toMatchObject({ teamId: null, teamIds: [] });
+      expect(fake.get('users/U-x').role).toBe('user');
+    } else {
+      await expect(call({ teamId: TEAM, memberUid: 'U-m1' }))
+        .rejects.toMatchObject({ code: 'permission-denied', message: 'TEAM_MANAGE_DENIED' });
+      expect(fake.state.writes).toHaveLength(0);
+    }
+  });
+
+  // 12-07 §13.7：沒主席時建立者是擁有者；途中被設主席即失去擁有者（Opus 審 O9）
+  // 只改 captainUid、creatorUid 不變：三欄任一的舊語意在 freshTeam 重驗時仍會放行 creatorUid 本人，這裡必須擋下。
+  test.each([
+    ['captainUid 缺', {}],
+    ['captainUid 空字串', { captainUid: '' }],
+  ])('沒有主席（%s）的舊俱樂部，creatorUid 本人（role=user）剔除途中被設主席 → TEAM_MANAGE_DENIED，不寫被剔者', async (_label, captainField) => {
+    const docs = seedDocs();
+    const { captainUid: _omit, ...teamWithoutCaptain } = docs['teams/' + TEAM];
+    docs['teams/' + TEAM] = { ...teamWithoutCaptain, ...captainField, creatorUid: 'U-x' };
+    docs['users/U-x'] = { uid: 'U-x', role: 'user' };
+    const { call, fake } = setup({ docs, callerUid: 'U-x', access: createAccess({ role: 'user' }) });
+    const runTransaction = fake.db.runTransaction;
+    fake.db.runTransaction = async callback => {
+      fake.touch('teams/' + TEAM, { captainUid: 'U-newcap' });
+      return runTransaction(callback);
+    };
+    await expect(call({ teamId: TEAM, memberUid: 'U-m1' }))
+      .rejects.toMatchObject({ code: 'permission-denied', message: 'TEAM_MANAGE_DENIED' });
+    expect(fake.state.writes).toHaveLength(0);
+    expect(fake.writesTo('users/U-m1')).toHaveLength(0);
+    expect(fake.get('users/U-m1')).toMatchObject({ teamId: TEAM, teamIds: [TEAM] });
+    expect(fake.get('teams/' + TEAM)).toMatchObject({ captainUid: 'U-newcap', creatorUid: 'U-x' });
   });
 });
 

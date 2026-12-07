@@ -1,4 +1,4 @@
-/** T-090a M2: user-created scoped edits are guarded; legacy owner behavior is retained. */
+/** T-090a M2: scoped edits are guarded. 12-07 俱樂部統一：legacy／managed 擁有者也受同一組限制（取代原「legacy owner behavior is retained」）。 */
 const { assertFails, assertSucceeds } = require('@firebase/rules-unit-testing');
 const { doc, updateDoc, setDoc, getDoc, deleteDoc, increment, deleteField, serverTimestamp } = require('firebase/firestore');
 const { DEFAULTS, team, profile, harness } = require('./t090a-fixtures');
@@ -29,9 +29,11 @@ describe('T-090a update privilege and identity boundaries', () => {
     await h.seed('users', 'owner', profile('owner', { role: 'coach' }));
     await assertFails(write({ captainUid: 'other' }));
   });
-  test('legacy captain transfer remains allowed', async () => {
+  test('legacy owner cannot transfer captainUid directly; canManageAnyTeam can', async () => {
     await h.seed('teams', ID, { id: ID, name: 'Legacy', captainUid: 'owner' });
-    await assertSucceeds(write({ captainUid: 'other' }));
+    // 12-07 俱樂部統一：主席轉移改走 transferUserTeam Callable，官方擁有者不得直寫 captainUid（取代原 assertSucceeds）。
+    await assertFails(write({ captainUid: 'other' }));
+    await assertSucceeds(write({ captainUid: 'other' }, 'manager'));
     await assertFails(write({ name: 'Old captain lost access' }));
     await assertSucceeds(write({ name: 'New captain' }, 'other'));
   });
@@ -65,7 +67,7 @@ describe('T-090a protected update fields and count-only branch', () => {
 
 // The pre-T-090a path compares affectedKeys, not every key in the wire payload.
 // Test real value changes for every denied mixed write; keep the root legacy tests intact.
-// Test synchronization: the legacy/managed owner bypass is restored by the current ruling.
+// 12-07 俱樂部統一：legacy／managed 擁有者的例外已取消（取代原「the legacy/managed owner bypass is restored」）。
 describe.each(['legacy', 'managed', 'user_capability'])('viewCount-only contract: %s team', marker => {
   beforeEach(async () => {
     const data = { id: ID, name: 'Club', captainUid: 'owner', creatorUid: 'owner', coachUids: ['coach'], leaderUids: ['captain'], members: 2, viewCount: 3 };
@@ -79,13 +81,15 @@ describe.each(['legacy', 'managed', 'user_capability'])('viewCount-only contract
     expect((await getDoc(doc(h.db(uid), 'teams', ID))).data().viewCount).toBe(5);
   });
 
-  test.each(marker === 'user_capability' ? ['owner', 'coach', 'captain', 'member', 'other'] : ['coach', 'captain', 'member', 'other'])('%s cannot jump, decrement, delete or replace viewCount with a non-number', async uid => {
+  // 12-07 俱樂部統一：legacy／managed 擁有者也不得改 viewCount，三種來源同一份名單（取代原只對自建俱樂部列 owner）。
+  test.each(['owner', 'coach', 'captain', 'member', 'other'])('%s cannot jump, decrement, delete or replace viewCount with a non-number', async uid => {
     for (const value of [9, 2, deleteField(), '4', null, increment(2), increment(-1)]) {
       await assertFails(write({ viewCount: value }, uid));
     }
   });
 
-  test.each(marker === 'user_capability' ? ['owner', 'coach', 'captain', 'member', 'other'] : ['coach', 'captain', 'member', 'other'])('%s cannot mix +1 with any other changed field', async uid => {
+  // 12-07 俱樂部統一：同上，擁有者一併受限（取代原只對自建俱樂部列 owner）。
+  test.each(['owner', 'coach', 'captain', 'member', 'other'])('%s cannot mix +1 with any other changed field', async uid => {
     for (const extra of [
       { name: 'Edited' }, { feed: [] }, { members: 3 }, { updatedAt: serverTimestamp() },
       { captainUid: 'other' }, { createdVia: marker === 'managed' ? 'user_capability' : 'managed' }, { teamExp: 1 },
@@ -115,19 +119,21 @@ describe.each(['legacy', 'managed', 'user_capability'])('viewCount-only contract
     await assertSucceeds(write({ viewCount: 4, name: 'Club' }, 'other'));
   });
 
-  test('A role/count mix is allowed only for legacy/managed owners; unchanged count works for both', async () => {
+  test('A role/count mix is denied for every owner; unchanged count works', async () => {
     // _buildTeamRoleLevelUpdates returns these eight fields; its caller adds members.
     const roles = { leaderUids: ['captain'], leaders: ['Leader'], leaderNames: ['Leader'], leaderUid: 'captain', leader: 'Leader', coachUids: ['coach', 'member'], coaches: ['Coach', 'Member'], coachNames: ['Coach', 'Member'], updatedAt: serverTimestamp() };
-    await (marker === 'user_capability' ? assertFails : assertSucceeds)(write({ ...roles, members: 3 }));
-    await assertSucceeds(write({ ...roles, members: marker === 'user_capability' ? 2 : 3 }));
+    // 12-07 俱樂部統一：三種來源的擁有者都不得混寫職務與成員數（取代原 legacy／managed assertSucceeds、成員數 3）。
+    await assertFails(write({ ...roles, members: 3 }));
+    await assertSucceeds(write({ ...roles, members: 2 }));
     await assertSucceeds(write({ ...roles, members: 3 }, 'manager'));
   });
 
-  test('A staff/count removal is allowed for legacy/managed owners and every global manager', async () => {
+  test('A staff/count removal is denied for every owner and allowed for every global manager', async () => {
     // js/modules/team/team-detail.js: _removeTeamStaffRosterRow + _buildTeamStaffRemovalUpdates.
-    // FirebaseService.updateTeam adds updatedAt. M2 applies only to user-created teams.
+    // FirebaseService.updateTeam adds updatedAt.
     const removal = { coachUids: [], coaches: [], coachNames: [], members: 1, updatedAt: serverTimestamp() };
-    await (marker === 'user_capability' ? assertFails : assertSucceeds)(write(removal));
+    // 12-07 俱樂部統一：M2 適用所有俱樂部（取代原 legacy／managed 擁有者 assertSucceeds）。
+    await assertFails(write(removal));
     await assertSucceeds(write(removal, 'manager'));
   });
 });
@@ -151,9 +157,10 @@ describe('T-090a P2 team delete boundary', () => {
   });
   test.each(['coach', 'captain', 'member', 'other'])('user-created %s cannot delete', async uid => { await assertFails(remove(uid)); });
   test.each(['admin', 'super', 'manager'])('%s can delete a user-created team', async uid => { await assertSucceeds(remove(uid)); });
-  test.each(['legacy', 'managed'].flatMap(marker => ['captainUid', 'creatorUid', 'ownerUid'].map(field => [marker, field])))('%s owner via %s keeps direct delete', async (marker, ownerField) => {
+  test.each(['legacy', 'managed'].flatMap(marker => ['captainUid', 'creatorUid', 'ownerUid'].map(field => [marker, field])))('%s owner via %s cannot delete directly', async (marker, ownerField) => {
     await seedOwned(ownerField, marker === 'legacy' ? null : marker);
-    await assertSucceeds(remove());
+    // 12-07 俱樂部統一：官方擁有者也改走 deleteTeam Callable（取代原「legacy／managed 擁有者直刪維持」assertSucceeds）。
+    await assertFails(remove());
   });
   test.each(['legacy', 'managed'])('%s outsider and staff still cannot delete', async marker => {
     await seedOwned('captainUid', marker === 'legacy' ? null : marker);

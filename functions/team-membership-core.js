@@ -16,7 +16,17 @@ function isUserCreatedTeam(teamData) {
   return teamData?.createdVia === "user_capability";
 }
 
-// OWNER_FIELDS 與 deleteTeam／removeTeamMember 相同；只接受文件內的本人 UID。
+// 12-07 俱樂部統一 §13.7（站長 §3.1370 只認現任主席；顧問 §3.1371）：擁有者＝captainUid 本人；
+// captainUid 不是非空白字串時才認 creatorUid／ownerUid。嚴格相等、不 trim uid，對齊 Rules isTeamOwner／teamHasCaptain。
+// 取代 deleteTeam／removeTeamMember 各自的「OWNER_FIELDS 任一」；transferUserTeam（第 1 批已上線）用同一句規則的 isTransferOwner。
+function isCurrentTeamOwner(teamData, uid) {
+  if (!teamData || typeof uid !== "string" || !uid) return false;
+  const captain = teamData.captainUid;
+  if (typeof captain === "string" && captain.trim()) return captain === uid;
+  return teamData.creatorUid === uid || teamData.ownerUid === uid;
+}
+
+// 自建俱樂部三欄恆為同一人（createUserTeam／transferUserTeam 一起寫），維持三欄任一；只接受文件內的本人 UID。
 function isUserCreatedTeamOwner(teamData, uid) {
   return isUserCreatedTeam(teamData) && typeof uid === "string" && uid.length > 0
     && ["captainUid", "creatorUid", "ownerUid"].some((field) => teamData[field] === uid);
@@ -216,6 +226,7 @@ module.exports = {
   collectStaffUids,
   formatTaipeiDateTime,
   isFirestoreError,
+  isCurrentTeamOwner,
   isUserCreatedTeam,
   isUserCreatedTeamOwner,
   maskId,

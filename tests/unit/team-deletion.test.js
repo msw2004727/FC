@@ -133,8 +133,9 @@ describe("isFrontendTeamDeleter（A _canEditTeamByRoleOrCaptain）", () => {
   const team = { captainUid: "U-cap", creatorUid: "U-creator", ownerUid: "U-owner", leaderUids: ["U-lead"], coachUids: ["U-coach"] };
   test.each([
     ["U-cap", createAccess({ role: "user" }), true],
-    ["U-creator", createAccess({ role: "user" }), true],
-    ["U-owner", createAccess({ role: "user" }), true],
+    // 12-07 §13.7 只認現任主席（取代三欄任一）：captainUid 有值時 creatorUid／ownerUid 本人不再是擁有者。
+    ["U-creator", createAccess({ role: "user" }), false],
+    ["U-owner", createAccess({ role: "user" }), false],
     ["U-lead", createAccess({ role: "coach" }), false],
     ["U-coach", createAccess({ role: "coach" }), false],
     ["U-stranger", createAccess({ role: "admin" }), false],
@@ -143,6 +144,23 @@ describe("isFrontendTeamDeleter（A _canEditTeamByRoleOrCaptain）", () => {
     ["", createAccess({ role: "admin" }), false],
   ])("uid=%s → %s", (uid, access, expected) => {
     expect(isFrontendTeamDeleter(team, uid, access)).toBe(expected);
+  });
+  // 12-07 §13.7 只認現任主席（取代三欄任一）：舊格式俱樂部沒主席（captainUid 空）時，建立者／擁有者仍是擁有者。
+  test.each([["U-creator", true], ["U-owner", true], ["U-cap", false], ["U-stranger", false]])(
+    "captainUid 為空的俱樂部：uid=%s role=user → %s", (uid, expected) => {
+      const { captainUid: _omit, ...noCaptain } = team;
+      expect(isFrontendTeamDeleter(noCaptain, uid, createAccess({ role: "user" }))).toBe(expected);
+    },
+  );
+  // 12-07 §13.7 只認現任主席（取代三欄任一）：captainUid 不是非空白字串（只有空白、數字、null）時改認建立者；
+  // captainUid 前後帶空白仍算「有主席」，本人 U-x 不 trim、不算擁有者，也不退回 creatorUid／ownerUid。
+  test.each([
+    ["captainUid 只有空白", { captainUid: "  ", creatorUid: "U-x" }, true],
+    ["captainUid 是數字", { captainUid: 123, creatorUid: "U-x" }, true],
+    ["captainUid 是 null", { captainUid: null, ownerUid: "U-x" }, true],
+    ["captainUid 前後空白", { captainUid: " U-x ", creatorUid: "U-x", ownerUid: "U-x" }, false],
+  ])("%s → U-x 擁有者=%s", (_label, patch, expected) => {
+    expect(isFrontendTeamDeleter(patch, "U-x", createAccess({ role: "user" }))).toBe(expected);
   });
   test("沒有 team 一律 false", () => {
     expect(isFrontendTeamDeleter(null, "U-cap", createAccess({ role: "super_admin" }))).toBe(false);
@@ -243,25 +261,85 @@ describe("deleteTeam 邏輯 id 加固（審查 P3-1）", () => {
   });
 });
 
+// 12-07 §13.7 只認現任主席（取代三欄任一）：舊格式俱樂部沒主席時才認 creatorUid／ownerUid，這裡拿掉 captainUid。
+function seedDocsWithoutCaptain(teamPatch = {}) {
+  const docs = seedDocs();
+  const { captainUid: _omit, ...team } = docs[TEAM_PATH];
+  docs[TEAM_PATH] = { ...team, ...teamPatch };
+  return docs;
+}
+
 describe("deleteTeam 權限矩陣（owner 免 coach 門檻；其餘准入不變）", () => {
   test.each([
-    ["captainUid", "U-cap", createAccess({ role: "captain" })],
-    ["creatorUid", "U-creator", createAccess({ role: "coach" })],
-    ["ownerUid", "U-owner", createAccess({ role: "admin" })],
-    ["team.manage_all＋coach 以上", "U-mgr", createAccess({ role: "admin", permissions: ["team.manage_all"] })],
-    ["super_admin", "U-boss", createAccess({ role: "super_admin" })],
-  ])("%s ＋ coach 以上 → 通過", async (_label, uid, access) => {
-    const { call, fake } = setup({ access });
+    ["captainUid", "U-cap", createAccess({ role: "captain" }), seedDocs],
+    // 12-07 §13.7 只認現任主席（取代三欄任一）：creatorUid／ownerUid 案例改在 captainUid 為空的俱樂部上測。
+    ["creatorUid（captainUid 為空）", "U-creator", createAccess({ role: "coach" }), seedDocsWithoutCaptain],
+    ["ownerUid（captainUid 為空）", "U-owner", createAccess({ role: "admin" }), seedDocsWithoutCaptain],
+    ["team.manage_all＋coach 以上", "U-mgr", createAccess({ role: "admin", permissions: ["team.manage_all"] }), seedDocs],
+    ["super_admin", "U-boss", createAccess({ role: "super_admin" }), seedDocs],
+  ])("%s ＋ coach 以上 → 通過", async (_label, uid, access, makeDocs) => {
+    const { call, fake } = setup({ access, docs: makeDocs() });
     await expect(call({ teamId: TEAM }, uid)).resolves.toMatchObject({ ok: true, alreadyDeleted: false });
     expect(fake.has(TEAM_PATH)).toBe(false);
   });
 
   test.each([
-    ["captainUid", "U-cap"], ["creatorUid", "U-creator"], ["ownerUid", "U-owner"],
-  ])("測試同步更新：%s 且 users.role=user → 可刪除（T-090b owner 免 coach 門檻）", async (_label, uid) => {
-    const { call, fake } = setup({ access: createAccess({ role: "user" }), callerUid: uid });
+    ["captainUid", "U-cap", seedDocs],
+    // 12-07 §13.7 只認現任主席（取代三欄任一）：creatorUid／ownerUid 免 coach 門檻只在 captainUid 為空時成立。
+    ["creatorUid（captainUid 為空）", "U-creator", seedDocsWithoutCaptain],
+    ["ownerUid（captainUid 為空）", "U-owner", seedDocsWithoutCaptain],
+  ])("測試同步更新：%s 且 users.role=user → 可刪除（T-090b owner 免 coach 門檻）", async (_label, uid, makeDocs) => {
+    const { call, fake } = setup({ access: createAccess({ role: "user" }), callerUid: uid, docs: makeDocs() });
     await expect(call()).resolves.toMatchObject({ ok: true, alreadyDeleted: false });
     expect(fake.has(TEAM_PATH)).toBe(false);
+  });
+
+  // 12-07 §13.7 只認現任主席（取代三欄任一）：captainUid 有值時，creatorUid／ownerUid 本人不是擁有者。
+  test.each([["creatorUid", "U-creator"], ["ownerUid", "U-owner"]])(
+    "captainUid 有值：%s 本人 users.role=user → TEAM_DELETE_DENIED，不寫", async (_label, uid) => {
+      const { call, fake } = setup({ access: createAccess({ role: "user" }), callerUid: uid });
+      expect(await rejection(call())).toMatchObject({ code: "permission-denied", message: "TEAM_DELETE_DENIED" });
+      expect(fake.state.writes).toHaveLength(0);
+      expect(fake.has(TEAM_PATH)).toBe(true);
+    },
+  );
+
+  // 12-07 §13.7 只認現任主席（取代三欄任一）：captainUid 有值時，creatorUid 本人即使 coach 以上且為隊內教練，
+  // 沒有 team.manage_all 仍照原規則拒絕（與經理／教練案例相同）。
+  test("captainUid 有值：creatorUid 本人同時是 coachUids 且 role=admin、無 team.manage_all → TEAM_DELETE_DENIED", async () => {
+    const docs = seedDocs();
+    docs[TEAM_PATH] = { ...docs[TEAM_PATH], coachUids: ["U-coach", "U-creator"] };
+    const { call, fake } = setup({ docs, access: createAccess({ role: "admin" }), callerUid: "U-creator" });
+    expect(await rejection(call())).toMatchObject({ code: "permission-denied", message: "TEAM_DELETE_DENIED" });
+    expect(fake.state.writes).toHaveLength(0);
+  });
+
+  // 12-07 §13.7 只認現任主席（取代三欄任一）：captainUid 有值時，creatorUid／ownerUid 本人若另有 team.manage_all＋coach 以上，照原規則通過。
+  test.each([["creatorUid", "U-creator"], ["ownerUid", "U-owner"]])(
+    "captainUid 有值：%s 本人另有 team.manage_all＋coach 以上 → 通過", async (_label, uid) => {
+      const { call, fake } = setup({ access: createAccess({ role: "coach", permissions: ["team.manage_all"] }), callerUid: uid });
+      await expect(call()).resolves.toMatchObject({ ok: true, alreadyDeleted: false });
+      expect(fake.has(TEAM_PATH)).toBe(false);
+    },
+  );
+
+  // 12-07 §13.7 只認現任主席（取代三欄任一）：captainUid 不是非空白字串時改認建立者；前後帶空白的 captainUid 本人不算擁有者。
+  test.each([
+    ["captainUid 只有空白", "  ", true],
+    ["captainUid 是數字", 123, true],
+    ["captainUid 是 null", null, true],
+    ["captainUid 前後空白（本人 U-x）", " U-x ", false],
+  ])("%s，creatorUid＝ownerUid＝U-x、role=user → 可刪=%s", async (_label, captainUid, allowed) => {
+    const docs = seedDocsWithoutCaptain({ captainUid, creatorUid: "U-x", ownerUid: "U-x" });
+    const { call, fake } = setup({ docs, access: createAccess({ role: "user" }), callerUid: "U-x" });
+    if (allowed) {
+      await expect(call()).resolves.toMatchObject({ ok: true, alreadyDeleted: false });
+      expect(fake.has(TEAM_PATH)).toBe(false);
+    } else {
+      expect(await rejection(call())).toMatchObject({ code: "permission-denied", message: "TEAM_DELETE_DENIED" });
+      expect(fake.state.writes).toHaveLength(0);
+      expect(fake.has(TEAM_PATH)).toBe(true);
+    }
   });
 
   test("team.manage_all（個別授權）但 users.role=user → COACH_PLUS_REQUIRED", async () => {
@@ -1568,5 +1646,31 @@ describe("T-090h P3：刪除途中擁有者被轉移 → 交易內重驗，拒�
     };
     expect(await rejection(call())).toMatchObject({ code: "failed-precondition", message: "TEAM_OWNER_CHANGED" });
     expect(fake.has(TEAM_PATH)).toBe(true);
+  });
+
+  // 12-07 §13.7：沒主席時建立者是擁有者；途中被設主席即失去擁有者（Opus 審 O9）
+  // 只改 captainUid、creatorUid 不變：三欄任一的舊語意會讓 creatorUid 本人繼續通過並刪掉俱樂部，這裡必須擋下。
+  test.each([
+    ["captainUid 缺", {}],
+    ["captainUid 空字串", { captainUid: "" }],
+  ])("沒有主席（%s）的舊俱樂部，creatorUid 本人（role=user）刪除途中被設主席 → TEAM_OWNER_CHANGED，team 仍在", async (_label, captainField) => {
+    const { call, fake } = setup({
+      docs: {
+        [TEAM_PATH]: { id: TEAM, name: "待刪俱樂部", ...captainField, creatorUid: "U-creator" },
+        "users/U-creator": { uid: "U-creator", role: "user", ...inTeam() },
+        "users/U-m1": { uid: "U-m1", role: "user", ...inTeam() },
+      },
+      access: createAccess({ role: "user" }), callerUid: "U-creator",
+    });
+    const runTransaction = fake.db.runTransaction;
+    fake.db.runTransaction = async (callback) => {
+      fake.touch(TEAM_PATH, { captainUid: "U-newcap" });
+      return runTransaction(callback);
+    };
+    expect(await rejection(call())).toMatchObject({ code: "failed-precondition", message: "TEAM_OWNER_CHANGED" });
+    expect(fake.has(TEAM_PATH)).toBe(true);
+    expect(fake.get(TEAM_PATH)).toMatchObject({ captainUid: "U-newcap", creatorUid: "U-creator" });
+    expect(fake.writesTo("operationLogs/").map((item) => item.data.type)).not.toContain("team_delete");
+    expect(fake.writesTo(TEAM_PATH)).toHaveLength(0);
   });
 });

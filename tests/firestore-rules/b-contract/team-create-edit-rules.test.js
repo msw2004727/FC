@@ -5,11 +5,13 @@
  * - buildCreateTeamPayload／buildUpdateTeamPatch：
  *   依附件逐欄固定 payload，不 import B 的實作或驗證前端表單邏輯。
  *   serverTimestamp 與 null eduSettings → deleteField 由寫入層處理。
- * - create：isAuth()、hasString('name')，以及全隊管理授權，或 team.create
- *   加上 id＝文件 ID、tm_ 格式與 ±3 天時間新鮮度（T-090a F3）。
+ * - create：isAuth()、hasString('name') 且 canManageAnyTeam()（全隊管理授權）。
+ *   12-07 俱樂部統一 F1（站長選 b、顧問 §3.1388）：非 canManageAnyTeam 一律不得 Rules create，
+ *   取代 T-090a「team.create 加上新鮮 tm_ id 可直寫」；一般用戶只走 Callable createUserTeam。
  *   hasString 明定字串 size() > 0，故空字串會被拒絕；此處不是 trim 驗證。
  * - update：isTeamOwner() 依既有文件的 captainUid／creatorUid／ownerUid 判斷；
- *   擁有者或 canManageAnyTeam() 可更新任意欄位。
+ *   12-07 俱樂部統一：只有 canManageAnyTeam() 可更新任意欄位；擁有者不得改 captainUid、
+ *   eduSettings 等管理欄位、teachingEnabled 須不變，或這次有改 type、且改前或改後有一邊是 education 時等於改後 type == 'education'（顧問 §3.1388，取代 §3.1385），新增職員須是本隊成員（取代原「擁有者可更新任意欄位」）。
  * - 經理／教練的 isTeamStaffFieldsOnly() 不包含基本資料欄位；
  *   一般成員的 isTeamMemberCountOnly() 僅容許 members／updatedAt。
  * - 使用 enabled:true 的 userPermissionGrants 個別授權；
@@ -56,8 +58,8 @@ jest.setTimeout(20000);
 let testEnv;
 
 const TEAM_MAIN = "tm_t1";
-// T-090a F3：非全隊管理者建立須 id＝文件 ID、tm_ 格式且時間 ±3 天內；
-// 取代原固定時間 tm_1792713600000_abc123（過期後會讓建立案例改因時間被拒，弱化名稱等斷言）。
+// 沿用 createUserTeam 的 tm_ 格式 id。12-07 俱樂部統一 F1：Rules 已不檢查 id 新鮮度（isFreshTeamCreateId 已刪），
+// 非全隊管理者一律不得 Rules create；取代原「T-090a F3 非全隊管理者須新鮮 tm_ id」說明。
 const TEAM_CREATE = `tm_${Date.now()}_abc123`;
 const TEAM_NAME = "原俱樂部";
 
@@ -175,16 +177,37 @@ const CREATE_DENIED_MATRIX = [
   ["只有管理員角色且沒有角色權限文件或個別授權的使用者", ADMIN_ONLY],
 ];
 
+// 第 4 欄：完整 UPDATE_PATCH；第 5 欄：不碰管理員專屬欄位的 SAFE_UPDATE_PATCH。
+// 12-07 俱樂部統一：擁有者送完整 patch 改為拒絕（含 captainUid、非成員職員、eduSettings、teachingEnabled true→false），
+// 只剩 canManageAnyTeam() 可以（取代原三種擁有者 true）；擁有者改送 SAFE 版本仍可編輯。
 const EDIT_MATRIX = [
-  ["主席", CAP, {}, true],
-  ["僅建立者欄位符合自己的使用者", CREATOR, { creatorUid: CREATOR }, true],
-  ["僅擁有者欄位符合自己的使用者", OWNER, { ownerUid: OWNER }, true],
-  ["具全隊管理個別授權的使用者", MANAGER, {}, true],
-  ["經理", LEAD, {}, false],
-  ["教練", COACH, {}, false],
-  ["一般成員", MEM, {}, false],
-  ["外部使用者", OUTSIDER, {}, false],
+  ["主席", CAP, {}, false, true],
+  // 12-07 §13.7 只認現任主席（取代三欄任一）：主席另有其人時，建立者／擁有者欄位不給擁有者權限；
+  // 主席欄位不是非空白字串時才認建立者／擁有者。
+  ["主席另有其人時僅建立者欄位符合自己的使用者", CREATOR, { creatorUid: CREATOR }, false, false],
+  ["主席另有其人時僅擁有者欄位符合自己的使用者", OWNER, { ownerUid: OWNER }, false, false],
+  ["主席欄位空字串時僅建立者欄位符合自己的使用者", CREATOR, { creatorUid: CREATOR, captainUid: "" }, false, true],
+  ["主席欄位只有空白時僅擁有者欄位符合自己的使用者", OWNER, { ownerUid: OWNER, captainUid: "   " }, false, true],
+  ["主席欄位非字串時僅建立者欄位符合自己的使用者", CREATOR, { creatorUid: CREATOR, captainUid: null }, false, true],
+  ["主席欄位前後帶空白時主席本人", CAP, { captainUid: ` ${CAP} ` }, false, false],
+  ["具全隊管理個別授權的使用者", MANAGER, {}, true, true],
+  ["經理", LEAD, {}, false, false],
+  ["教練", COACH, {}, false, false],
+  ["一般成員", MEM, {}, false, false],
+  ["外部使用者", OUTSIDER, {}, false, false],
 ];
+
+// 12-07 俱樂部統一：擁有者可送的基本資料 patch，去掉 captainUid、職員 UID 與 eduSettings；
+// 種子是官方教學俱樂部（teachingEnabled 為 true），第 2 批前端改送現值，因此 teachingEnabled 送 true（語意不變）。
+const {
+  captainUid: _captainUid,
+  leaderUid: _leaderUid,
+  leaderUids: _leaderUids,
+  coachUids: _coachUids,
+  eduSettings: _eduSettings,
+  ...SAFE_UPDATE_BASE
+} = UPDATE_PATCH;
+const SAFE_UPDATE_PATCH = { ...SAFE_UPDATE_BASE, teachingEnabled: true };
 
 function authAs(uid) {
   return testEnv.authenticatedContext(uid).firestore();
@@ -282,13 +305,16 @@ afterAll(async () => {
 });
 
 describe("建立俱樂部：完整契約與個別授權", () => {
-  test("一般使用者具建立授權，以自己為主席且不帶建立者或擁有者欄位可建立", async () => {
-    await assertSucceeds(createTeam(authAs(CAP), CREATE_PAYLOAD));
+  // 12-07 俱樂部統一 F1（站長選 b、顧問 §3.1388）：非 canManageAnyTeam 一律不得 Rules create，取代 T-090a 新鮮 tm_ id 直寫。
+  // CAP 只有個別 team.create 授權、沒有 team.manage_all，即使用新鮮 tm_ id 也改為拒絕（原 assertSucceeds）。
+  test("一般使用者具建立授權，以自己為主席且不帶建立者或擁有者欄位，改為拒絕（F1）", async () => {
+    await assertFails(createTeam(authAs(CAP), CREATE_PAYLOAD));
   });
 
-  test("現行規則觀察：具建立授權時另帶建立者欄位也可建立", async () => {
-    // Rules 不禁止 creatorUid；B 刻意不寫，此例僅作對照記錄。
-    await assertSucceeds(
+  // 12-07 俱樂部統一 F1（站長選 b、顧問 §3.1388）：非 canManageAnyTeam 一律不得 Rules create，取代 T-090a 新鮮 tm_ id 直寫。
+  // 另帶建立者欄位也一樣拒絕（原「現行規則觀察：也可建立」）。
+  test("具建立授權時另帶建立者欄位，改為拒絕（F1）", async () => {
+    await assertFails(
       createTeam(authAs(CAP), {
         ...CREATE_PAYLOAD,
         creatorUid: CAP,
@@ -325,29 +351,60 @@ describe("建立俱樂部：完整契約與個別授權", () => {
   });
 });
 
+// 12-07 俱樂部統一 F1（站長選 b、顧問 §3.1388）：非 canManageAnyTeam 一律不得 Rules create，取代 T-090a 新鮮 tm_ id 直寫。
+// CAP（只有 team.create）不論名稱都會被拒，名稱檢查改用唯一還能建立的全隊管理者（MANAGER），斷言才真的落在 hasString('name')。
+const MANAGER_CREATE_PAYLOAD = {
+  ...CREATE_PAYLOAD,
+  captain: "全隊管理者",
+  captainName: "全隊管理者",
+  captainUid: MANAGER,
+};
+
 describe("建立俱樂部：名稱必須是非空字串", () => {
-  test("具建立授權但缺少名稱時拒絕", async () => {
-    const payload = { ...CREATE_PAYLOAD };
+  test("全隊管理者缺少名稱時拒絕", async () => {
+    const payload = { ...MANAGER_CREATE_PAYLOAD };
     delete payload.name;
 
-    await assertFails(createTeam(authAs(CAP), payload));
+    await assertFails(createTeam(authAs(MANAGER), payload));
   });
 
-  test("具建立授權但名稱為空字串時拒絕", async () => {
+  test("全隊管理者名稱為空字串時拒絕", async () => {
     // 附件 hasString 要求 size() > 0；空字串大小為 0，明確不符合。
     await assertFails(
-      createTeam(authAs(CAP), { ...CREATE_PAYLOAD, name: "" })
+      createTeam(authAs(MANAGER), { ...MANAGER_CREATE_PAYLOAD, name: "" })
     );
   });
 
-  test("具建立授權但名稱不是字串時拒絕", async () => {
+  test("全隊管理者名稱不是字串時拒絕", async () => {
     await assertFails(
-      createTeam(authAs(CAP), { ...CREATE_PAYLOAD, name: 123 })
+      createTeam(authAs(MANAGER), { ...MANAGER_CREATE_PAYLOAD, name: 123 })
     );
   });
 });
 
-describe("編輯基本資料：完整欄位與既有文件身分", () => {
+async function seedOwnerFields(ownerFields) {
+  if (Object.keys(ownerFields).length > 0) {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      await updateDoc(doc(ctx.firestore(), "teams", TEAM_MAIN), ownerFields);
+    });
+  }
+}
+
+describe("編輯基本資料：擁有者可送不含管理欄位的版本", () => {
+  test.each(EDIT_MATRIX)(
+    "%s 寫入安全版基本資料與圖片契約",
+    async (_label, uid, ownerFields, _fullAllowed, allowed) => {
+      await seedOwnerFields(ownerFields);
+      const write = updateDoc(
+        doc(authAs(uid), "teams", TEAM_MAIN),
+        SAFE_UPDATE_PATCH
+      );
+      await (allowed ? assertSucceeds(write) : assertFails(write));
+    }
+  );
+});
+
+describe("編輯基本資料：完整欄位（含管理欄位）只限全隊管理", () => {
   test.each(EDIT_MATRIX)(
     "%s 寫入完整基本資料與圖片契約",
     async (_label, uid, ownerFields, allowed) => {
@@ -371,12 +428,19 @@ describe("編輯基本資料：完整欄位與既有文件身分", () => {
   );
 });
 
-describe("主席轉移：保留既有授權語意", () => {
-  test("主席可轉移給他人，轉移後原主席不得再修改基本資料", async () => {
+describe("主席轉移：改走 transferUserTeam，只剩全隊管理可直寫", () => {
+  test("主席不得直接轉移；全隊管理轉移後原主席不得再修改基本資料", async () => {
     // 此種子沒有 creatorUid／ownerUid。
     // CAP 只有 team.create，不具有任何編輯用的全隊管理授權。
+    // 12-07 俱樂部統一：主席直寫 captainUid 改為拒絕，轉移改走 transferUserTeam Callable（取代原主席 assertSucceeds）。
+    await assertFails(
+      updateDoc(doc(authAs(CAP), "teams", TEAM_MAIN), {
+        captainUid: NEXT_CAP,
+        updatedAt: serverTimestamp(),
+      })
+    );
     await assertSucceeds(
-      updateDoc(doc(authAs(CAP), "teams", TEAM_MAIN), UPDATE_PATCH)
+      updateDoc(doc(authAs(MANAGER), "teams", TEAM_MAIN), UPDATE_PATCH)
     );
 
     // 必須再次改變基本資料，不能重送相同 patch 形成只有時間變更的寫入。

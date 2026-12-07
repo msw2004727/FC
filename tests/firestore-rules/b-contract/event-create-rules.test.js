@@ -326,3 +326,61 @@ describe("deny: 編輯禁改欄位", () => {
     );
   });
 });
+
+/* ──────────────────────────────────────────────────
+ * 12-07 俱樂部統一 E1：教練以上（非 admin／super_admin）建立活動也要過安全初始投影
+ * ────────────────────────────────────────────────── */
+
+describe("E1：教練建立活動須是安全初始狀態", () => {
+  beforeEach(async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      // 教練角色明確持有 event.create。
+      await setDoc(doc(ctx.firestore(), "rolePermissions", "coach"), {
+        permissions: ["event.create"],
+      });
+    });
+  });
+
+  const coachPayload = (overrides = {}) =>
+    buildUserBasicPayload({
+      id: "ce_e1_coach",
+      clientRequestId: "ce_e1_coach",
+      creatorUid: COACH_UID,
+      creator: "王教練",
+      ...overrides,
+    });
+  const adminPayload = (overrides = {}) =>
+    buildUserBasicPayload({
+      id: "ce_e1_admin",
+      clientRequestId: "ce_e1_admin",
+      creatorUid: ADMIN_UID,
+      creator: "李管理員",
+      ...overrides,
+    });
+  const UNSAFE_CASES = [
+    ["current 大於 0", { current: 3 }],
+    ["realCurrent 大於 0", { realCurrent: 2 }],
+    ["waitlist 大於 0", { waitlist: 1 }],
+    ["participants 非空", { participants: ["假報名者"] }],
+    ["participantsWithUid 非空", { participantsWithUid: [{ uid: "uid_fake", name: "假報名者" }] }],
+    ["waitlistNames 非空", { waitlistNames: ["假候補者"] }],
+  ];
+
+  test("教練以正常初始狀態建立 → 允許", async () => {
+    await assertSucceeds(
+      setDoc(doc(authAs(COACH_UID), "events", "ce_e1_coach"), coachPayload())
+    );
+  });
+
+  test.each(UNSAFE_CASES)("教練建立時 %s → 拒", async (_label, overrides) => {
+    await assertFails(
+      setDoc(doc(authAs(COACH_UID), "events", "ce_e1_coach"), coachPayload(overrides))
+    );
+  });
+
+  test.each(UNSAFE_CASES)("admin 建立時 %s → 允許（E1 豁免 admin／super_admin）", async (_label, overrides) => {
+    await assertSucceeds(
+      setDoc(doc(authAs(ADMIN_UID), "events", "ce_e1_admin"), adminPayload(overrides))
+    );
+  });
+});

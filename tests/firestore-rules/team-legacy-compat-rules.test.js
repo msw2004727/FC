@@ -1,4 +1,5 @@
-/** Replay the same A payloads against candidate and origin/main via T090_RULES_PATH. */
+/** Replay the same A payloads against candidate and origin/main via T090_RULES_PATH.
+ * 12-07 俱樂部統一：legacy／managed／user_capability 三種來源的擁有者與幹部一律受同一組限制（取代原「只限制自建俱樂部」）。 */
 const { assertFails, assertSucceeds } = require('@firebase/rules-unit-testing');
 const { doc, updateDoc, deleteField, serverTimestamp } = require('firebase/firestore');
 const { DEFAULTS, profile, harness } = require('./t090a-fixtures');
@@ -15,7 +16,8 @@ const cases = [
 ];
 
 for (const marker of ['legacy', 'managed', 'user_capability']) {
-  const label = marker === 'user_capability' ? 'user-created restrictions' : 'origin/main compatibility: ' + marker;
+  // 12-07 俱樂部統一：三種建立來源一律套用自建俱樂部的限制（取代原 legacy／managed 維持 origin/main 相容）。
+  const label = '12-07 unified restrictions: ' + marker;
   describe(label, () => {
     const seedTeam = async (ownerField = 'captainUid') => {
       const data = { ...DEFAULTS, ...roles, id: ID, name: 'Club', members: 2, [ownerField]: 'owner' };
@@ -27,21 +29,24 @@ for (const marker of ['legacy', 'managed', 'user_capability']) {
       test.each(cases)('%s with changed members', async (_, patch) => {
         await seedTeam(ownerField);
         const write = updateDoc(doc(h.db(), 'teams', ID), { ...patch, updatedAt: serverTimestamp() });
-        await (marker === 'user_capability' ? assertFails : assertSucceeds)(write);
+        // 12-07 俱樂部統一：所有來源的擁有者都不得混寫成員數或管理欄位（取代原 legacy／managed assertSucceeds）。
+        await assertFails(write);
       });
-      test('owner admin fields may be deleted or added only on legacy/managed teams', async () => {
+      test('owner admin fields cannot be deleted or added on any team', async () => {
         await seedTeam(ownerField);
-        const check = marker === 'user_capability' ? assertFails : assertSucceeds;
+        // 12-07 俱樂部統一：管理欄位只剩 canManageAnyTeam() 能改（取代原 legacy／managed 擁有者可刪可加）。
+        const check = assertFails;
         await check(updateDoc(doc(h.db(), 'teams', ID), { pinned: deleteField(), history: deleteField(), viewCount: deleteField() }));
         await seedTeam(ownerField);
         await h.seed('teams', ID, { id: ID, name: 'Club', [ownerField]: 'owner', ...(marker === 'legacy' ? {} : { createdVia: marker }) });
         await check(updateDoc(doc(h.db(), 'teams', ID), { pinned: false, history: [], viewCount: 9 }));
       });
     });
-    test('ordinary staff keeps the original whitelist; members mixing is restricted only on user-created teams', async () => {
+    test('ordinary staff keeps the original whitelist; members mixing is restricted on every team', async () => {
       await h.seed('users', 'coach', profile('coach'));
       const write = updateDoc(doc(h.db('coach'), 'teams', ID), { coaches: ['Updated coach label'], feed: [], members: 3, updatedAt: serverTimestamp() });
-      await (marker === 'user_capability' ? assertFails : assertSucceeds)(write);
+      // 12-07 俱樂部統一：幹部混寫成員數一律須 count-only 形狀（取代原 legacy／managed assertSucceeds）。
+      await assertFails(write);
       await assertFails(updateDoc(doc(h.db('coach'), 'teams', ID), { name: 'Not staff-whitelisted' }));
     });
     test.each(['member', 'other'])('%s cannot use owner mixed-write privileges', async uid => {

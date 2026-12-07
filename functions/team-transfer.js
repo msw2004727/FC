@@ -22,7 +22,7 @@ const { buildInboxMessageDoc } = require("./inbox-message-doc");
 const { formatTaipeiDateTime } = require("./notification-fields");
 const { MAX_OWNED_TEAMS, OWNER_GUARD_COLLECTION } = require("./user-team-create");
 
-// 與 team-member-removal.js／deleteTeam 的 OWNER_FIELDS 相同；轉移後三欄都改為新主席，舊主席才真正失去擁有者身分。
+// 轉移後三欄都改為新主席，舊主席才真正失去擁有者身分（擁有者判斷見 isTransferOwner／core isCurrentTeamOwner）。
 const OWNER_FIELDS = Object.freeze(["captainUid", "creatorUid", "ownerUid"]);
 const REQUEST_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 // 沿用 _regDedupe（已有 expiresAt TTL）；文件 id 含 callerUid，不同使用者同一 requestId 互不影響。

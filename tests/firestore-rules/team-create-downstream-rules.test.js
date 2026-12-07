@@ -8,8 +8,12 @@ const ID = 'tm_scope';
 beforeEach(async () => { await h.seed('teams', ID, team({ id: ID, coachUids: ['coach'], leaderUids: ['captain'] })); });
 
 describe('B2 coursePlans and B8 tournaments', () => {
-  test.each(['owner', 'coach', 'captain', 'admin', 'super', 'manager'])('user-created course create denied for %s', async uid => {
+  // 12-07 俱樂部統一（R4）：自建俱樂部幹部仍不能建，canManageAnyTeam() 改為可以（取代原 admin／super／manager 也 assertFails）。
+  test.each(['owner', 'coach', 'captain'])('user-created course create denied for %s', async uid => {
     await assertFails(setDoc(doc(h.db(uid), 'teams', ID, 'coursePlans', 'new'), { title: 'Course', createdVia: 'managed' }));
+  });
+  test.each(['admin', 'super', 'manager'])('user-created course create allowed for global manager %s', async uid => {
+    await assertSucceeds(setDoc(doc(h.db(uid), 'teams', ID, 'coursePlans', 'new'), { title: 'Course', createdVia: 'managed' }));
   });
   test.each(['owner', 'coach', 'captain', 'admin', 'super', 'manager'])('managed-created course create retained for %s', async uid => {
     await h.seed('teams', ID, { id: ID, captainUid: 'owner', coachUids: ['coach'], leaderUids: ['captain'] });

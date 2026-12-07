@@ -3858,7 +3858,7 @@ describe("/teams/{teamId}", () => {
     await assertByRole(({ db }) => getDoc(doc(db, "teams", "teamA")), allowAll);
   });
 
-  test("create: requires explicit team.create or global team management permission", async () => {
+  test("create: only canManageAnyTeam (admin/superAdmin/team.manage_all) may create; team.create grant is now denied (F1)", async () => {
     await assertByRole(
       ({ db, role }) => setDoc(doc(db, "teams", `team_create_${role}`), { name: "Team X" }),
       allowAdminAndSuper
@@ -3869,13 +3869,14 @@ describe("/teams/{teamId}", () => {
       captainUid: "uidUser",
     }));
     await seedUserPermissionGrant("uidUser", ["team.create"]);
-    // T-090a F3: team.create without team.manage_all now requires id == doc id in fresh tm_ format.
     await assertFails(setDoc(doc(user(), "teams", "team_granted_create"), {
       name: "Granted Team",
       captainUid: "uidUser",
     }));
+    // 12-07 俱樂部統一 F1（站長選 b、顧問 §3.1388）：非 canManageAnyTeam 一律不得 Rules create，取代 T-090a 新鮮 tm_ id 直寫。
+    // 個別授權 team.create 的一般使用者即使用新鮮 tm_ id 也改為拒絕（一般用戶只走 Callable createUserTeam）。
     const grantedTeamId = `tm_${Date.now()}_granted`;
-    await assertSucceeds(setDoc(doc(user(), "teams", grantedTeamId), {
+    await assertFails(setDoc(doc(user(), "teams", grantedTeamId), {
       id: grantedTeamId,
       name: "Granted Team",
       captainUid: "uidUser",
@@ -3933,7 +3934,7 @@ describe("/teams/{teamId}", () => {
     );
   });
 
-  test("delete (current): owner or admin/superAdmin", async () => {
+  test("delete (current): admin/superAdmin only; owner must use deleteTeam Callable", async () => {
     await assertFails(deleteDoc(doc(guest(), "teams", "teamA")));
 
     await seedDoc("teams", "team_own_A", {
@@ -3942,7 +3943,8 @@ describe("/teams/{teamId}", () => {
       creatorUid: "uidA",
       ownerUid: "uidA",
     });
-    await assertSucceeds(deleteDoc(doc(memberA(), "teams", "team_own_A")));
+    // 12-07 俱樂部統一：官方俱樂部擁有者不得直刪，改走 deleteTeam Callable（取代原「擁有者可直刪」）。
+    await assertFails(deleteDoc(doc(memberA(), "teams", "team_own_A")));
 
     await seedDoc("teams", "team_other_for_A", {
       name: "Team Other A",
@@ -3958,7 +3960,8 @@ describe("/teams/{teamId}", () => {
       creatorUid: "uidB",
       ownerUid: "uidB",
     });
-    await assertSucceeds(deleteDoc(doc(memberB(), "teams", "team_own_B")));
+    // 12-07 俱樂部統一：同上，擁有者直刪被拒（取代原 assertSucceeds）。
+    await assertFails(deleteDoc(doc(memberB(), "teams", "team_own_B")));
 
     await seedDoc("teams", "team_other_for_B", {
       name: "Team Other B",

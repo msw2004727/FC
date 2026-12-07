@@ -16,6 +16,8 @@
  * T-090d（P2-1）：教學功能（B2）對自建俱樂部一律不開放，故拒絕 type==='education'、任何 eduSettings 與
  * teachingEnabled:true（固定回 invalid-argument／CREATE_USER_TEAM_TYPE_NOT_ALLOWED），teachingEnabled 一律寫 false；
  * 取代原「education 可建、teachingEnabled 由分類推導」，避免出現「教學俱樂部卻無課程」的半套狀態。
+ * 2026-12-07 俱樂部統一（站長 Q1 拆題）：取代上段的「拒絕 education 分類」——教學分類標籤對所有俱樂部開放，
+ * 但 teachingEnabled 仍一律寫 false、eduSettings 仍不收（課程資料寫入在課程重做前維持只限管理員）。
  */
 
 const crypto = require("crypto");
@@ -51,8 +53,8 @@ const BASIC_KEYS = new Set([
 // 長度上限取 A pages/team.html 與 B TeamFormModal.tsx 的 maxlength；nameEn 無 UI 上限，取 50。
 const TEXT_LIMITS = Object.freeze({ nameEn: 50, nationality: 20, region: 20, contact: 100, bio: 500 });
 const NAME_MAX = 15;
-// 自建俱樂部可用分類；education 由 rejectTeachingInput 先以 CREATE_USER_TEAM_TYPE_NOT_ALLOWED 拒絕（T-090d）。
-const TEAM_TYPES = new Set(["none", "competitive", "leisure"]);
+// 自建俱樂部可用分類；education 只是分類標籤，不開課程功能（12-07 俱樂部統一，取代 T-090d 拒絕 education）。
+const TEAM_TYPES = new Set(["none", "competitive", "leisure", "education"]);
 const SPORT_TAG_RE = /^[a-z][a-z0-9_]{0,31}$/;
 // 同 B team-contact-links.ts TEAM_CONTACT_LINKS_MAX 與 TeamContactPlatformKey。
 const CONTACT_LINKS_MAX = 5;
@@ -133,9 +135,10 @@ function sanitizeTeamInput(team) {
   return out;
 }
 
-// 教學相關輸入（education 分類、任何 eduSettings、teachingEnabled:true）回 true；先於一般欄位驗證，給固定原因碼。
+// 課程功能輸入（任何 eduSettings、teachingEnabled:true）回 true；先於一般欄位驗證，給固定原因碼。
+// education 分類本身不再拒絕（12-07 俱樂部統一 Q1）。
 function rejectTeachingInput(team) {
-  return team.type === "education" || team.eduSettings !== undefined || team.teachingEnabled === true;
+  return team.eduSettings !== undefined || team.teachingEnabled === true;
 }
 
 function readCapabilityDecision(capSnap) {

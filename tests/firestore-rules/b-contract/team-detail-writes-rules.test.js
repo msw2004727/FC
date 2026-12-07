@@ -4,6 +4,7 @@
  * 函式與 Rules 依據：
  * - saveTeamAvatar、saveTeamCover、saveTeamSettingsPatch：
  *   owner 依 T-090a M2 保留基本欄位編輯；canManageAnyTeam() 保留全隊管理。
+ *   12-07 俱樂部統一：所有俱樂部擁有者不得開啟教學、改 eduSettings、混寫成員數。
  *   經理／教練的 isTeamStaffFieldsOnly() 不包含頭像、封面、設定欄位。
  * - saveTeamRoleChange／saveTeamRoleUpdates：
  *   驗證八個職務欄位的寫入 payload，不驗證交易或前端職務計算。
@@ -280,6 +281,8 @@ describe("封面：只有擁有者或全隊管理授權可寫入", () => {
 const SETTINGS_CASES = [
   {
     name: "切換教學類型並啟用招生",
+    // 12-07 俱樂部統一：改 eduSettings 只限 canManageAnyTeam()，隊長改為拒絕（取代原隊長允許）；D1 後 teachingEnabled 可隨分類改，擋下的是 eduSettings。
+    ownerDenied: true,
     payload: () => ({
       type: "education",
       teachingEnabled: true,
@@ -288,6 +291,8 @@ const SETTINGS_CASES = [
   },
   {
     name: "切換休閒類型並刪除教學設定",
+    // 12-07 俱樂部統一：eduSettings 刪除只限 canManageAnyTeam()，隊長改為拒絕（取代原隊長允許）；D1 後擋下的是 eduSettings，不是 teachingEnabled。
+    ownerDenied: true,
     seed: {
       type: "education",
       teachingEnabled: true,
@@ -354,9 +359,10 @@ describe.each(SETTINGS_CASES)("設定：$name", (setting) => {
         updatedAt: serverTimestamp(),
       };
       const write = updateDoc(doc(authAs(uid), "teams", TEAM_MAIN), payload);
-      await (allowed ? assertSucceeds(write) : assertFails(write));
+      const expected = allowed && !(setting.ownerDenied && uid === CAP);
+      await (expected ? assertSucceeds(write) : assertFails(write));
 
-      if (allowed && setting.verify) {
+      if (expected && setting.verify) {
         setting.verify(await readTeamWithoutRules());
       }
     }
@@ -375,12 +381,12 @@ describe("升降職務：八個欄位的直寫契約", () => {
     }
   );
 
-  test.each(["legacy", "managed", "user_capability"])("T-090a M2：%s 職務與成員數混寫依建立來源判斷", async (marker) => {
-    // 測試同步更新：新裁定只限制 user-created；legacy／管理端 owner 保留既有混寫。
+  test.each(["legacy", "managed", "user_capability"])("T-090a M2：%s 職務與成員數混寫一律拒絕", async (marker) => {
+    // 12-07 俱樂部統一：三種建立來源都不得混寫職務與成員數（取代原「只限制 user-created；legacy／管理端 owner 保留既有混寫」）。
     if (marker !== "legacy") {
       await testEnv.withSecurityRulesDisabled(ctx => updateDoc(doc(ctx.firestore(), "teams", TEAM_MAIN), { createdVia: marker }));
     }
-    await (marker === "user_capability" ? assertFails : assertSucceeds)(
+    await assertFails(
       updateDoc(doc(authAs(CAP), "teams", TEAM_MAIN), { ...rolePayload(), members: 4 })
     );
     await assertSucceeds(updateDoc(doc(authAs(CAP), "teams", TEAM_MAIN), rolePayload()));
