@@ -292,10 +292,14 @@ function createTransferUserTeamHandler({
           : (oldOwnerSnap?.exists ? oldOwnerSnap.data() || {} : {});
         // 顧問 §3.1367 第 1 點（F2 採 a）：三欄一律改成新經理；被移除的建立者／擁有者（和舊經理、新經理不同人）也要通知。
         // 交易讀在寫之前：最多再讀 2 份 users 文件（舊格式俱樂部才會發生）。
+        // 同一人同時是建立者與擁有者只讀一次、只發一則（Flash 初審 F2-#3）；normalizeId 已擋非法路徑段。
+        stage = "formerHolders";
         const formerHolders = [];
+        const seenHolders = new Set([oldOwnerUid, newOwnerUid]);
         for (const [kind, field] of [["formerCreator", "creatorUid"], ["formerOwner", "ownerUid"]]) {
           const uid = normalizeId(team[field]);
-          if (!uid || uid === oldOwnerUid || uid === newOwnerUid || formerHolders.some(h => h.uid === uid)) continue;
+          if (!uid || seenHolders.has(uid)) continue;
+          seenHolders.add(uid);
           const snap = uid === callerUid ? callerSnap : await tx.get(db.collection("users").doc(uid));
           if (snap.exists) formerHolders.push({ kind, uid });
         }
@@ -350,10 +354,11 @@ function createTransferUserTeamHandler({
           teamId: teamSnap.id,
           source: "callable",
           // 顧問 §3.1367：轉移前三個擁有者欄位原值，供管理員復原。
+          // 存原始值（不 trim、不正規化；欄位不存在存 null），復原時照抄（Flash 初審 F2-#1）。
           previousOwners: {
-            captainUid: normalizeId(team.captainUid) || null,
-            creatorUid: normalizeId(team.creatorUid) || null,
-            ownerUid: normalizeId(team.ownerUid) || null,
+            captainUid: team.captainUid === undefined ? null : team.captainUid,
+            creatorUid: team.creatorUid === undefined ? null : team.creatorUid,
+            ownerUid: team.ownerUid === undefined ? null : team.ownerUid,
           },
         }));
         tx.create(dedupeRef, nullifyUndefined({

@@ -513,6 +513,19 @@ describe("transferUserTeam 管理員代轉（12-07 俱樂部統一 Q3）", () =>
     const same = officialSeed(); same[TEAM].creatorUid = "newbie";
     expect((await harness(same).handler(call({}, "boss"))).notification).toEqual({ newOwner: "written", oldOwner: "written" });
   });
+  test("建立者與擁有者同一人：只發一則 formerCreator；previousOwners 存原始值", async () => {
+    const seed = officialSeed();
+    seed[TEAM].ownerUid = "founder";
+    seed["users/founder"] = { uid: "founder", role: "user", displayName: "Founder" };
+    const h = harness(seed);
+    const result = await h.handler(call({}, "boss"));
+    expect(result.notification).toEqual({ newOwner: "written", oldOwner: "written", formerCreator: "written" });
+    expect(h.state.inboxWrites.filter(w => w.path.split("/")[1] === "founder")).toHaveLength(1);
+    const raw = officialSeed(); delete raw[TEAM].ownerUid;
+    const h2 = harness(raw);
+    await h2.handler(call({}, "boss"));
+    expect(opLogs(h2)[0].data.previousOwners).toEqual({ captainUid: "owner", creatorUid: "founder", ownerUid: null });
+  });
   test("管理員的 users 身分不符時 fail-closed", async () => {
     const h = harness(officialSeed()); h.change("users/boss", { lineUserId: "someone" });
     await denied(h, call({}, "boss"), "failed-precondition", "USER_IDENTITY_MISMATCH");
