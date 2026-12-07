@@ -19,6 +19,7 @@
  */
 
 const { isDeepStrictEqual } = require("util");
+const { teamWriteNeedsProjMark, writeProjMarks } = require("./club-comp-stats-marks");
 
 const REGION = "asia-east1";
 const CP_DATABASE_ID = "asia-main";
@@ -280,6 +281,7 @@ function createOnTeamWrittenForCompetitionsHandler({
   logger,
   env = process.env,
   now = () => Date.now(),
+  markClubStatsProj = null,
 }) {
   let warnedEmptyBuckets = false;
   return async (event) => {
@@ -298,6 +300,20 @@ function createOnTeamWrittenForCompetitionsHandler({
     }
     const before = event?.data?.before;
     const after = event?.data?.after;
+    // 俱樂部賽事數據（顧問 §3.1365 第 2 點）：不另開 teams 觸發器，併在這裡；先比成員判斷欄位，沒變 0 讀 0 寫。
+    if (typeof markClubStatsProj === "function"
+      && teamWriteNeedsProjMark(!!before?.exists, before?.exists ? before.data() : null, !!after?.exists, after?.exists ? after.data() : null)) {
+      try {
+        await markClubStatsProj(teamId);
+      } catch (err) {
+        logger.error("[onTeamWrittenForCompetitions] club stats proj mark failed; will retry", {
+          teamId: maskTeamId(teamId),
+          code: err?.code ?? null,
+          message: sanitizeErrorMessage(err?.message || err, teamId),
+        });
+        throw err;
+      }
+    }
     if (before?.exists && after?.exists
       && isDeepStrictEqual(projectTeamForMirror(before.data()), projectTeamForMirror(after.data()))) {
       return { status: "unchanged" };
@@ -383,10 +399,11 @@ function createCpClubMirrorExports({ onDocumentWritten, db, getFirestore, FieldV
     if (!cpDb) cpDb = getFirestore(CP_DATABASE_ID);
     return cpDb;
   };
+  const markClubStatsProj = (teamId) => writeProjMarks(getCpDb(), FieldValue, [teamId]);
   return {
     onTeamWrittenForCompetitions: onDocumentWritten(
       { ...TRIGGER_OPTIONS },
-      createOnTeamWrittenForCompetitionsHandler({ db, getCpDb, FieldValue, logger }),
+      createOnTeamWrittenForCompetitionsHandler({ db, getCpDb, FieldValue, logger, markClubStatsProj }),
     ),
   };
 }

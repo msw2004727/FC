@@ -30,6 +30,7 @@ import {
   type CpDeps
 } from './context.js';
 import { prepareMine } from './mine.js';
+import { markPairInTx } from './club-stats-worker.js';
 import {
   ANON_HOST,
   ANON_PLAYER,
@@ -346,6 +347,13 @@ export async function processCompetition(
 
     // ── 寫入階段（dryRun 跳過）
     if (!opts.dryRun) {
+      // 俱樂部賽事數據（計畫書 v2.1 §3.8）：名單刪除或去識別都要讓這個俱樂部在這場賽事重算。
+      // 去識別路徑不動 entries，球員沒有進球或牌時四個來源都不變，所以這裡必寫標記；
+      // 寫在同一筆交易內（盲寫、不加讀取）：交易外補寫若失敗，續跑時 uid 已清空、再也找不到這一隊（取代計畫書「交易外補寫」）。
+      if (plan.roster === 'delete' || plan.roster === 'deidentify') {
+        for (const p of myPrivs) markPairInTx(deps, tx, p.get('teamId'), cid);
+      }
+
       // roster 'delete'：刪 rosterPrivate + roster，更新 entries 的 rosterCount/rosterConfirmed
       if (plan.roster === 'delete') {
         for (const p of myPrivs) {

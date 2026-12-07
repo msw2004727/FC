@@ -18,6 +18,13 @@ import { handleCpHost } from './cp/host.js';
 import { handleCpParticipant } from './cp/participant.js';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
 import { runDaily, dailyOptionsFromEnv } from './cp/daily.js';
+import {
+  handleClubDirty,
+  onCompWrittenForClubs,
+  onEntryWrittenForClubs,
+  onStandingWrittenForClubs,
+  onStatsWrittenForClubs
+} from './cp/club-stats-worker.js';
 
 export const CP_DATABASE_ID = 'asia-main';
 
@@ -129,4 +136,60 @@ export const cpDaily = onSchedule({
 }, async () => {
   const report = await runDaily(getDeps(), dailyOptionsFromEnv(process.env));
   logger.info('cpDaily', report);
+});
+
+// ── 俱樂部賽事數據（計畫書 v2.1 §3.4、§3.5；顧問 §3.1365）────────────────────────
+// 四支輕觸發器只比欄位、寫髒標記（無關變動 0 讀）；工作者 cpOnClubDirty 重算正本與投影到主庫。
+// 全部 minInstances 0（不增加暖機費）；retry：處理函式冪等（每次讀目前來源整段重算）。
+const CLUB_TRIGGER_BASE = {
+  database: CP_DATABASE_ID,
+  region: 'asia-east1',
+  memory: '256MiB' as const,
+  timeoutSeconds: 60,
+  minInstances: 0,
+  maxInstances: 5,
+  retry: true
+};
+
+function dataOf(snap: { exists?: boolean; data?: () => Record<string, unknown> | undefined } | undefined): Record<string, unknown> | null {
+  return snap?.exists ? snap.data?.() ?? null : null;
+}
+
+async function swallowDataError(name: string, ctx: Record<string, string>, run: () => Promise<unknown>): Promise<void> {
+  try {
+    await run();
+  } catch (e) {
+    // 資料錯誤（TypeError／RangeError）重試也不會好：記 log 後吞掉（同 cpOnMatchWritten）；標記留著給每日對帳。
+    if (e instanceof TypeError || e instanceof RangeError) {
+      logger.error(`${name} data error`, { ...ctx, error: e.name, message: e.message.slice(0, 200) });
+      return;
+    }
+    throw e;
+  }
+}
+
+export const cpClubMarkStanding = onDocumentWritten({ ...CLUB_TRIGGER_BASE, document: 'competitions/{cid}/standings/{stId}' }, async event => {
+  await swallowDataError('cpClubMarkStanding', { cid: event.params.cid }, () =>
+    onStandingWrittenForClubs(getDeps(), event.params.cid, dataOf(event.data?.before), dataOf(event.data?.after)));
+});
+
+export const cpClubMarkStats = onDocumentWritten({ ...CLUB_TRIGGER_BASE, document: 'competitions/{cid}/stats/{dvId}' }, async event => {
+  await swallowDataError('cpClubMarkStats', { cid: event.params.cid }, () =>
+    onStatsWrittenForClubs(getDeps(), event.params.cid, event.params.dvId, dataOf(event.data?.before), dataOf(event.data?.after)));
+});
+
+export const cpClubMarkEntry = onDocumentWritten({ ...CLUB_TRIGGER_BASE, document: 'competitions/{cid}/entries/{enId}' }, async event => {
+  await swallowDataError('cpClubMarkEntry', { cid: event.params.cid }, () =>
+    onEntryWrittenForClubs(getDeps(), event.params.cid, dataOf(event.data?.before), dataOf(event.data?.after)));
+});
+
+export const cpClubMarkComp = onDocumentWritten({ ...CLUB_TRIGGER_BASE, document: 'competitions/{cid}' }, async event => {
+  await swallowDataError('cpClubMarkComp', { cid: event.params.cid }, () =>
+    onCompWrittenForClubs(getDeps(), event.params.cid, dataOf(event.data?.before), dataOf(event.data?.after)));
+});
+
+/** 工作者：第一次在 functions-cp 寫主庫（clubCompStats／clubCompMembers）。刪除事件 0 讀 0 寫。 */
+export const cpOnClubDirty = onDocumentWritten({ ...CLUB_TRIGGER_BASE, document: 'cpClubDirty/{key}', timeoutSeconds: 120 }, async event => {
+  await swallowDataError('cpOnClubDirty', { key: String(event.params.key).slice(0, 20) }, () =>
+    handleClubDirty(getDeps(), event.params.key, dataOf(event.data?.after)));
 });

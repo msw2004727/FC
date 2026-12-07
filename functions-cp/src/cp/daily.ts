@@ -18,6 +18,7 @@ import {
 } from './context.js';
 import { runRemovalJob } from './removal-actions.js';
 import { runWithdrawJob } from './withdraw-job.js';
+import { runClubStatsDaily, type ClubStatsDailyReport } from './club-stats-worker.js';
 import { bannedWordsOf } from './text.js';
 import {
   DAILY_MAX_JOBS,
@@ -62,7 +63,7 @@ export interface DailyOptions {
   autoEndMax?: number;
 }
 
-export interface DailyReport {
+export interface DailyReport extends ClubStatsDailyReport {
   removalQueued: number;
   removalWaiting: number;
   removalProcessed: number;
@@ -176,7 +177,11 @@ export async function runDaily(deps: CpDeps, opts: DailyOptions): Promise<DailyR
     autoEndRemaining: 0,
     autoEndSkipped: emptySkipped(),
     autoEndCids: [],
-    stoppedEarly: []
+    stoppedEarly: [],
+    clubStatsStaleMarkers: 0,
+    clubStatsVersionLag: 0,
+    clubStatsMemberCountDrift: 0,
+    clubStatsMore: false
   };
   await phase12RemovalJobs(deps, opts, report);
   await phase6WithdrawJobs(deps, opts, report);
@@ -193,6 +198,12 @@ export async function runDaily(deps: CpDeps, opts: DailyOptions): Promise<DailyR
     markAutoEndError(report);
   }
   report.autoEndDryRun = !autoWrite;
+  // 俱樂部賽事數據對帳（計畫書 v2.1 §3.4-D）：殘留標記、版本落後、成員人數；dryRun 只計數。失敗只記 log、不影響其他項。
+  try {
+    Object.assign(report, await runClubStatsDaily(deps, opts.dryRun));
+  } catch (e) {
+    logger.error('cpDaily clubStats', { error: (e as Error)?.name ?? 'Error', code: errCode(e) });
+  }
   return report;
 }
 

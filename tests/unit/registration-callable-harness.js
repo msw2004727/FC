@@ -365,6 +365,7 @@ function loadFunctionsIndex(options = {}) {
     "firebase-functions/v2/firestore": {
       onDocumentCreated: (_o, h) => h,
       onDocumentWritten: (_o, h) => h,
+      onDocumentDeleted: (_o, h) => h,
       onDocumentWrittenWithAuthContext: (_o, h) => h,
     },
     "firebase-functions/v2/https": {

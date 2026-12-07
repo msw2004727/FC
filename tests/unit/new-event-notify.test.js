@@ -1143,6 +1143,7 @@ describe("F3b 接線與設定", () => {
         "firebase-functions/v2/firestore": {
           onDocumentCreated: (options, handler) => Object.assign(handler, { __options: options }),
           onDocumentWritten: (_options, handler) => handler,
+          onDocumentDeleted: (_options, handler) => handler,
           onDocumentWrittenWithAuthContext: (_options, handler) => handler,
         },
       },

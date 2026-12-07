@@ -1,0 +1,50 @@
+{
+  "_comment": "俱樂部賽事數據共用向量（計畫書 v2.1 §4；顧問 §3.1365）。functions-cp club-stats-registry.ts、主 codebase functions/club-comp-stats-marks.js、FC-B 登錄表（第二、三期）都要驗這一份；改一邊同步另一邊。",
+  "registry": [
+    { "code": "comps", "format": "int", "scope": ["club", "member"], "hex": true, "derived": false },
+    { "code": "mp", "format": "int", "scope": ["club"], "hex": false, "derived": false },
+    { "code": "reg", "format": "int", "scope": ["member"], "hex": true, "derived": false },
+    { "code": "w", "format": "int", "scope": ["club", "member"], "hex": false, "derived": false },
+    { "code": "d", "format": "int", "scope": ["club", "member"], "hex": false, "derived": false },
+    { "code": "l", "format": "int", "scope": ["club", "member"], "hex": false, "derived": false },
+    { "code": "wr", "format": "percent", "scope": ["club", "member"], "hex": true, "derived": true },
+    { "code": "gf", "format": "int", "scope": ["club"], "hex": false, "derived": false },
+    { "code": "ga", "format": "int", "scope": ["club"], "hex": false, "derived": false },
+    { "code": "gd", "format": "int", "scope": ["club"], "hex": false, "derived": true },
+    { "code": "cs", "format": "int", "scope": ["club"], "hex": false, "derived": false },
+    { "code": "champ", "format": "int", "scope": ["club", "member"], "hex": true, "derived": false },
+    { "code": "best", "format": "rank", "scope": ["club"], "hex": false, "derived": false },
+    { "code": "g", "format": "int", "scope": ["club", "member"], "hex": true, "derived": false },
+    { "code": "gpa", "format": "decimal2", "scope": ["member"], "hex": true, "derived": true },
+    { "code": "y", "format": "int", "scope": ["club", "member"], "hex": false, "derived": false },
+    { "code": "r", "format": "int", "scope": ["club", "member"], "hex": false, "derived": false },
+    { "code": "disc", "format": "score100", "scope": ["member"], "hex": true, "derived": true }
+  ],
+  "clubSumCodes": ["comps", "mp", "w", "d", "l", "gf", "ga", "cs", "champ", "g", "y", "r"],
+  "memberCodes": ["comps", "reg", "w", "d", "l", "champ", "g", "y", "r"],
+  "derived": [
+    { "code": "disc", "scope": "member", "in": { "reg": 10, "y": 0, "r": 0 }, "out": 100 },
+    { "code": "disc", "scope": "member", "in": { "reg": 10, "y": 2, "r": 0 }, "out": 90 },
+    { "code": "disc", "scope": "member", "in": { "reg": 4, "y": 3, "r": 1 }, "out": 25 },
+    { "code": "disc", "scope": "member", "in": { "reg": 2, "y": 2, "r": 2 }, "out": 0 },
+    { "code": "disc", "scope": "member", "in": { "reg": 0, "y": 1, "r": 0 }, "out": null },
+    { "code": "wr", "scope": "club", "in": { "mp": 12, "w": 7 }, "out": 58 },
+    { "code": "wr", "scope": "member", "in": { "reg": 3, "w": 2 }, "out": 67 },
+    { "code": "wr", "scope": "member", "in": { "reg": 0, "w": 0 }, "out": null },
+    { "code": "gpa", "scope": "member", "in": { "reg": 4, "g": 3 }, "out": 0.75 },
+    { "code": "gpa", "scope": "member", "in": { "reg": 0, "g": 3 }, "out": null },
+    { "code": "gd", "scope": "club", "in": { "gf": 9, "ga": 12 }, "out": -3 }
+  ],
+  "paths": {
+    "dirtyCollection": "cpClubDirty",
+    "publicCollection": "clubCompStats",
+    "membersCollection": "clubCompMembers",
+    "projKeys": [
+      { "teamId": "tm_1777000000000_abcdef", "key": "tm_1777000000000_abcdef__proj" },
+      { "teamId": "tm_x_", "key": "tm_x___proj" }
+    ],
+    "recomputeKeys": [
+      { "teamId": "tm_1777000000000_abcdef", "cid": "cp_AAAAAAAAAAAAAAAAAAAA", "key": "tm_1777000000000_abcdef__cp_AAAAAAAAAAAAAAAAAAAA" }
+    ]
+  }
+}

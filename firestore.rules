@@ -4039,6 +4039,19 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    // 俱樂部賽事數據投影（計畫書 v2.1 §3.3；顧問 §3.1365 第 3 點拆兩份）。只有 functions-cp 工作者（Admin SDK）寫。
+    // 獨立頂層路徑，不放進 teams／events 既有 match，不吃那些請求的運算式預算。
+    // clubCompStats：俱樂部層級數字與參賽賽事清單，不含任何 uid，所有人可 get。
+    match /clubCompStats/{teamId} {
+      allow get: if true;
+      allow list, create, update, delete: if false;
+    }
+    // clubCompMembers：帳號 → 數字，只有登入者可 get（未登入者拿不到任何「帳號→數字」）。
+    match /clubCompMembers/{teamId} {
+      allow get: if isAuth();
+      allow list, create, update, delete: if false;
+    }
+
     // ═══════════════════════════════════════════
     //  Catch-all：未列出的集合一律拒絕
     // ═══════════════════════════════════════════

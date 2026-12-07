@@ -1,6 +1,7 @@
 // 2026-04-04: 修復 eventId 查詢 + rebuildOccupancy 去重
 const {
   onDocumentCreated,
+  onDocumentDeleted,
   onDocumentWritten,
   onDocumentWrittenWithAuthContext,
 } = require("firebase-functions/v2/firestore");
@@ -20295,6 +20296,16 @@ Object.assign(exports, createOpsRollupExports({
 const { createCpClubMirrorExports } = require("./cp-club-mirror");
 Object.assign(exports, createCpClubMirrorExports({
   onDocumentWritten,
+  db,
+  getFirestore,
+  FieldValue,
+  logger,
+}));
+
+// 俱樂部賽事數據（計畫書 v2.1 §3.8）：主站刪帳號 → asia-main 投影標記，公開投影立刻拿掉這個人（只聽刪除事件）。
+const { createClubCompStatsMarkExports } = require("./club-comp-stats-marks");
+Object.assign(exports, createClubCompStatsMarkExports({
+  onDocumentDeleted,
   db,
   getFirestore,
   FieldValue,

@@ -690,6 +690,7 @@ function secretAwareStubs() {
   return {
     "firebase-functions/v2/firestore": {
       onDocumentCreated: keep, onDocumentWritten: keep, onDocumentWrittenWithAuthContext: keep,
+      onDocumentDeleted: keep,
     },
     "firebase-functions/v2/https": {
       onCall: keep, onRequest: (o, h) => (h ? keep(o, h) : o), HttpsError,

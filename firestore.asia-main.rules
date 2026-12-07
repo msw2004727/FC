@@ -701,6 +701,10 @@ service cloud.firestore {
     match /cpDailyState/{stateId} { allow read, write: if false; }
     // 個資人工刪除的站長 uid 白名單（只給伺服器讀；管理頁不可讀，Opus 審 P11）
     match /cpOwnerConfig/{configId} { allow read, write: if false; }
+    // 俱樂部賽事數據（計畫書 v2.1 §3.1）：貢獻、正本、髒標記只給伺服器（含主 codebase 寫投影標記）
+    match /cpClubContrib/{contribId} { allow read, write: if false; }
+    match /cpClubAgg/{teamId} { allow read, write: if false; }
+    match /cpClubDirty/{dirtyId} { allow read, write: if false; }
     // 其他路徑：Rules 預設拒絕；刻意不寫 {document=**}／{path=**}（§5.2 不開 collectionGroup）
   }
 }
