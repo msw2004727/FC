@@ -1,5 +1,5 @@
 /**
- * cpEntry 第 2 步動作（§6.1）：registerEntry、reviewEntry、withdrawEntry、joinRoster、addRosterByRep、
+ * cpEntry 第 2 步動作（§6.1）：registerEntry、reviewEntry、assignSlot、revertReview、withdrawEntry、joinRoster、addRosterByRep、
  * leaveRoster、confirmRoster、unconfirmRoster、lockRosters、updateRosterNickname、syncRosterName、bulkAddRoster、updateRosterPlayer。
  * 流程：代表報隊 → 成員登錄（或代表代填）→ 代表確認 → 主辦審核與鎖定（檢錄）。
  *
@@ -33,7 +33,8 @@ import {
 import { numberInputOf, pickClubNumbers } from './jersey.js';
 import { prepareMine, type MineChange } from './mine.js';
 import { removeProxyPlayerData } from './removal-actions.js';
-import { assertNotEnded, clearDivisionInTx, fillDivisionInTx, newDrawSeed, unfillDivisionInTx } from './match-host.js';
+import { SCHEDULE_LIMITS, assertNotEnded, clearDivisionInTx, fillDivisionInTx, newDrawSeed, unfillDivisionInTx } from './match-host.js';
+import { preSlotsOf, withoutPreSlot } from './schedule-plan.js';
 import { assertRostersLockable, refreshTeamLogos } from './roster-lock.js';
 import { CpError, bad, deny, notFound, pre } from './errors.js';
 import {
@@ -90,6 +91,8 @@ interface EntryDoc {
   dvId: string; teamId: string; name: string; status: string; rosterCount: number; rosterConfirmed: boolean;
   /** 俱樂部小組第二段：'rep'｜'coach'；舊報隊沒有＝代表報的 */
   regRole?: string;
+  /** 新報隊的報名單位鍵（俱樂部＝'club'、小組＝`${sgId}_${gen}`）；舊資料沒有 */
+  unitKey?: string;
   /** 小組隊才有（v2-1） */
   subgroupId?: string; subgroupGen?: number;
 }
@@ -98,6 +101,12 @@ interface DivisionDoc {
   minAge: number | null; maxAge: number | null; requireRealName: boolean;
   entryCount: number; approvedCount: number;
   ageRuleVer?: number;
+  /** 預貼籤位：{ '1'..'16': enId }，只由 Callable 寫。鎖定前主辦指定。 */
+  preSlots?: unknown;
+  /** 預貼籤位的樂觀鎖版號（缺＝0） */
+  preSlotsVer?: number;
+  /** 正在刪除中（不為 null 就擋下異動） */
+  removingAt?: unknown;
 }
 
 const nowMsOf = (deps: CpDeps) => deps.now().getTime();
@@ -150,6 +159,35 @@ export function assertUnitFree(statuses: unknown[]): void {
   if (statuses.filter(st => st === 'rejected' || st === 'withdrawn').length >= ENTRY_RETRY_MAX) {
     throw new CpError('resource-exhausted', 'ENTRY_RETRY_LIMIT', { max: ENTRY_RETRY_MAX });
   }
+}
+
+/**
+ * 同一報名單位同組別的既有報隊狀態（registerEntry 與 revertReview 共用）。新資料用 unitKey 等值查；
+ * 俱樂部報名另查舊資料（沒有 unitKey 的都是俱樂部報名）。兩個查詢都多抓 1 筆偵測超量（R-QUERY-001）。
+ * excludeEnId：排除自己（取消拒絕時）。withdrawCause 有值（系統退件）記成 'system'。
+ */
+async function unitStatuses(
+  deps: CpDeps, tx: Tx, cid: string, teamId: string, dvId: string, unitKey: string, excludeEnId: string | null
+): Promise<{ statuses: unknown[]; overflow: boolean }> {
+  const entriesCol = deps.db.collection(`competitions/${cid}/entries`);
+  const extra = excludeEnId ? 1 : 0;
+  const prev = await readQuery(deps, tx, entriesCol
+    .where('teamId', '==', teamId).where('dvId', '==', dvId).where('unitKey', '==', unitKey).limit(PREV_ENTRY_SCAN + 1 + extra));
+  // 排除自己之後再算上限與超量（取消拒絕時自己也在查詢結果裡；registerEntry 傳 null，行為不變）
+  const others = prev.docs.filter(d => d.id !== excludeEnId);
+  const statuses: unknown[] = others.slice(0, PREV_ENTRY_SCAN)
+    .map(d => d.get('withdrawCause') ? 'system' : d.get('status'));
+  let overflow = others.length > PREV_ENTRY_SCAN;
+  if (unitKey === CLUB_UNIT_KEY) {
+    const legacy = await readQuery(deps, tx, entriesCol
+      .where('teamId', '==', teamId).where('dvId', '==', dvId).limit(LEGACY_ENTRY_SCAN + 1 + extra));
+    const legacyOthers = legacy.docs.filter(d => d.id !== excludeEnId);
+    overflow = overflow || legacyOthers.length > LEGACY_ENTRY_SCAN;
+    legacyOthers.slice(0, LEGACY_ENTRY_SCAN).forEach(d => {
+      if (d.get('unitKey') === undefined) statuses.push(d.get('withdrawCause') ? 'system' : d.get('status'));
+    });
+  }
+  return { statuses, overflow };
 }
 
 /**
@@ -239,17 +277,7 @@ export async function registerEntry(deps: CpDeps, caller: Caller, gate: GateResu
     if ((dv.data.entryCount ?? 0) >= dv.data.maxTeams * PENDING_FACTOR) throw new CpError('resource-exhausted', 'DIVISION_FULL');
     // 同一報名單位同組別（v4-1）：新資料用 unitKey 等值查 4 筆；俱樂部報名另查舊資料（沒有 unitKey 的都是俱樂部報名）。
     // 兩個查詢都多抓 1 筆偵測超量（R-QUERY-001）；超量又沒被前面的判斷擋下時 fail-closed 回 ENTRY_SCAN_LIMIT、不寫（退修 Flash P2-2）。
-    const entriesCol = deps.db.collection(`competitions/${cid}/entries`);
-    const prev = await readQuery(deps, tx, entriesCol
-      .where('teamId', '==', teamId).where('dvId', '==', dvId).where('unitKey', '==', unitKey).limit(PREV_ENTRY_SCAN + 1));
-    const statuses: unknown[] = prev.docs.slice(0, PREV_ENTRY_SCAN).map(d => d.get('withdrawCause') ? 'system' : d.get('status'));
-    let overflow = prev.size > PREV_ENTRY_SCAN;
-    if (!sg) {
-      const legacy = await readQuery(deps, tx, entriesCol
-        .where('teamId', '==', teamId).where('dvId', '==', dvId).limit(LEGACY_ENTRY_SCAN + 1));
-      overflow = overflow || legacy.size > LEGACY_ENTRY_SCAN;
-      legacy.docs.slice(0, LEGACY_ENTRY_SCAN).forEach(d => { if (d.get('unitKey') === undefined) statuses.push(d.get('withdrawCause') ? 'system' : d.get('status')); });
-    }
+    const { statuses, overflow } = await unitStatuses(deps, tx, cid, teamId, dvId, unitKey, null);
     assertUnitFree(statuses);
     if (overflow) {
       logger.warn('registerEntry entry scan overflow', { cid, dvId, subgroup: !!sg });
@@ -291,7 +319,9 @@ export async function reviewEntry(deps: CpDeps, caller: Caller, gate: GateResult
   const reason = decision === 'reject' ? statusReasonOf(input.reason) : null;
   const nowMs = nowMsOf(deps);
   let status = '';
+  let releasedSlot: number | null = null;
   await deps.db.runTransaction(async tx => {
+    releasedSlot = null;
     const comp = await loadComp(deps, tx, cid);
     assertCompVisible(comp, gate);
     // 報隊審核由主辦方處理、不自動審（站長 11-18 選乙）：俱樂部賽事＝目前代表（建賽者被換掉就不能審）、
@@ -315,9 +345,12 @@ export async function reviewEntry(deps: CpDeps, caller: Caller, gate: GateResult
       status = 'approved';
     } else {
       if (entry.data.status !== 'pending' && entry.data.status !== 'approved') throw pre('ENTRY_STATE', { status: entry.data.status });
+      const rel = entry.data.status === 'approved' ? withoutPreSlot(preSlotsOf(dv.data.preSlots), enId) : null;
+      if (rel && rel.released.length > 0) releasedSlot = rel.released[0]!;
       tx.update(dv.ref, {
         entryCount: FieldValue.increment(-1),
         ...(entry.data.status === 'approved' ? { approvedCount: FieldValue.increment(-1) } : {}),
+        ...(rel && rel.released.length > 0 ? { preSlots: rel.next, preSlotsVer: FieldValue.increment(1) } : {}),
         updatedAt: now
       });
       status = 'rejected';
@@ -325,9 +358,140 @@ export async function reviewEntry(deps: CpDeps, caller: Caller, gate: GateResult
     clear?.apply();
     tx.update(entry.ref, { status, updatedAt: now, ...(clear ? { rosterCount: 0, rosterConfirmed: false } : {}) });
     tx.update(deps.db.doc(`competitions/${cid}/entryPrivate/${enId}`), { reviewNote: reason, updatedAt: now });
-    writeAudit(deps, tx, cid, caller, 'reviewEntry', { enId, decision });
+    writeAudit(deps, tx, cid, caller, 'reviewEntry', { enId, decision, ...(releasedSlot != null ? { releasedSlot } : {}) });
   });
   return { cid, enId, status };
+}
+
+// ── assignSlot（主辦預貼籤位；鎖定前，計畫書 cp-slot-preassign §2.2(a)）──────
+export async function assignSlot(deps: CpDeps, caller: Caller, gate: GateResult, input: Record<string, unknown>) {
+  onlyKeys(input, ['action', 'cid', 'dvId', 'enId', 'slot', 'ver']);
+  const cid = requireId(input.cid, CID_RE, 'cid');
+  const dvId = requireId(input.dvId, DVID_RE, 'dvId');
+  const enId = requireId(input.enId, ENID_RE, 'enId');
+  if (!('slot' in input)) throw bad('FIELD_REQUIRED', { field: 'slot' });
+  const slotIn = input.slot;
+  if (slotIn !== null && (typeof slotIn !== 'number' || !Number.isInteger(slotIn) || slotIn < 1 || slotIn > SCHEDULE_LIMITS.teamsMax)) {
+    throw bad('FIELD_RANGE', { field: 'slot', min: 1, max: SCHEDULE_LIMITS.teamsMax });
+  }
+  const slot = slotIn as number | null;
+  const ver = input.ver;
+  if (typeof ver !== 'number' || !Number.isInteger(ver) || ver < 0 || ver > 1_000_000) throw bad('FIELD_RANGE', { field: 'ver', min: 0, max: 1_000_000 });
+  const nowMs = nowMsOf(deps);
+  return deps.db.runTransaction(async tx => {
+    const comp = await loadComp(deps, tx, cid);
+    assertCompVisible(comp, gate);
+    if (!(await isHostOrCo(deps, tx, cid, comp, caller))) throw deny('NOT_HOST');
+    assertRosterPhase(comp, nowMs);
+    const entry = await loadEntry(deps, tx, cid, enId);
+    if (entry.data.status !== 'approved' || entry.data.dvId !== dvId) throw pre('ENTRY_NOT_APPROVED');
+    const dv = await loadDivision(deps, tx, cid, dvId);
+    if (dv.data.removingAt != null) throw pre('DIVISION_REMOVING');
+    const n = typeof dv.data.maxTeams === 'number' && Number.isInteger(dv.data.maxTeams) ? dv.data.maxTeams : 0;
+    if (n < SCHEDULE_LIMITS.teamsMin || n > SCHEDULE_LIMITS.teamsMax) {
+      throw pre('TEAMS_RANGE', { count: n, min: SCHEDULE_LIMITS.teamsMin, max: SCHEDULE_LIMITS.teamsMax });
+    }
+    const sched = (dv.data as unknown as { schedule?: unknown }).schedule;
+    if (sched != null && (typeof sched !== 'object' || (sched as Record<string, unknown>).mode !== 'slot')) throw pre('SLOT_MODE_REQUIRED');
+    if (slot !== null && slot > n) throw bad('FIELD_RANGE', { field: 'slot', min: 1, max: n });
+    const curVer = typeof dv.data.preSlotsVer === 'number' && Number.isInteger(dv.data.preSlotsVer) ? dv.data.preSlotsVer : 0;
+    if (curVer !== ver) throw pre('PRESLOT_CHANGED', { ver: curVer });
+    const cur = preSlotsOf(dv.data.preSlots);
+    const mine = withoutPreSlot(cur, enId);
+    const mySlot = mine.released[0] ?? null;
+    // 沒有變化（清除本來就沒有、或選回原本的籤位）：不寫
+    if (slot === mySlot && mine.released.length <= 1) return { dvId, preSlots: cur, ver: curVer };
+    const next = mine.next;
+    let swappedEnId: string | null = null;
+    let staleEnId: string | null = null;
+    if (slot !== null) {
+      const other = next[String(slot)];
+      // 佔用者 id 格式不合（資料毀損）直接當過期佔用，不拿去組文件路徑（審查 P3）
+      if (other && !ENID_RE.test(other)) {
+        staleEnId = other;
+      } else if (other) {
+        // 再讀一次佔用者：已不是本組核准隊＝過期佔用，直接覆蓋；仍有效＝對調（自己原本沒有籤位時對方變未指定，站長 Q2 (a)）
+        const os = await readDoc(deps, tx, deps.db.doc(`competitions/${cid}/entries/${other}`));
+        const valid = os.exists && os.get('status') === 'approved' && os.get('dvId') === dvId;
+        if (valid) {
+          swappedEnId = other;
+          if (mySlot !== null) next[String(mySlot)] = other;
+        } else {
+          staleEnId = other;
+        }
+      }
+      next[String(slot)] = enId;
+    }
+    // 順手丟掉超出上限的鍵（不加讀取）
+    for (const k of Object.keys(next)) if (Number(k) > n) delete next[k];
+    const now = FieldValue.serverTimestamp();
+    tx.update(dv.ref, { preSlots: next, preSlotsVer: curVer + 1, updatedAt: now });
+    writeAudit(deps, tx, cid, caller, 'assignSlot', {
+      dvId, enId, slot, from: mySlot,
+      ...(swappedEnId ? { swappedEnId, swappedTo: mySlot } : {}),
+      ...(staleEnId ? { staleEnId } : {})
+    });
+    return { dvId, preSlots: next, ver: curVer + 1 };
+  });
+}
+
+// ── revertReview（取消核准／取消拒絕：回到待審；只在鎖定前、首場前，計畫書 cp-slot-preassign §2.2(b)）──────
+export async function revertReview(deps: CpDeps, caller: Caller, gate: GateResult, input: Record<string, unknown>) {
+  onlyKeys(input, ['action', 'cid', 'enId']);
+  const cid = requireId(input.cid, CID_RE, 'cid');
+  const enId = requireId(input.enId, ENID_RE, 'enId');
+  const nowMs = nowMsOf(deps);
+  let from: 'approved' | 'rejected' = 'approved';
+  let dvIdOut = '';
+  let releasedSlot: number | null = null;
+  await deps.db.runTransaction(async tx => {
+    releasedSlot = null;
+    const comp = await loadComp(deps, tx, cid);
+    assertCompVisible(comp, gate);
+    if (!(await isHostOrCo(deps, tx, cid, comp, caller))) throw deny('NOT_HOST');
+    // 不給 allowStarted：首場後待審只能被拒絕，回到待審沒有意義
+    assertRosterPhase(comp, nowMs);
+    const entry = await loadEntry(deps, tx, cid, enId);
+    const dv = await loadDivision(deps, tx, cid, entry.data.dvId);
+    dvIdOut = entry.data.dvId;
+    const now = FieldValue.serverTimestamp();
+    if (entry.data.status === 'approved') {
+      from = 'approved';
+      // 刪組中兩條分支都擋（審查 P3：避免和刪組作業交錯）
+      if (dv.data.removingAt != null) throw pre('DIVISION_REMOVING');
+      const rel = withoutPreSlot(preSlotsOf(dv.data.preSlots), enId);
+      releasedSlot = rel.released[0] ?? null;
+      tx.update(dv.ref, {
+        approvedCount: FieldValue.increment(-1),
+        ...(rel.released.length ? { preSlots: rel.next, preSlotsVer: FieldValue.increment(1) } : {}),
+        updatedAt: now
+      });
+      // 名單、rosterConfirmed、繳費、聯絡資料全部保留（顧問 §3.1406 Q5）
+      tx.update(entry.ref, { status: 'pending', updatedAt: now });
+    } else if (entry.data.status === 'rejected') {
+      from = 'rejected';
+      if (dv.data.removingAt != null) throw pre('DIVISION_REMOVING');
+      if ((dv.data.entryCount ?? 0) >= dv.data.maxTeams * PENDING_FACTOR) throw new CpError('resource-exhausted', 'DIVISION_FULL');
+      // 俱樂部已刪除（鏡像不存在）就擋下，避免留下待審殭屍（顧問 §3.1406 第 2 條）
+      const club = await readClubMirror(deps, tx, entry.data.teamId);
+      if (!club.exists) throw pre('CLUB_NOT_FOUND');
+      const unitKey = typeof entry.data.unitKey === 'string' && entry.data.unitKey ? entry.data.unitKey : CLUB_UNIT_KEY;
+      const { statuses, overflow } = await unitStatuses(deps, tx, cid, entry.data.teamId, entry.data.dvId, unitKey, enId);
+      if (statuses.some(st => st === 'pending' || st === 'approved')) throw new CpError('already-exists', 'ENTRY_EXISTS');
+      if (overflow) {
+        logger.warn('revertReview entry scan overflow', { cid });
+        throw new CpError('resource-exhausted', 'ENTRY_SCAN_LIMIT');
+      }
+      tx.update(dv.ref, { entryCount: FieldValue.increment(1), updatedAt: now });
+      tx.update(entry.ref, { status: 'pending', updatedAt: now });
+      // 拒絕原因清空，稽核不記內容（顧問 §3.1406 Q6）；拒絕時已刪的名單不會恢復
+      tx.update(deps.db.doc(`competitions/${cid}/entryPrivate/${enId}`), { reviewNote: null, updatedAt: now });
+    } else {
+      throw pre('ENTRY_STATE', { status: entry.data.status });
+    }
+    writeAudit(deps, tx, cid, caller, 'revertReview', { enId, from, ...(releasedSlot != null ? { releasedSlot } : {}) });
+  });
+  return { cid, enId, dvId: dvIdOut, status: 'pending' as const, from, ...(releasedSlot != null ? { releasedSlot } : {}) };
 }
 
 /**
@@ -394,12 +558,15 @@ export async function withdrawEntry(deps: CpDeps, caller: Caller, gate: GateResu
     const now = FieldValue.serverTimestamp();
     clear.apply();
     tx.update(entry.ref, { status: 'withdrawn', rosterCount: 0, rosterConfirmed: false, updatedAt: now });
+    const rel = entry.data.status === 'approved' ? withoutPreSlot(preSlotsOf(dv.data.preSlots), enId) : null;
+    const releasedSlot = rel && rel.released.length > 0 ? rel.released[0]! : null;
     tx.update(dv.ref, {
       entryCount: FieldValue.increment(-1),
       ...(entry.data.status === 'approved' ? { approvedCount: FieldValue.increment(-1) } : {}),
+      ...(rel && rel.released.length > 0 ? { preSlots: rel.next, preSlotsVer: FieldValue.increment(1) } : {}),
       updatedAt: now
     });
-    writeAudit(deps, tx, cid, caller, 'withdrawEntry', { enId, removedPlayers: clear.removed });
+    writeAudit(deps, tx, cid, caller, 'withdrawEntry', { enId, removedPlayers: clear.removed, ...(releasedSlot != null ? { releasedSlot } : {}) });
   });
   return { cid, enId, status: 'withdrawn' };
 }
@@ -1617,7 +1784,7 @@ export async function recheckRosterAge(deps: CpDeps, caller: Caller, gate: GateR
 }
 
 export const ENTRY_ACTIONS = {
-  registerEntry, reviewEntry, withdrawEntry, joinRoster, addRosterByRep, leaveRoster, confirmRoster, unconfirmRoster, lockRosters, unlockRosters,
+  registerEntry, reviewEntry, assignSlot, revertReview, withdrawEntry, joinRoster, addRosterByRep, leaveRoster, confirmRoster, unconfirmRoster, lockRosters, unlockRosters,
   updateRosterNickname, syncRosterName,
   updateRosterPlayer,
   setPaymentStatus,

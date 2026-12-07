@@ -65,6 +65,7 @@ import { setDivisionRules } from './rules-host.js';
 import { COHOST_MAX, HOST_MEMBER_NO, INVITE_MAX, STAFF_ACTIONS, coHostCapacity, coHostCountOf, stringList } from './staff-host.js';
 import { MODERATE_ACTIONS } from './moderate.js';
 import { standingRef } from './match-trigger.js';
+import { preSlotsOf, prunePreSlots } from './schedule-plan.js';
 import { matchDayOf } from '../engine/index.js';
 import { taipeiYmd } from './schedule-flex.js';
 import { assertCanHostCompetition } from './host-permission.js';
@@ -442,6 +443,8 @@ export async function updateCompetition(deps: CpDeps, caller: Caller, gate: Gate
             rosterMin: (old.get('rosterMin') as number) ?? 0,
             rosterMax: (old.get('rosterMax') as number) ?? 0
           };
+          // 報隊上限縮小時修剪預貼籤位（超出新上限的籤位鍵拿掉，顧問 §3.1406 第 3 條）
+          const pruned = prunePreSlots(preSlotsOf(old.get('preSlots')), d.maxTeams);
           const nextRules: DivisionRuleSnap = {
             minAge: d.minAge,
             maxAge: d.maxAge,
@@ -455,6 +458,7 @@ export async function updateCompetition(deps: CpDeps, caller: Caller, gate: Gate
           divisionWrites.push(() => tx.update(ref, {
             ...divisionDoc(d, i),
             ...(flags.age ? { ageRuleVer: FieldValue.increment(1) } : {}),
+            ...(pruned ? { preSlots: pruned, preSlotsVer: FieldValue.increment(1) } : {}),
             updatedAt: now
           }));
         } else {

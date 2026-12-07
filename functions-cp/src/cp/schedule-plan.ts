@@ -356,6 +356,81 @@ export function drawSlots<T extends { enId: string }>(teams: readonly T[], seed:
   return drawOrder(sorted, seed);
 }
 
+/** 預貼籤位的鍵：'1'..'99' 的十進位字串（無前導 0）。上限由呼叫端用 n 判斷。 */
+const PRESLOT_KEY_RE = /^[1-9]\d?$/;
+
+/**
+ * 讀組別文件的 preSlots（原始值）→ 乾淨的 { 籤位字串: enId }。不是物件回 {}；
+ * 鍵不合格式、值不是非空字串的項目丟掉（不丟錯）。不檢查重複（placeSlots 會處理）。
+ */
+export function preSlotsOf(raw: unknown): Record<string, string> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (PRESLOT_KEY_RE.test(k) && typeof v === 'string' && v.length > 0) out[k] = v;
+  }
+  return out;
+}
+
+/** 依籤位號由小到大列出 [籤位, enId]（決定性順序）。 */
+export function preSlotEntries(pre: Record<string, string>): Array<[number, string]> {
+  return Object.entries(pre).map(([k, v]) => [Number(k), v] as [number, string]).sort((a, b) => a[0] - b[0]);
+}
+
+/** 把某隊從 preSlots 拿掉（可能因資料毀損有多個鍵，全拿掉）。回 { next, released }；released 是被拿掉的籤位（由小到大）。 */
+export function withoutPreSlot(pre: Record<string, string>, enId: string): { next: Record<string, string>; released: number[] } {
+  const next: Record<string, string> = {};
+  const released: number[] = [];
+  for (const [slot, id] of preSlotEntries(pre)) {
+    if (id === enId) released.push(slot);
+    else next[String(slot)] = id;
+  }
+  return { next, released };
+}
+
+/** 改報隊上限時修剪：拿掉籤位號 > n 的鍵。沒有要拿掉的回 null（呼叫端就不寫）。 */
+export function prunePreSlots(pre: Record<string, string>, n: number): Record<string, string> | null {
+  const next: Record<string, string> = {};
+  let dropped = false;
+  for (const [slot, id] of preSlotEntries(pre)) {
+    if (slot > n) dropped = true;
+    else next[String(slot)] = id;
+  }
+  return dropped ? next : null;
+}
+
+export interface PlaceSlotsResult<T> { order: T[]; fixed: number[]; ignored: string[] }
+
+/**
+ * 鎖定補位：先把有效的預貼籤位放好，其餘隊伍照 drawSlots（enId 排序＋drawOrder 洗牌）依籤位號由小到大填空位。
+ * 有效預貼＝籤位 1..n、enId 是 teams 之一、同一隊只取籤位號最小的那一個；其他都進 ignored（記原始籤位鍵）。
+ * 相容性保證（顧問 §3.1406 第 1 條）：沒有有效預貼時，order 與 drawSlots(teams, seed) 逐項相同。
+ * teams.length 必須等於 n（呼叫端已用 approvedSlotTeams 保證），否則丟 Error。
+ */
+export function placeSlots<T extends { enId: string }>(teams: readonly T[], rawPre: unknown, n: number, seed: number): PlaceSlotsResult<T> {
+  if (teams.length !== n) throw new Error('placeSlots: teams.length !== n');
+  const byId = new Map(teams.map(t => [t.enId, t]));
+  const pre = preSlotsOf(rawPre);
+  const ignored: string[] = [];
+  // 原始鍵中格式不合的也算 ignored（preSlotsOf 已丟掉，這裡補記）
+  if (rawPre && typeof rawPre === 'object' && !Array.isArray(rawPre)) {
+    for (const k of Object.keys(rawPre as Record<string, unknown>)) if (!Object.prototype.hasOwnProperty.call(pre, k)) ignored.push(k);
+  }
+  const bySlot = new Map<number, T>();
+  const used = new Set<string>();
+  for (const [slot, enId] of preSlotEntries(pre)) {
+    const t = byId.get(enId);
+    if (slot > n || !t || used.has(enId)) { ignored.push(String(slot)); continue; }
+    bySlot.set(slot, t);
+    used.add(enId);
+  }
+  const rest = drawSlots(teams.filter(t => !used.has(t.enId)), seed);
+  const order: T[] = [];
+  let r = 0;
+  for (let k = 1; k <= n; k++) order.push(bySlot.get(k) ?? rest[r++]!);
+  return { order, fixed: [...bySlot.keys()].sort((a, b) => a - b), ignored };
+}
+
 /**
  * 場次兩邊的隊伍欄位（依籤位）。bySlot 為 null（或缺該籤位）＝未補位：teamId/name/logo 為 null、teamIds 空陣列。
  * 補位後 teamIds＝[home, away]。籤位與主客位置永遠不變。

@@ -53,9 +53,11 @@ import {
   canCancelMatch,
   canResetMatch,
   derivedScoreOf,
-  drawSlots,
   matchSlotsOf,
+  placeSlots,
   planRoundRobin,
+  preSlotsOf,
+  prunePreSlots,
   publicMatchDoc,
   slotOfPlanId,
   slotSides,
@@ -301,7 +303,7 @@ export function newDrawSeed(): number {
 type RankingPreset = 'h2hFirst' | 'goalDiffFirst';
 const rankingPresetOf = (v: unknown): RankingPreset => (v === 'goalDiffFirst' ? 'goalDiffFirst' : 'h2hFirst');
 
-interface DrawDoc { seed: number; slots: string[]; drawnAt: unknown; by: 'lock' | 'generate' }
+interface DrawDoc { seed: number; slots: string[]; drawnAt: unknown; by: 'lock' | 'generate'; fixed?: number[] }
 
 /** 已存的 draw 是否可沿用（D3）：slots 是 n 個字串，集合等於目前核准報隊。 */
 function reusableDraw(raw: unknown, n: number, teamIds: ReadonlySet<string>): DrawDoc | null {
@@ -311,7 +313,10 @@ function reusableDraw(raw: unknown, n: number, teamIds: ReadonlySet<string>): Dr
   const slots = d.slots as unknown[];
   if (!slots.every(id => typeof id === 'string' && teamIds.has(id))) return null;
   if (new Set(slots).size !== n) return null;
-  return { seed: d.seed, slots: slots as string[], drawnAt: d.drawnAt ?? null, by: d.by === 'lock' ? 'lock' : 'generate' };
+  return {
+    seed: d.seed, slots: slots as string[], drawnAt: d.drawnAt ?? null, by: d.by === 'lock' ? 'lock' : 'generate',
+    ...(Array.isArray(d.fixed) && d.fixed.every(x => Number.isInteger(x)) ? { fixed: d.fixed as number[] } : {})
+  };
 }
 
 /** 交易內讀某組已核准報隊（limit n+1，投影 name、teamLogo），筆數必須等於 n，否則 SLOTS_UNFILLED。 */
@@ -415,6 +420,7 @@ export async function generateSchedule(deps: CpDeps, caller: Caller, gate: GateR
     let draw: DrawDoc | null = null;
     let drawReused = false;
     let order: SlotTeam[] = [];
+    let drawIgnored: string[] = [];
     if (locked) {
       const teams = await approvedSlotTeams(deps, tx, cid, dvId, n);
       const byId = new Map(teams.map(t => [t.enId, t]));
@@ -424,8 +430,10 @@ export async function generateSchedule(deps: CpDeps, caller: Caller, gate: GateR
         drawReused = true;
         order = prevDraw.slots.map(id => byId.get(id)!);
       } else {
-        order = drawSlots(teams, drawSeed);
-        draw = { seed: drawSeed, slots: order.map(t => t.enId), drawnAt: now, by: 'generate' };
+        const placed = placeSlots(teams, dv.get('preSlots'), n, drawSeed);
+        order = placed.order;
+        draw = { seed: drawSeed, slots: order.map(t => t.enId), drawnAt: now, by: 'generate', ...(placed.fixed.length ? { fixed: placed.fixed } : {}) };
+        drawIgnored = placed.ignored;
       }
     }
     const bySlot = locked ? new Map(order.map((t, i) => [i + 1, t])) : null;
@@ -499,7 +507,9 @@ export async function generateSchedule(deps: CpDeps, caller: Caller, gate: GateR
     writeAudit(deps, tx, cid, caller, 'generateSchedule', {
       dvId, matchCount: plan.matchCount, replaced: old.length, seed, slotCount: n, filled: locked,
       // 三方審 P2-1：記下籤位順序（index 0＝籤位 1），解鎖刪掉 draw 後仍可事後核對抽籤
-      ...(draw ? { drawSeed: draw.seed, drawReused, drawSlots: draw.slots } : {})
+      ...(draw ? { drawSeed: draw.seed, drawReused, drawSlots: draw.slots } : {}),
+      ...(draw?.fixed?.length ? { drawFixed: draw.fixed } : {}),
+      ...(drawIgnored.length ? { drawIgnored } : {})
     });
     return { ...preview, dryRun: false, filled: locked };
     // 試算用唯讀交易（同 auto-end.ts）：報名期間也能試算，不對組別與報隊文件上寫鎖，結構上也保證不寫入（Opus 審 P3-1）
@@ -524,6 +534,7 @@ function slotScheduleOf(dv: DocumentSnapshot): { n: number; draw: unknown; ranki
 /**
  * 籤位模型 §2.3 階段 B：一組補位（一筆交易，讀完再寫）。呼叫端已驗賽事已鎖定、未在刪除。
  * 不是 slot 模式、或已經有 draw（別人補完）→ 不寫任何東西，回 filled:false。
+ * 預貼籤位（preSlots）先放、其餘抽籤；沒有預貼時與 drawSlots 相同。
  * 寫入：該組每場 home/away/teamIds（rev+1）、摘要片、零分積分榜、schedule.groups＋schedule.draw、稽核 fillSlots。
  * 寫入數 ≤ 200 場＋≤14 片＋3。
  */
@@ -542,7 +553,8 @@ export async function fillDivisionInTx(
   const ms = await divisionMatchDocs(deps, tx, cid, dvId);
   if (ms.some(m => !EDITABLE_SCHEDULE.includes(String(m.get('status') ?? '')))) throw pre('RESULTS_EXIST');
   const teams = await approvedSlotTeams(deps, tx, cid, dvId, n);
-  const order = drawSlots(teams, seed);
+  const placed = placeSlots(teams, dv.get('preSlots'), n, seed);
+  const order = placed.order;
   const bySlot = new Map(order.map((t, i) => [i + 1, t]));
   const shards = await readShards(deps, tx, cid, ms.map(m => summaryShardIdOf(kickoffMsOf(m), UTC_OFFSET)));
   const sRef = standingRef(deps, cid, dvId, 'group', 'A');
@@ -569,10 +581,10 @@ export async function fillDivisionInTx(
   });
   tx.update(dvRef, {
     'schedule.groups': [{ groupId: 'A', teamIds: slots }],
-    'schedule.draw': { seed, slots, drawnAt: now, by: 'lock' },
+    'schedule.draw': { seed, slots, drawnAt: now, by: 'lock', ...(placed.fixed.length ? { fixed: placed.fixed } : {}) },
     updatedAt: now
   });
-  writeAudit(deps, tx, cid, caller, 'fillSlots', { dvId, seed, slots });
+  writeAudit(deps, tx, cid, caller, 'fillSlots', { dvId, seed, slots, ...(placed.fixed.length ? { fixed: placed.fixed } : {}), ...(placed.ignored.length ? { ignored: placed.ignored } : {}) });
   return { dvId, filled: true };
 }
 
@@ -798,10 +810,11 @@ export async function resizeDivision(deps: CpDeps, caller: Caller, gate: GateRes
       assertScheduleEditable(comp);
       cleared = (await clearDivisionInTx(deps, tx, cid, dvId, caller, { via: 'resizeDivision' })).removed;
     }
+    const pruned = prunePreSlots(preSlotsOf(dv.get('preSlots')), maxTeams);
     const now = FieldValue.serverTimestamp();
-    tx.update(dvRef, { maxTeams, updatedAt: now });
+    tx.update(dvRef, { maxTeams, ...(pruned ? { preSlots: pruned, preSlotsVer: FieldValue.increment(1) } : {}), updatedAt: now });
     tx.update(deps.db.doc(`competitions/${cid}`), { stateVersion: FieldValue.increment(1), updatedAt: now });
-    writeAudit(deps, tx, cid, caller, 'resizeDivision', { dvId, from, to: maxTeams, cleared });
+    writeAudit(deps, tx, cid, caller, 'resizeDivision', { dvId, from, to: maxTeams, cleared, ...(pruned ? { preSlotsPruned: true } : {}) });
     return { dvId, maxTeams, cleared };
   });
 }
