@@ -188,6 +188,7 @@ function clipName(v: unknown): string {
  * - 俱樂部：comps 1；mp／w／d／l／gf／ga 取積分榜（含棄權判定）；cs＝confirmed 場失球 0；
  *   champ＝冠軍組數；g／y／r＝本隊名單所有球員（含沒綁帳號者）加總，名單已刪的球員退回用射手榜的 e 對隊。
  * - 成員（有 uid 的現行名單球員）：comps 1；reg＝該隊 confirmed 場數（不含棄權、取消）；w／d／l＝這些場的結果；
+ *   cs＝這些場中本隊失球 0 的場數（站長 12-07 六軸定案：零封率）；
  *   g／y／r＝自己的射手榜數字；champ＝所在隊是冠軍。
  */
 export function computeContribution(src: Sources, sinceMs = CLUB_STATS_SINCE_MS): Contribution | null {
@@ -245,16 +246,17 @@ export function computeContribution(src: Sources, sinceMs = CLUB_STATS_SINCE_MS)
     }
 
     const reg = confirmed.length;
-    let w = 0, d = 0, l = 0;
+    let w = 0, d = 0, l = 0, cs = 0;
     for (const sc of confirmed) {
       if (sc.gf > sc.ga) w += 1; else if (sc.gf < sc.ga) l += 1; else d += 1;
+      if (sc.ga === 0) cs += 1;
     }
     for (const p of roster) {
       const uid = typeof p.uid === 'string' && p.uid.length > 0 ? p.uid : null;
       if (!uid) continue; // 沒綁帳號的球員只算進俱樂部總數（Q4）
       const mem = members[uid] ?? zeroCounts(MEMBER_CODES);
       mem.comps = 1; // 一場賽事最多算 1
-      mem.reg += reg; mem.w += w; mem.d += d; mem.l += l;
+      mem.reg += reg; mem.w += w; mem.d += d; mem.l += l; mem.cs += cs;
       const line = lines.get(p.plId);
       if (line) { mem.g += line.g; mem.y += line.y; mem.r += line.r; }
       if (isChamp) mem.champ = Math.max(mem.champ, 1);

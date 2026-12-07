@@ -39,14 +39,16 @@ export const CLUB_STAT_REGISTRY: readonly StatDef[] = Object.freeze([
   { code: 'gf', name: '進球', icon: 'ball', format: 'int', scope: ['club'], hex: false, derived: false },
   { code: 'ga', name: '失球', icon: 'ball', format: 'int', scope: ['club'], hex: false, derived: false },
   { code: 'gd', name: '淨勝', icon: 'ball', format: 'int', scope: ['club'], hex: false, derived: true },
-  { code: 'cs', name: '零封', icon: 'shield', format: 'int', scope: ['club'], hex: false, derived: false },
+  { code: 'cs', name: '零封', icon: 'shield', format: 'int', scope: ['club', 'member'], hex: false, derived: false },
   { code: 'champ', name: '冠軍', icon: 'crown', format: 'int', scope: ['club', 'member'], hex: true, derived: false },
   { code: 'best', name: '最佳名次', icon: 'medal', format: 'rank', scope: ['club'], hex: false, derived: false },
   { code: 'g', name: '進球', icon: 'ball', format: 'int', scope: ['club', 'member'], hex: true, derived: false },
   { code: 'gpa', name: '場均進球', icon: 'ball', format: 'decimal2', scope: ['member'], hex: true, derived: true },
   { code: 'y', name: '黃牌', icon: 'card', format: 'int', scope: ['club', 'member'], hex: false, derived: false },
   { code: 'r', name: '紅牌', icon: 'card', format: 'int', scope: ['club', 'member'], hex: false, derived: false },
-  { code: 'disc', name: '紀律分', icon: 'balance', format: 'score100', scope: ['member'], hex: true, derived: true }
+  { code: 'disc', name: '紀律分', icon: 'balance', format: 'score100', scope: ['member'], hex: true, derived: true },
+  // 站長 12-07 定案六軸：零封率取代參賽賽事（成員 cs＝登錄場次中本隊失球 0 的場數）
+  { code: 'csr', name: '零封率', icon: 'shield', format: 'percent', scope: ['member'], hex: true, derived: true }
 ].map(d => Object.freeze(d)) as StatDef[]);
 
 /** 第二批保留代號（計畫書 §4.2）：還沒有資料來源，不得拿來存別的意思。 */
@@ -61,9 +63,12 @@ export const CLUB_SUM_CODES: readonly string[] = Object.freeze(storedCodes('club
 /** 成員層級存的代號（不含衍生值）。 */
 export const MEMBER_CODES: readonly string[] = Object.freeze(storedCodes('member'));
 
-/** 六軸設定清單（計畫書 §4.6；換軸只改這裡）。 */
-export const HEX_DEFAULT: readonly string[] = Object.freeze(['comps', 'reg', 'g', 'gpa', 'disc', 'wr']);
-export const HEX_NON_COMPETITIVE: readonly string[] = Object.freeze(['comps', 'reg', 'g', 'gpa', 'disc', 'champ']);
+/**
+ * 六軸設定清單（計畫書 §4.6；換軸只改這裡）。
+ * 站長 2026-12-07 定案：零封率取代參賽賽事；非競技類不顯示勝率，以參賽賽事補上（取代計畫書原清單 comps/reg/g/gpa/disc/wr｜champ）。
+ */
+export const HEX_DEFAULT: readonly string[] = Object.freeze(['reg', 'g', 'gpa', 'disc', 'wr', 'csr']);
+export const HEX_NON_COMPETITIVE: readonly string[] = Object.freeze(['reg', 'g', 'gpa', 'disc', 'comps', 'csr']);
 
 /**
  * 衍生值（計畫書 §4.1、§4.4）。分母為 0 回 null（畫面不顯示、不畫六邊形），不回 0。
@@ -71,6 +76,7 @@ export const HEX_NON_COMPETITIVE: readonly string[] = Object.freeze(['comps', 'r
  * - gd：gf − ga。
  * - gpa：g／reg，小數 2 位。
  * - disc：clamp(round(100 − 50 ×（y＋3r）÷ reg), 0, 100)。
+ * - csr：成員 cs／reg，0～100 整數（四捨五入）。
  */
 export function derivedStat(code: string, s: Record<string, number | undefined>, scope: StatScope): number | null {
   const n = (k: string) => (typeof s[k] === 'number' && Number.isFinite(s[k]) ? (s[k] as number) : 0);
@@ -83,6 +89,8 @@ export function derivedStat(code: string, s: Record<string, number | undefined>,
       return n('gf') - n('ga');
     case 'gpa':
       return n('reg') > 0 ? Math.round((n('g') * 100) / n('reg')) / 100 : null;
+    case 'csr':
+      return scope === 'member' && n('reg') > 0 ? Math.round((n('cs') * 100) / n('reg')) : null;
     case 'disc': {
       if (n('reg') <= 0) return null;
       const v = Math.round(100 - (50 * (n('y') + 3 * n('r'))) / n('reg'));

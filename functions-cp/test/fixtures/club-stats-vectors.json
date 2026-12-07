@@ -11,17 +11,20 @@
     { "code": "gf", "format": "int", "scope": ["club"], "hex": false, "derived": false },
     { "code": "ga", "format": "int", "scope": ["club"], "hex": false, "derived": false },
     { "code": "gd", "format": "int", "scope": ["club"], "hex": false, "derived": true },
-    { "code": "cs", "format": "int", "scope": ["club"], "hex": false, "derived": false },
+    { "code": "cs", "format": "int", "scope": ["club", "member"], "hex": false, "derived": false },
     { "code": "champ", "format": "int", "scope": ["club", "member"], "hex": true, "derived": false },
     { "code": "best", "format": "rank", "scope": ["club"], "hex": false, "derived": false },
     { "code": "g", "format": "int", "scope": ["club", "member"], "hex": true, "derived": false },
     { "code": "gpa", "format": "decimal2", "scope": ["member"], "hex": true, "derived": true },
     { "code": "y", "format": "int", "scope": ["club", "member"], "hex": false, "derived": false },
     { "code": "r", "format": "int", "scope": ["club", "member"], "hex": false, "derived": false },
-    { "code": "disc", "format": "score100", "scope": ["member"], "hex": true, "derived": true }
+    { "code": "disc", "format": "score100", "scope": ["member"], "hex": true, "derived": true },
+    { "code": "csr", "format": "percent", "scope": ["member"], "hex": true, "derived": true }
   ],
+  "hexDefault": ["reg", "g", "gpa", "disc", "wr", "csr"],
+  "hexNonCompetitive": ["reg", "g", "gpa", "disc", "comps", "csr"],
   "clubSumCodes": ["comps", "mp", "w", "d", "l", "gf", "ga", "cs", "champ", "g", "y", "r"],
-  "memberCodes": ["comps", "reg", "w", "d", "l", "champ", "g", "y", "r"],
+  "memberCodes": ["comps", "reg", "w", "d", "l", "cs", "champ", "g", "y", "r"],
   "derived": [
     { "code": "disc", "scope": "member", "in": { "reg": 10, "y": 0, "r": 0 }, "out": 100 },
     { "code": "disc", "scope": "member", "in": { "reg": 10, "y": 2, "r": 0 }, "out": 90 },
@@ -33,7 +36,10 @@
     { "code": "wr", "scope": "member", "in": { "reg": 0, "w": 0 }, "out": null },
     { "code": "gpa", "scope": "member", "in": { "reg": 4, "g": 3 }, "out": 0.75 },
     { "code": "gpa", "scope": "member", "in": { "reg": 0, "g": 3 }, "out": null },
-    { "code": "gd", "scope": "club", "in": { "gf": 9, "ga": 12 }, "out": -3 }
+    { "code": "gd", "scope": "club", "in": { "gf": 9, "ga": 12 }, "out": -3 },
+    { "code": "csr", "scope": "member", "in": { "reg": 5, "cs": 2 }, "out": 40 },
+    { "code": "csr", "scope": "member", "in": { "reg": 3, "cs": 1 }, "out": 33 },
+    { "code": "csr", "scope": "member", "in": { "reg": 0, "cs": 0 }, "out": null }
   ],
   "paths": {
     "dirtyCollection": "cpClubDirty",

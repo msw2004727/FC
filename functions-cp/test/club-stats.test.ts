@@ -10,6 +10,8 @@ import {
   DIRTY_COLLECTION,
   MEMBERS_COLLECTION,
   MEMBER_CODES,
+  HEX_DEFAULT,
+  HEX_NON_COMPETITIVE,
   PUBLIC_COLLECTION,
   RESERVED_STAT_CODES,
   derivedStat,
@@ -90,6 +92,9 @@ describe('登錄表與共用向量', () => {
       .toEqual(V.registry);
     expect([...CLUB_SUM_CODES]).toEqual(V.clubSumCodes);
     expect([...MEMBER_CODES]).toEqual(V.memberCodes);
+    expect([...HEX_DEFAULT]).toEqual(V.hexDefault);
+    expect([...HEX_NON_COMPETITIVE]).toEqual(V.hexNonCompetitive);
+    for (const code of [...HEX_DEFAULT, ...HEX_NON_COMPETITIVE]) expect(CLUB_STAT_REGISTRY.find(d => d.code === code)?.hex).toBe(true);
   });
   it('代號不重複、不占用第二批保留代號', () => {
     const codes = CLUB_STAT_REGISTRY.map(d => d.code);
@@ -150,8 +155,8 @@ describe('computeContribution', () => {
   it('成員：登錄場次只算 confirmed（棄權、取消、未賽都不算）；沒帳號的球員不進成員', () => {
     const c = computeContribution(baseSources(), SINCE)!;
     expect(Object.keys(c.members).sort()).toEqual(['u1', 'u2']);
-    expect(c.members.u1).toEqual({ comps: 1, reg: 3, w: 1, d: 1, l: 1, champ: 0, g: 2, y: 1, r: 0 });
-    expect(c.members.u2).toEqual({ comps: 1, reg: 3, w: 1, d: 1, l: 1, champ: 0, g: 1, y: 0, r: 1 });
+    expect(c.members.u1).toEqual({ comps: 1, reg: 3, w: 1, d: 1, l: 1, cs: 1, champ: 0, g: 2, y: 1, r: 0 });
+    expect(c.members.u2).toEqual({ comps: 1, reg: 3, w: 1, d: 1, l: 1, cs: 1, champ: 0, g: 1, y: 0, r: 1 });
   });
   it('冠軍：已結束、名次 1 恰好一隊、未待裁定才算；成員同列冠軍', () => {
     const ended = baseSources({ comp: comp({ endedAt: ts(SINCE + 5) }) });
@@ -212,6 +217,7 @@ describe('computeContribution', () => {
     s.rosterByEn[EN_A2] = [{ plId: pl('q'), uid: 'u1' }];
     const c = computeContribution(s, SINCE)!;
     expect(c.club).toMatchObject({ comps: 1, mp: 5, w: 3, cs: 2 });
+    expect(c.members.u1).toMatchObject({ comps: 1, reg: 4, cs: 2 }); // 成員零封兩隊相加（站長 12-07 六軸）
     expect(c.card.rank).toBe(1);
     expect(c.members.u1).toMatchObject({ comps: 1, reg: 4, w: 2 });
   });
