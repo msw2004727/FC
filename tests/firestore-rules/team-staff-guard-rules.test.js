@@ -78,6 +78,18 @@ describe('T-090i user-created staff assignment needs membership', () => {
     await assertFails(write(asLeader(['captain', 'member']), 'captain'));
   });
 
+  // 第 3 批 Opus 逐行審 P3-2：isUserCreatedStaffChangeSafe 的新增名單排除本人，且本批起套用到所有俱樂部；
+  // 鎖定「幹部不能自升、非現任主席的舊建立者不能自加」，日後放寬幹部白名單時才會被抓到。
+  test('coach cannot add themselves to leaderUids; leader cannot add themselves to coachUids', async () => {
+    await assertFails(write(asLeader(['captain', 'coach']), 'coach'));
+    await assertFails(write(asCoach(['coach', 'captain']), 'captain'));
+  });
+  test('legacy team: creator who is no longer the current captain cannot add themselves as staff', async () => {
+    await seedLegacy({ creatorUid: 'oldcreator', ownerUid: 'oldcreator' });
+    await assertFails(write(asCoach(['coach', 'oldcreator']), 'oldcreator'));
+    await assertFails(write(asLeader(['captain', 'oldcreator']), 'oldcreator'));
+  });
+
   test('non-list staff values are rejected', async () => {
     await assertFails(write({ coachUids: 'member' }));
     await assertFails(write({ leaderUids: null }));

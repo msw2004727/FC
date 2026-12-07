@@ -18,7 +18,8 @@ function isUserCreatedTeam(teamData) {
 
 // 12-07 俱樂部統一 §13.7（站長 §3.1370 只認現任主席；顧問 §3.1371）：擁有者＝captainUid 本人；
 // captainUid 不是非空白字串時才認 creatorUid／ownerUid。嚴格相等、不 trim uid，對齊 Rules isTeamOwner／teamHasCaptain。
-// 取代 deleteTeam／removeTeamMember 各自的「OWNER_FIELDS 任一」；transferUserTeam（第 1 批已上線）用同一句規則的 isTransferOwner。
+// 取代 deleteTeam／removeTeamMember 各自的「OWNER_FIELDS 任一」；transferUserTeam（第 1 批已上線）的 isTransferOwner 同一句規則，
+// 但「有沒有主席」用 normalizeId 判斷：captainUid 含 /、等於 . 或 ..、__x__ 或過長時視為沒有主席（此處視為有），非管理員寫不到 captainUid，正式資料無此值（O7，下次動 Functions 時統一）。
 function isCurrentTeamOwner(teamData, uid) {
   if (!teamData || typeof uid !== "string" || !uid) return false;
   const captain = teamData.captainUid;

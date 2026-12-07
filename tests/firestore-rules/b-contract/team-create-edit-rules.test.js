@@ -409,8 +409,8 @@ describe("編輯基本資料：完整欄位（含管理欄位）只限全隊管�
     "%s 寫入完整基本資料與圖片契約",
     async (_label, uid, ownerFields, allowed) => {
       if (Object.keys(ownerFields).length > 0) {
-        // creator／owner 案例各自只加一個身分欄位；
-        // captainUid 仍是 CAP，確保成功來源不是主席身分。
+        // creator／owner 案例各自只加一個身分欄位（部分案例另把 captainUid 設成空字串、null 或空白）；
+        // 完整版本現在只有全隊管理會成功（12-07 俱樂部統一，取代原「captainUid 仍是 CAP」說明）。
         await testEnv.withSecurityRulesDisabled(async (ctx) => {
           await updateDoc(
             doc(ctx.firestore(), "teams", TEAM_MAIN),
