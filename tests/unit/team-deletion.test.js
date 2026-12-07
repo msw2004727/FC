@@ -40,8 +40,8 @@ function seedDocs(extra = {}) {
       creatorUid: "U-creator", ownerUid: "U-owner",
     },
     "teams/tm_other": { id: "tm_other", name: "別隊", captainUid: "U-othercap" },
-    "users/U-cap": { uid: "U-cap", displayName: "主席", role: "captain", ...inTeam() },
-    "users/U-lead": { uid: "U-lead", displayName: "經理", role: "coach", ...inTeam() },
+    "users/U-cap": { uid: "U-cap", displayName: "主席甲", role: "captain", ...inTeam() },
+    "users/U-lead": { uid: "U-lead", displayName: "經理乙", role: "coach", ...inTeam() },
     "users/U-coach": { uid: "U-coach", displayName: "教練", role: "coach", ...inTeam() },
     "users/U-m1": { uid: "U-m1", displayName: "小明", role: "user", ...inTeam() },
     "users/U-m2": { uid: "U-m2", role: "user", teamId: TEAM, teamName: "待刪俱樂部" },
@@ -216,7 +216,7 @@ describe("deleteTeam 邏輯 id 加固（審查 P3-1）", () => {
   test("測試同步更新：舊資料以唯一邏輯 id 呼叫 → 刪隊並清理舊成員", async () => {
     const docs = {
       "teams/doc_x": { id: "tm_logic", name: "舊制隊", captainUid: "U-cap" },
-      "users/U-cap": { uid: "U-cap", displayName: "主席", role: "captain", teamId: "tm_logic", teamIds: ["tm_logic"], teamNames: ["舊制隊"] },
+      "users/U-cap": { uid: "U-cap", displayName: "主席甲", role: "captain", teamId: "tm_logic", teamIds: ["tm_logic"], teamNames: ["舊制隊"] },
     };
     const { call, fake } = setup({ docs });
     await expect(call({ teamId: "tm_logic" })).resolves.toMatchObject({ ok: true, alreadyDeleted: false });
@@ -334,7 +334,7 @@ describe("deleteTeam 終驗補強（Opus 終驗 F-1／F-3／F-4／M11／M12）",
   test("M11：呼叫者是非 canonical 文件（docId≠uid）→ 其降級仍延後到最後一批，角色寫在文件 id、站內信寫在 uid 路徑", async () => {
     const docs = withoutStaffMembership(seedDocs());
     delete docs["users/U-cap"];
-    docs["users/doc-cap"] = { uid: "U-cap", displayName: "主席", role: "captain" };
+    docs["users/doc-cap"] = { uid: "U-cap", displayName: "主席甲", role: "captain" };
     const { call, fake } = setup({ docs });
     await call();
     const lastCommit = fake.state.commits.length;
@@ -623,7 +623,7 @@ describe("deleteTeam roleChangedUids（資訊性回傳欄位：本次呼叫內�
   test("(d) 契約形狀：陣列、元素為字串、是邏輯 uid（非文件 id）、不含其他個資", async () => {
     const docs = withoutStaffMembership(seedDocs());
     delete docs["users/U-cap"];
-    docs["users/doc-cap"] = { uid: "U-cap", displayName: "主席", role: "captain" }; // 呼叫者是非 canonical 文件
+    docs["users/doc-cap"] = { uid: "U-cap", displayName: "主席甲", role: "captain" }; // 呼叫者是非 canonical 文件
     const { call } = setup({ docs });
     const result = await call();
     expect(Array.isArray(result.roleChangedUids)).toBe(true);
@@ -632,7 +632,7 @@ describe("deleteTeam roleChangedUids（資訊性回傳欄位：本次呼叫內�
     expect(result.roleChangedUids).not.toContain("doc-cap");
     expect(Object.keys(result).sort()).toEqual(["alreadyDeleted", "cleanedMembers", "ok", "roleChangedUids", "roleChanges", "roleSkipped", "skippedNotifies"]);
     const text = JSON.stringify(result);
-    ["主席", "經理", "教練", "doc-cap", "待刪俱樂部"].forEach((needle) => expect(text).not.toContain(needle));
+    ["主席甲", "經理乙", "教練", "doc-cap", "待刪俱樂部"].forEach((needle) => expect(text).not.toContain(needle));
   });
 
   test("partial 時 roleChangedUids 為空陣列（churning／失敗為拋錯，不回傳此欄位）", async () => {
@@ -893,7 +893,7 @@ describe("deleteTeam Phase 2／3：幹部角色重算（排除本隊）與站內
     expect(fake.list("users/U-cap/inbox")).toEqual([INBOX_ID]);
     expect(fake.get(`users/U-cap/inbox/${INBOX_ID}`)).toMatchObject({
       title: "身份變更通知",
-      body: "恭喜 主席！您的身份已變更為「一般用戶」。",
+      body: "恭喜 主席甲！您的身份已變更為「一般用戶」。",
       type: "private",
       typeName: "私訊",
       senderName: "系統",
@@ -903,8 +903,8 @@ describe("deleteTeam Phase 2／3：幹部角色重算（排除本隊）與站內
     });
     const roleLogs = fake.writesTo("operationLogs/").map((item) => item.data).filter((item) => item.type === "role");
     expect(roleLogs).toHaveLength(3);
-    expect(roleLogOf(fake, "主席")).toMatchObject({
-      typeName: "角色變更", content: "主席 自動調整為「一般用戶」（原：主席）", actorUid: "U-cap", source: "callable", operator: "主席",
+    expect(roleLogOf(fake, "主席甲")).toMatchObject({
+      typeName: "角色變更", content: "主席甲 自動調整為「一般用戶」（原：主席）", actorUid: "U-cap", source: "callable", operator: "主席甲",
     });
     roleLogs.forEach((item) => expect(item.content).not.toMatch(/U-/));
   });
@@ -912,7 +912,7 @@ describe("deleteTeam Phase 2／3：幹部角色重算（排除本隊）與站內
   test("幹部文件 id 與 uid 不同（非 canonical）：角色寫在文件 id，站內信寫在 users/{uid}/inbox", async () => {
     const docs = withoutStaffMembership(seedDocs());
     delete docs["users/U-lead"];
-    docs["users/doc-lead"] = { uid: "U-lead", displayName: "經理", role: "coach" };
+    docs["users/doc-lead"] = { uid: "U-lead", displayName: "經理乙", role: "coach" };
     const { call, fake } = setup({ docs });
     await call();
     expect(fake.get("users/doc-lead").role).toBe("user");
@@ -944,7 +944,7 @@ describe("deleteTeam Phase 2／3：幹部角色重算（排除本隊）與站內
     }));
     const { call, fake } = setup({ docs });
     await call();
-    expect(fake.get(`users/U-cap/inbox/${INBOX_ID}`)).toMatchObject({ title: "自訂標題", body: "主席 現為 一般用戶" });
+    expect(fake.get(`users/U-cap/inbox/${INBOX_ID}`)).toMatchObject({ title: "自訂標題", body: "主席甲 現為 一般用戶" });
   });
 
   test("完全沒有樣板 → 角色照改、opLog 照寫，只是不發站內信", async () => {
@@ -1107,7 +1107,7 @@ describe("deleteTeam 站內信 origin、截斷與 log 遮罩（T-062-2b）", () 
         creatorUid: "U-cap",
         ownerUid: "U-cap",
       },
-      "users/U-cap": { uid: "U-cap", displayName: "主席", role: "captain" },
+      "users/U-cap": { uid: "U-cap", displayName: "主席甲", role: "captain" },
     };
     for (let i = 0; i < extraCount; i += 1) {
       const uid = `U-n${String(i).padStart(4, "0")}`;
@@ -1200,7 +1200,7 @@ describe("deleteTeam 站內信 origin、截斷與 log 遮罩（T-062-2b）", () 
     const docs = withoutStaffMembership(seedDocs());
     docs[TEAM_PATH] = { ...docs[TEAM_PATH], captainUid: CALLER };
     delete docs["users/U-cap"];
-    docs[`users/${CALLER}`] = { uid: CALLER, displayName: "主席", role: "captain" };
+    docs[`users/${CALLER}`] = { uid: CALLER, displayName: "主席甲", role: "captain" };
     docs["users/U-lead"] = { ...docs["users/U-lead"], role: "user" };
     docs["teams/tm_other"] = { id: "tm_other", name: "別隊", captainUid: "U-lead" };
     const logger = createLogger();
