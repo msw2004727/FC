@@ -188,6 +188,13 @@ describe('俱樂部賽事數據：重算與投影', () => {
     expect((await pub())?.club.g).toBe(2);
   });
 
+  it('沒有正本也沒有投影的俱樂部成員異動（最常見）：回 none、主庫 0 寫', async () => {
+    await adminDb().doc(`cpClubDirty/${TEAM}__proj`).set({ kind: 'proj', teamId: TEAM, dirtyAt: FieldValue.serverTimestamp() });
+    expect(await drain()).toEqual(['proj:none']);
+    expect(await pub()).toBeNull();
+    expect(await mem()).toBeNull();
+  });
+
   it('刪除事件 0 讀 0 寫', async () => {
     const meter = new ReadMeter();
     expect(await handleClubDirty(deps({ meter }), `${TEAM}__${CID}`, null, SINCE)).toBe('deleted-event');
@@ -330,6 +337,11 @@ describe('成員異動、刪帳號、俱樂部刪除（投影只收目前成員�
     const p = await pub();
     expect(p).toMatchObject({ deleted: true, version: 1 });
     expect(Object.keys(p!).sort()).toEqual(['deleted', 'stamp', 'updatedAt', 'version']);
+    expect(await mem()).toBeNull();
+    // 再來一輪：同版本墓碑只推進戳記
+    await projMark();
+    expect(await drain()).toEqual(['proj:stamp-only']);
+    expect(await pub()).toMatchObject({ deleted: true, version: 1 });
     expect(await mem()).toBeNull();
     const r = await runClubStatsDaily(deps(), false);
     expect(r.clubStatsMemberCountDrift).toBe(0);

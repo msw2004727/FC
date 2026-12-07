@@ -10,7 +10,10 @@
  *    B 投影（{teamId}__proj）：交易外讀正本、主站 teams 與成員 users（顧問第 1 點：不在交易內鎖 users）；
  *      主庫交易內只讀寫 clubCompStats/{teamId} 那一份比對戳記，同交易寫 clubCompMembers/{teamId}；
  *      最後 asia-main 交易「dirtyAt 沒變才刪標記」。
- * 3. 每日對帳（cpDaily 呼叫 runClubStatsDaily）：殘留標記重觸發、近 30 天正本與主庫版本比對、成員人數比對。
+ *      沒有正本或俱樂部已刪：公開那份寫墓碑（deleted:true＋戳記，不含數字與 uid）、成員那份刪掉；
+ *      從沒有正本也沒有投影的俱樂部（多數成員異動）0 寫。
+ *    兩個工作者都先在交易外看一次標記：已被重寫或刪掉就不讀來源（正常輪多 1 讀，換掉過時輪的整段讀取）。
+ * 3. 每日對帳（cpDaily 呼叫 runClubStatsDaily）：殘留標記重觸發、近 30 天正本與主庫版本比對、成員人數比對（已刪俱樂部的墓碑略過）。
  *
  * 不記 uid；log 只帶遮罩後的 teamId 與 cid。
  */
@@ -362,7 +365,7 @@ export async function projectClub(deps: CpDeps, teamId: string, startDirtyAt: un
       tx.update(pubRef, meta);
       return 'stamp-only' as const;
     }
-    if (approxSize(pub) + approxSize(mem) > DOC_SIZE_WARN) logger.error('cpClubStats projection near size limit', { teamId: maskTeamId(teamId) });
+    if (approxSize(pub) > DOC_SIZE_WARN || approxSize(mem) > DOC_SIZE_WARN) logger.error('cpClubStats projection near size limit', { teamId: maskTeamId(teamId) });
     tx.set(pubRef, { ...pub, ...meta, pubHash, memHash, since: CLUB_STATS_SINCE_MS });
     tx.set(memRef, { ...mem, version: agg.version, stamp, updatedAt: FieldValue.serverTimestamp() });
     return 'written' as const;
