@@ -315,11 +315,14 @@ describe("B4 賽事管理真實授權 helper", () => {
 });
 
 describe("B2 教學守門", () => {
-  test.each(["user", "coach", "captain", "admin", "super_admin"])("自建隊伍 %s 即使全域權限仍拒絕", (role) => {
+  // 12-07 俱樂部統一（Q1 課程這一半）：自建隊伍的幹部仍拒絕；取代「全域權限也拒絕」，super_admin／team.manage_all 可操作。
+  test.each(["user", "coach", "captain", "admin", "super_admin"])("自建隊伍 %s：只當幹部仍拒絕；有全域權限可操作", (role) => {
     const store = createStore();
     const ctx = load(store);
-    expect(ctx.hasEduCourseStaffAccess({ createdVia: "user_capability", captainUid: "uidCaller" },
-      "uidCaller", { ...access(["team.manage_all"], true), role })).toBe(false);
+    const team = { createdVia: "user_capability", captainUid: "uidCaller" };
+    expect(ctx.hasEduCourseStaffAccess(team, "uidCaller", { ...access(), role })).toBe(false);
+    expect(ctx.hasEduCourseStaffAccess(team, "uidCaller", { ...access(["team.manage_all"]), role })).toBe(true);
+    expect(ctx.hasEduCourseStaffAccess({ createdVia: "user_capability" }, "uidCaller", { ...access([], true), role })).toBe(true);
     expect(store.reads).toHaveLength(0);
   });
   test.each(["admin", undefined])("管理端／legacy %s 保留職員與全域管理路徑", (createdVia) => {

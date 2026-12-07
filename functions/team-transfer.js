@@ -7,9 +7,15 @@
  * 同一個 transaction（先讀後寫）：去重文件、俱樂部、兩位使用者都在交易內讀，並發轉移只會成功一次。
  * users 形狀比照 reviewTeamJoin：teamIds 不變，teamId／teamName 空才補；不觸發角色自動升級（B5）。
  * 站內信在交易提交後發出，失敗不回滾轉移（R-CF-003）。
+ * 2026-12-07 俱樂部統一（站長 Q3，取代上段「只限 user_capability、只限擁有者本人」）：
+ *  - 所有俱樂部都能用；呼叫者須為 OWNER_FIELDS 本人，或 admin／super_admin／有效 team.manage_all（代轉）。
+ *  - 代轉時「舊經理」＝文件 captainUid（可為空），降級與通知對象是舊經理，不是呼叫者。
+ *  - 新經理的自建上限只在被轉的俱樂部是自建時檢查（防繞過 createUserTeam 上限）。
+ *  - 會籍比對文件 id 或舊格式公開 id（teams.id 欄位）；users 主隊補值沿用比對到的那個 id。
  */
 
-const { normalizeId, isUserCreatedTeam, isUserCreatedTeamOwner, ROLE_LABELS } = require("./team-membership-core");
+const { normalizeId, isUserCreatedTeam, ROLE_LABELS } = require("./team-membership-core");
+const { hasEffectivePermission } = require("./team-permission");
 const { buildInboxMessageDoc } = require("./inbox-message-doc");
 const { formatTaipeiDateTime } = require("./notification-fields");
 const { MAX_USER_CREATED_TEAMS } = require("./user-team-create");
@@ -25,6 +31,24 @@ const DEDUPE_TTL_MS = 24 * 60 * 60 * 1000;
 
 const isPlainObject = value => value !== null && typeof value === "object" && !Array.isArray(value);
 const isBlank = value => value === undefined || value === null || (typeof value === "string" && !value.trim());
+const ADMIN_ROLES = new Set(["admin", "super_admin"]);
+
+// 不分建立來源：OWNER_FIELDS 任一嚴格等於 uid（同 deleteTeam isTeamOwner）。
+function isTeamOwnerAnySource(team, uid) {
+  return typeof uid === "string" && uid.length > 0 && OWNER_FIELDS.some(field => team[field] === uid);
+}
+
+// 會籍 id：文件 id 優先；非自建俱樂部另認舊格式公開 id（teams.id 欄位），自建俱樂部只認文件 id（同通知本隊檢查 teamMemberIds）。
+// 回傳 users.teamIds 中實際比對到的那個，查無回空字串。
+function findMembershipId(userData, teamDocId, team) {
+  // Opus 審 F3：非自建俱樂部另認單數 users.teamId（舊格式成員可能只有它，同 Rules isTeamMemberUid）；自建維持只認 teamIds。
+  const ids = Array.isArray(userData?.teamIds) ? [...userData.teamIds] : [];
+  if (!isUserCreatedTeam(team) && typeof userData?.teamId === "string" && userData.teamId) ids.push(userData.teamId);
+  if (ids.includes(teamDocId)) return teamDocId;
+  if (isUserCreatedTeam(team)) return "";
+  const publicId = typeof team?.id === "string" ? team.id.trim() : "";
+  return publicId && ids.includes(publicId) ? publicId : "";
+}
 
 function buildDedupeId(callerUid, requestId) {
   return `team_transfer_${callerUid}_${requestId}`;
@@ -87,7 +111,32 @@ function buildPrimaryTeamFill(userData, teamId, teamName) {
   return null;
 }
 
-function buildTransferNotices({ teamName, oldName, newName }) {
+function buildTransferNotices({ teamName, oldName, newName, byAdmin = false, actorName = "" }) {
+  // 非經理本人的擁有者（舊格式俱樂部的 creatorUid／ownerUid）轉移時，以操作者名義通知。
+  if (!byAdmin && actorName) {
+    return {
+      newOwner: {
+        title: "俱樂部經理轉移",
+        body: `「${actorName}」已將「${teamName}」俱樂部的經理轉移給您。`,
+      },
+      oldOwner: {
+        title: "俱樂部經理轉移",
+        body: `「${actorName}」已將「${teamName}」俱樂部的經理轉移給「${newName}」，您仍保留一般成員身分。`,
+      },
+    };
+  }
+  if (byAdmin) {
+    return {
+      newOwner: {
+        title: "俱樂部經理轉移",
+        body: `管理員已將「${teamName}」俱樂部的經理轉移給您。`,
+      },
+      oldOwner: {
+        title: "俱樂部經理轉移",
+        body: `管理員已將「${teamName}」俱樂部的經理轉移給「${newName}」，您仍保留一般成員身分。`,
+      },
+    };
+  }
   return {
     newOwner: {
       title: "俱樂部經理轉移",
@@ -180,7 +229,7 @@ function createTransferUserTeamHandler({
       // 保留 SDK retry：交易內不得把 ABORTED 轉成 HttpsError。
       committed = await db.runTransaction(async tx => {
         attempts += 1;
-        // 先全部讀（4 次單文件讀＋1 次上限查詢，查詢最多回 maxUserCreatedTeams+1 份），再寫。
+        // 先全部讀（擁有者本人：4 次單文件讀；代轉另加角色權限、個別授權、舊經理各 1 次；自建俱樂部另加 1 次上限查詢），再寫。
         stage = "dedupe";
         const dedupe = await tx.get(dedupeRef);
         // 冪等先於權限：已成功的請求重送時呼叫者已不是擁有者，仍回同一結果、不重寫、不重發通知。
@@ -196,40 +245,70 @@ function createTransferUserTeamHandler({
         const teamSnap = await tx.get(teamRef);
         if (!teamSnap.exists) fail("not-found", "TEAM_NOT_FOUND");
         const team = teamSnap.data() || {};
-        // legacy（無 createdVia）與管理端建立的俱樂部一律拒絕；createdVia 由 createUserTeam 寫入、Rules 不可改。
-        if (!isUserCreatedTeam(team)) fail("failed-precondition", "TEAM_NOT_USER_CREATED");
-        stage = "authorization";
-        if (!isUserCreatedTeamOwner(team, callerUid)) fail("permission-denied", "TEAM_TRANSFER_DENIED");
+        // 12-07 俱樂部統一：不再拒絕 legacy 與管理端建立的俱樂部（站長 Q3）。
+        const userCreated = isUserCreatedTeam(team);
 
         stage = "users";
         const callerSnap = await tx.get(callerRef);
-        const newOwnerSnap = await tx.get(newOwnerRef);
         const callerData = callerSnap.exists ? callerSnap.data() || {} : {};
         if (hasForeignIdentity(callerData, callerUid)) fail("failed-precondition", "USER_IDENTITY_MISMATCH");
+        const role = typeof callerData.role === "string" ? callerData.role.trim() : "";
+
+        stage = "authorization";
+        const callerIsOwner = isTeamOwnerAnySource(team, callerUid);
+        let byAdmin = false;
+        if (!callerIsOwner) {
+          // 代轉：admin／super_admin，或 Rules 語意的有效 team.manage_all（只讀角色權限文件與個別授權，不回退預設權限）。
+          if (!ADMIN_ROLES.has(role)) {
+            const roleId = normalizeId(role);
+            const roleDoc = roleId && role !== "user" ? await tx.get(db.collection("rolePermissions").doc(roleId)) : null;
+            const grant = await tx.get(db.collection("userPermissionGrants").doc(callerUid));
+            const sources = {
+              role,
+              roleDoc: roleDoc?.exists ? roleDoc.data() || {} : null,
+              grantDoc: grant.exists ? grant.data() || {} : null,
+            };
+            if (!hasEffectivePermission(sources, "team.manage_all")) fail("permission-denied", "TEAM_TRANSFER_DENIED");
+          }
+          byAdmin = true;
+        }
+        // 舊經理＝文件 captainUid；captainUid 空時，擁有者本人轉移＝呼叫者，代轉＝無（只設新經理）。
+        // （Flash 初審 #2：舊格式俱樂部的 creatorUid／ownerUid 可能不是 captainUid，不能把呼叫者當舊經理。）
+        const oldOwnerUid = normalizeId(team.captainUid) || (callerIsOwner ? callerUid : "");
+        if (newOwnerUid === oldOwnerUid) fail("invalid-argument", "TRANSFER_TO_SELF");
+
+        const newOwnerSnap = await tx.get(newOwnerRef);
         if (!newOwnerSnap.exists) fail("not-found", "NEW_OWNER_NOT_FOUND");
         const newOwnerData = newOwnerSnap.data() || {};
         if (hasForeignIdentity(newOwnerData, newOwnerUid)) fail("failed-precondition", "NEW_OWNER_IDENTITY_MISMATCH");
-        // 會籍只認 users.teamIds（自建俱樂部文件 id 即公開 id）。
-        if (!Array.isArray(newOwnerData.teamIds) || !newOwnerData.teamIds.includes(teamSnap.id)) {
-          fail("failed-precondition", "NEW_OWNER_NOT_MEMBER");
+        // 會籍認 users.teamIds 含文件 id 或舊格式公開 id。
+        const newOwnerMemberId = findMembershipId(newOwnerData, teamSnap.id, team);
+        if (!newOwnerMemberId) fail("failed-precondition", "NEW_OWNER_NOT_MEMBER");
+        let oldOwnerSnap = null;
+        if (oldOwnerUid && oldOwnerUid !== callerUid) {
+          oldOwnerSnap = await tx.get(db.collection("users").doc(oldOwnerUid));
         }
-        // 審查 P2：轉移不得繞過 createUserTeam 的每人自建上限；同一查詢、交易內、所有寫入之前。
-        stage = "quota";
-        const newOwnerOwned = await tx.get(db.collection("teams").where("creatorUid", "==", newOwnerUid)
-          .where("createdVia", "==", "user_capability").limit(maxUserCreatedTeams + 1));
-        if (newOwnerOwned.docs.length >= maxUserCreatedTeams) fail("resource-exhausted", "NEW_OWNER_TEAM_LIMIT");
+        const oldOwnerData = oldOwnerUid === callerUid ? callerData
+          : (oldOwnerSnap?.exists ? oldOwnerSnap.data() || {} : {});
+        // 審查 P2：轉移不得繞過 createUserTeam 的每人自建上限；只在被轉的是自建俱樂部時檢查（官方俱樂部不計入上限）。
+        if (userCreated) {
+          stage = "quota";
+          const newOwnerOwned = await tx.get(db.collection("teams").where("creatorUid", "==", newOwnerUid)
+            .where("createdVia", "==", "user_capability").limit(maxUserCreatedTeams + 1));
+          if (newOwnerOwned.docs.length >= maxUserCreatedTeams) fail("resource-exhausted", "NEW_OWNER_TEAM_LIMIT");
+        }
 
         const teamName = typeof team.name === "string" && team.name.trim() ? team.name.trim() : teamSnap.id;
         const newName = displayNameOf(newOwnerData);
-        const oldName = displayNameOf(callerData) || "經理";
-        const role = typeof callerData.role === "string" ? callerData.role.trim() : "";
+        const oldName = displayNameOf(oldOwnerData) || "經理";
         const operator = String(callerData.displayName || "").trim() || ROLE_LABELS[role] || "系統";
 
         // 舊經理降為一般成員：三個擁有者欄位與經理名字改為新經理；舊經理與新經理若在領隊／教練名單一併移除
-        // （新經理只剩經理身分，審查 P3）。
-        const afterOld = { ...team, ...buildStaffRemoval(team, callerUid) };
+        // （新經理只剩經理身分，審查 P3）。代轉時呼叫者（管理員）不動。
+        const oldRemoval = oldOwnerUid ? buildStaffRemoval(team, oldOwnerUid) : {};
+        const afterOld = { ...team, ...oldRemoval };
         const teamUpdate = {
-          ...buildStaffRemoval(team, callerUid),
+          ...oldRemoval,
           ...buildStaffRemoval(afterOld, newOwnerUid),
           ...Object.fromEntries(OWNER_FIELDS.map(field => [field, newOwnerUid])),
           captain: newName,
@@ -239,18 +318,22 @@ function createTransferUserTeamHandler({
 
         stage = "commit";
         tx.update(teamRef, nullifyUndefined(teamUpdate));
-        const newOwnerFill = buildPrimaryTeamFill(newOwnerData, teamSnap.id, teamName);
+        const newOwnerFill = buildPrimaryTeamFill(newOwnerData, newOwnerMemberId, teamName);
         if (newOwnerFill) tx.update(newOwnerRef, nullifyUndefined(newOwnerFill));
-        const callerTeamIds = Array.isArray(callerData.teamIds) ? callerData.teamIds : [];
-        const callerFill = callerSnap.exists && callerTeamIds.includes(teamSnap.id)
-          ? buildPrimaryTeamFill(callerData, teamSnap.id, teamName) : null;
-        if (callerFill) tx.update(callerRef, nullifyUndefined(callerFill));
+        // 舊經理保留會籍：只在 users 文件存在且本來就是成員時補主隊（代轉時讀的是舊經理文件，不是呼叫者）。
+        const oldOwnerExists = oldOwnerUid === callerUid ? callerSnap.exists : !!oldOwnerSnap?.exists;
+        const oldOwnerMemberId = oldOwnerUid ? findMembershipId(oldOwnerData, teamSnap.id, team) : "";
+        const oldOwnerFill = oldOwnerExists && oldOwnerMemberId
+          ? buildPrimaryTeamFill(oldOwnerData, oldOwnerMemberId, teamName) : null;
+        if (oldOwnerFill) tx.update(db.collection("users").doc(oldOwnerUid), nullifyUndefined(oldOwnerFill));
         tx.set(opRef, nullifyUndefined({
           ...buildOperationLogPayload({
             operator,
             type: "team_transfer",
             typeName: "轉移俱樂部經理",
-            content: `${oldName} 將「${teamName}」的經理轉移給「${newName || "成員"}」`,
+            content: byAdmin || oldOwnerUid !== callerUid
+              ? `${operator} 代為將「${teamName}」的經理由「${oldName}」轉移給「${newName || "成員"}」`
+              : `${oldName} 將「${teamName}」的經理轉移給「${newName || "成員"}」`,
             now: issuedAt,
           }),
           actorUid: callerUid,
@@ -267,13 +350,16 @@ function createTransferUserTeamHandler({
           expiresAt: new Date(now() + DEDUPE_TTL_MS),
         }));
 
-        const text = buildTransferNotices({ teamName, oldName, newName: newName || "成員" });
+        const actorName = !byAdmin && oldOwnerUid !== callerUid ? operator : "";
+        const text = buildTransferNotices({ teamName, oldName, newName: newName || "成員", byAdmin, actorName });
+        const notices = [{ kind: "newOwner", recipientUid: newOwnerUid, fromUid: callerUid, ...text.newOwner }];
+        // 舊經理通知：代轉且原本沒有經理（captainUid 空）時不發；舊經理 users 文件不存在也不發。
+        if (oldOwnerUid && oldOwnerExists) {
+          notices.push({ kind: "oldOwner", recipientUid: oldOwnerUid, fromUid: callerUid, ...text.oldOwner });
+        }
         return {
           response: { ok: true, teamId: teamSnap.id, newOwnerUid, deduplicated: false },
-          notices: [
-            { kind: "newOwner", recipientUid: newOwnerUid, fromUid: callerUid, ...text.newOwner },
-            { kind: "oldOwner", recipientUid: callerUid, fromUid: callerUid, ...text.oldOwner },
-          ],
+          notices,
         };
       });
     } catch (error) {

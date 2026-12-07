@@ -332,28 +332,32 @@ describe("T-090b 補帶 teamId 後的指派通知（真查詢＋決策）", () =
     source, keys, ctx: makeCtx({ ...ctx }), queries, ...inject,
   });
 
-  test("經理本人轉移經理後（legacy）：送給新經理的 captain 指派與 role_upgrade 為 record 放行，隊伍只讀一次", async () => {
-    const { queries, db } = setup({ "teams/t1": { ...TEAM, captainUid: "uidNewCap" } });
+  // 12-07 俱樂部統一（Q6 一律限本隊）：取代「legacy 經理轉移後舊經理 record 放行」——舊經理已不是幹部，
+  // 範圍收斂先擋下（log／enforce 都成功略過，不送）。新站經理轉移改由 transferUserTeam 伺服器自行通知。
+  test("經理本人轉移經理後（legacy）：舊經理已非幹部，captain 指派與 role_upgrade 成功略過，隊伍只讀一次", async () => {
+    const { queries, db } = setup({ "teams/t1": { ...TEAM, captainUid: "uidNewCap", creatorUid: "uidNewCap", ownerUid: "uidNewCap" } });
     const ctx = { callerUid: "uidCap", callerRole: "captain", recipientUid: "uidNewCap" };
     const assign = await run(queries, "team_role_assignment:captain", { teamId: "t1" }, ctx);
-    expect(assign).toMatchObject({ outcome: "record", relationId: "R5", reason: "caller_not_allowed" });
-    expect(assign.flags.callerNotAllowed).toBe(true);
+    expect(assign).toMatchObject({ outcome: "skip", relationId: "R5", reason: "team_scope_not_member" });
     expect(db.readsOf("teams/")).toHaveLength(1);
     const upgrade = await run(queries, "template:role_upgrade", { teamId: "t1", assignmentRole: "captain" }, ctx);
-    expect(upgrade).toMatchObject({ outcome: "record", relationId: "R5", reason: "caller_not_allowed" });
+    expect(upgrade).toMatchObject({ outcome: "skip", relationId: "R5", reason: "team_scope_not_member" });
   });
 
-  test("同一情境 enforce：deny（enforce 行為不變）", async () => {
-    const { queries } = setup({ "teams/t1": { ...TEAM, captainUid: "uidNewCap" } });
+  test("同一情境 enforce：同樣成功略過（範圍收斂在呼叫者檢查之前）", async () => {
+    const { queries } = setup({ "teams/t1": { ...TEAM, captainUid: "uidNewCap", creatorUid: "uidNewCap", ownerUid: "uidNewCap" } });
     const ctx = { callerUid: "uidCap", callerRole: "captain", recipientUid: "uidNewCap" };
     expect(await run(queries, "team_role_assignment:captain", { teamId: "t1" }, ctx, { modeOf: () => "enforce" }))
-      .toMatchObject({ outcome: "deny", reason: "caller_not_allowed" });
+      .toMatchObject({ outcome: "skip", reason: "team_scope_not_member" });
   });
 
-  test("team.create（無 team.manage_all）建立自己不在職員欄位的 legacy 俱樂部：三種指派與 role_upgrade 皆 allow", async () => {
+  test("team.create（無 team.manage_all）建立自己不在職員欄位的 legacy 俱樂部：收件者是成員時三種指派與 role_upgrade 皆 allow", async () => {
     const recipients = { captain: "uidCap", leader: "uidLead", coach: "uidCoach" };
     for (const role of ASSIGN) {
-      const { queries } = setup({ "userPermissionGrants/uidX": { permissions: ["team.create"] } });
+      const { queries } = setup({
+        "userPermissionGrants/uidX": { permissions: ["team.create"] },
+        [`users/${recipients[role]}`]: { teamIds: ["t1"] },
+      });
       const ctx = { callerUid: "uidX", callerRole: "coach", recipientUid: recipients[role] };
       expect(await run(queries, `team_role_assignment:${role}`, { teamId: "t1" }, ctx))
         .toMatchObject({ outcome: "allow", relationId: "R5" });
@@ -379,23 +383,47 @@ describe("T-090b 補帶 teamId 後的指派通知（真查詢＋決策）", () =
       .toMatchObject({ outcome: "deny", reason: "caller_not_allowed" });
   });
 
-  test("legacy 隊伍不存在（帶了 teamId 但查無）：呼叫者不合仍 deny，不改 record", async () => {
+  // Opus 審 F4：可管理所有俱樂部者（admin／super_admin／team.manage_all）可指派尚未入隊的人，通知不因「非成員」略過；team.create 不算。
+  test("官方俱樂部：可管理所有俱樂部者指派非成員不因非成員略過；team.create 持有者仍略過", async () => {
+    const OFF = { captainUid: "uidCap" };
+    for (const [callerUid, callerRole, extra] of [
+      ["uidAdm", "admin", {}],
+      ["uidSup", "super_admin", {}],
+      ["uidMgr", "coach", { "userPermissionGrants/uidMgr": { permissions: ["team.manage_all"] } }],
+    ]) {
+      const env = setup({ "teams/t1": OFF, "users/uidNew": { teamIds: [] }, ...extra });
+      const out = await run(env.queries, "team_role_assignment:coach", { teamId: "t1" }, { callerUid, callerRole, recipientUid: "uidNew" });
+      expect(out.reason).not.toBe("recipient_not_team_member");
+      expect(out.outcome).not.toBe("skip");
+    }
+    const tc = setup({ "teams/t1": OFF, "users/uidNew": { teamIds: [] }, "userPermissionGrants/uidX": { permissions: ["team.create"] } });
+    expect(await run(tc.queries, "team_role_assignment:coach", { teamId: "t1" }, { callerUid: "uidX", callerRole: "coach", recipientUid: "uidNew" }))
+      .toMatchObject({ outcome: "skip", reason: "recipient_not_team_member" });
+  });
+
+  test("legacy 隊伍不存在（帶了 teamId 但查無）：不 record 放行（反查命中幹部隊伍、收件者非成員則略過；是成員仍 deny）", async () => {
     const { queries } = setup();
     expect(await run(queries, "team_role_assignment:captain", { teamId: "t404" },
+      { callerUid: "uidCap", callerRole: "captain", recipientUid: "uidCap" }))
+      .toMatchObject({ outcome: "skip", reason: "team_scope_not_member" });
+    const member = setup({ "users/uidCap": { teamIds: ["t1"] } });
+    expect(await run(member.queries, "team_role_assignment:captain", { teamId: "t404" },
       { callerUid: "uidCap", callerRole: "captain", recipientUid: "uidCap" }))
       .toMatchObject({ outcome: "deny", reason: "caller_not_allowed" });
   });
 });
 
 describe("recipientMatchesAssignment", () => {
-  const { queries } = setup({ "teams/t1": { ...TEAM, leaderUids: undefined, leaderUid: "uidOldLead" } });
+  // 12-07 俱樂部統一：被指派的人一律須為成員，所以收件者都種成員。
+  const MEMBERS = Object.fromEntries(["uidCap", "uidOldLead", "uidCoach", "uidLead", "uidX"].map((uid) => [`users/${uid}`, { teamIds: ["t1"] }]));
+  const { queries } = setup({ "teams/t1": { ...TEAM, leaderUids: undefined, leaderUid: "uidOldLead" }, ...MEMBERS });
   const ctxFor = (role, recipientUid, extra = {}) => makeCtx({ source: `team_role_assignment:${role}`, keys: { teamId: "t1" }, recipientUid, ...extra });
 
   test("captain 對 captainUid；leader 對 leaderUids／leaderUid；coach 對 coachUids", async () => {
     expect(await queries.recipientMatchesAssignment(ctxFor("captain", "uidCap"))).toBe(true);
     expect(await queries.recipientMatchesAssignment(ctxFor("leader", "uidOldLead"))).toBe(true);
     expect(await queries.recipientMatchesAssignment(ctxFor("coach", "uidCoach"))).toBe(true);
-    const arr = setup();
+    const arr = setup(MEMBERS);
     expect(await arr.queries.recipientMatchesAssignment(ctxFor("leader", "uidLead"))).toBe(true);
   });
 
@@ -417,10 +445,15 @@ describe("recipientMatchesAssignment", () => {
   });
 
   test("LINE 路徑用 found 身分；隊伍不存在拒絕；讀取丟錯往外丟", async () => {
-    expect(await queries.recipientMatchesAssignment(ctxFor("captain", "Ulineid", { recipientFound: { docId: "x", data: { uid: "uidCap" } } }))).toBe(true);
+    expect(await queries.recipientMatchesAssignment(ctxFor("captain", "Ulineid", { recipientFound: { docId: "x", data: { uid: "uidCap", teamIds: ["t1"] } } }))).toBe(true);
     expect(await queries.recipientMatchesAssignment(makeCtx({ source: "team_role_assignment:captain", keys: { teamId: "t404" }, recipientUid: "uidCap" }))).toBe(false);
     const broken = setup({}, { get: (path) => (path === "teams/t1" ? boom() : null) });
     await expect(broken.queries.recipientMatchesAssignment(ctxFor("captain", "uidCap"))).rejects.toThrow("UNAVAILABLE");
+  });
+
+  test("12-07 俱樂部統一：官方俱樂部的被指派人不是成員也拒絕", async () => {
+    const { queries: q } = setup({ "users/uidCap": { teamIds: [] } });
+    expect(await q.recipientMatchesAssignment(ctxFor("captain", "uidCap"))).toBe(false);
   });
 });
 
@@ -430,10 +463,11 @@ describe("T-090f 自建俱樂部通知成員守門", () => {
     keys: { teamId: "t1" }, ...extra,
   });
 
+  // 12-07 俱樂部統一：管理端／legacy 也要求被指派人是成員（取代原本這兩類 true）。
   test.each([
     ["user-created", "user_capability", false],
-    ["management", "admin", true],
-    ["legacy", undefined, true],
+    ["management", "admin", false],
+    ["legacy", undefined, false],
   ])("%s：非成員幹部通知 %s", async (_name, createdVia, allowed) => {
     const { queries, db } = setup({
       "teams/t1": { ...TEAM, createdVia },
@@ -443,7 +477,14 @@ describe("T-090f 自建俱樂部通知成員守門", () => {
     expect(await queries.recipientMayReceiveTeamAssignment(ctx)).toBe(allowed);
     expect(await queries.recipientMatchesAssignment(ctx)).toBe(allowed);
     expect(db.readsOf("teams/")).toHaveLength(1);
-    expect(db.readsOf("users/")).toHaveLength(createdVia === "user_capability" ? 1 : 0);
+    expect(db.readsOf("users/")).toHaveLength(1);
+  });
+
+  test("12-07 俱樂部統一：非自建俱樂部另認舊格式公開 id；自建俱樂部只認文件 id", async () => {
+    const legacy = setup({ "teams/t1": { ...TEAM, id: "pub1" }, "users/uidCoach": { teamIds: ["pub1"] } });
+    expect(await legacy.queries.recipientMayReceiveTeamAssignment(assignment())).toBe(true);
+    const own = setup({ "teams/t1": { ...TEAM, id: "pub1", createdVia: "user_capability" }, "users/uidCoach": { teamIds: ["pub1"] } });
+    expect(await own.queries.recipientMayReceiveTeamAssignment(assignment())).toBe(false);
   });
 
   test.each([
@@ -544,17 +585,21 @@ describe("T-090f B3 teamScopedDeliveryAllowed（伺服器端俱樂部範圍收�
     expect(inbox.db.readsOf("users/")).toHaveLength(1);
   });
 
+  // 12-07 俱樂部統一（Q6 一律限本隊）：取代「管理端／legacy 維持既有流程 true」。
   test.each([
     ["管理端", "admin"],
     ["legacy", undefined],
-  ])("%s 俱樂部：維持既有流程（true），零 users／權限讀取", async (_name, createdVia) => {
-    const { queries, db } = setup({ "teams/t1": { ...OWN, createdVia } });
-    expect(await queries.teamScopedDeliveryAllowed(ctxOf({ callerUid: "uidX", recipientUid: "uidOut" }))).toBe(true);
-    expect(db.readsOf("users/")).toHaveLength(0);
-    expect(db.readsOf("Permission")).toHaveLength(0);
+  ])("%s 俱樂部：與自建相同，非幹部或收件者非成員一律 false；幹部對成員 true", async (_name, createdVia) => {
+    const team = { ...OWN, createdVia };
+    const outsider = setup({ "teams/t1": team, "users/uidOut": { teamIds: [] } });
+    expect(await outsider.queries.teamScopedDeliveryAllowed(ctxOf({ callerUid: "uidA", recipientUid: "uidOut" }))).toBe(false);
+    const nonStaff = setup({ "teams/t1": team, "users/uidB": { teamIds: ["t1"] } });
+    expect(await nonStaff.queries.teamScopedDeliveryAllowed(ctxOf({ callerUid: "uidX" }))).toBe(false);
+    const ok = setup({ "teams/t1": team, "users/uidB": { teamIds: ["t1"] } });
+    expect(await ok.queries.teamScopedDeliveryAllowed(ctxOf({ callerUid: "uidCoach" }))).toBe(true);
   });
 
-  test("全站授權者對自建俱樂部維持既有流程：admin／super_admin、team.manage_all、team.create", async () => {
+  test("全站授權者維持既有流程：admin／super_admin、team.manage_all、team.create", async () => {
     for (const role of ["admin", "super_admin"]) {
       const { queries } = setup({ "teams/t1": OWN });
       expect(await queries.teamScopedDeliveryAllowed(ctxOf({ callerUid: "uidX", callerRole: role, recipientUid: "uidOut" }))).toBe(true);
@@ -585,11 +630,12 @@ describe("T-090f B3 teamScopedDeliveryAllowed（伺服器端俱樂部範圍收�
       }
     });
 
-    test("反查查無（只有管理端／legacy 隊伍或別人的自建隊）：舊路徑 true，不讀權限與收件者文件", async () => {
+    // 12-07 俱樂部統一：反查不分來源，所以只有「呼叫者在任何俱樂部都不是幹部」才走舊路徑。
+    test("反查查無（只有別人的俱樂部）：舊路徑 true，不讀權限與收件者文件", async () => {
       for (const keys of MISSING) {
         const { queries, db } = setup({
-          "teams/t1": { ...TEAM, captainUid: "uidA", coachUids: ["uidA"], leaderUids: ["uidA"] },
-          "teams/tl": { captainUid: "uidA", createdVia: "admin" },
+          "teams/t1": { ...TEAM },
+          "teams/tl": { captainUid: "uidOther", createdVia: "admin" },
           "teams/tx": UC({ captainUid: "uidOther", coachUids: ["uidZ"] }),
           "users/uidB": { teamIds: [] },
         });
@@ -601,17 +647,45 @@ describe("T-090f B3 teamScopedDeliveryAllowed（伺服器端俱樂部範圍收�
       }
     });
 
-    test("反查只用等值＋array-contains 三個查詢、各帶 createdVia；有 teamId 解得出時不查", async () => {
+    // 12-07 Flash 初審 #1：反查欄位與 isTeamStaffForData 同一組（六個單欄位查詢）。
+    test("反查只用六個單欄位查詢（不再帶 createdVia）；有 teamId 解得出時不查", async () => {
       const { queries, db } = setup({ "teams/tu": UC({ captainUid: "uidA" }), "users/uidB": { teamIds: ["tu"] } });
       await queries.teamScopedDeliveryAllowed(makeCtx({ keys: {} }));
       expect(db.readsOf("query:teams").sort()).toEqual([
-        "query:teams:captainUid==uidA&createdVia==user_capability",
-        "query:teams:coachUidsarray-containsuidA&createdVia==user_capability",
-        "query:teams:leaderUidsarray-containsuidA&createdVia==user_capability",
+        "query:teams:captainUid==uidA",
+        "query:teams:coachUidsarray-containsuidA",
+        "query:teams:leaderUidsarray-containsuidA",
+        "query:teams:creatorUid==uidA",
+        "query:teams:ownerUid==uidA",
+        "query:teams:leaderUid==uidA",
       ].sort());
+    });
+
+    test.each(["creatorUid", "ownerUid", "leaderUid"])("舊格式俱樂部只有 %s 是呼叫者：反查命中，外人 false、成員 true", async (field) => {
+      const seed = { "teams/tl": { id: "tl", [field]: "uidA" }, "users/uidB": { teamIds: [] } };
+      expect(await setup(seed).queries.teamScopedDeliveryAllowed(makeCtx({ keys: {} }))).toBe(false);
+      expect(await setup({ ...seed, "users/uidB": { teamIds: ["tl"] } }).queries.teamScopedDeliveryAllowed(makeCtx({ keys: {} }))).toBe(true);
       const present = setup({ "teams/tu": UC({ captainUid: "uidA" }), "users/uidB": { teamIds: ["tu"] } });
       await present.queries.teamScopedDeliveryAllowed(makeCtx({ keys: { teamId: "tu" } }));
       expect(present.db.readsOf("query:")).toHaveLength(0);
+    });
+
+    test("12-07 俱樂部統一：反查命中官方俱樂部幹部身分也套用（非成員 false、成員 true；舊格式公開 id 也算）", async () => {
+      for (const teamData of [{ captainUid: "uidA" }, { coachUids: ["uidA"], createdVia: "admin" }, { leaderUids: ["uidA"], id: "pubL" }]) {
+        const out = setup({ "teams/tl": teamData, "users/uidB": { teamIds: ["t9"] } });
+        expect(await out.queries.teamScopedDeliveryAllowed(makeCtx({ keys: {} }))).toBe(false);
+        const memberId = teamData.id || "tl";
+        const member = setup({ "teams/tl": teamData, "users/uidB": { teamIds: [memberId] } });
+        expect(await member.queries.teamScopedDeliveryAllowed(makeCtx({ keys: {} }))).toBe(true);
+      }
+    });
+
+    // Opus 審 F3：非自建俱樂部另認單數 users.teamId；自建維持只認 teamIds。
+    test("有 teamId 的本隊檢查：官方俱樂部收件者只有單數 teamId 也算成員，自建不算", async () => {
+      const official = setup({ "teams/tl": { id: "tl", captainUid: "uidA" }, "users/uidB": { teamIds: [], teamId: "tl" } });
+      expect(await official.queries.teamScopedDeliveryAllowed(makeCtx({ keys: { teamId: "tl" } }))).toBe(true);
+      const own = setup({ "teams/tl": UC({ id: "tl", captainUid: "uidA" }), "users/uidB": { teamIds: [], teamId: "tl" } });
+      expect(await own.queries.teamScopedDeliveryAllowed(makeCtx({ keys: { teamId: "tl" } }))).toBe(false);
     });
 
     test("命中但呼叫者有全站授權（admin／super_admin、team.manage_all、team.create）：照舊 true", async () => {
@@ -647,5 +721,62 @@ describe("T-090f B3 teamScopedDeliveryAllowed（伺服器端俱樂部範圍收�
     await expect(user.queries.teamScopedDeliveryAllowed(ctxOf())).rejects.toThrow("UNAVAILABLE");
     const grants = setup({ "teams/t1": OWN }, { get: (path) => (path.startsWith("userPermissionGrants/") ? boom() : null) });
     await expect(grants.queries.teamScopedDeliveryAllowed(ctxOf())).rejects.toThrow("UNAVAILABLE");
+  });
+});
+
+// 12-07 俱樂部統一（Q6 的 R4 例外）：入隊審核結果不要求收件者已是成員，但要有真實申請，仍擋任填外人。
+describe("teamJoinReviewScopeAllowed", () => {
+  const ctxOf = (extra = {}) => makeCtx({
+    source: "team_join_review:reject", callerUid: "uidCap", recipientUid: "uidApply",
+    keys: { teamId: "t1", applicantUid: "uidApply" }, ...extra,
+  });
+  const request = (teamId = "t1", applicantUid = "uidApply") => ({ actionType: "team_join_request", meta: { applicantUid, teamId } });
+
+  test.each([
+    ["官方", {}],
+    ["自建", { createdVia: "user_capability" }],
+  ])("%s俱樂部：幹部信箱有這人對本隊的申請 → 非成員也 true", async (_name, extraTeam) => {
+    const { queries, db } = setup({ "teams/t1": { ...TEAM, ...extraTeam }, "users/uidCap/inbox/m1": request() });
+    expect(await queries.teamJoinReviewScopeAllowed(ctxOf())).toBe(true);
+    expect(db.readsOf("query:users/uidCap/inbox")).toEqual(["query:users/uidCap/inbox:meta.applicantUid==uidApply&actionType==team_join_request&meta.teamId==t1"]);
+  });
+
+  test("任填外人（沒有申請）、申請的是別隊、文件不是入隊申請：false", async () => {
+    expect(await setup().queries.teamJoinReviewScopeAllowed(ctxOf())).toBe(false);
+    expect(await setup({ "users/uidCap/inbox/m1": request("t2") }).queries.teamJoinReviewScopeAllowed(ctxOf())).toBe(false);
+    expect(await setup({ "users/uidCap/inbox/m1": { ...request(), actionType: "system" } }).queries.teamJoinReviewScopeAllowed(ctxOf())).toBe(false);
+  });
+
+  test("收件者不是請求裡的申請人：false（不查信箱）", async () => {
+    const { queries, db } = setup({ "users/uidCap/inbox/m1": request("t1", "uidOther") });
+    expect(await queries.teamJoinReviewScopeAllowed(ctxOf({ keys: { teamId: "t1", applicantUid: "uidOther" } }))).toBe(false);
+    expect(db.readsOf("inbox")).toHaveLength(0);
+  });
+
+  test("收件者已是成員（同意後）：true，不查信箱；非幹部：false", async () => {
+    const member = setup({ "users/uidApply": { teamIds: ["t1"] } });
+    expect(await member.queries.teamJoinReviewScopeAllowed(ctxOf({ source: "team_join_review:approve" }))).toBe(true);
+    expect(member.db.readsOf("inbox")).toHaveLength(0);
+    const nonStaff = setup({ "users/uidApply": { teamIds: ["t1"] }, "users/uidX/inbox/m1": request() });
+    expect(await nonStaff.queries.teamJoinReviewScopeAllowed(ctxOf({ callerUid: "uidX" }))).toBe(false);
+  });
+
+  test("broadcast：幹部呼叫者即 true（收件者是否幹部由 recipientIsReviewTarget 把關）", async () => {
+    const { queries } = setup();
+    expect(await queries.teamJoinReviewScopeAllowed(ctxOf({ source: "team_join_review:broadcast:reject", recipientUid: "uidCoach" }))).toBe(true);
+  });
+
+  test("全站授權者 true；舊格式公開 id 的申請也算；隊伍解不出時沿用反查", async () => {
+    const admin = setup();
+    expect(await admin.queries.teamJoinReviewScopeAllowed(ctxOf({ callerUid: "uidZ", callerRole: "admin" }))).toBe(true);
+    const legacy = setup({ "teams/t1": { ...TEAM, id: "pub1" }, "users/uidCap/inbox/m1": request("pub1") });
+    expect(await legacy.queries.teamJoinReviewScopeAllowed(ctxOf())).toBe(true);
+    const missing = setup({ "teams/t1": { ...TEAM, captainUid: "uidOther" } });
+    expect(await missing.queries.teamJoinReviewScopeAllowed(ctxOf({ keys: { teamId: "t404", applicantUid: "uidApply" }, callerUid: "uidNobody" }))).toBe(true);
+  });
+
+  test("信箱查詢丟錯往外丟", async () => {
+    const broken = setup({}, { query: (path) => (path.endsWith("/inbox") ? boom() : null) });
+    await expect(broken.queries.teamJoinReviewScopeAllowed(ctxOf())).rejects.toThrow("UNAVAILABLE");
   });
 });

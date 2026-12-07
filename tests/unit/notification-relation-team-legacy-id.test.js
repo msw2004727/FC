@@ -136,6 +136,9 @@ describe("R3／R4／R5 舊格式隊伍 deny 轉 allow", () => {
         "rolePermissions/captain": { permissions: ["team.manage.entry"] },
         // C3 起 R4 權限走 getCallerAccessContext，角色以 users 文件為準。
         "users/uidCap": { role: "captain" },
+        // 12-07 俱樂部統一：R4 收件者須已是成員（同意後），或呼叫者信箱有他的入隊申請（拒絕）。
+        "users/uidApply": { teamIds: ["logicR4"] },
+        "users/uidCap/inbox/m1": { actionType: "team_join_request", meta: { applicantUid: "uidRej", teamId: "logicR4" } },
       },
     });
     expect(await readTeamByDocId(db, "logicR4")).toBeNull();
@@ -143,11 +146,16 @@ describe("R3／R4／R5 舊格式隊伍 deny 轉 allow", () => {
       callerUid: "uidCap", callerRole: "captain", recipientUid: "uidApply",
     });
     expect(result).toMatchObject({ outcome: "allow", relationId: "R4", gate: null, reason: "ok" });
+    const rejected = await run(db, "team_join_review:reject", { teamId: "logicR4", applicantUid: "uidRej" }, {
+      callerUid: "uidCap", callerRole: "captain", recipientUid: "uidRej",
+    });
+    expect(rejected).toMatchObject({ outcome: "allow", relationId: "R4", reason: "ok" });
   });
 
   test("R5 文件 id≠id 欄位、幹部正確：allow", async () => {
     const db = createMemoryDb({
-      seed: { "teams/docR5": { id: "logicR5", captainUid: "uidNew", leaderUids: ["uidCaller"] } },
+      // 12-07 俱樂部統一：被指派人須為成員（舊格式公開 id 也算）。
+      seed: { "teams/docR5": { id: "logicR5", captainUid: "uidNew", leaderUids: ["uidCaller"] }, "users/uidNew": { teamIds: ["logicR5"] } },
     });
     expect(await readTeamByDocId(db, "docR5")).toBeNull();
     const result = await run(db, "team_role_assignment:captain", { teamId: "docR5" }, {

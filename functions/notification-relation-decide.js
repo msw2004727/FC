@@ -99,6 +99,13 @@ async function teamScopeAllows(ctx, queries) {
   return await fn(ctx) === true;
 }
 
+// R4 入隊審核結果的俱樂部範圍（12-07 俱樂部統一）：不要求收件者已是成員，但要有真實申請；查詢缺失＝null。
+async function joinReviewScopeAllows(ctx, queries) {
+  const fn = queryFn(queries, "teamJoinReviewScopeAllowed");
+  if (!fn) return null;
+  return await fn(ctx) === true;
+}
+
 // R6：權限答案以 Rules 對齊為準；對齊不成立但舊路徑成立＝差距。
 async function decideBroadcastPermission(rel, ctx, queries, mode) {
   const aligned = queryFn(queries, rel.callerCheck);
@@ -170,10 +177,12 @@ async function runDecide({ source, keys, ctx, queries, classify = classifyRelati
     // （取代原「R5 缺鍵一律略過」：R5 缺 teamId 改由下方俱樂部範圍反查決定。）
     if (rel.id === "R4" && !safeKeys.applicantUid) return outcomeOf("skip", rel.id, "missing_applicant_uid", flags);
 
-    // T-090f B3 (b)：R4／R5（含 member）先過俱樂部範圍收斂，再走原本的鍵與關係判斷；
-    // 缺 teamId 時由查詢層以呼叫者反查自建俱樂部職員身分（查無＝舊路徑）。
+    // T-090f B3 (b)：R5（含 member）先過俱樂部範圍收斂，再走原本的鍵與關係判斷；
+    // 缺 teamId 時由查詢層以呼叫者反查幹部身分（查無＝舊路徑）。
+    // 12-07 俱樂部統一（站長 Q6，§4.1）：R4 改用 teamJoinReviewScopeAllowed——被拒的申請人一定不是成員，
+    // 改成「收件者是成員，或呼叫者信箱有他對本隊的入隊申請」，仍擋任填外人。取代原「R4／R5 都套成員檢查」。
     if (rel.id === "R4" || rel.id === "R5") {
-      const scoped = await teamScopeAllows(ctx2, queries);
+      const scoped = rel.id === "R4" ? await joinReviewScopeAllows(ctx2, queries) : await teamScopeAllows(ctx2, queries);
       if (scoped === null) return outcomeOf("deny", rel.id, "query_missing", flags);
       if (!scoped) return outcomeOf("skip", rel.id, "team_scope_not_member", flags);
     }

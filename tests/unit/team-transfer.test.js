@@ -323,15 +323,20 @@ describe("transferUserTeam 拒絕條件", () => {
   test("新經理＝自己", async () => {
     await denied(harness(), call({ newOwnerUid: "owner" }), "invalid-argument", "TRANSFER_TO_SELF");
   });
+  // 12-07 俱樂部統一（站長 Q3）：取代「非自建俱樂部必拒」；非 user_capability（含變體）一律當官方俱樂部放行，且不查自建上限。
   test.each([
     ["無 createdVia（legacy）", undefined],
     ["管理端標記", "admin"],
     ["大小寫變體", "USER_CAPABILITY"],
     ["含空白變體", "user_capability "],
-  ])("非自建俱樂部必拒：%s", async (_label, createdVia) => {
+  ])("非自建俱樂部的擁有者可轉移、不查自建上限：%s", async (_label, createdVia) => {
     const seed = base();
     if (createdVia === undefined) delete seed[TEAM].createdVia; else seed[TEAM].createdVia = createdVia;
-    await denied(harness(seed), call(), "failed-precondition", "TEAM_NOT_USER_CREATED");
+    const h = harness(seed);
+    for (let i = 0; i < MAX_USER_CREATED_TEAMS; i++) h.change(`teams/tm_n${i}`, { creatorUid: "newbie", createdVia: "user_capability" });
+    await expect(h.handler(call())).resolves.toMatchObject({ ok: true, deduplicated: false });
+    expect(h.get(TEAM)).toMatchObject({ captainUid: "newbie", creatorUid: "newbie", ownerUid: "newbie" });
+    expect(h.state.reads.some(r => r.path === "query:teams")).toBe(false);
   });
   test("俱樂部不存在", async () => {
     await denied(harness(), call({ teamId: "tm_1789000000000_zzzzzz" }), "not-found", "TEAM_NOT_FOUND");
@@ -366,9 +371,132 @@ describe("transferUserTeam 提權攻擊", () => {
     // 另一位成員也不能把他人的隊轉給別人。
     await denied(h, call({ newOwnerUid: "owner" }, "newbie"), "permission-denied", "TEAM_TRANSFER_DENIED");
   });
-  test("legacy 俱樂部的隊長也不能用本 Callable 轉移", async () => {
+  test("一般成員不能轉移 legacy 俱樂部（12-07 開放官方俱樂部後仍只限擁有者與管理員）", async () => {
     const seed = base(); delete seed[TEAM].createdVia;
-    await denied(harness(seed), call(), "failed-precondition", "TEAM_NOT_USER_CREATED");
+    await denied(harness(seed), call({ newOwnerUid: "owner" }, "newbie"), "permission-denied", "TEAM_TRANSFER_DENIED");
+  });
+  test.each(["coach", "captain", "venue_owner", "user"])("角色 %s 沒有 team.manage_all 不能代轉別人的俱樂部", async role => {
+    const seed = base();
+    seed["users/other"] = { uid: "other", role, displayName: "Other" };
+    seed[`rolePermissions/${role}`] = { permissions: ["team.manage_own", "team.manage_self", "team.review_join"] };
+    const h = harness(seed);
+    await denied(h, call({}, "other"), "permission-denied", "TEAM_TRANSFER_DENIED");
+  });
+  test("停用的個別授權（enabled:false）不能代轉", async () => {
+    const seed = base();
+    seed["users/other"] = { uid: "other", role: "user" };
+    seed["userPermissionGrants/other"] = { permissions: ["team.manage_all"], enabled: false };
+    await denied(harness(seed), call({}, "other"), "permission-denied", "TEAM_TRANSFER_DENIED");
+  });
+  test("user 角色的角色權限文件即使列了 team.manage_all 也不算（同 Rules hasPerm）", async () => {
+    const seed = base();
+    seed["users/other"] = { uid: "other", role: "user" };
+    seed["rolePermissions/user"] = { permissions: ["team.manage_all"] };
+    await denied(harness(seed), call({}, "other"), "permission-denied", "TEAM_TRANSFER_DENIED");
+  });
+});
+
+describe("transferUserTeam 管理員代轉（12-07 俱樂部統一 Q3）", () => {
+  const officialSeed = () => {
+    const seed = base();
+    delete seed[TEAM].createdVia;
+    seed[TEAM].creatorUid = "founder";
+    seed[TEAM].ownerUid = null;
+    seed[TEAM].coachUids = ["owner"]; seed[TEAM].coaches = ["Owner"]; seed[TEAM].coachNames = ["Owner"];
+    seed["users/boss"] = { uid: "boss", role: "admin", displayName: "Boss" };
+    return seed;
+  };
+  test.each([
+    ["admin", seed => seed],
+    ["super_admin", seed => { seed["users/boss"].role = "super_admin"; return seed; }],
+    ["rolePermissions 有 team.manage_all", seed => {
+      seed["users/boss"].role = "staff_x"; seed["rolePermissions/staff_x"] = { permissions: ["team.manage_all"] }; return seed;
+    }],
+    ["個別授權有 team.manage_all", seed => {
+      seed["users/boss"].role = "user"; seed["userPermissionGrants/boss"] = { permissions: ["team.manage_all"] }; return seed;
+    }],
+  ])("%s 可代轉：舊經理＝captainUid，降級與通知對象是舊經理", async (_label, tweak) => {
+    const h = harness(tweak(officialSeed()));
+    const result = await h.handler(call({}, "boss"));
+    expect(result).toEqual({
+      ok: true, teamId: TEAM_ID, newOwnerUid: "newbie", deduplicated: false,
+      notification: { newOwner: "written", oldOwner: "written" },
+    });
+    expect(h.get(TEAM)).toMatchObject({
+      captainUid: "newbie", creatorUid: "newbie", ownerUid: "newbie", captain: "Newbie", coachUids: [], coaches: [],
+    });
+    // 呼叫者（管理員）的 users 不動；舊經理保留會籍。
+    expect(h.get("users/boss")).toEqual(tweak(officialSeed())["users/boss"]);
+    expect(h.get(OWNER)).toEqual(base()[OWNER]);
+    const inbox = h.state.inboxWrites.map(w => [w.path.split("/")[1], w.data.body]);
+    expect(inbox).toEqual([
+      ["newbie", "管理員已將「雷霆隊」俱樂部的經理轉移給您。"],
+      ["owner", "管理員已將「雷霆隊」俱樂部的經理轉移給「Newbie」，您仍保留一般成員身分。"],
+    ]);
+    expect(opLogs(h)[0].data).toMatchObject({ actorUid: "boss", targetUid: "newbie", type: "team_transfer" });
+    expect(opLogs(h)[0].data.content).toBe("Boss 代為將「雷霆隊」的經理由「Owner」轉移給「Newbie」");
+  });
+  test("代轉給現任經理回 TRANSFER_TO_SELF", async () => {
+    await denied(harness(officialSeed()), call({ newOwnerUid: "owner" }, "boss"), "invalid-argument", "TRANSFER_TO_SELF");
+  });
+  test("原本沒有經理（captainUid 空）時只設新經理、只通知新經理", async () => {
+    const seed = officialSeed(); seed[TEAM].captainUid = ""; seed[TEAM].captain = "";
+    const h = harness(seed);
+    const result = await h.handler(call({}, "boss"));
+    expect(result.notification).toEqual({ newOwner: "written" });
+    expect(h.get(TEAM)).toMatchObject({ captainUid: "newbie", creatorUid: "newbie", ownerUid: "newbie" });
+  });
+  test("代轉自建俱樂部仍檢查新經理的自建上限", async () => {
+    const seed = base(); seed["users/boss"] = { uid: "boss", role: "admin" };
+    const h = harness(seed);
+    for (let i = 0; i < MAX_USER_CREATED_TEAMS; i++) h.change(`teams/tm_n${i}`, { creatorUid: "newbie", createdVia: "user_capability" });
+    await denied(h, call({}, "boss"), "resource-exhausted", "NEW_OWNER_TEAM_LIMIT");
+  });
+  test("代轉仍要求新經理是成員", async () => {
+    const h = harness(officialSeed()); h.change("users/outsider", { uid: "outsider", role: "user", teamIds: ["tm_other"] });
+    await denied(h, call({ newOwnerUid: "outsider" }, "boss"), "failed-precondition", "NEW_OWNER_NOT_MEMBER");
+  });
+  test("舊格式俱樂部：會籍比對公開 id 欄位，主隊補值用公開 id", async () => {
+    const seed = officialSeed();
+    seed[TEAM].id = "legacy_pub_1";
+    seed[NEW] = { uid: "newbie", role: "user", displayName: "Newbie", teamIds: ["legacy_pub_1"], teamNames: ["雷霆隊"] };
+    const h = harness(seed);
+    await h.handler(call({}, "boss"));
+    expect(h.get(NEW)).toMatchObject({ teamId: "legacy_pub_1", teamName: "雷霆隊" });
+  });
+  // Opus 審 F3：官方俱樂部新經理只有單數 teamId 也算成員（自建維持只認 teamIds，見「只有 teamId 單值」案例）。
+  test("官方俱樂部：新經理只有單數 teamId 也算成員", async () => {
+    const seed = officialSeed();
+    seed[NEW] = { uid: "newbie", role: "user", displayName: "Newbie", teamIds: [], teamId: TEAM_ID };
+    const result = await harness(seed).handler(call({}, "boss"));
+    expect(result.ok).toBe(true);
+  });
+  // Flash 初審 #5：自建俱樂部只認文件 id（同通知本隊檢查），不認 teams.id 欄位。
+  test("自建俱樂部：新經理只有公開 id 不算成員", async () => {
+    const seed = base(); seed["users/boss"] = { uid: "boss", role: "admin" };
+    seed[TEAM].id = "uc_pub_1";
+    seed[NEW] = { uid: "newbie", role: "user", displayName: "Newbie", teamIds: ["uc_pub_1"] };
+    await denied(harness(seed), call({}, "boss"), "failed-precondition", "NEW_OWNER_NOT_MEMBER");
+  });
+  // Flash 初審 #2：舊格式俱樂部的 creatorUid 不是 captainUid 時，舊經理仍是 captainUid，不是呼叫者。
+  test("舊格式俱樂部的建立者（非經理）轉移：舊經理＝captainUid，以建立者名義通知", async () => {
+    const seed = officialSeed();
+    seed["users/founder"] = { uid: "founder", role: "user", displayName: "Founder", teamIds: [TEAM_ID] };
+    const h = harness(seed);
+    const result = await h.handler(call({}, "founder"));
+    expect(result.notification).toEqual({ newOwner: "written", oldOwner: "written" });
+    expect(h.get(TEAM)).toMatchObject({ captainUid: "newbie", creatorUid: "newbie", ownerUid: "newbie", coachUids: [] });
+    expect(h.get("users/founder")).toEqual(seed["users/founder"]);
+    const inbox = h.state.inboxWrites.map(w => [w.path.split("/")[1], w.data.body]);
+    expect(inbox).toEqual([
+      ["newbie", "「Founder」已將「雷霆隊」俱樂部的經理轉移給您。"],
+      ["owner", "「Founder」已將「雷霆隊」俱樂部的經理轉移給「Newbie」，您仍保留一般成員身分。"],
+    ]);
+    expect(opLogs(h)[0].data.content).toBe("Founder 代為將「雷霆隊」的經理由「Owner」轉移給「Newbie」");
+  });
+  test("管理員的 users 身分不符時 fail-closed", async () => {
+    const h = harness(officialSeed()); h.change("users/boss", { lineUserId: "someone" });
+    await denied(h, call({}, "boss"), "failed-precondition", "USER_IDENTITY_MISMATCH");
   });
   test("呼叫者 users 文件身分不符時 fail-closed", async () => {
     const h = harness(); h.change(OWNER, { lineUserId: "other" });

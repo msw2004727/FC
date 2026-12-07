@@ -53,7 +53,8 @@ function createMemoryDb({ seed = {}, faults = {} } = {}) {
         const docs = [...store.keys()]
           .filter((key) => key.startsWith(prefix) && !key.slice(prefix.length).includes("/"))
           .filter((key) => filters.every(({ field, op, value }) => {
-            const actual = store.get(key)?.[field];
+            // 支援巢狀欄位（例如 meta.applicantUid），同 Firestore 點號路徑。
+            const actual = field.split(".").reduce((obj, part) => (obj == null ? undefined : obj[part]), store.get(key));
             return op === "array-contains" ? Array.isArray(actual) && actual.includes(value) : actual === value;
           }))
           .sort()

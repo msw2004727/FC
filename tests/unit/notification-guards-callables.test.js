@@ -122,8 +122,8 @@ describe('enqueuePrivilegedLineNotification 防護', () => {
   test.each([
     ["user-created outsider", "user_capability", [], false],
     ["user-created member", "user_capability", ["t1"], true],
-    ["management outsider", "admin", [], true],
-    ["legacy outsider", undefined, [], true],
+    ["management outsider", "admin", [], false],
+    ["legacy outsider", undefined, [], false],
   ])("T-090f LINE %s：採伺服器標記，忽略請求偽造", async (_name, createdVia, teamIds, sent) => {
     const env = load({
       users: { [TARGET]: boundUser({ teamIds }) },
@@ -145,7 +145,8 @@ describe('enqueuePrivilegedLineNotification 防護', () => {
   // T-090f 顧問改裁：缺 teamId 不再一律略過；以呼叫者反查自建俱樂部職員（captainUid／coachUids／leaderUids＋createdVia）。
   test.each(['captain', 'leader', 'coach', 'member'])('T-090f LINE %s 缺 teamId、呼叫者非自建俱樂部職員：舊路徑照常入列', async (role) => {
     for (const teamId of [undefined, null, '', '  ', 7, {}]) {
-      const env = load({ extraSeed: { 'teams/tl': { id: 'tl', captainUid: CALLER, coachUids: [CALLER], createdVia: 'admin' } } });
+      // 12-07 俱樂部統一：反查不分來源，所以「非職員」改成呼叫者在任何俱樂部都不是幹部。
+      const env = load({ extraSeed: { 'teams/tl': { id: 'tl', captainUid: OTHER, coachUids: [OTHER], createdVia: 'admin' } } });
       await expect(env.call(payload({ source: 'team_role_assignment:' + role, teamId, dedupeKey: '' })))
         .resolves.toMatchObject({ queued: true });
       expect(queued(env.db)).toHaveLength(1);
@@ -224,12 +225,18 @@ describe('enqueuePrivilegedLineNotification 防護', () => {
       expect(queued(env.db)).toHaveLength(1);
     });
 
-    test.each(['admin', undefined])('管理端／legacy %s 俱樂部：member 照舊入列；無審核權限的 approve 照舊拒絕', async (createdVia) => {
-      const member = await run({ createdVia, extra: B3_CASES[0][1] });
+    // 12-07 俱樂部統一（Q6 一律限本隊）：管理端／legacy 俱樂部與自建相同，取代原「維持既有流程」。
+    test.each(['admin', undefined])('管理端／legacy %s 俱樂部：三種請求對外人成功略過、不扣每日額度；對成員照常入列', async (createdVia) => {
+      for (const [, extra] of B3_CASES) {
+        const { env, result } = await run({ createdVia, extra });
+        expect(result).toEqual({ queued: false, skipped: true, reason: 'notification_skipped' });
+        expect(queued(env.db)).toHaveLength(0);
+        expect(counterPaths(env.db).filter((p) => p.includes('caller_day') || p.includes('caller_target'))).toHaveLength(0);
+      }
+      const member = await run({ createdVia, teamIds: ['t1'], extra: B3_CASES[0][1] });
       expect(member.result).toMatchObject({ queued: true });
-      expect(queued(member.env.db)).toHaveLength(1);
-      const approve = run({ createdVia, extra: B3_CASES[2][1] });
-      await expect(approve).rejects.toMatchObject({ code: 'permission-denied' });
+      // Opus 審 F10：範圍檢查通過（收件者是成員），沒有審核權限的 approve 仍拒絕。
+      await expect(run({ createdVia, teamIds: ['t1'], extra: B3_CASES[2][1] })).rejects.toMatchObject({ code: 'permission-denied' });
     });
 
     test.each(['admin', 'super_admin'])('全站授權者 %s 對自建俱樂部：三種請求維持既有入列', async (role) => {
@@ -241,13 +248,12 @@ describe('enqueuePrivilegedLineNotification 防護', () => {
     });
 
     // 取代原「教練以上省略 teamId 的 role_upgrade：舊路徑維持入列」——角色不再推定，看反查結果。
-    test.each(['coach', 'captain'])('%s 省略 teamId 的 role_upgrade：反查命中自建俱樂部→外人略過；只當管理端／legacy 職員→舊路徑入列', async (role) => {
-      const own = await run({ createdVia: 'user_capability', role, extra: { source: 'template:role_upgrade' } });
-      expect(own.result).toEqual({ queued: false, skipped: true, reason: 'notification_skipped' });
-      for (const createdVia of ['admin', undefined]) {
+    // 12-07 俱樂部統一（Q6 一律限本隊）：管理端／legacy 俱樂部與自建相同，取代原「維持既有流程」。
+    test.each(['coach', 'captain'])('%s 省略 teamId 的 role_upgrade：反查命中任何俱樂部（自建、管理端、legacy）→外人略過', async (role) => {
+      for (const createdVia of ['user_capability', 'admin', undefined]) {
         const { env, result } = await run({ createdVia, role, extra: { source: 'template:role_upgrade' } });
-        expect(result).toMatchObject({ queued: true });
-        expect(queued(env.db)).toHaveLength(1);
+        expect(result).toEqual({ queued: false, skipped: true, reason: 'notification_skipped' });
+        expect(queued(env.db)).toHaveLength(0);
       }
     });
   });
@@ -815,8 +821,8 @@ describe('deliverToInbox 防護（顯示欄位由伺服器決定與節流）', (
   test.each([
     ["user-created outsider", "user_capability", [], false],
     ["user-created member", "user_capability", ["t1"], true],
-    ["management outsider", "admin", [], true],
-    ["legacy outsider", undefined, [], true],
+    ["management outsider", "admin", [], false],
+    ["legacy outsider", undefined, [], false],
   ])("T-090f inbox %s：非成員成功略過，無 inbox／每日額度寫入", async (_name, createdVia, teamIds, sent) => {
     const env = load({
       users: { ...baseUsers(), [TARGET]: { role: "user", teamIds } },
@@ -927,10 +933,12 @@ describe('deliverToInbox 防護（顯示欄位由伺服器決定與節流）', (
         expect(env.db.paths('users/' + TARGET + '/inbox/')).toHaveLength(1);
       });
 
-    test.each(['admin', undefined])('管理端／legacy %s 俱樂部：member 照舊投遞給外人', async (createdVia) => {
+    // 12-07 俱樂部統一（Q6 一律限本隊）：管理端／legacy 俱樂部與自建相同，取代原「維持既有流程」。
+    test.each(['admin', undefined])('管理端／legacy %s 俱樂部：member 對外人成功略過，無 inbox／每日額度寫入', async (createdVia) => {
       const { env, result } = run({ createdVia, source: B3_CASES[0][1], keys: B3_CASES[0][2] });
-      await expect(result).resolves.toEqual({ success: true, delivered: 1 });
-      expect(env.db.paths('users/' + TARGET + '/inbox/')).toHaveLength(1);
+      await expect(result).resolves.toEqual({ success: true, delivered: 0, skipped: true });
+      expect(env.db.paths('users/' + TARGET + '/inbox/')).toHaveLength(0);
+      expect(counterPaths(env.db).filter((p) => p.includes('caller_day'))).toHaveLength(0);
     });
 
     test.each(['admin', 'super_admin'])('全站授權者 %s 對自建俱樂部：三種請求照舊投遞', async (role) => {
@@ -942,20 +950,20 @@ describe('deliverToInbox 防護（顯示欄位由伺服器決定與節流）', (
     });
 
     // 取代原「教練以上省略 teamId 舊路徑」：角色不推定，看反查結果。
-    test.each(['coach', 'captain'])('%s 省略 teamId 的 role_upgrade：反查命中自建俱樂部→外人略過；只當管理端／legacy 職員→舊路徑投遞', async (role) => {
-      const own = run({ createdVia: 'user_capability', role, source: 'template:role_upgrade', keys: {} });
-      await expect(own.result).resolves.toEqual({ success: true, delivered: 0, skipped: true });
-      for (const createdVia of ['admin', undefined]) {
+    // 12-07 俱樂部統一（Q6 一律限本隊）：管理端／legacy 俱樂部與自建相同，取代原「維持既有流程」。
+    test.each(['coach', 'captain'])('%s 省略 teamId 的 role_upgrade：反查命中任何俱樂部（自建、管理端、legacy）→外人略過', async (role) => {
+      for (const createdVia of ['user_capability', 'admin', undefined]) {
         const { env, result } = run({ createdVia, role, source: 'template:role_upgrade', keys: {} });
-        await expect(result).resolves.toEqual({ success: true, delivered: 1 });
-        expect(env.db.paths('users/' + TARGET + '/inbox/')).toHaveLength(1);
+        await expect(result).resolves.toEqual({ success: true, delivered: 0, skipped: true });
+        expect(env.db.paths('users/' + TARGET + '/inbox/')).toHaveLength(0);
       }
     });
   });
 
   // T-090f 顧問改裁：與 LINE 一致——缺 teamId 反查自建俱樂部職員；入隊審核類缺 applicantUid 略過。
   test.each(['captain', 'leader', 'coach', 'member'])('T-090f inbox %s 缺 teamId、呼叫者非自建俱樂部職員：舊路徑照常投遞', async (role) => {
-    const env = load({ users: baseUsers(), extraSeed: { 'teams/tl': { id: 'tl', captainUid: CALLER, leaderUids: [CALLER], createdVia: 'admin' } } });
+    // 12-07 俱樂部統一：反查不分來源，所以「非職員」改成呼叫者在任何俱樂部都不是幹部。
+    const env = load({ users: baseUsers(), extraSeed: { 'teams/tl': { id: 'tl', captainUid: OTHER, leaderUids: [OTHER], createdVia: 'admin' } } });
     await expect(env.call({ message: msg({ source: 'team_role_assignment:' + role }), targetUid: TARGET }))
       .resolves.toEqual({ success: true, delivered: 1 });
   });

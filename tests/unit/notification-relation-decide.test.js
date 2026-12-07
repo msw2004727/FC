@@ -16,8 +16,10 @@ const QUERY_NAMES = [
   "callerMayAssignTeamRole", "recipientMatchesAssignment", "callerHasBroadcastPermission",
   "recipientRoleIsAdmin", "callerMatchesTournamentSource", "recipientInTournamentAudience",
   "callerBroadcastPermissionGap", "recipientMayReceiveTeamAssignment", "teamScopedDeliveryAllowed",
-  "teamIsNotUserCreated",
+  "teamIsNotUserCreated", "teamJoinReviewScopeAllowed",
 ];
+// 12-07 俱樂部統一：R4 改走 teamJoinReviewScopeAllowed，R5／R6 仍走 teamScopedDeliveryAllowed。
+const scopeQueryOf = (source) => (String(source).startsWith("team_join_review") ? "teamJoinReviewScopeAllowed" : "teamScopedDeliveryAllowed");
 
 // 預設：除了 gap 以外全部成立；overrides 以 true／false／Error 指定。
 function makeQueries(overrides = {}) {
@@ -307,8 +309,8 @@ describe("decideRelation R3／R4／R8（log 缺鍵放行、鍵齊查無拒絕）
     }
     const noTeam = makeQueries();
     expect(await decide(source, { applicantUid: "uidB" }, noTeam)).toMatchObject({ outcome: "missing_key", relationId: "R4" });
-    expect(calledNames(noTeam)).toEqual(["teamScopedDeliveryAllowed"]);
-    expect(await decide(source, { applicantUid: "uidB" }, makeQueries({ teamScopedDeliveryAllowed: false })))
+    expect(calledNames(noTeam)).toEqual(["teamJoinReviewScopeAllowed"]);
+    expect(await decide(source, { applicantUid: "uidB" }, makeQueries({ teamJoinReviewScopeAllowed: false })))
       .toMatchObject({ outcome: "skip", relationId: "R4", reason: "team_scope_not_member" });
     const full = { teamId: "t1", applicantUid: "uidB" };
     expect(await decide(source, full, makeQueries())).toMatchObject({ outcome: "allow", relationId: "R4" });
@@ -632,7 +634,7 @@ describe("T-090f R5 非成員靜默略過", () => {
 });
 
 describe("T-090f B3 俱樂部範圍收斂（不信 source／template 分類）", () => {
-  const notScoped = () => makeQueries({ teamScopedDeliveryAllowed: false });
+  const notScoped = () => makeQueries({ teamScopedDeliveryAllowed: false, teamJoinReviewScopeAllowed: false });
   test.each([
     ["team_role_assignment:member", { teamId: "t1" }],
     ["team_role_assignment:coach", { teamId: "t1" }],
@@ -645,7 +647,7 @@ describe("T-090f B3 俱樂部範圍收斂（不信 source／template 分類）",
   ])("%s %j 收斂不通過：成功略過，不查原關係", async (source, keys) => {
     const queries = notScoped();
     expect(await decide(source, keys, queries)).toMatchObject({ outcome: "skip", reason: "team_scope_not_member" });
-    expect(calledNames(queries)).toEqual(["teamScopedDeliveryAllowed"]);
+    expect(calledNames(queries)).toEqual([scopeQueryOf(source)]);
   });
   test("template:role_upgrade 省略 teamId、無 change_role：收斂不通過略過；通過照舊 record；change_role 對齊 allow", async () => {
     const skipped = makeQueries({ callerHasBroadcastPermission: false, teamScopedDeliveryAllowed: false });
@@ -665,9 +667,9 @@ describe("T-090f B3 俱樂部範圍收斂（不信 source／template 分類）",
       ["team_role_assignment:coach", {}, "missing_key"],
       ["team_role_assignment:member", {}, "missing_key"],
     ]) {
-      const blocked = makeQueries({ teamScopedDeliveryAllowed: false });
+      const blocked = makeQueries({ teamScopedDeliveryAllowed: false, teamJoinReviewScopeAllowed: false });
       expect(await decide(source, keys, blocked, { ctx })).toMatchObject({ outcome: "skip", reason: "team_scope_not_member" });
-      expect(calledNames(blocked)).toEqual(["teamScopedDeliveryAllowed"]);
+      expect(calledNames(blocked)).toEqual([scopeQueryOf(source)]);
       expect(await decide(source, keys, makeQueries(), { ctx })).toMatchObject({ outcome: legacyOutcome });
     }
     const noApplicant = makeQueries();
@@ -685,7 +687,11 @@ describe("T-090f B3 俱樂部範圍收斂（不信 source／template 分類）",
   });
   test("收斂查詢丟錯 deny；查詢缺失 fail closed；R3 不套用", async () => {
     expect(await decide("team_join_review:approve", { teamId: "t1", applicantUid: "uidB" },
-      makeQueries({ teamScopedDeliveryAllowed: boom() }))).toMatchObject({ outcome: "deny", reason: "query_error" });
+      makeQueries({ teamJoinReviewScopeAllowed: boom() }))).toMatchObject({ outcome: "deny", reason: "query_error" });
+    // R4 查詢缺失也 fail closed。
+    const noJoinScope = makeQueries(); delete noJoinScope.teamJoinReviewScopeAllowed;
+    expect(await decide("team_join_review:reject", { teamId: "t1", applicantUid: "uidB" }, noJoinScope))
+      .toMatchObject({ outcome: "deny", reason: "query_missing" });
     for (const [source, keys] of [["team_role_assignment:member", { teamId: "t1" }], ["template:role_upgrade", {}]]) {
       const queries = makeQueries({ callerHasBroadcastPermission: false });
       delete queries.teamScopedDeliveryAllowed;

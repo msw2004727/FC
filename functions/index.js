@@ -5113,7 +5113,9 @@ function buildCourseLessonSessionEventLinkPatch({ eventId, courseLinkId, teamId,
 }
 
 function hasEduCourseStaffAccess(teamData, callerUid, access) {
-  if (isUserCreatedTeam(teamData)) return false;
+  // 12-07 俱樂部統一（站長 Q1 課程這一半）：自建俱樂部的課程連動在課程重做前仍不開放給幹部，
+  // 但補上管理員缺口（super_admin／team.manage_all 可操作）。取代原「自建俱樂部一律 false（含管理員）」。
+  if (isUserCreatedTeam(teamData)) return access.isSuperAdmin || access.hasPermission("team.manage_all");
   return isTeamStaffForData(teamData, callerUid)
     || access.isSuperAdmin
     || access.hasPermission("team.manage_all");
