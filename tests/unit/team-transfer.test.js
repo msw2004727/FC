@@ -480,23 +480,62 @@ describe("transferUserTeam 管理員代轉（12-07 俱樂部統一 Q3）", () =>
     seed[NEW] = { uid: "newbie", role: "user", displayName: "Newbie", teamIds: ["uc_pub_1"] };
     await denied(harness(seed), call({}, "boss"), "failed-precondition", "NEW_OWNER_NOT_MEMBER");
   });
-  // Flash 初審 #2：舊格式俱樂部的 creatorUid 不是 captainUid 時，舊經理仍是 captainUid，不是呼叫者。
-  test("舊格式俱樂部的建立者（非經理）轉移：舊經理＝captainUid，以建立者名義通知", async () => {
+  // 顧問 §3.1371（站長 §3.1370 只認現任主席）：captainUid 有值時，建立者／擁有者不得自行發起轉移。
+  test.each([
+    ["建立者", seed => seed, "founder"],
+    ["擁有者", seed => { seed[TEAM].ownerUid = "keeper"; return seed; }, "keeper"],
+  ])("舊格式俱樂部的%s（非現任經理）不得發起轉移", async (_label, tweak, uid) => {
+    const seed = tweak(officialSeed());
+    seed[`users/${uid}`] = { uid, role: "user", displayName: "X", teamIds: [TEAM_ID] };
+    const h = harness(seed);
+    await denied(h, call({}, uid), "permission-denied", "TEAM_TRANSFER_DENIED");
+    expect(h.get(TEAM)).toEqual(seed[TEAM]);
+    expect(h.state.inboxWrites).toEqual([]);
+  });
+  test("captainUid 空時建立者可發起：舊經理＝發起人本人，發起人不會收到被移除通知", async () => {
     const seed = officialSeed();
+    seed[TEAM].captainUid = ""; seed[TEAM].captain = ""; seed[TEAM].ownerUid = "keeper";
     seed["users/founder"] = { uid: "founder", role: "user", displayName: "Founder", teamIds: [TEAM_ID] };
+    seed["users/keeper"] = { uid: "keeper", role: "user", displayName: "Keeper" };
     const h = harness(seed);
     const result = await h.handler(call({}, "founder"));
-    expect(h.get(TEAM)).toMatchObject({ captainUid: "newbie", creatorUid: "newbie", ownerUid: "newbie", coachUids: [] });
-    expect(h.get("users/founder")).toEqual(seed["users/founder"]);
+    expect(result.notification).toEqual({ newOwner: "written", oldOwner: "written", formerOwner: "written" });
+    expect(h.get(TEAM)).toMatchObject({ captainUid: "newbie", creatorUid: "newbie", ownerUid: "newbie" });
     const inbox = h.state.inboxWrites.map(w => [w.path.split("/")[1], w.data.body]);
     expect(inbox).toEqual([
       ["newbie", "「Founder」已將「雷霆隊」俱樂部的經理轉移給您。"],
-      ["owner", "「Founder」已將「雷霆隊」俱樂部的經理轉移給「Newbie」，您仍保留一般成員身分。"],
-      // 顧問 §3.1367（F2 採 a）：被移除擁有者身分的建立者也收到通知（含發起者本人）。
-      ["founder", "「雷霆隊」俱樂部的經理已轉移給「Newbie」，您不再是這個俱樂部的建立者／擁有者。"],
+      ["founder", "您已將「雷霆隊」俱樂部的經理轉移給「Newbie」，您仍保留一般成員身分。"],
+      ["keeper", "「雷霆隊」俱樂部的經理已轉移給「Newbie」，您不再是這個俱樂部的建立者／擁有者。"],
     ]);
+    expect(inbox.filter(([uid, body]) => uid === "founder" && body.includes("不再是"))).toEqual([]);
+    expect(opLogs(h)[0].data.content).toBe("Founder 將「雷霆隊」的經理轉移給「Newbie」");
+  });
+  // Opus 增量審 #2：鎖定 isTransferOwner 的正規化邊界。
+  test.each([
+    ["只有空白", "  "], ["數字", 42], ["null", null],
+  ])("captainUid 為%s時改認建立者", async (_label, captain) => {
+    const seed = officialSeed(); seed[TEAM].captainUid = captain;
+    seed["users/founder"] = { uid: "founder", role: "user", displayName: "Founder", teamIds: [TEAM_ID] };
+    expect((await harness(seed).handler(call({}, "founder"))).ok).toBe(true);
+  });
+  test("captainUid 前後帶空白時，本人也不得自行發起（嚴格比對，同 Rules）", async () => {
+    const seed = officialSeed(); seed[TEAM].captainUid = " owner ";
+    await denied(harness(seed), call({}, "owner"), "permission-denied", "TEAM_TRANSFER_DENIED");
+  });
+  test("captainUid 空時擁有者本人可發起", async () => {
+    const seed = officialSeed();
+    seed[TEAM].captainUid = ""; seed[TEAM].ownerUid = "keeper";
+    seed["users/keeper"] = { uid: "keeper", role: "user", displayName: "Keeper", teamIds: [TEAM_ID] };
+    const h = harness(seed);
+    expect((await h.handler(call({}, "keeper"))).ok).toBe(true);
+    expect(h.state.inboxWrites.filter(w => w.path.split("/")[1] === "keeper" && w.data.body.includes("不再是"))).toEqual([]);
+  });
+  test("captainUid 有值時，同時是管理員的建立者走代轉", async () => {
+    const seed = officialSeed();
+    seed["users/founder"] = { uid: "founder", role: "admin", displayName: "Founder", teamIds: [TEAM_ID] };
+    const h = harness(seed);
+    const result = await h.handler(call({}, "founder"));
     expect(result.notification).toEqual({ newOwner: "written", oldOwner: "written", formerCreator: "written" });
-    expect(opLogs(h)[0].data.previousOwners).toEqual({ captainUid: "owner", creatorUid: "founder", ownerUid: null });
     expect(opLogs(h)[0].data.content).toBe("Founder 代為將「雷霆隊」的經理由「Owner」轉移給「Newbie」");
   });
   test("管理員代轉舊格式俱樂部：建立者與擁有者是另兩人時各收一則通知；不存在的 users 不發；與新經理同人不發", async () => {

@@ -8,7 +8,8 @@
  * users 形狀比照 reviewTeamJoin：teamIds 不變，teamId／teamName 空才補；不觸發角色自動升級（B5）。
  * 站內信在交易提交後發出，失敗不回滾轉移（R-CF-003）。
  * 2026-12-07 俱樂部統一（站長 Q3，取代上段「只限 user_capability、只限擁有者本人」）：
- *  - 所有俱樂部都能用；呼叫者須為 OWNER_FIELDS 本人，或 admin／super_admin／有效 team.manage_all（代轉）。
+ *  - 所有俱樂部都能用；呼叫者須為現任經理本人（captainUid），或 admin／super_admin／有效 team.manage_all（代轉）。
+ *    顧問 §3.1371（站長 §3.1370「只認現任主席」，取代「OWNER_FIELDS 任一」）：captainUid 空時才認 creatorUid／ownerUid。
  *  - 代轉時「舊經理」＝文件 captainUid（可為空），降級與通知對象是舊經理，不是呼叫者。
  *  - 新經理的自建上限只在被轉的俱樂部是自建時檢查（防繞過 createUserTeam 上限）。
  *  - 會籍比對文件 id 或舊格式公開 id（teams.id 欄位）；users 主隊補值沿用比對到的那個 id。
@@ -33,9 +34,12 @@ const isPlainObject = value => value !== null && typeof value === "object" && !A
 const isBlank = value => value === undefined || value === null || (typeof value === "string" && !value.trim());
 const ADMIN_ROLES = new Set(["admin", "super_admin"]);
 
-// 不分建立來源：OWNER_FIELDS 任一嚴格等於 uid（同 deleteTeam isTeamOwner）。
-function isTeamOwnerAnySource(team, uid) {
-  return typeof uid === "string" && uid.length > 0 && OWNER_FIELDS.some(field => team[field] === uid);
+// 可自行發起轉移的人（顧問 §3.1371，取代 OWNER_FIELDS 任一）：只認現任經理 captainUid；
+// captainUid 空時才認 creatorUid／ownerUid（嚴格相等）。發起人因此一定是舊經理本人。
+function isTransferOwner(team, uid) {
+  if (typeof uid !== "string" || !uid) return false;
+  if (normalizeId(team.captainUid)) return team.captainUid === uid;
+  return team.creatorUid === uid || team.ownerUid === uid;
 }
 
 // 會籍 id：文件 id 優先；非自建俱樂部另認舊格式公開 id（teams.id 欄位），自建俱樂部只認文件 id（同通知本隊檢查 teamMemberIds）。
@@ -111,20 +115,7 @@ function buildPrimaryTeamFill(userData, teamId, teamName) {
   return null;
 }
 
-function buildTransferNotices({ teamName, oldName, newName, byAdmin = false, actorName = "" }) {
-  // 非經理本人的擁有者（舊格式俱樂部的 creatorUid／ownerUid）轉移時，以操作者名義通知。
-  if (!byAdmin && actorName) {
-    return {
-      newOwner: {
-        title: "俱樂部經理轉移",
-        body: `「${actorName}」已將「${teamName}」俱樂部的經理轉移給您。`,
-      },
-      oldOwner: {
-        title: "俱樂部經理轉移",
-        body: `「${actorName}」已將「${teamName}」俱樂部的經理轉移給「${newName}」，您仍保留一般成員身分。`,
-      },
-    };
-  }
+function buildTransferNotices({ teamName, oldName, newName, byAdmin = false }) {
   if (byAdmin) {
     return {
       newOwner: {
@@ -255,7 +246,7 @@ function createTransferUserTeamHandler({
         const role = typeof callerData.role === "string" ? callerData.role.trim() : "";
 
         stage = "authorization";
-        const callerIsOwner = isTeamOwnerAnySource(team, callerUid);
+        const callerIsOwner = isTransferOwner(team, callerUid);
         let byAdmin = false;
         if (!callerIsOwner) {
           // 代轉：admin／super_admin，或 Rules 語意的有效 team.manage_all（只讀角色權限文件與個別授權，不回退預設權限）。
@@ -273,7 +264,7 @@ function createTransferUserTeamHandler({
           byAdmin = true;
         }
         // 舊經理＝文件 captainUid；captainUid 空時，擁有者本人轉移＝呼叫者，代轉＝無（只設新經理）。
-        // （Flash 初審 #2：舊格式俱樂部的 creatorUid／ownerUid 可能不是 captainUid，不能把呼叫者當舊經理。）
+        // 本人轉移時 oldOwnerUid 一定等於呼叫者（isTransferOwner），呼叫者不會落入下方 formerHolders（§3.1371）。
         const oldOwnerUid = normalizeId(team.captainUid) || (callerIsOwner ? callerUid : "");
         if (newOwnerUid === oldOwnerUid) fail("invalid-argument", "TRANSFER_TO_SELF");
 
@@ -344,7 +335,7 @@ function createTransferUserTeamHandler({
             operator,
             type: "team_transfer",
             typeName: "轉移俱樂部經理",
-            content: byAdmin || oldOwnerUid !== callerUid
+            content: byAdmin
               ? `${operator} 代為將「${teamName}」的經理由「${oldName}」轉移給「${newName || "成員"}」`
               : `${oldName} 將「${teamName}」的經理轉移給「${newName || "成員"}」`,
             now: issuedAt,
@@ -370,8 +361,7 @@ function createTransferUserTeamHandler({
           expiresAt: new Date(now() + DEDUPE_TTL_MS),
         }));
 
-        const actorName = !byAdmin && oldOwnerUid !== callerUid ? operator : "";
-        const text = buildTransferNotices({ teamName, oldName, newName: newName || "成員", byAdmin, actorName });
+        const text = buildTransferNotices({ teamName, oldName, newName: newName || "成員", byAdmin });
         const notices = [{ kind: "newOwner", recipientUid: newOwnerUid, fromUid: callerUid, ...text.newOwner }];
         // 舊經理通知：代轉且原本沒有經理（captainUid 空）時不發；舊經理 users 文件不存在也不發。
         if (oldOwnerUid && oldOwnerExists) {
