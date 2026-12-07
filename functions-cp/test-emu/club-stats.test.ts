@@ -427,7 +427,7 @@ describe(`並行與晚提交（各連跑 ${REPEAT} 次）`, () => {
       expect((await adminDb().doc(`cpClubAgg/${TEAM}`).get()).get('version')).toBe(1);
       expect((await mem())!.u1.g).toBe(2);
     }
-  });
+  }, 240_000); // 模擬器同文件兩筆交易互搶鎖，單輪約 4 秒；全套負載下 10 輪曾超過預設 60 秒
 
   it('投影：舊一輪（成員判斷較舊）晚提交 → 因戳記較小而不寫', async () => {
     for (let i = 0; i < REPEAT; i++) {
