@@ -154,8 +154,14 @@ function createFakeDb({ seed = {}, faults = {} } = {}) {
           get: async (ref) => snapshot(ref.path),
           set: (ref, data, options) => pending.push({ op: "set", path: ref.path, data, options }),
           delete: (ref) => pending.push({ op: "delete", path: ref.path }),
+          // club-unify §10：deliverToInbox 的入隊申請交易會 create inbox 副本、update 集中文件。
+          create: (ref, data) => pending.push({ op: "create", path: ref.path, data }),
+          update: (ref, data) => pending.push({ op: "update", path: ref.path, data }),
         };
         const result = await callback(tx);
+        if (pending.some((item) => item.op === "create" && store.has(item.path))) {
+          throw new FakeError(6, "6 ALREADY_EXISTS: Document already exists");
+        }
         pending.forEach((item) => write(item.op, item.path, item.data, item.options));
         return result;
       };

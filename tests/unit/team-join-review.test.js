@@ -18,7 +18,24 @@ for (const [start, end] of [
 class HttpsError extends Error {
   constructor(code, message) { super(message); this.code = code; }
 }
-const clone = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value));
+// club-unify §10：集中文件用 Timestamp；替身只需 fromMillis／toMillis，複製時保留同一個實例。
+class FakeTimestamp {
+  constructor(ms) { this.ms = ms; Object.freeze(this); }
+  static fromMillis(ms) { return new FakeTimestamp(ms); }
+  toMillis() { return this.ms; }
+}
+const clone = value => {
+  if (value === undefined || value === null || typeof value !== "object" || value instanceof FakeTimestamp) return value;
+  if (Array.isArray(value)) return value.map(clone);
+  return Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined).map(([key, item]) => [key, clone(item)]));
+};
+const NOW = 1700000000100;
+const DAY = 24 * 60 * 60 * 1000;
+const JR = "teams/tm_test/joinRequests/applicant";
+// 操作紀錄 payload 替身：欄位同 index.js buildOperationLogPayload（createdAt 以字串代替 serverTimestamp）。
+const buildOperationLogPayload = ({ operator, type, typeName, content, now }) => ({
+  time: now.toISOString(), operator, type, typeName, content, createdAt: "SERVER_TS",
+});
 const GROUP = "tjr_1700000000000_test";
 const USER = "users/applicant";
 const INBOX = "users/owner/inbox/request";
@@ -110,7 +127,9 @@ function harness(seed = base()) {
               state.reads.push({ attempt, target, documents: Math.max(1, keys.length) });
               return target.kind === "doc" ? snap(target.path) : { docs: keys.map(snap) };
             },
-            update: (ref, data) => writes.push({ path: ref.path, data: clone(data) }),
+            update: (ref, data) => writes.push({ op: "update", path: ref.path, data: clone(data) }),
+            set: (ref, data) => writes.push({ op: "set", path: ref.path, data: clone(data) }),
+            delete: ref => writes.push({ op: "delete", path: ref.path }),
           };
           const result = await callback(tx);
           await state.beforeCommit?.({ attempt, writes });
@@ -119,8 +138,12 @@ function harness(seed = base()) {
           if (reads.some(([target, version]) => fingerprint(target) !== version)) {
             throw Object.assign(new Error("ABORTED private resource"), { code: 10 });
           }
-          if (writes.some(write => !store.has(write.path))) throw new Error("Update missing doc");
-          writes.forEach(write => change(write.path, write.data));
+          if (writes.some(write => write.op === "update" && !store.has(write.path))) throw new Error("Update missing doc");
+          writes.forEach(write => {
+            if (write.op === "delete") remove(write.path);
+            else if (write.op === "set") { store.delete(write.path); change(write.path, write.data); }
+            else change(write.path, write.data);
+          });
           state.writes.push(...writes.map(write => ({ ...write, attempt })));
           return result;
         } catch (error) {
@@ -132,7 +155,8 @@ function harness(seed = base()) {
   const logger = { error: jest.fn() };
   const FieldValue = { serverTimestamp: () => "SERVER_TS" };
   const enqueueLineFromServer = jest.fn(async () => ({ queued: true, skipped: false, queueId: "q1" }));
-  const dependencies = { db, HttpsError, ...context, logger, now: () => 1700000000100, FieldValue, enqueueLineFromServer };
+  const dependencies = { db, HttpsError, ...context, logger, now: () => NOW, FieldValue, enqueueLineFromServer,
+    Timestamp: FakeTimestamp, buildOperationLogPayload };
   const handler = createReviewTeamJoinHandler(dependencies);
   return { handler, dependencies, db, logger, state, change, remove, get: key => clone(store.get(key)) };
 }
@@ -148,34 +172,40 @@ async function denied(h, req, code, reason) {
 }
 
 describe("reviewTeamJoin authorization and scope", () => {
-  test.each(["captainUid", "creatorUid", "ownerUid"])("user-created %s owner can approve atomically", async field => {
-    const seed = base(); seed["teams/tm_test"] = { createdVia: "user_capability", [field]: "owner" };
+  // club-unify §10.4 新語意（取代「自建擁有者／team.review_join 幹部且須是收件人」）：本隊幹部免權限碼、不必是收件人。
+  test.each(["captainUid", "creatorUid", "ownerUid", "leaderUid", "leaderUids", "coachUids"])("[§10.4 新語意] team staff %s approves atomically without any permission code", async field => {
+    const seed = base(); seed["teams/tm_test"] = { createdVia: "admin", [field]: field.endsWith("Uids") ? ["owner"] : "owner" };
     const h = harness(seed), before = h.get(USER);
     const result = await h.handler(request());
-    expect(result).toMatchObject({ ok: true, actionStatus: "approved", membershipAdded: true, updatedMessages: 2 });
+    expect(result).toMatchObject({ ok: true, actionStatus: "approved", membershipAdded: true, updatedMessages: 2, reviewerName: "Reviewer" });
     expect(h.get(USER)).toEqual(joined(before, "tm_test", "tm_test"));
-    expect(h.state.writes).toHaveLength(3);
+    // 申請者 1＋副本 2＋操作紀錄 1（沒有集中文件 → 不刪）。
+    expect(h.state.writes).toHaveLength(4);
     expect(new Set(h.state.writes.map(w => w.attempt)).size).toBe(1);
     expect(h.state.writes.find(w => w.path === USER).data).toEqual({
       teamId: "tm_old", teamName: "Old", teamIds: ["tm_old", "tm_test"], teamNames: ["Old", "tm_test"],
     });
     expect(h.get(INBOX)).toMatchObject({ actionStatus: "approved", reviewerName: "Reviewer" });
     expect(h.get(SECOND).actionStatus).toBe("approved");
+    // 幹部路徑不讀權限文件。
+    expect(h.state.reads.some(r => /^(rolePermissions|userPermissionGrants)\//.test(r.target.path || ""))).toBe(false);
   });
   test("owner cannot review another team", async () => {
     const h = harness(); h.change("teams/tm_other", { createdVia: "user_capability", ownerUid: "someone" });
     await denied(h, request({ teamId: "tm_other" }), "permission-denied");
   });
-  test.each([
-    { ownerUid: "someone" }, { ownerUid: " owner " }, { ownerUid: ["owner"] },
-    { creatorUid: { uid: "owner" } }, { leaderUid: "owner" }, { leaderUids: ["owner"] }, { coachUids: ["owner"] },
-  ])("non-owner or non-strict owner has no exception: %j", async patch => {
-    const h = harness(); h.change("teams/tm_test", { ownerUid: null, ...patch });
-    await denied(h, request(), "permission-denied");
+  test("[§10.4 新語意] staff of another team is denied", async () => {
+    const h = harness(); h.change("teams/tm_test", { ownerUid: "other" });
+    h.change("teams/tm_other", { coachUids: ["owner"], captainUid: "owner" });
+    await denied(h, request(), "permission-denied", "TEAM_JOIN_REVIEW_DENIED");
   });
-  test.each([undefined, "admin", "USER_CAPABILITY", null])("owner exception requires exact createdVia: %s", async createdVia => {
+  test.each([{ ownerUid: "someone" }, { creatorUid: { uid: "owner" } }, { coachUids: "owner" }])("[§10.4 新語意] non-staff %j without manage_all is denied", async patch => {
+    const h = harness(); h.change("teams/tm_test", { ownerUid: null, ...patch });
+    await denied(h, request(), "permission-denied", "TEAM_JOIN_REVIEW_DENIED");
+  });
+  test.each([undefined, "admin", "USER_CAPABILITY", null])("[§10.4 新語意] staff can review regardless of createdVia: %s", async createdVia => {
     const seed = base(); seed["teams/tm_test"].createdVia = createdVia;
-    await denied(harness(seed), request(), "permission-denied");
+    await expect(harness(seed).handler(request())).resolves.toMatchObject({ membershipAdded: true });
   });
   test.each(["admin", "super_admin"])("stored %s can review a management-created team", async role => {
     const h = harness(); h.change("teams/tm_test", { createdVia: "admin", ownerUid: "someone" });
@@ -186,15 +216,17 @@ describe("reviewTeamJoin authorization and scope", () => {
     const req = request(); req.auth.token = { role: "admin" };
     await denied(h, req, "permission-denied");
   });
-  test.each(["captainUid", "creatorUid", "ownerUid", "leaderUid", "leaderUids", "coachUids"])("review grant plus %s staff is allowed", async field => {
-    const h = harness(); h.change("teams/tm_test", { createdVia: "admin", ownerUid: null, [field]: field.endsWith("Uids") ? ["owner"] : "owner" });
-    h.change("userPermissionGrants/owner", { permissions: ["team.review_join"], enabled: true });
-    await expect(h.handler(request())).resolves.toMatchObject({ membershipAdded: true });
-  });
-  test.each(["team.review_join", "team.manage_all"])("custom role permission %s is honored", async permission => {
-    const h = harness(); h.change("teams/tm_test", { createdVia: "admin", ownerUid: null, leaderUid: "owner" });
+  test.each(["grant", "role"])("[§10.4 新語意] team.review_join via %s alone (not staff) is not enough", async kind => {
+    const h = harness(); h.change("teams/tm_test", { createdVia: "admin", ownerUid: "other" });
     h.change("users/owner", { role: "team_leader" });
-    h.change("rolePermissions/team_leader", { permissions: [permission] });
+    if (kind === "grant") h.change("userPermissionGrants/owner", { permissions: ["team.review_join"] });
+    else h.change("rolePermissions/team_leader", { permissions: ["team.review_join"] });
+    await denied(h, request(), "permission-denied", "TEAM_JOIN_REVIEW_DENIED");
+  });
+  test("custom role permission team.manage_all is honored for non-staff", async () => {
+    const h = harness(); h.change("teams/tm_test", { createdVia: "admin", ownerUid: "other" });
+    h.change("users/owner", { role: "team_leader" });
+    h.change("rolePermissions/team_leader", { permissions: ["team.manage_all"] });
     await expect(h.handler(request())).resolves.toMatchObject({ ok: true });
   });
   test("manage_all grant works without team staff", async () => {
@@ -203,23 +235,26 @@ describe("reviewTeamJoin authorization and scope", () => {
     await expect(h.handler(request())).resolves.toMatchObject({ ok: true });
   });
   test.each([
-    { permissions: ["team.review_join"], enabled: false },
-    { permissions: ["team.review_join"], enabled: "true" },
+    { permissions: ["team.manage_all"], enabled: false },
+    { permissions: ["team.manage_all"], enabled: "true" },
+    { permissions: ["team.review_join"] },
     { permissions: ["team.manage.entry"] },
     { permissions: [] },
-  ])("disabled/entry-only grants are denied: %j", async grant => {
-    const h = harness(); h.change("teams/tm_test", { createdVia: "admin" });
+  ])("[§10.4 新語意] non-staff with disabled/other grants is denied: %j", async grant => {
+    const h = harness(); h.change("teams/tm_test", { createdVia: "admin", ownerUid: "other" });
     h.change("userPermissionGrants/owner", grant);
     await denied(h, request(), "permission-denied");
   });
-  // P2-3：擁有者與 review_join 職員必須是這筆申請的收件人；修正前兩者皆可核准成功。
-  test.each(["owner", "review_join staff"])("%s who is not a recipient of the application is denied", async kind => {
+  // §10.4：拿掉收件人限制（取代審查 P2-3「擁有者與 review_join 職員必須是收件人」）。
+  test("[§10.4 新語意] staff who is not a recipient of the application can review", async () => {
     const h = harness(); h.remove(INBOX);
-    if (kind !== "owner") {
-      h.change("teams/tm_test", { createdVia: "admin", ownerUid: null, leaderUid: "owner" });
-      h.change("userPermissionGrants/owner", { permissions: ["team.review_join"] });
-    }
-    await denied(h, request(), "permission-denied", "TEAM_JOIN_REVIEW_DENIED");
+    await expect(h.handler(request())).resolves.toMatchObject({ membershipAdded: true, updatedMessages: 1 });
+  });
+  test("[§10.4 新語意] coach added after the application was sent can review", async () => {
+    const h = harness(); h.change("teams/tm_test", { coachUids: ["late_coach"] });
+    h.change("users/late_coach", { uid: "late_coach", role: "user", displayName: "Late" });
+    await expect(h.handler(request({}, "late_coach"))).resolves.toMatchObject({ membershipAdded: true, reviewerName: "Late" });
+    expect(h.get(INBOX)).toMatchObject({ actionStatus: "approved", reviewerName: "Late" });
   });
   test.each(["admin", "manage_all"])("%s path does not require being a recipient", async kind => {
     const h = harness(); h.remove(INBOX); h.change("teams/tm_test", { createdVia: "admin", ownerUid: "other" });
@@ -236,11 +271,6 @@ describe("reviewTeamJoin authorization and scope", () => {
   test("admin applicant keeps the self-review exception", async () => {
     const h = harness(); h.change(USER, { role: "admin" });
     await expect(h.handler(request({}, "applicant"))).resolves.toMatchObject({ membershipAdded: true });
-  });
-  test("review grant alone cannot review another team's application", async () => {
-    const h = harness(); h.change("teams/tm_test", { ownerUid: "other" });
-    h.change("userPermissionGrants/owner", { permissions: ["team.review_join"] });
-    await denied(h, request(), "permission-denied");
   });
   test.each(["a/b/c", "../tm_test", ".", "..", "__reserved__", "", 42, "a".repeat(129)])("invalid teamId %s is rejected before reads", async teamId => {
     const h = harness(); await denied(h, request({ teamId }), "invalid-argument");
@@ -321,7 +351,9 @@ describe("reviewTeamJoin request authenticity and lifecycle", () => {
     const h = harness(), before = h.get(USER);
     await expect(h.handler(request({ action }))).resolves.toMatchObject({ membershipAdded: false, actionStatus: action === "reject" ? "rejected" : "ignored" });
     expect(h.get(USER)).toEqual(before);
-    expect(h.state.writes.every(w => w.path.includes("/inbox/"))).toBe(true);
+    // club-unify §10：reject 另寫集中文件與操作紀錄；ignore 只改副本（新語意，取代「兩者都只寫 inbox」）。
+    const others = h.state.writes.filter(w => !w.path.includes("/inbox/")).map(w => w.path.split("/")[0] === "operationLogs" ? "op" : w.path);
+    expect(others).toEqual(action === "reject" ? [JR, "op"] : []);
     if (action === "reject") expect(h.get(INBOX).rejectedAt).toBe(1700000000100);
   });
   test.each(["approve", "reject", "ignore"])("first %s wins; repeated/opposite review is idempotent", async action => {
@@ -429,14 +461,16 @@ describe("reviewTeamJoin retries, budgets and boundary", () => {
     const h = harness(); h.state.beforeCommit = ({ attempt }) => { if (attempt === 1) h.change(USER, { teamIds: ["tm_old", "tm_concurrent"] }); };
     await h.handler(request()); expect(h.state.attempts).toBe(2);
     expect(h.get(USER).teamIds).toEqual(["tm_old", "tm_concurrent", "tm_test"]);
-    expect(h.state.writes).toHaveLength(3); expect(h.state.writes.every(w => w.attempt === 2)).toBe(true);
+    // 申請者 1＋副本 2＋操作紀錄 1（club-unify §10 新增操作紀錄）。
+    expect(h.state.writes).toHaveLength(4); expect(h.state.writes.every(w => w.attempt === 2)).toBe(true);
   });
+  // §10.4 新語意：非幹部只認 team.manage_all，撤銷測試改用 manage_all（取代 team.review_join＋幹部）。
   test.each(["owner", "grant", "role", "withdrawal"])("retry revalidates concurrent %s revocation", async kind => {
     const h = harness();
     if (kind === "grant" || kind === "role") {
-      h.change("teams/tm_test", { createdVia: "admin" });
+      h.change("teams/tm_test", { createdVia: "admin", ownerUid: "other" });
       h.change("users/owner", { role: "staff_role" });
-      h.change(kind === "grant" ? "userPermissionGrants/owner" : "rolePermissions/staff_role", { permissions: ["team.review_join"] });
+      h.change(kind === "grant" ? "userPermissionGrants/owner" : "rolePermissions/staff_role", { permissions: ["team.manage_all"] });
     }
     h.state.beforeCommit = ({ attempt }) => {
       if (attempt !== 1) return;
@@ -475,15 +509,16 @@ describe("reviewTeamJoin retries, budgets and boundary", () => {
     const h = harness(); h.state.commitError = () => new Error("private details");
     await denied(h, request(), "internal"); expect(h.get(INBOX).actionStatus).toBe("pending"); expect(h.state.attempts).toBe(1);
   });
-  test("maximum group writes 451 documents in one transaction", async () => {
+  test("maximum group writes 452 documents in one transaction (no join request doc)", async () => {
     const seed = base(); delete seed[INBOX]; delete seed[SECOND];
     // 呼叫者（owner）本人的副本要在群組內（收件人綁定），其餘 449 份為其他職員。
     seed[INBOX] = message();
     for (let i = 0; i < MAX_GROUP_MESSAGES - 1; i++) seed["users/staff" + i + "/inbox/request"] = message();
     const h = harness(seed); await h.handler(request());
-    expect(h.state.writes).toHaveLength(451);
-    // team 1 + 公開 id 別名查詢 1 + caller 1 + group 450 + applicant 1。
-    expect(h.state.reads.reduce((n, r) => n + r.documents, 0)).toBe(454);
+    // 副本 450＋申請者 1＋操作紀錄 1（club-unify §10）。
+    expect(h.state.writes).toHaveLength(452);
+    // team 1 + 公開 id 別名查詢 1 + caller 1 + 集中文件 1 + group 450 + applicant 1。
+    expect(h.state.reads.reduce((n, r) => n + r.documents, 0)).toBe(455);
   });
   test("overflow fails closed without truncating group", async () => {
     const seed = base(); delete seed[INBOX]; delete seed[SECOND];
@@ -503,6 +538,7 @@ describe("reviewTeamJoin retries, budgets and boundary", () => {
     expect(scope.createReviewTeamJoinCallable).toHaveBeenCalledWith(expect.objectContaining({
       db: h.db, isTeamStaffForData: context.isTeamStaffForData, normalizeRole: context.normalizeRole, logger: h.logger,
       FieldValue: h.dependencies.FieldValue, enqueueLineFromServer: h.dependencies.enqueueLineFromServer,
+      Timestamp: h.dependencies.Timestamp, buildOperationLogPayload: h.dependencies.buildOperationLogPayload,
     }));
   });
 });
@@ -533,7 +569,8 @@ describe("reviewTeamJoin post-commit applicant notification", () => {
   test("reject notifies the applicant once with A's text and source", async () => {
     const h = harness(); const result = await h.handler(request({ action: "reject" }));
     expect(result.notification).toEqual({ kind: "reject", inbox: "written", line: "queued" });
-    const body = "很抱歉，您申請加入「Test FC」俱樂部未獲通過。如有疑問，請聯繫俱樂部職員。";
+    // club-unify §10.9：拒絕通知也寫審核人（取代原文案）。
+    const body = "很抱歉，您申請加入「Test FC」俱樂部未獲通過，審核人：Reviewer。如有疑問，請聯繫俱樂部職員。";
     expect(h.get(NOTICE)).toMatchObject({ title: "俱樂部申請結果", body });
     expect(lineCalls(h)).toEqual([expect.objectContaining({ uid: "applicant", title: "俱樂部申請結果", body, source: "team_join_review:reject" })]);
   });
@@ -629,5 +666,208 @@ describe("reviewTeamJoin post-commit applicant notification", () => {
     expect(reserved.test(buildReviewNoticeMessageId("tjr_1730000000000_ab12cd34"))).toBe(true);
     // A message-notify.js／FC-B inbox-delivery.ts 產生 msg_<ms>_<4 碼>。
     expect(reserved.test("msg_1730000000000_ab12")).toBe(false);
+  });
+});
+
+// club-unify §10：集中文件 teams/{文件代號}/joinRequests/{applicantUid}、多輪結案、操作紀錄、reviewerName。
+describe("reviewTeamJoin club-unify §10 central join request", () => {
+  const G2 = "tjr_1700000050000_round2";
+  const OLD1 = "users/owner/inbox/old1";
+  const OLD2 = "users/staff/inbox/old2";
+  const pendingJr = (patch = {}) => ({
+    applicantUid: "applicant", groupId: GROUP, previousGroupIds: [], deliveredTo: ["owner", "staff"],
+    status: "pending", requestedAt: FakeTimestamp.fromMillis(NOW - 3 * DAY), reviewedAt: null, reviewerName: null, expiresAt: null,
+    ...patch,
+  });
+  // 重新申請：GROUP 是舊一輪（previousGroupIds），G2 是新一輪；兩輪各兩份待審副本。
+  const twoRounds = () => {
+    const seed = base();
+    seed[JR] = pendingJr({ groupId: G2, previousGroupIds: [GROUP] });
+    seed[OLD1] = message({ meta: { teamId: "tm_test", applicantUid: "applicant", groupId: G2 } });
+    seed[OLD2] = message({ meta: { teamId: "tm_test", applicantUid: "applicant", groupId: G2 } });
+    return seed;
+  };
+  const opLogs = h => h.state.writes.filter(w => w.path.startsWith("operationLogs/"));
+
+  test("approve deletes the central doc in the same transaction", async () => {
+    const seed = base(); seed[JR] = pendingJr();
+    const h = harness(seed); await h.handler(request());
+    expect(h.get(JR)).toBeUndefined();
+    expect(h.state.writes.find(w => w.path === JR)).toMatchObject({ op: "delete" });
+    expect(new Set(h.state.writes.map(w => w.attempt)).size).toBe(1);
+  });
+  test("approve of an existing member also deletes the central doc", async () => {
+    const seed = base(); seed[JR] = pendingJr(); seed[USER].teamIds = ["tm_old", "tm_test"];
+    const h = harness(seed);
+    await expect(h.handler(request())).resolves.toMatchObject({ alreadyMember: true, membershipAdded: false });
+    expect(h.get(JR)).toBeUndefined();
+  });
+  test("reject writes rejected status, reviewedAt, reviewerName and 30-day expiresAt; keeps round fields", async () => {
+    const seed = base(); seed[JR] = pendingJr();
+    const h = harness(seed);
+    await expect(h.handler(request({ action: "reject" }))).resolves.toMatchObject({ actionStatus: "rejected", reviewerName: "Reviewer" });
+    const jr = h.get(JR);
+    expect(jr).toEqual({
+      applicantUid: "applicant", groupId: GROUP, previousGroupIds: [], deliveredTo: ["owner", "staff"],
+      requestedAt: FakeTimestamp.fromMillis(NOW - 3 * DAY), status: "rejected",
+      reviewedAt: FakeTimestamp.fromMillis(NOW), reviewerName: "Reviewer", expiresAt: FakeTimestamp.fromMillis(NOW + 30 * DAY),
+    });
+    expect(Object.keys(jr)).not.toContain("applicantName");
+    expect(Object.keys(jr)).not.toContain("reviewerUid");
+  });
+  test("legacy application without central doc: reject creates one so the 24h cooldown applies", async () => {
+    const h = harness(); await h.handler(request({ action: "reject" }));
+    expect(h.get(JR)).toEqual({
+      applicantUid: "applicant", groupId: GROUP, previousGroupIds: [], deliveredTo: [], requestedAt: null, status: "rejected",
+      reviewedAt: FakeTimestamp.fromMillis(NOW), reviewerName: "Reviewer", expiresAt: FakeTimestamp.fromMillis(NOW + 30 * DAY),
+    });
+  });
+  test("legacy application without central doc: approve writes no delete", async () => {
+    const h = harness(); await h.handler(request());
+    expect(h.state.writes.some(w => w.path === JR)).toBe(false);
+  });
+  test.each([["new round", { groupId: G2 }], ["old round", {}]])("re-applied request: approving the %s closes pending copies of both rounds", async (_name, patch) => {
+    const h = harness(twoRounds());
+    await expect(h.handler(request(patch))).resolves.toMatchObject({ actionStatus: "approved", membershipAdded: true, updatedMessages: 4 });
+    [INBOX, SECOND, OLD1, OLD2].forEach(key => expect(h.get(key)).toMatchObject({ actionStatus: "approved", reviewerName: "Reviewer" }));
+    expect(h.get(JR)).toBeUndefined();
+    expect(h.get(USER).teamIds).toEqual(["tm_old", "tm_test"]);
+  });
+  test.each([["new round", { groupId: G2 }], ["old round", {}]])("re-applied request: rejecting the %s rejects both rounds and keeps rounds in the central doc", async (_name, patch) => {
+    const h = harness(twoRounds());
+    await h.handler(request({ action: "reject", ...patch }));
+    [INBOX, SECOND, OLD1, OLD2].forEach(key => expect(h.get(key)).toMatchObject({ actionStatus: "rejected", rejectedAt: NOW }));
+    expect(h.get(JR)).toMatchObject({ groupId: G2, previousGroupIds: [GROUP], status: "rejected" });
+    // 之後再審任一輪：已審（拒絕），審核人照第一次。
+    for (const groupId of [GROUP, G2]) {
+      await expect(h.handler(request({ groupId }, "staff_x"))).rejects.toMatchObject({ code: "permission-denied" });
+      await expect(h.handler(request({ groupId }))).resolves.toMatchObject({ alreadyReviewed: true, actionStatus: "rejected", reviewerName: "Reviewer" });
+    }
+  });
+  test("other rounds: copies already final are left untouched", async () => {
+    const seed = twoRounds(); seed[OLD1].actionStatus = "ignored"; seed[OLD1].reviewerName = "Old";
+    const h = harness(seed); await h.handler(request());
+    expect(h.get(OLD1)).toMatchObject({ actionStatus: "ignored", reviewerName: "Old" });
+    expect(h.get(OLD2).actionStatus).toBe("approved");
+  });
+  test("other rounds: a mismatched copy fails closed", async () => {
+    const seed = twoRounds(); seed[OLD2].fromUid = "forger";
+    await denied(harness(seed), request({ groupId: G2 }), "failed-precondition", "TEAM_JOIN_REQUEST_MISMATCH");
+  });
+  test("other rounds are not scanned when the central doc is not pending", async () => {
+    const seed = twoRounds(); seed[JR].status = "approved_unknown";
+    const h = harness(seed); await h.handler(request());
+    expect(h.get(OLD1).actionStatus).toBe("pending");
+  });
+  test("ignore touches only the reviewed round: no central doc change, no other rounds, no operation log", async () => {
+    const h = harness(twoRounds()), jrBefore = h.get(JR);
+    await expect(h.handler(request({ action: "ignore" }))).resolves.toMatchObject({ actionStatus: "ignored", updatedMessages: 2 });
+    expect(h.get(JR)).toEqual(jrBefore);
+    expect(h.get(OLD1).actionStatus).toBe("pending");
+    expect(opLogs(h)).toEqual([]);
+    expect(h.state.writes.map(w => w.path).sort()).toEqual([SECOND, INBOX].sort());
+  });
+  test("alreadyReviewed returns the first reviewer's name", async () => {
+    const h = harness(); h.change(INBOX, { actionStatus: "approved", reviewerName: "First" });
+    await expect(h.handler(request({ action: "reject" }))).resolves.toMatchObject({
+      alreadyReviewed: true, actionStatus: "approved", reviewerName: "First", updatedMessages: 1,
+    });
+    expect(h.get(SECOND)).toMatchObject({ actionStatus: "approved", reviewerName: "First" });
+    expect(opLogs(h)).toEqual([]);
+  });
+  test("central doc rejected for this round wins over pending copies (defensive), reviewer from the central doc", async () => {
+    const seed = base(); seed[JR] = pendingJr({ status: "rejected", reviewerName: "Central", reviewedAt: FakeTimestamp.fromMillis(NOW - DAY) });
+    const h = harness(seed), before = h.get(USER);
+    await expect(h.handler(request())).resolves.toMatchObject({
+      alreadyReviewed: true, actionStatus: "rejected", reviewerName: "Central", membershipAdded: false, notification: null,
+    });
+    expect(h.get(USER)).toEqual(before);
+    expect(h.get(INBOX)).toMatchObject({ actionStatus: "rejected", reviewerName: "Central" });
+    expect(h.get(JR).reviewerName).toBe("Central");
+    expect(opLogs(h)).toEqual([]);
+  });
+  test("central doc rejected but copies approved is a conflict (fail closed)", async () => {
+    const seed = base(); seed[JR] = pendingJr({ status: "rejected" });
+    seed[INBOX].actionStatus = "approved"; seed[SECOND].actionStatus = "approved";
+    await denied(harness(seed), request(), "failed-precondition", "TEAM_JOIN_REVIEW_CONFLICT");
+  });
+  test("central doc with a different applicantUid fails closed", async () => {
+    const seed = base(); seed[JR] = pendingJr({ applicantUid: "victim" });
+    await denied(harness(seed), request(), "failed-precondition", "TEAM_JOIN_REQUEST_MISMATCH");
+  });
+  test.each(["approve", "reject"])("%s writes one operation log with actor/target and no uid in content", async action => {
+    const h = harness(); await h.handler(request({ action }));
+    const logs = opLogs(h);
+    expect(logs).toHaveLength(1);
+    expect(logs[0].path).toMatch(/^operationLogs\/op_1700000000100_[a-z0-9]+$/);
+    expect(logs[0].data).toEqual({
+      time: new Date(NOW).toISOString(), operator: "Reviewer", type: "team_join_review", typeName: "入隊審核",
+      content: `${action === "approve" ? "同意" : "拒絕"}「Test FC」的入隊申請`, createdAt: "SERVER_TS",
+      actorUid: "owner", targetUid: "applicant", teamDocId: "tm_test", source: "callable",
+    });
+    expect(logs[0].data.content).not.toMatch(/owner|applicant/);
+  });
+  test("legacy team (public id ≠ document id): central doc is keyed by document id", async () => {
+    const seed = base(); seed["teams/legacy_doc"] = seed["teams/tm_test"]; delete seed["teams/tm_test"];
+    seed["teams/legacy_doc/joinRequests/applicant"] = pendingJr();
+    const h = harness(seed);
+    await expect(h.handler(request({ action: "reject" }))).resolves.toMatchObject({ teamId: "legacy_doc" });
+    expect(h.get("teams/legacy_doc/joinRequests/applicant")).toMatchObject({ status: "rejected" });
+    expect(h.get(JR)).toBeUndefined();
+    expect(opLogs(h)[0].data.teamDocId).toBe("legacy_doc");
+  });
+  test("all rounds together are capped at 450 copies; 453 writes at the cap", async () => {
+    const seed = base(); delete seed[SECOND];
+    seed[JR] = pendingJr({ groupId: G2, previousGroupIds: [GROUP] });
+    for (let i = 0; i < MAX_GROUP_MESSAGES - 1; i++) {
+      seed["users/s" + i + "/inbox/r2"] = message({ meta: { teamId: "tm_test", applicantUid: "applicant", groupId: G2 } });
+    }
+    const h = harness(seed); await h.handler(request());
+    // 副本 450＋申請者 1＋集中文件刪除 1＋操作紀錄 1。
+    expect(h.state.writes).toHaveLength(453);
+    const over = base(); over[JR] = seed[JR];
+    for (let i = 0; i < MAX_GROUP_MESSAGES - 1; i++) over["users/s" + i + "/inbox/r2"] = seed["users/s" + i + "/inbox/r2"];
+    await denied(harness(over), request(), "resource-exhausted", "TEAM_JOIN_GROUP_TOO_LARGE");
+  });
+
+  // 並行（記憶體替身，樂觀交易＋讀取版本檢查）：集中文件、所有副本、會籍三者一致；後到者 alreadyReviewed＋先到者 reviewerName。
+  const concurrentSeed = () => {
+    const seed = twoRounds();
+    seed["teams/tm_test"].coachUids = ["staff"];
+    seed["users/staff"] = { uid: "staff", role: "user", displayName: "Second" };
+    return seed;
+  };
+  const COPIES = [INBOX, SECOND, OLD1, OLD2];
+  test.each(Array.from({ length: 10 }, (_, i) => i + 1))("concurrent approve vs approve run %i is consistent", async () => {
+    const h = harness(concurrentSeed());
+    const results = await Promise.all([h.handler(request()), h.handler(request({ groupId: G2 }, "staff"))]);
+    const winner = results.find(r => !r.alreadyReviewed), loser = results.find(r => r.alreadyReviewed);
+    expect(winner).toBeDefined(); expect(loser).toBeDefined();
+    // 兩個交易確實交錯：後到者第一次提交因讀取版本變動被 ABORTED 而重跑。
+    expect(h.state.attempts).toBe(3);
+    expect(loser).toMatchObject({ actionStatus: "approved", reviewerName: winner.reviewerName, membershipAdded: false });
+    COPIES.forEach(key => expect(h.get(key)).toMatchObject({ actionStatus: "approved", reviewerName: winner.reviewerName }));
+    expect(h.get(JR)).toBeUndefined();
+    expect(h.get(USER).teamIds).toEqual(["tm_old", "tm_test"]);
+    expect(opLogs(h)).toHaveLength(1);
+    expect(h.state.created).toHaveLength(1);
+  });
+  test.each(Array.from({ length: 10 }, (_, i) => i + 1))("concurrent approve vs reject run %i is consistent", async () => {
+    const h = harness(concurrentSeed());
+    const results = await Promise.all([h.handler(request()), h.handler(request({ groupId: G2, action: "reject" }, "staff"))]);
+    const winner = results.find(r => !r.alreadyReviewed), loser = results.find(r => r.alreadyReviewed);
+    expect(winner).toBeDefined(); expect(loser).toBeDefined();
+    // 兩個交易確實交錯：後到者第一次提交因讀取版本變動被 ABORTED 而重跑。
+    expect(h.state.attempts).toBe(3);
+    expect(loser).toMatchObject({ actionStatus: winner.actionStatus, reviewerName: winner.reviewerName, membershipAdded: false });
+    COPIES.forEach(key => expect(h.get(key)).toMatchObject({ actionStatus: winner.actionStatus, reviewerName: winner.reviewerName }));
+    if (winner.actionStatus === "approved") {
+      expect(h.get(JR)).toBeUndefined();
+      expect(h.get(USER).teamIds).toEqual(["tm_old", "tm_test"]);
+    } else {
+      expect(h.get(JR)).toMatchObject({ status: "rejected", reviewerName: winner.reviewerName });
+      expect(h.get(USER).teamIds).toEqual(["tm_old"]);
+    }
+    expect(opLogs(h)).toHaveLength(1);
   });
 });

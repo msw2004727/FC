@@ -1489,6 +1489,36 @@ describe("deleteTeam 冪等、可重入與「最後才刪 team」", () => {
     expect(fake.get("events/e1").creatorTeamIds).toEqual([TEAM]);
   });
 
+  // club-unify §10.8：刪除俱樂部時一併刪入隊申請集中文件 teams/{文件代號}/joinRequests（取代「子集合一律不處理」中的這一個）。
+  test("[§10.8 新語意] 刪除時清 joinRequests（每批 400，跨批到空），其他子集合不動", async () => {
+    const extra = { [`${TEAM_PATH}/feed/f1`]: { text: "動態" } };
+    for (let i = 0; i < 401; i += 1) extra[`${TEAM_PATH}/joinRequests/U-app-${String(i).padStart(3, "0")}`] = { applicantUid: `U-app-${i}`, status: "pending" };
+    const { call, fake } = setup({ docs: seedDocs(extra) });
+    await expect(call()).resolves.toMatchObject({ ok: true, alreadyDeleted: false });
+    const deleted = fake.state.writes.filter((item) => item.op === "delete" && item.path.includes("/joinRequests/"));
+    expect(deleted).toHaveLength(401);
+    expect(new Set(deleted.map((item) => item.commit)).size).toBe(2);
+    expect(fake.has(`${TEAM_PATH}/joinRequests/U-app-000`)).toBe(false);
+    expect(fake.has(`${TEAM_PATH}/feed/f1`)).toBe(true);
+    expect(fake.has(TEAM_PATH)).toBe(false);
+  });
+
+  test("[§10.8 新語意] 清 joinRequests 失敗 → 拋錯、team 文件保留、未進角色重算，可重跑", async () => {
+    const logger = createLogger();
+    const docs = seedDocs({ [`${TEAM_PATH}/joinRequests/U-app`]: { applicantUid: "U-app", status: "pending" } });
+    const { call, fake } = setup({ docs, logger });
+    fake.state.failCommit = ({ ops }) => (ops.some((item) => item.path.includes("/joinRequests/")) ? new Error("boom") : null);
+    await expect(call()).rejects.toMatchObject({ code: "internal", message: "TEAM_DELETE_FAILED" });
+    expect(fake.has(TEAM_PATH)).toBe(true);
+    expect(fake.has(`${TEAM_PATH}/joinRequests/U-app`)).toBe(true);
+    expect(fake.writesTo("operationLogs/").map((item) => item.data.type)).not.toContain("team_delete");
+    expect(logger.error).toHaveBeenCalledWith("[deleteTeam] failed", expect.objectContaining({ phase: "clean-join-requests" }));
+    fake.state.failCommit = null;
+    await expect(call()).resolves.toMatchObject({ ok: true, alreadyDeleted: false });
+    expect(fake.has(`${TEAM_PATH}/joinRequests/U-app`)).toBe(false);
+    expect(fake.has(TEAM_PATH)).toBe(false);
+  });
+
   test("非預期錯誤 → internal TEAM_DELETE_FAILED，log 帶 phase 與遮罩後的 teamId", async () => {
     const logger = createLogger();
     const { call, fake } = setup({ logger });

@@ -10,6 +10,9 @@ const path = require('path');
 const vm = require('vm');
 const fields = require('../../functions/notification-fields');
 const { resolveTeamSnapshot } = require('../../functions/team-membership-core');
+const { createTeamJoinRequestDelivery } = require('../../functions/team-join-request-delivery');
+// club-unify §10：入隊申請交易用的 Timestamp 替身（本檔的 deliverToInbox 測試只需 fromMillis）。
+const Timestamp = { fromMillis: (ms) => ({ ms, toMillis: () => ms }) };
 const { createNotificationGuards } = require('../../functions/notification-guards');
 const { createFakeDb, FieldValue, FakeError } = require('./notification-guards-fake-db');
 const {
@@ -235,8 +238,10 @@ describe('enqueuePrivilegedLineNotification 防護', () => {
       }
       const member = await run({ createdVia, teamIds: ['t1'], extra: B3_CASES[0][1] });
       expect(member.result).toMatchObject({ queued: true });
-      // Opus 審 F10：範圍檢查通過（收件者是成員），沒有審核權限的 approve 仍拒絕。
-      await expect(run({ createdVia, teamIds: ['t1'], extra: B3_CASES[2][1] })).rejects.toMatchObject({ code: 'permission-denied' });
+      // [§10.4 新語意] club-unify §10.4（取代 Opus 審 F10「沒有審核權限的 approve 仍拒絕」）：
+      // 呼叫者是本隊主席（幹部），不需審核權限碼即可審，範圍檢查通過（收件者是成員）→ 照常入列。
+      const approve = await run({ createdVia, teamIds: ['t1'], extra: B3_CASES[2][1] });
+      expect(approve.result).toMatchObject({ queued: true });
     });
 
     test.each(['admin', 'super_admin'])('全站授權者 %s 對自建俱樂部：三種請求維持既有入列', async (role) => {
@@ -790,6 +795,9 @@ describe('deliverToInbox 防護（顯示欄位由伺服器決定與節流）', (
       console: env.consoleImpl,
       notificationGuards: env.guards,
       resolveTeamSnapshot,
+      // club-unify §10：deliverToInbox 區段新增入隊申請交易工廠（index.js 模組層建立）。
+      createTeamJoinRequestDelivery,
+      Timestamp,
       ...createRelationSandbox({ db: env.db, guards: env.guards }),
     };
     vm.runInNewContext(sourceParts.join('\n'), sandbox, { filename: 'deliver-guards.vm.js' });

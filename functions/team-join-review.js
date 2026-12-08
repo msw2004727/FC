@@ -8,15 +8,23 @@
  * teams.members 重算、成就、audit log 不在交易內，由呼叫端照 A 既有順序另行處理。
  * 申請者的核准／拒絕通知（站內信＋LINE）改由本 Callable 在交易成功後於伺服器端發出（顧問裁定；
  * 取代原「通知由呼叫端處理」）：收件人以申請文件 meta.applicantUid 為準，best-effort，不影響審核結果。
+ * club-unify §10（2026-12-08）：
+ *  - 授權改為「本隊幹部（isTeamStaffForData）免權限碼、不必是收件人；非幹部只認 admin／super_admin 或有效 team.manage_all」，
+ *    取代「自建擁有者／team.review_join 幹部且須是收件人」（站長 12-07「本隊幹部＋管理員」，§10.4）。
+ *  - 同一交易維護集中文件 teams/{文件代號}/joinRequests/{applicantUid}：同意刪除、拒絕寫 rejected（24 小時冷卻、30 天 TTL）；
+ *    新決定時把集中文件記的其他輪次（groupId、previousGroupIds）中仍待審的副本一起結案；並寫一筆操作紀錄。
+ *  - ignore 只改被審那一輪副本（現行行為），不動集中文件、不掃其他輪次、不寫操作紀錄。
  */
 
-const { normalizeId, resolveTeamSnapshot, isUserCreatedTeamOwner } = require("./team-membership-core");
+const { normalizeId, resolveTeamSnapshot } = require("./team-membership-core");
 const { hasEffectivePermission } = require("./team-permission");
 const { buildInboxMessageDoc } = require("./inbox-message-doc");
 const { formatTaipeiDateTime } = require("./notification-fields");
 
-// 1 筆申請者寫入＋最多 450 筆 inbox 更新，低於 transaction 500 筆寫入上限。
+// 所有輪次合計最多 450 筆 inbox 更新＋申請者 1＋集中文件 1＋操作紀錄 1（≤453），低於 transaction 500 筆寫入上限。
 const MAX_GROUP_MESSAGES = 450;
+// 拒絕後集中文件保留 30 天（expiresAt 供 TTL 清除）。
+const REJECTED_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const STATUS_BY_ACTION = Object.freeze({ approve: "approved", reject: "rejected", ignore: "ignored" });
 const FINAL_STATUSES = Object.values(STATUS_BY_ACTION);
 // 與 deliverToInbox 的 DELIVER_INBOX_TEAM_JOIN_GROUP_RE 相同；A team-form-join.js 產生 tjr_<ms>_<random>。
@@ -83,7 +91,8 @@ function buildReviewNotice({ actionStatus, membershipAdded, teamName, reviewerNa
     return {
       kind: "reject",
       title: "俱樂部申請結果",
-      body: `很抱歉，您申請加入「${teamName}」俱樂部未獲通過。如有疑問，請聯繫俱樂部職員。`,
+      // club-unify §10.9（站長選 b）：拒絕通知也寫審核人，取代原本不寫。
+      body: `很抱歉，您申請加入「${teamName}」俱樂部未獲通過，審核人：${reviewerName}。如有疑問，請聯繫俱樂部職員。`,
     };
   }
   return null;
@@ -156,9 +165,25 @@ async function sendReviewNotice({ db, FieldValue, enqueueLineFromServer, logger,
   return summary;
 }
 
+// 副本形狀驗證：路徑、類型、輪次、俱樂部、申請人與寄件人（fromUid 由 deliverToInbox 強制為申請人本人）。
+function isTrustedCopy(doc, { groupId, teamId, applicantUid }) {
+  const data = doc.data() || {};
+  return /^users\/[^/]+\/inbox\/[^/]+$/.test(doc.ref.path)
+    && data.actionType === "team_join_request" && data.meta?.groupId === groupId
+    && data.meta?.teamId === teamId && data.meta?.applicantUid === applicantUid
+    && data.fromUid === applicantUid;
+}
+
+// 集中文件記的所有輪次（目前一輪＋previousGroupIds），只收合法 groupId、去重。
+function joinRequestRounds(jr) {
+  if (!jr) return [];
+  const previous = Array.isArray(jr.previousGroupIds) ? jr.previousGroupIds : [];
+  return [...new Set([jr.groupId, ...previous].filter(id => typeof id === "string" && GROUP_ID_RE.test(id)))];
+}
+
 function createReviewTeamJoinHandler({
   db, HttpsError, isTeamStaffForData, normalizeRole, logger = console, now = Date.now,
-  FieldValue = null, enqueueLineFromServer = null,
+  FieldValue = null, enqueueLineFromServer = null, Timestamp = null, buildOperationLogPayload = null,
 }) {
   return async function reviewTeamJoinHandler(request) {
     let stage = "input";
@@ -187,9 +212,13 @@ function createReviewTeamJoinHandler({
         fail("invalid-argument", "INVALID_TEAM_JOIN_REVIEW_INPUT");
       }
       action = input.action;
+      const issuedAt = new Date(now());
+      const opRef = db.collection("operationLogs")
+        .doc(`op_${issuedAt.getTime()}_${Math.random().toString(36).slice(2, 8)}`);
       // 保留 SDK retry：交易內不得把 ABORTED 轉成 HttpsError。
       committed = await db.runTransaction(async tx => {
         attempts += 1;
+        const nowMs = now();
         stage = "team";
         const team = await resolveTeamSnapshot(db, teamId, HttpsError, ref => tx.get(ref));
         if (!team) fail("not-found", "TEAM_NOT_FOUND");
@@ -208,12 +237,9 @@ function createReviewTeamJoinHandler({
         const isAdmin = ["admin", "super_admin"].includes(role);
         // 對齊 Rules !isOwner(userId)：非管理員不得核准自己的申請（審查 P3-1）。
         if (!isAdmin && applicantUid === callerUid) fail("permission-denied", "TEAM_JOIN_SELF_REVIEW_DENIED");
-        // 擁有者與 review_join 職員路徑須是這筆申請的收件人（審查 P2-3）；管理員與 team.manage_all 不要求。
-        let requireRecipient = false;
-        // 自建俱樂部擁有者（OWNER_FIELDS 嚴格等於 auth.uid）或管理員免權限碼；其餘照 Rules 語意讀角色權限與個別授權。
-        if (!isAdmin && isUserCreatedTeamOwner(teamData, callerUid)) {
-          requireRecipient = true;
-        } else if (!isAdmin) {
+        // club-unify §10.4：本隊幹部免權限碼、不必是收件人；都不是時才照 Rules 語意讀角色權限與個別授權，只認 team.manage_all。
+        // 取代「自建擁有者／team.review_join 幹部，且須是收件人（審查 P2-3）」。
+        if (!isAdmin && !isTeamStaffForData(teamData, callerUid)) {
           const roleId = normalizeId(role);
           const roleDoc = roleId && role !== "user" ? await tx.get(db.collection("rolePermissions").doc(roleId)) : null;
           const grant = await tx.get(db.collection("userPermissionGrants").doc(callerUid));
@@ -222,13 +248,14 @@ function createReviewTeamJoinHandler({
             roleDoc: roleDoc?.exists ? roleDoc.data() || {} : null,
             grantDoc: grant.exists ? grant.data() || {} : null,
           };
-          if (!hasEffectivePermission(sources, "team.manage_all")) {
-            if (!(hasEffectivePermission(sources, "team.review_join") && isTeamStaffForData(teamData, callerUid))) {
-              fail("permission-denied", "TEAM_JOIN_REVIEW_DENIED");
-            }
-            requireRecipient = true;
-          }
+          if (!hasEffectivePermission(sources, "team.manage_all")) fail("permission-denied", "TEAM_JOIN_REVIEW_DENIED");
         }
+        stage = "join-request";
+        // 集中文件一律掛文件代號（team.id 是 resolveTeamSnapshot 解出的文件代號）。
+        const jrRef = db.collection("teams").doc(team.id).collection("joinRequests").doc(applicantUid);
+        const jrSnap = await tx.get(jrRef);
+        const jr = jrSnap.exists ? (jrSnap.data() || {}) : null;
+        if (jr && jr.applicantUid !== applicantUid) fail("failed-precondition", "TEAM_JOIN_REQUEST_MISMATCH");
         stage = "application";
         // 既有 COLLECTION_GROUP 索引 meta.groupId ASC, actionStatus ASC；連已審狀態一起讀，避免推翻先前決定。
         const group = await tx.get(db.collectionGroup("inbox").where("meta.groupId", "==", groupId)
@@ -238,26 +265,44 @@ function createReviewTeamJoinHandler({
         // fromUid 由 deliverToInbox 強制為呼叫者（R3 限申請者本人送出），故可當申請真實性的錨點。
         for (const doc of group.docs) {
           const data = doc.data() || {};
-          if (!/^users\/[^/]+\/inbox\/[^/]+$/.test(doc.ref.path)
-            || data.actionType !== "team_join_request" || data.meta?.groupId !== groupId
-            || data.meta?.teamId !== teamId || data.meta?.applicantUid !== applicantUid
-            || data.fromUid !== applicantUid) fail("failed-precondition", "TEAM_JOIN_REQUEST_MISMATCH");
+          if (!isTrustedCopy(doc, { groupId, teamId, applicantUid })) fail("failed-precondition", "TEAM_JOIN_REQUEST_MISMATCH");
           if (!["pending", ...FINAL_STATUSES].includes(data.actionStatus)
             || data.withdrawnAt != null || data.cancelledAt != null || data.canceledAt != null) {
             fail("failed-precondition", "TEAM_JOIN_REQUEST_NOT_PENDING");
           }
         }
-        // 上面已驗證每份副本都是 users/{uid}/inbox/{id}，callerUid 不含 "/"，前綴比對即精確。
-        if (requireRecipient && !group.docs.some(doc => doc.ref.path.startsWith("users/" + callerUid + "/inbox/"))) {
-          fail("permission-denied", "TEAM_JOIN_REVIEW_DENIED");
-        }
         const reviewed = group.docs.filter(doc => FINAL_STATUSES.includes(doc.data().actionStatus));
         const finalStatuses = new Set(reviewed.map(doc => doc.data().actionStatus));
         if (finalStatuses.size > 1) fail("failed-precondition", "TEAM_JOIN_REVIEW_CONFLICT");
         const first = reviewed[0]?.data();
-        const actionStatus = first?.actionStatus || STATUS_BY_ACTION[action];
-        const alreadyReviewed = !!first;
-        const reviewerName = alreadyReviewed ? (first.reviewerName || "") : (callerData.displayName || "審核人");
+        // 防禦：集中文件已是 rejected 且涵蓋被審這一輪 → 視為已審（拒絕），審核人取集中文件。
+        // 副本與集中文件同交易更新，正常不會不一致；副本卻寫「已同意」時無法判定，fail-closed。
+        const jrRejectsRound = jr?.status === "rejected" && joinRequestRounds(jr).includes(groupId);
+        if (jrRejectsRound && first?.actionStatus === "approved") fail("failed-precondition", "TEAM_JOIN_REVIEW_CONFLICT");
+        const actionStatus = jrRejectsRound ? "rejected" : (first?.actionStatus || STATUS_BY_ACTION[action]);
+        const alreadyReviewed = !!first || jrRejectsRound;
+        const jrReviewerName = typeof jr?.reviewerName === "string" ? jr.reviewerName : "";
+        const reviewerName = !alreadyReviewed ? (callerData.displayName || "審核人")
+          : (first?.actionStatus === actionStatus && first.reviewerName) || (jrRejectsRound ? jrReviewerName : "") || "";
+        // 本次做出新的同意／拒絕：集中文件仍待審時，其他輪次（重新申請前後）仍待審的副本一起結案（§10.8 四）。
+        const decides = !alreadyReviewed && action !== "ignore";
+        const otherCopies = [];
+        if (decides && jr?.status === "pending") {
+          stage = "other-rounds";
+          let total = group.docs.length;
+          for (const round of joinRequestRounds(jr).filter(id => id !== groupId)) {
+            const snap = await tx.get(db.collectionGroup("inbox").where("meta.groupId", "==", round)
+              .orderBy("actionStatus").limit(MAX_GROUP_MESSAGES + 1));
+            total += snap.docs.length;
+            if (total > MAX_GROUP_MESSAGES) fail("resource-exhausted", "TEAM_JOIN_GROUP_TOO_LARGE");
+            for (const doc of snap.docs) {
+              if (!isTrustedCopy(doc, { groupId: round, teamId, applicantUid })) {
+                fail("failed-precondition", "TEAM_JOIN_REQUEST_MISMATCH");
+              }
+              otherCopies.push(doc);
+            }
+          }
+        }
         let membershipAdded = false;
         let alreadyMember = false;
         let applicant = null;
@@ -281,19 +326,54 @@ function createReviewTeamJoinHandler({
           }
         }
         const update = { actionStatus, reviewerName };
-        if (actionStatus === "rejected") update.rejectedAt = first?.rejectedAt ?? now();
+        if (actionStatus === "rejected") update.rejectedAt = first?.rejectedAt ?? nowMs;
+        const teamName = typeof teamData.name === "string" && teamData.name.trim() ? teamData.name.trim() : teamId;
         stage = "commit";
         if (membershipAdded) tx.update(applicant.ref, membership);
         const pending = group.docs.filter(doc => doc.data().actionStatus === "pending");
         pending.forEach(doc => tx.update(doc.ref, update));
+        if (decides) {
+          // 其他輪次只改仍待審的副本；已終結的不動。
+          otherCopies.filter(doc => doc.data().actionStatus === "pending").forEach(doc => tx.update(doc.ref, update));
+          if (actionStatus === "approved") {
+            // §10.13：同意後刪除集中文件（含「已是成員」）。
+            if (jr) tx.delete(jrRef);
+          } else {
+            // 舊申請（上線前、沒有集中文件）也建一份，讓 24 小時冷卻一樣生效。
+            tx.set(jrRef, {
+              applicantUid,
+              groupId: jr?.groupId ?? groupId,
+              previousGroupIds: jr?.previousGroupIds ?? [],
+              deliveredTo: jr?.deliveredTo ?? [],
+              requestedAt: jr?.requestedAt ?? null,
+              status: "rejected",
+              reviewedAt: Timestamp.fromMillis(nowMs),
+              reviewerName,
+              expiresAt: Timestamp.fromMillis(nowMs + REJECTED_TTL_MS),
+            });
+          }
+          // 操作紀錄（§10.8 一 r2）：content 只放俱樂部名，不放 uid。
+          tx.set(opRef, {
+            ...buildOperationLogPayload({
+              operator: reviewerName,
+              type: "team_join_review",
+              typeName: "入隊審核",
+              content: `${actionStatus === "approved" ? "同意" : "拒絕"}「${teamName}」的入隊申請`,
+              now: issuedAt,
+            }),
+            actorUid: callerUid,
+            targetUid: applicantUid,
+            teamDocId: team.id,
+            source: "callable",
+          });
+        }
         // 只有本次交易做出決定（非 alreadyReviewed）才通知；收件人取自已驗證的申請文件，不取請求內容。
-        const notice = alreadyReviewed ? null : buildReviewNotice({
-          actionStatus, membershipAdded, reviewerName,
-          teamName: typeof teamData.name === "string" && teamData.name.trim() ? teamData.name.trim() : teamId,
-        });
+        const notice = alreadyReviewed ? null : buildReviewNotice({ actionStatus, membershipAdded, reviewerName, teamName });
+        const updatedMessages = pending.length
+          + (decides ? otherCopies.filter(doc => doc.data().actionStatus === "pending").length : 0);
         return {
           response: { ok: true, teamId: team.id, groupId, applicantUid, actionStatus,
-            alreadyReviewed, membershipAdded, alreadyMember, updatedMessages: pending.length },
+            alreadyReviewed, membershipAdded, alreadyMember, updatedMessages, reviewerName },
           notice: notice && { ...notice, recipientUid: group.docs[0].data().meta.applicantUid, groupId,
             requestedByUid: callerUid, requestedByRole: role },
         };

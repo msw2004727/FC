@@ -101,39 +101,35 @@ describe("callerMayReviewJoin", () => {
   });
   const captain = { "users/uidCap": { role: "captain" } };
 
-  test("幹部 + 角色文件含 team.review_join 或 team.manage.entry：通過", async () => {
-    for (const code of ["team.review_join", "team.manage.entry"]) {
-      const { queries } = setup({ ...captain, "rolePermissions/captain": { permissions: [code] } });
-      expect(await queries.callerMayReviewJoin(ctxFor("uidCap", { callerRole: "captain" }))).toBe(true);
-    }
+  // club-unify §10.4 新語意（取代「幹部也要 team.review_join／team.manage.entry、自建擁有者例外」）：本隊幹部一律可審、不讀權限。
+  test.each(["uidCap", "uidCre", "uidOwn", "uidLead", "uidCoach"])("[§10.4 新語意] 本隊幹部 %s 無任何權限碼：通過，不讀權限文件", async (uid) => {
+    const { queries, db } = setup({ [`users/${uid}`]: { role: "user" }, "rolePermissions/user": { permissions: [] } });
+    expect(await queries.callerMayReviewJoin(ctxFor(uid))).toBe(true);
+    expect(db.readsOf("rolePermissions")).toEqual([]);
+    expect(db.readsOf("userPermissionGrants")).toEqual([]);
   });
 
-  test("無 rolePermissions/captain 文件的 captain 幹部：回退預設權限，allow", async () => {
-    const { queries, db } = setup(captain);
-    expect(await queries.callerMayReviewJoin(ctxFor("uidCap", { callerRole: "captain" }))).toBe(true);
-    expect(db.readsOf("rolePermissions/captain").length).toBeGreaterThan(0);
-  });
-
-  test("角色文件沒有 permissions 欄位：回退預設，captain 幹部 allow", async () => {
-    const { queries } = setup({ ...captain, "rolePermissions/captain": { note: "no permissions field" } });
-    expect(await queries.callerMayReviewJoin(ctxFor("uidCap", { callerRole: "captain" }))).toBe(true);
-  });
-
-  test("角色文件存在但沒有該權限碼：deny", async () => {
+  test("[§10.4 新語意] 幹部的角色文件沒有任何審核碼：仍通過", async () => {
     const { queries } = setup({ ...captain, "rolePermissions/captain": { permissions: ["x.y"] } });
-    expect(await queries.callerMayReviewJoin(ctxFor("uidCap", { callerRole: "captain" }))).toBe(false);
+    expect(await queries.callerMayReviewJoin(ctxFor("uidCap", { callerRole: "captain" }))).toBe(true);
   });
 
-  test("有權限碼但不是該隊幹部：拒絕", async () => {
-    const { queries } = setup({
-      "users/uidX": { role: "captain" },
-      "rolePermissions/captain": { permissions: ["team.review_join"] },
-    });
+  test.each(["team.review_join", "team.manage.entry"])("[§10.4 新語意] 非幹部只有 %s：拒絕", async (code) => {
+    const { queries } = setup({ "users/uidX": { role: "captain" }, "rolePermissions/captain": { permissions: [code] } });
     expect(await queries.callerMayReviewJoin(ctxFor("uidX", { callerRole: "captain" }))).toBe(false);
   });
 
-  test("admin 照舊 allow（無角色文件時預設含 team.manage.entry，不必是幹部）；隊伍必須存在", async () => {
-    const { queries } = setup({ "users/uidX": { role: "admin" } });
+  test("[§10.4 新語意] 非幹部有 team.manage_all（角色文件或個別授權）：通過；個別授權 enabled false 不通過", async () => {
+    const byRole = setup({ "users/uidX": { role: "captain" }, "rolePermissions/captain": { permissions: ["team.manage_all"] } });
+    expect(await byRole.queries.callerMayReviewJoin(ctxFor("uidX", { callerRole: "captain" }))).toBe(true);
+    const byGrant = setup({ "users/uidX": { role: "user" }, "userPermissionGrants/uidX": { permissions: ["team.manage_all"] } });
+    expect(await byGrant.queries.callerMayReviewJoin(ctxFor("uidX"))).toBe(true);
+    const off = setup({ "users/uidX": { role: "user" }, "userPermissionGrants/uidX": { permissions: ["team.manage_all"], enabled: false } });
+    expect(await off.queries.callerMayReviewJoin(ctxFor("uidX"))).toBe(false);
+  });
+
+  test("admin 非幹部 allow（角色文件沒有審核碼也一樣）；隊伍必須存在", async () => {
+    const { queries } = setup({ "users/uidX": { role: "admin" }, "rolePermissions/admin": { permissions: ["team.create"] } });
     expect(await queries.callerMayReviewJoin(ctxFor("uidX", { callerRole: "admin" }))).toBe(true);
     expect(await queries.callerMayReviewJoin(makeCtx({
       keys: { teamId: "t404" }, callerUid: "uidX", callerRole: "admin",
@@ -151,16 +147,9 @@ describe("callerMayReviewJoin", () => {
     expect(await queries.callerMayReviewJoin(ctxFor("uidX", { callerRole: "user" }))).toBe(false);
   });
 
-  test("個別授權（user 角色的幹部）通過；enabled false 不通過", async () => {
-    const { queries } = setup({ "userPermissionGrants/uidCoach": { permissions: ["team.review_join"] } });
-    expect(await queries.callerMayReviewJoin(ctxFor("uidCoach"))).toBe(true);
-    const off = setup({ "userPermissionGrants/uidCoach": { permissions: ["team.review_join"], enabled: false } });
-    expect(await off.queries.callerMayReviewJoin(ctxFor("uidCoach"))).toBe(false);
-  });
-
-  test("讀權限文件丟錯：往外丟", async () => {
-    const { queries } = setup({}, { get: (path) => (path.startsWith("userPermissionGrants/") ? boom() : null) });
-    await expect(queries.callerMayReviewJoin(ctxFor("uidCap", { callerRole: "captain" }))).rejects.toThrow("UNAVAILABLE");
+  test("非幹部讀權限文件丟錯：往外丟", async () => {
+    const { queries } = setup({ "users/uidX": { role: "user" } }, { get: (path) => (path.startsWith("userPermissionGrants/") ? boom() : null) });
+    await expect(queries.callerMayReviewJoin(ctxFor("uidX"))).rejects.toThrow("UNAVAILABLE");
   });
 
   test("index.js 注入 callableAccess，queries 檔不 require index.js", () => {
@@ -183,43 +172,44 @@ describe("動作 vs 通知同答案", () => {
   });
 
   // 角色以 users 文件為準（與 getCallerAccessContext 相同）。隊伍 id 與文件 id 一致，避開另一張卡的讀法。
+  // club-unify §10.4 新語意：幹部一律可審；非幹部只認 admin／super_admin／team.manage_all（取代「幹部也要審核碼」）。
   const CASES = [
     ["無 rolePermissions/captain、captain 幹部", { "users/uidCap": { role: "captain" } }, "uidCap", "captain", true],
-    ["角色文件存在但沒有該權限碼", {
+    ["[§10.4 新語意] 幹部、角色文件沒有審核碼", {
       "users/uidCap": { role: "captain" },
       "rolePermissions/captain": { permissions: ["team.create"] },
-    }, "uidCap", "captain", false],
-    ["角色文件沒有 permissions 欄位、回退預設", {
-      "users/uidCap": { role: "captain" },
-      "rolePermissions/captain": { updatedAt: 1 },
     }, "uidCap", "captain", true],
     ["admin 無角色文件、非幹部", { "users/uidX": { role: "admin" } }, "uidX", "admin", true],
-    ["admin 角色文件沒有審核碼", {
+    ["[§10.4 新語意] admin 角色文件沒有審核碼", {
       "users/uidX": { role: "admin" },
       "rolePermissions/admin": { permissions: ["team.create"] },
-    }, "uidX", "admin", false],
+    }, "uidX", "admin", true],
     ["super_admin 非幹部", { "users/uidX": { role: "super_admin" } }, "uidX", "super_admin", true],
     ["非幹部一般用戶", { "users/uidX": { role: "user" } }, "uidX", "user", false],
-    ["幹部 + 個別授權", {
-      "users/uidCoach": { role: "user" },
-      "userPermissionGrants/uidCoach": { permissions: ["team.review_join"] },
-    }, "uidCoach", "user", true],
-    ["非幹部但有個別授權", {
+    ["[§10.4 新語意] 非幹部只有 team.review_join 個別授權", {
+      "users/uidX": { role: "user" },
+      "userPermissionGrants/uidX": { permissions: ["team.review_join"] },
+    }, "uidX", "user", false],
+    ["非幹部但有 team.manage.entry 個別授權", {
       "users/uidX": { role: "user" },
       "userPermissionGrants/uidX": { permissions: ["team.manage.entry"] },
     }, "uidX", "user", false],
-    ["個別授權 enabled false", {
-      "users/uidCoach": { role: "user" },
-      "userPermissionGrants/uidCoach": { permissions: ["team.review_join"], enabled: false },
-    }, "uidCoach", "user", false],
-    ["legacy 碼 team.approve_join 回寫成 team.review_join", {
-      "users/uidCap": { role: "captain" },
-      "rolePermissions/captain": { permissions: ["team.approve_join"] },
-    }, "uidCap", "captain", true],
+    ["[§10.4 新語意] 非幹部有 team.manage_all 個別授權", {
+      "users/uidX": { role: "user" },
+      "userPermissionGrants/uidX": { permissions: ["team.manage_all"] },
+    }, "uidX", "user", true],
+    ["[§10.4 新語意] 非幹部 team.manage_all 個別授權 enabled false", {
+      "users/uidX": { role: "user" },
+      "userPermissionGrants/uidX": { permissions: ["team.manage_all"], enabled: false },
+    }, "uidX", "user", false],
     ["自建俱樂部擁有者、無審核權限", {
       "teams/t1": { id: "t1", createdVia: "user_capability", ownerUid: "uidOwn", captainUid: "uidOwn" },
       "users/uidOwn": { role: "user" },
     }, "uidOwn", "user", true],
+    ["[§10.4 新語意] 管理端俱樂部教練、無審核權限", {
+      "teams/t1": { id: "t1", createdVia: "admin", captainUid: "uidCap", coachUids: ["uidCoach"] },
+      "users/uidCoach": { role: "user" },
+    }, "uidCoach", "user", true],
   ];
 
   test.each(CASES)("%s：可審核 ⇔ 通知 allow", async (_name, seed, uid, role, allow) => {
@@ -521,20 +511,22 @@ describe("T-090f 自建俱樂部通知成員守門", () => {
     await expect(broken.queries.recipientMayReceiveTeamAssignment(assignment())).rejects.toThrow("UNAVAILABLE");
   });
 
-  test.each(["captainUid", "creatorUid", "ownerUid"])("入隊審核通知：%s 本人免權限讀取", async (field) => {
-    const { queries, db } = setup({ "teams/t1": { createdVia: "user_capability", [field]: "uidA" } });
+  // club-unify §10.4 新語意（取代「只有自建擁有者免權限；僅教練／管理端／legacy 無權限仍拒絕」）：本隊幹部一律免權限讀取。
+  test.each([
+    ["captainUid", { createdVia: "user_capability", captainUid: "uidA" }],
+    ["creatorUid", { createdVia: "user_capability", creatorUid: "uidA" }],
+    ["ownerUid", { createdVia: "user_capability", ownerUid: "uidA" }],
+    ["僅教練", { createdVia: "user_capability", coachUids: ["uidA"] }],
+    ["管理端", { createdVia: "admin", ownerUid: "uidA" }],
+    ["legacy", { ownerUid: "uidA" }],
+  ])("[§10.4 新語意] 入隊審核通知：%s 本隊幹部免權限讀取", async (_name, team) => {
+    const { queries, db } = setup({ "teams/t1": team });
     expect(await queries.callerMayReviewJoin(makeCtx({ keys: { teamId: "t1" } }))).toBe(true);
     expect(db.reads).toEqual(["get:teams/t1"]);
   });
 
-  test.each([
-    ["非本隊", { createdVia: "user_capability", ownerUid: "uidOther" }],
-    ["僅教練", { createdVia: "user_capability", coachUids: ["uidA"] }],
-    ["管理端", { createdVia: "admin", ownerUid: "uidA" }],
-    ["legacy", { ownerUid: "uidA" }],
-    ["空白 UID", { createdVia: "user_capability", ownerUid: " uidA " }],
-  ])("入隊審核通知：%s 無權限仍拒絕，請求偽造 owner 無效", async (_name, team) => {
-    const { queries } = setup({ "teams/t1": team });
+  test("入隊審核通知：非本隊無權限仍拒絕，請求偽造 owner 無效", async () => {
+    const { queries } = setup({ "teams/t1": { createdVia: "user_capability", ownerUid: "uidOther" } });
     expect(await queries.callerMayReviewJoin(makeCtx({
       keys: { teamId: "t1", ownerUid: "uidA", createdVia: "user_capability" },
       extra: { ownerUid: "uidA", createdVia: "user_capability" },

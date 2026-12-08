@@ -405,37 +405,46 @@ describe("B8 createFriendlyTournament 真實 callback", () => {
   });
 });
 
-describe("入隊審核同步 OWNER_FIELDS 例外", () => {
+// club-unify §10.4 新語意（取代「自建俱樂部 OWNER_FIELDS 本人例外；其餘要 team.review_join／team.manage.entry」）：
+// 本隊幹部（isTeamStaffForData）一律可審、不讀權限；非幹部只認 admin／super_admin 或 team.manage_all。
+describe("入隊審核同步：本隊幹部免權限（club-unify §10.4）", () => {
   const docs = (...ids) => ids.map((teamId) => ({ data: () => ({ actionType: "team_join_request", meta: { teamId } }) }));
-  function setup(teams, permissions = [], callerUid = "uidCaller") {
+  function setup(teams, permissions = [], callerUid = "uidCaller", isSuperAdmin = false) {
     const store = createStore(Object.fromEntries(Object.entries(teams).map(([id, data]) => ["teams/" + id, data])));
-    const getCallerAccessContext = jest.fn(async () => access(permissions));
+    const getCallerAccessContext = jest.fn(async () => access(permissions, isSuperAdmin));
     const ctx = load(store, ["assertCallerCanReviewGroupActionDocs"], { getCallerAccessContext });
     return { store, getCallerAccessContext, call: (...ids) =>
       ctx.assertCallerCanReviewGroupActionDocs({
         ...request({ createdVia: "user_capability", ownerUid: "uidCaller" }), auth: { uid: callerUid },
       }, docs(...ids), "group") };
   }
-  test.each(["captainUid", "creatorUid", "ownerUid"])("%s 本人可審同隊且重用文件，零權限讀取", async (field) => {
+  test.each(["captainUid", "creatorUid", "ownerUid", "leaderUid"])("%s 本人可審同隊且重用文件，零權限讀取", async (field) => {
     const env = setup({ tm_test: { createdVia: "user_capability", [field]: "uidCaller", id: "forged" } });
     await expect(env.call("tm_test", "tm_test")).resolves.toBeUndefined();
     expect(env.store.reads).toHaveLength(1);
     expect(env.getCallerAccessContext).not.toHaveBeenCalled();
   });
-  test.each(["admin", undefined])("管理端／legacy %s 仍需權限，請求自帶標記不能放行", async (createdVia) => {
+  test.each([["coachUids"], ["leaderUids"]])("[§10.4 新語意] %s 幹部免權限可審（取代「非 OWNER_FIELDS 本人無例外」）", async (field) => {
+    const env = setup({ tm_test: { createdVia: "user_capability", ownerUid: "uidOther", [field]: ["uidCaller"] } });
+    await expect(env.call("tm_test")).resolves.toBeUndefined();
+    expect(env.getCallerAccessContext).not.toHaveBeenCalled();
+  });
+  test.each(["admin", undefined])("[§10.4 新語意] 管理端／legacy %s 的主席免權限可審（取代「仍需權限」）", async (createdVia) => {
     const env = setup({ tm_test: { createdVia, captainUid: "uidCaller" } });
-    await expect(env.call("tm_test")).rejects.toMatchObject({ code: "permission-denied" });
-    await expect(setup({ tm_test: { createdVia, captainUid: "uidCaller" } }, ["team.review_join"]).call("tm_test"))
+    await expect(env.call("tm_test")).resolves.toBeUndefined();
+    expect(env.getCallerAccessContext).not.toHaveBeenCalled();
+  });
+  test.each([[[]], [["team.review_join"]], [["team.manage.entry"]]])("[§10.4 新語意] 非幹部權限 %j 拒絕", async (permissions) => {
+    await expect(setup({ tm_test: { createdVia: "user_capability", ownerUid: "uidOther" } }, permissions).call("tm_test"))
+      .rejects.toMatchObject({ code: "permission-denied" });
+  });
+  test("[§10.4 新語意] 非幹部有 team.manage_all 或 super_admin：可審", async () => {
+    await expect(setup({ tm_test: { createdVia: "user_capability", ownerUid: "uidOther" } }, ["team.manage_all"]).call("tm_test"))
+      .resolves.toBeUndefined();
+    await expect(setup({ tm_test: { createdVia: "user_capability", ownerUid: "uidOther" } }, [], "uidCaller", true).call("tm_test"))
       .resolves.toBeUndefined();
   });
-  test.each([
-    { createdVia: "user_capability", coachUids: ["uidCaller"] },
-    { createdVia: "user_capability", ownerUid: " uidCaller " },
-    { createdVia: "user_capability", ownerUid: "uidOther" },
-  ])("非 OWNER_FIELDS 本人無例外：%j", async (team) => {
-    await expect(setup({ tm_test: team }).call("tm_test")).rejects.toMatchObject({ code: "permission-denied" });
-  });
-  test.each(["captainUid", "creatorUid", "ownerUid"])("%s 擁有者不能審別隊，也不能從 auth.uid 去空白借用本人例外", async (field) => {
+  test.each(["captainUid", "creatorUid", "ownerUid"])("%s 擁有者不能審別隊", async (field) => {
     const teams = {
       tm_test: { createdVia: "user_capability", [field]: "uidCaller" },
       tm_other: { createdVia: "user_capability", [field]: "uidOther" },
@@ -444,9 +453,6 @@ describe("入隊審核同步 OWNER_FIELDS 例外", () => {
     await expect(other.call("tm_other")).rejects.toMatchObject({ code: "permission-denied" });
     expect(other.store.reads.map((r) => r.path)).toEqual(["teams/tm_other"]);
     expect(other.store.writes).toHaveLength(0);
-    const padded = setup(teams, [], " uidCaller ");
-    await expect(padded.call("tm_test")).rejects.toMatchObject({ code: "permission-denied" });
-    expect(padded.store.writes).toHaveLength(0);
   });
   test("直接文件優先；別隊偽造相同邏輯 id 的擁有者不授權", async () => {
     const env = setup({
@@ -456,10 +462,6 @@ describe("入隊審核同步 OWNER_FIELDS 例外", () => {
     await expect(env.call("tm_test")).rejects.toMatchObject({ code: "permission-denied" });
     expect(env.store.reads.map((r) => r.path)).toEqual(["teams/tm_test"]);
     expect(env.store.writes).toHaveLength(0);
-  });
-  test("非擁有者有既有審核權限及本隊職員身分仍照舊可審", async () => {
-    await expect(setup({ tm_test: { createdVia: "user_capability", coachUids: ["uidCaller"] } },
-      ["team.review_join"]).call("tm_test")).resolves.toBeUndefined();
   });
   test("混入別隊一律整批拒絕；相同邏輯 id 多筆拒絕", async () => {
     const env = setup({ tm_test: { createdVia: "user_capability", ownerUid: "uidCaller" },

@@ -14,7 +14,7 @@ const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
 const { parse } = require("@babel/parser");
-const { isUserCreatedTeamOwner, resolveTeamSnapshot } = require("../../functions/team-membership-core");
+const { resolveTeamSnapshot } = require("../../functions/team-membership-core");
 
 const clone = (value) => (value === undefined ? value : JSON.parse(JSON.stringify(value)));
 
@@ -238,7 +238,6 @@ function bindReviewAccess(db) {
     db,
     console: { warn() {}, log() {}, error() {}, info() {} },
     resolveTeamSnapshot,
-    isUserCreatedTeamOwner,
     HttpsError: ReviewHttpsError,
   };
   reviewScript.runInNewContext(sandbox);

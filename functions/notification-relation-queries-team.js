@@ -10,7 +10,7 @@
  *  成員比對：非自建俱樂部另認舊格式公開 id（teams.id 欄位），避免官方舊格式俱樂部的成員被誤判為非成員；自建俱樂部仍只認文件 id。
  */
 
-const { isUserCreatedTeam, isUserCreatedTeamOwner, normalizeId } = require("./team-membership-core");
+const { isUserCreatedTeam, normalizeId } = require("./team-membership-core");
 // T-062 C2：改接 readTeamById。取代嚴格 readTeamByDocId（id 欄位不同即查無、不退回 where）。
 const { str, memoByCtx, recipientIdentities, readTeamById } = require("./notification-relation-queries-shared");
 
@@ -188,21 +188,19 @@ function createTeamQueries({ db, helpers, readAccess }) {
     // 取代了什麼、為什麼（2026-11-16 顧問 §3.180）：取代 Rules 對齊的 createRulesAlignedAccess
     // （rolePermissions 不存在或沒有 permissions 欄位時不回退），改為 getCallerAccessContext.hasPermission
     // （同一情況回退 getDefaultRolePermissions，含個別授權）＋幹部或 isRoleAdminOrAbove。
-    // 只改 R4。自建俱樂部 OWNER_FIELDS 本人仍先放行、不讀權限，與 assertCallerCanReviewGroupActionDocs 相同。
+    // club-unify §10.4（站長 12-07「本隊幹部＋管理員」，取代「自建俱樂部 OWNER_FIELDS 本人先放行；其餘要
+    // team.review_join／team.manage.entry 且是幹部或 admin／super_admin」）：與 reviewTeamJoin、
+    // assertCallerCanReviewGroupActionDocs 同一判斷。本隊幹部一律可審、不讀權限；非幹部只認 admin／super_admin
+    // 或 team.manage_all（仍用 getCallerAccessContext 系，含預設權限回退）。
     async callerMayReviewJoin(ctx) {
       const caller = str(ctx?.callerUid);
       if (!caller) return false;
       const team = await loadTeam(ctx);
       if (!team) return false;
-      if (isUserCreatedTeamOwner(team.data, caller)) return true;
+      if (helpers.isTeamStaffForData(team.data, caller) === true) return true;
       const access = await loadCallableAccess(ctx);
-      const hasPerm = access.hasPermission("team.review_join")
-        || access.hasPermission("team.manage.entry");
-      if (!hasPerm) return false;
       const role = str(access.role);
-      return helpers.isTeamStaffForData(team.data, caller) === true
-        || role === "admin"
-        || role === "super_admin";
+      return role === "admin" || role === "super_admin" || !!access.hasPermission("team.manage_all");
     },
 
     // approve／reject：收件者等於 applicantUid。broadcast：收件者是該隊幹部且不是呼叫者。

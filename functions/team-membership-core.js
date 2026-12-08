@@ -27,12 +27,6 @@ function isCurrentTeamOwner(teamData, uid) {
   return teamData.creatorUid === uid || teamData.ownerUid === uid;
 }
 
-// 自建俱樂部三欄恆為同一人（createUserTeam／transferUserTeam 一起寫），維持三欄任一；只接受文件內的本人 UID。
-function isUserCreatedTeamOwner(teamData, uid) {
-  return isUserCreatedTeam(teamData) && typeof uid === "string" && uid.length > 0
-    && ["captainUid", "creatorUid", "ownerUid"].some((field) => teamData[field] === uid);
-}
-
 // 同時擋掉 Firestore 不允許的文件 id（"."、".."、"__x__"），否則 .doc(id) 會同步拋非 HttpsError 而變成 internal。
 function normalizeId(value) {
   if (typeof value !== "string") return "";
@@ -229,7 +223,6 @@ module.exports = {
   isFirestoreError,
   isCurrentTeamOwner,
   isUserCreatedTeam,
-  isUserCreatedTeamOwner,
   maskId,
   normalizeId,
   readActorNames,

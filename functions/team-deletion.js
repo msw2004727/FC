@@ -10,10 +10,12 @@
  *   Phase 1 伺服器查成員集合 → 分批清 users 四欄（每批 ≤450，見 team-deletion-members.js）；
  *           清完後再查一次「仍含本隊」的人（recheck），有新加入者就再清，最多共 3 次 recheck；仍 >0 → TEAM_MEMBERS_CHURNING；
  *           有成員重試耗盡仍清不掉 → 回 partial、不進 Phase 2～4（team 文件與所有角色都沒動，呼叫者重跑即可）
+ *   Phase 1b 清入隊申請集中文件 teams/{文件代號}/joinRequests（每批 400 筆 batch delete 到空）；失敗就拋，team 保留、可重跑
  *   Phase 2/3 幹部角色重算（排除本隊）＋站內信（見 team-deletion-roles.js）；呼叫者本人的降級留給 Phase 4
  *   Phase 4 同一個交易：重讀 team 重驗准入（擁有者已轉移 → TEAM_OWNER_CHANGED，T-090h P3）後，
  *           呼叫者本人的角色變更（若有）＋ operationLog ＋ 刪 team 文件（帶 exists 前置條件）；Phase 2 前另有一次便宜的預檢
- * 刻意不處理（A 現況也沒有）：子集合、events.creatorTeamIds、tournaments.hostTeamId、teamExpLogs、入隊申請訊息、進行中活動／賽事檢查。
+ * 刻意不處理（A 現況也沒有）：其他子集合、events.creatorTeamIds、tournaments.hostTeamId、teamExpLogs、入隊申請訊息、進行中活動／賽事檢查。
+ * （club-unify §10.8，取代原「子集合一律不處理」：joinRequests 是本案新增的子集合，俱樂部刪除時一併清掉，見 Phase 1b。）
  */
 
 const { isCoachPlusAccess } = require("./team-member-removal");
@@ -31,6 +33,9 @@ const {
   isCurrentTeamOwner,
 } = require("./team-membership-core");
 const { maskUid } = require("./notification-fields");
+
+// club-unify §10.8：刪除俱樂部時清 joinRequests 的每批筆數（低於 batch 500 寫上限）。
+const JOIN_REQUEST_DELETE_PAGE = 400;
 
 // 12-07 §13.7：只認現任主席（取代 OWNER_FIELDS 任一）。
 const isTeamOwner = (team, uid) => isCurrentTeamOwner(team, uid);
@@ -128,6 +133,17 @@ function createDeleteTeamHandler({
           partial: { remaining: cleanup.failed.length, memberIds: cleanup.failed, rerun: true },
           skippedNotifies: 0,
         };
+      }
+
+      // club-unify §10.8：成員清完後刪入隊申請集中文件；每 400 份 1 讀 400 寫，一般俱樂部 0～數份。失敗直接拋（team 保留、可重跑）。
+      phase = "clean-join-requests";
+      const joinRequests = teamSnap.ref.collection("joinRequests");
+      for (;;) {
+        const page = await joinRequests.limit(JOIN_REQUEST_DELETE_PAGE).get();
+        if (page.empty) break;
+        const batch = db.batch();
+        page.docs.forEach((doc) => batch.delete(doc.ref));
+        await batch.commit();
       }
 
       // T-090h P3：Phase 1 期間擁有者可能已被 transferUserTeam 轉走；降級他人前先便宜地重讀一次（1 讀），

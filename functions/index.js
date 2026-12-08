@@ -27,13 +27,14 @@ const { createOnEventCommentCreatedHandler } = require("./event-comment-notify")
 const {
   createForceDemoteCallable, createForcePromoteCallable, createRosterRequestClaim,
 } = require("./event-roster-status");
-const { maskId: maskRosterId, normalizeId: normalizeTeamId, resolveTeamSnapshot, isUserCreatedTeam, isUserCreatedTeamOwner } = require("./team-membership-core");
+const { maskId: maskRosterId, normalizeId: normalizeTeamId, resolveTeamSnapshot, isUserCreatedTeam } = require("./team-membership-core");
 
 const { createConfirmEventAttendanceCallable } = require("./event-attendance-confirm");
 const { createRecountTeamMembersCallable } = require("./team-member-count");
 const { createRemoveTeamMemberCallable } = require("./team-member-removal");
 const { createSubgroupInviteCallable } = require("./subgroup-invite");
 const { createReviewTeamJoinCallable } = require("./team-join-review");
+const { createTeamJoinRequestDelivery } = require("./team-join-request-delivery");
 const { createUserTeamCallable } = require("./user-team-create");
 const { createTransferUserTeamCallable } = require("./team-transfer");
 const { createUpdateMyTeamMatchDataCallable } = require("./team-self-match-data");
@@ -4385,8 +4386,9 @@ exports.subgroupInvite = createSubgroupInviteCallable({
 
 // T-090g：原子入隊審核（見 team-join-review.js）；A 維持直寫，供 B T-090d 接線。
 // 交易成功後由伺服器通知申請者（站內信＋LINE，best-effort）；LINE 走 enqueueLineFromServer。
+// club-unify §10：同一交易更新集中文件 joinRequests（Timestamp）並寫操作紀錄（buildOperationLogPayload）。
 exports.reviewTeamJoin = createReviewTeamJoinCallable({
-  onCall, HttpsError, db, FieldValue, isTeamStaffForData, normalizeRole, logger, enqueueLineFromServer,
+  onCall, HttpsError, db, FieldValue, Timestamp, isTeamStaffForData, normalizeRole, buildOperationLogPayload, logger, enqueueLineFromServer,
 });
 
 // T-090i：一般用戶建立俱樂部的唯一寫入路徑（見 user-team-create.js）。
@@ -17250,6 +17252,11 @@ async function sanitizeDeliverToInboxMessage(request, message, { targetUid, isBr
   });
 }
 
+// club-unify §10：入隊申請改走交易（重驗收件人＋寫集中文件 teams/{文件代號}/joinRequests/{applicantUid}），見 team-join-request-delivery.js。
+const teamJoinRequestDelivery = createTeamJoinRequestDelivery({
+  db, HttpsError, Timestamp, getTeamDocByTeamIdInTransaction, isTeamStaffForData,
+});
+
 // ═══════════════════════════════════════════════════════
 //  deliverToInbox — Per-user inbox fan-out 寫入
 //  前端呼叫此 CF，由 Admin SDK 寫入收件人的 inbox 子集合
@@ -17385,6 +17392,40 @@ exports.deliverToInbox = onCall(
         return { success: true, delivered: 0 };
       }
 
+      // 副本內容與收件人無關，入隊申請的交易路徑與批次寫入共用同一份。
+      const inboxMessage = {
+        id: safeMessage.id,
+        title: String(safeMessage.title || "").slice(0, 200),
+        body: String(safeMessage.body || "").slice(0, 2000),
+        preview: String(safeMessage.preview || "").slice(0, 43),
+        type: serverDisplay ? serverDisplay.type : (safeMessage.type || "system"),
+        typeName: serverDisplay ? serverDisplay.typeName : (safeMessage.typeName || "系統"),
+        time: serverDisplay ? serverDisplay.time : (safeMessage.time || ""),
+        senderName: serverDisplay ? serverDisplay.senderName : (safeMessage.senderName || ""),
+        fromUid: safeMessage.fromUid,
+        read: false,
+        readAt: null,
+        actionType: sanitized.actionType,
+        actionStatus: sanitized.actionStatus,
+        reviewerName: sanitized.reviewerName,
+        meta: sanitized.meta,
+        ref: `messages/${safeMessage.id}`,
+        createdAt: FieldValue.serverTimestamp(),
+      };
+
+      // club-unify §10：入隊申請一定是點對點（typed 廣播已在 sanitize 拒絕），改走交易；其他 actionType 照舊批次寫入。
+      if (sanitized.actionType === "team_join_request") {
+        const { delivered } = await teamJoinRequestDelivery.deliver({
+          targetUid,
+          applicantUid: sanitized.meta.applicantUid,
+          teamId: sanitized.meta.teamId,
+          groupId: sanitized.meta.groupId,
+          inboxRef: db.collection("users").doc(targetUid).collection("inbox").doc(safeMessage.id),
+          inboxMessage,
+        });
+        return { success: true, delivered };
+      }
+
       // 批次寫入，每 450 筆一個 batch
       const uids = [...recipientUids];
       let delivered = 0;
@@ -17393,25 +17434,6 @@ exports.deliverToInbox = onCall(
         const batch = db.batch();
         for (const uid of chunk) {
           const ref = db.collection("users").doc(uid).collection("inbox").doc(safeMessage.id);
-          const inboxMessage = {
-            id: safeMessage.id,
-            title: String(safeMessage.title || "").slice(0, 200),
-            body: String(safeMessage.body || "").slice(0, 2000),
-            preview: String(safeMessage.preview || "").slice(0, 43),
-            type: serverDisplay ? serverDisplay.type : (safeMessage.type || "system"),
-            typeName: serverDisplay ? serverDisplay.typeName : (safeMessage.typeName || "系統"),
-            time: serverDisplay ? serverDisplay.time : (safeMessage.time || ""),
-            senderName: serverDisplay ? serverDisplay.senderName : (safeMessage.senderName || ""),
-            fromUid: safeMessage.fromUid,
-            read: false,
-            readAt: null,
-            actionType: sanitized.actionType,
-            actionStatus: sanitized.actionStatus,
-            reviewerName: sanitized.reviewerName,
-            meta: sanitized.meta,
-            ref: `messages/${safeMessage.id}`,
-            createdAt: FieldValue.serverTimestamp(),
-          };
           if (targetUid) {
             batch.create(ref, inboxMessage);
           } else {
@@ -17511,17 +17533,12 @@ async function assertCallerCanReviewGroupActionDocs(request, docs, groupId) {
       if (!teamDoc) {
         deny("TEAM_NOT_FOUND", actionType);
       }
-      // OWNER_FIELDS 僅以 resolver 解出的本隊文件，嚴格比對原始 auth.uid。
-      if (isUserCreatedTeamOwner(teamDoc.data, request.auth.uid)) continue;
+      // club-unify §10.4（站長 12-07「本隊幹部＋管理員」）：與 reviewTeamJoin 同一判斷。
+      // 取代「自建俱樂部擁有者免權限碼；其餘要 team.review_join／team.manage.entry 且是幹部或管理員」：
+      // 本隊幹部一律可審、不讀權限；非幹部只認 admin／super_admin 或 team.manage_all。
+      if (isTeamStaffForData(teamDoc.data, callerUid)) continue;
       const accessCtx = await getAccess();
-      const hasPerm = accessCtx.hasPermission("team.review_join")
-        || accessCtx.hasPermission("team.manage.entry");
-      if (!hasPerm) {
-        deny("TEAM_REVIEW_PERMISSION_REQUIRED", actionType);
-      }
-      const isStaff = isTeamStaffForData(teamDoc.data, callerUid)
-        || isRoleAdminOrAbove(accessCtx.role);
-      if (!isStaff) {
+      if (!isRoleAdminOrAbove(accessCtx.role) && !accessCtx.hasPermission("team.manage_all")) {
         deny("NOT_TEAM_STAFF", actionType);
       }
     } else if (actionType === "tournament_register_request" || actionType === "tournament_friendly_application") {

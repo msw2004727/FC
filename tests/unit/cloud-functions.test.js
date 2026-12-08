@@ -17,7 +17,8 @@ const {
 } = require('../../functions/scoreboard-sportsapipro');
 const { createNotificationGuards } = require('../../functions/notification-guards');
 const { createRelationSandbox } = require('./notification-guards-test-helpers');
-const { resolveTeamSnapshot, isUserCreatedTeamOwner } = require('../../functions/team-membership-core');
+const { resolveTeamSnapshot } = require('../../functions/team-membership-core');
+const { createTeamJoinRequestDelivery } = require('../../functions/team-join-request-delivery');
 
 // ===========================================================================
 // Constants extracted from functions/index.js:27-74
@@ -3987,7 +3988,6 @@ describe('syncGroupActionStatus caller authorization', () => {
       onCall: (options, handler) => ({ options, handler }),
       getCallerAccessContext,
       resolveTeamSnapshot,
-      isUserCreatedTeamOwner,
       exports: {},
       console: consoleImpl,
     };
@@ -4215,18 +4215,60 @@ describe('syncGroupActionStatus caller authorization', () => {
     expect(db._inboxDocs[0].data.actionStatus).toBe('pending');
   });
 
-  test('deny: staff without required permission', async () => {
+  // club-unify §10.4 新語意（取代「幹部也要 team.review_join／team.manage.entry」）：本隊幹部免權限碼、不讀權限。
+  test.each([
+    ['captainUid', { captainUid: 'uid-staffer' }],
+    ['creatorUid', { captainUid: 'uid-other', creatorUid: 'uid-staffer' }],
+    ['leaderUids', { captainUid: 'uid-other', leaderUids: ['uid-staffer'] }],
+    ['coachUids', { captainUid: 'uid-other', coachUids: ['uid-staffer'] }],
+  ])('[§10.4 新語意] allow: staff %s without any permission code, access not read', async (_field, team) => {
+    const db = createSyncGroupMemoryDb({
+      inbox: [{ path: 'users/uid-staff/inbox/m1', data: teamJoinDoc('t1', 'tjr_g1') }],
+      teams: { t1: { id: 't1', ...team } },
+    });
+    const { callable, getCallerAccessContext } = loadSyncGroupActionStatus(db, makeAccess('user', []));
+    await expect(callable.handler({
+      auth: { uid: 'uid-staffer' },
+      data: { groupId: 'tjr_g1', newStatus: 'approved', reviewerName: 'X' },
+    })).resolves.toEqual({ success: true, updated: 1 });
+    expect(getCallerAccessContext).not.toHaveBeenCalled();
+  });
+
+  test('[§10.4 新語意] allow: non-staff with team.manage_all', async () => {
     const db = createSyncGroupMemoryDb({
       inbox: [{ path: 'users/uid-staff/inbox/m1', data: teamJoinDoc('t1', 'tjr_g1') }],
       teams: { t1: { id: 't1', captainUid: 'uid-captain' } },
     });
-    const { callable } = loadSyncGroupActionStatus(db, makeAccess('captain', []));
+    const { callable } = loadSyncGroupActionStatus(db, makeAccess('user', ['team.manage_all']));
     await expect(callable.handler({
-      auth: { uid: 'uid-captain' },
+      auth: { uid: 'uid-outsider' },
+      data: { groupId: 'tjr_g1', newStatus: 'rejected', reviewerName: 'X' },
+    })).resolves.toEqual({ success: true, updated: 1 });
+  });
+
+  test.each([['team.review_join'], ['team.manage.entry']])('[§10.4 新語意] deny: non-staff with only %s', async permission => {
+    const db = createSyncGroupMemoryDb({
+      inbox: [{ path: 'users/uid-staff/inbox/m1', data: teamJoinDoc('t1', 'tjr_g1') }],
+      teams: { t1: { id: 't1', captainUid: 'uid-captain' } },
+    });
+    const { callable } = loadSyncGroupActionStatus(db, makeAccess('coach', [permission]));
+    await expect(callable.handler({
+      auth: { uid: 'uid-outsider' },
       data: { groupId: 'tjr_g1', newStatus: 'approved', reviewerName: 'X' },
     })).rejects.toMatchObject({ code: 'permission-denied' });
     expect(db.commits.length).toBe(0);
-    expect(db._inboxDocs[0].data.actionStatus).toBe('pending');
+  });
+
+  test('[§10.4 新語意] deny: user-created team non-staff owner field mismatch has no owner exception', async () => {
+    const db = createSyncGroupMemoryDb({
+      inbox: [{ path: 'users/uid-staff/inbox/m1', data: teamJoinDoc('t1', 'tjr_g1') }],
+      teams: { t1: { id: 't1', createdVia: 'user_capability', captainUid: 'uid-captain' } },
+    });
+    const { callable } = loadSyncGroupActionStatus(db, makeAccess('user', []));
+    await expect(callable.handler({
+      auth: { uid: 'uid-outsider' },
+      data: { groupId: 'tjr_g1', newStatus: 'approved', reviewerName: 'X' },
+    })).rejects.toMatchObject({ code: 'permission-denied' });
   });
 
   test.each([
@@ -4347,18 +4389,18 @@ describe('syncGroupActionStatus caller authorization', () => {
     expect(db._inboxDocs[0].data.actionStatus).toBe('rejected');
   });
 
-  test('deny: admin role without team.review_join / team.manage.entry (A parity)', async () => {
+  // club-unify §10.4 新語意（取代「admin 沒有 team.review_join／team.manage.entry 要拒（A parity）」）：admin／super_admin 一律可審。
+  test.each([['admin'], ['super_admin']])('[§10.4 新語意] allow: %s role non-staff without permission codes', async role => {
     const db = createSyncGroupMemoryDb({
       inbox: [{ path: 'users/uid-staff/inbox/m1', data: teamJoinDoc('t1', 'tjr_g1') }],
       teams: { t1: { id: 't1', captainUid: 'uid-other' } },
     });
-    const { callable } = loadSyncGroupActionStatus(db, makeAccess('admin', []));
+    const { callable } = loadSyncGroupActionStatus(db, makeAccess(role, []));
     await expect(callable.handler({
       auth: { uid: 'uid-admin' },
       data: { groupId: 'tjr_g1', newStatus: 'approved', reviewerName: 'Admin' },
-    })).rejects.toMatchObject({ code: 'permission-denied' });
-    expect(db.commits.length).toBe(0);
-    expect(db._inboxDocs[0].data.actionStatus).toBe('pending');
+    })).resolves.toEqual({ success: true, updated: 1 });
+    expect(db._inboxDocs[0].data.actionStatus).toBe('approved');
   });
 
   test('deny: where(id) fallback does not match numeric id against string tournamentId', async () => {
@@ -4402,6 +4444,7 @@ describe('syncGroupActionStatus caller authorization', () => {
     expect(db.commits.length).toBe(0);
   });
 
+  // §10.4 新語意：幹部一律放行，改用非幹部、無權限的呼叫者觸發拒絕（取代「無權限碼的主席」）。
   test('deny: console.warn does not include caller uid', async () => {
     const consoleImpl = makeConsole();
     const db = createSyncGroupMemoryDb({
@@ -4414,12 +4457,12 @@ describe('syncGroupActionStatus caller authorization', () => {
       consoleImpl
     );
     await expect(callable.handler({
-      auth: { uid: 'uid-captain' },
+      auth: { uid: 'uid-outsider' },
       data: { groupId: 'tjr_g1', newStatus: 'approved', reviewerName: 'X' },
     })).rejects.toMatchObject({ code: 'permission-denied' });
     expect(consoleImpl.warns.length).toBeGreaterThan(0);
     const serialized = JSON.stringify(consoleImpl.warns);
-    expect(serialized).not.toContain('uid-captain');
+    expect(serialized).not.toContain('uid-outsider');
     expect(serialized).toContain('permission denied');
   });
 
@@ -4453,9 +4496,16 @@ describe('syncGroupActionStatus caller authorization', () => {
 
 describe('deliverToInbox actionType/meta guard (T-022)', () => {
   const TEAM_JOIN_GROUP = 'tjr_1729650000000_ab3d';
+  // club-unify §10：集中文件的 Timestamp 替身。
+  class DeliverTimestamp {
+    constructor(ms) { this.ms = ms; }
+    static fromMillis(ms) { return new DeliverTimestamp(ms); }
+    toMillis() { return this.ms; }
+  }
   const TOURNAMENT_GROUP = 'trg_1729650000000_9zq1';
 
   function cloneDeep(value) {
+    if (value instanceof DeliverTimestamp) return value;
     if (Array.isArray(value)) return value.map(cloneDeep);
     if (!value || typeof value !== 'object') return value;
     return Object.entries(value).reduce((copy, [key, item]) => {
@@ -4625,6 +4675,11 @@ describe('deliverToInbox actionType/meta guard (T-022)', () => {
                   ref: { path: `teams/${id}`, id },
                 };
               },
+              // club-unify §10：集中文件 teams/{文件代號}/joinRequests/{applicantUid}（只在交易內讀寫）。
+              collection(sub) {
+                if (sub !== 'joinRequests') throw new Error(`unexpected subcollection: teams/${sub}`);
+                return { doc: (uid) => ({ id: uid, path: `teams/${id}/joinRequests/${uid}`, joinRequest: true }) };
+              },
             };
           },
           where(field, op, value) {
@@ -4731,6 +4786,45 @@ describe('deliverToInbox actionType/meta guard (T-022)', () => {
       };
     };
 
+    // club-unify §10：入隊申請改走交易。inbox 副本照舊記進 commits／appliedWrites（既有斷言不變），
+    // 集中文件寫入另記 joinRequestWrites。
+    db.joinRequests = new Map();
+    db.joinRequestWrites = [];
+    db.runTransaction = async (callback) => {
+      const ops = [];
+      const tx = {
+        async get(ref) {
+          if (ref.msgId !== undefined) {
+            const data = users.get(ref.uid)?.inbox.get(ref.msgId);
+            return { exists: data !== undefined, data: () => cloneDeep(data) };
+          }
+          if (ref.joinRequest) {
+            const data = db.joinRequests.get(ref.path);
+            return { exists: data !== undefined, data: () => cloneDeep(data) };
+          }
+          return ref.get();
+        },
+        create(ref, data) { ops.push({ op: 'create', ref, data: cloneDeep(data) }); },
+        set(ref, data) { ops.push({ op: 'set', ref, data: cloneDeep(data) }); },
+        update(ref, data) { ops.push({ op: 'update', ref, data: cloneDeep(data) }); },
+      };
+      const result = await callback(tx);
+      db.commitAttempts += 1;
+      if (faults.commit) throw faults.commit;
+      const inboxOps = ops.filter(op => op.ref.msgId !== undefined);
+      ops.forEach(({ op, ref, data }) => {
+        if (ref.msgId !== undefined) {
+          ensureUser(ref.uid).inbox.set(ref.msgId, cloneDeep(data));
+          db.appliedWrites.push({ op, path: ref.path, data });
+        } else {
+          db.joinRequests.set(ref.path, op === 'update' ? { ...db.joinRequests.get(ref.path), ...data } : cloneDeep(data));
+          db.joinRequestWrites.push({ op, path: ref.path, data });
+        }
+      });
+      if (inboxOps.length) db.commits.push(inboxOps.map(({ op, ref }) => ({ path: ref.path, op })));
+      return result;
+    };
+
     db.readInbox = (uid, msgId) => {
       const doc = users.get(uid)?.inbox.get(msgId);
       return doc ? cloneDeep(doc) : null;
@@ -4776,6 +4870,9 @@ describe('deliverToInbox actionType/meta guard (T-022)', () => {
       console: consoleImpl,
       notificationGuards,
       resolveTeamSnapshot,
+      // club-unify §10：入隊申請交易用真實模組與 Timestamp 替身。
+      createTeamJoinRequestDelivery,
+      Timestamp: DeliverTimestamp,
       ...createRelationSandbox({ db, guards: notificationGuards }),
     };
     vm.runInNewContext(sourceParts.join('\n'), sandbox, { filename: 'deliver-to-inbox-t022.vm.js' });
@@ -5011,6 +5108,93 @@ describe('deliverToInbox actionType/meta guard (T-022)', () => {
       'teamId', 'teamName', 'applicantUid', 'applicantName', 'groupId',
     ]);
     expect(db.appliedWrites[0].op).toBe('create');
+  });
+
+  // club-unify §10：team_join_request 改走交易，同時寫集中文件 teams/{文件代號}/joinRequests/{applicantUid}。
+  describe('club-unify §10 team_join_request transaction path', () => {
+    const caller = 'uid_applicant_join';
+    const JR_PATH = 'teams/tJoin/joinRequests/uid_applicant_join';
+    const send = (db, target, msgId, metaPatch = {}) => loadDeliverToInbox(db, makeConsole()).handler({
+      auth: { uid: caller },
+      data: { message: teamJoinMessage(teamJoinMeta({ applicantUid: caller, ...metaPatch }), { id: msgId }), targetUid: target },
+    });
+
+    test('first delivery creates the inbox copy and a pending central doc in one transaction', async () => {
+      const db = joinTeamDb();
+      await expect(send(db, 'uid_captain_join', 'msg_a')).resolves.toEqual({ success: true, delivered: 1 });
+      expectSingleCreate(db, 'uid_captain_join', 'msg_a');
+      expect(db.joinRequestWrites.map(w => [w.op, w.path])).toEqual([['set', JR_PATH]]);
+      const jr = db.joinRequests.get(JR_PATH);
+      expect(jr).toMatchObject({
+        applicantUid: caller, groupId: TEAM_JOIN_GROUP, previousGroupIds: [], deliveredTo: ['uid_captain_join'],
+        status: 'pending', reviewedAt: null, reviewerName: null, expiresAt: null,
+      });
+      expect(jr.requestedAt).toBeInstanceOf(DeliverTimestamp);
+      expect(jr).not.toHaveProperty('applicantName');
+    });
+
+    test('second staff of the same round is appended; resend to the same staff writes nothing', async () => {
+      const db = joinTeamDb();
+      await send(db, 'uid_captain_join', 'msg_a');
+      await expect(send(db, 'uid_coach_join', 'msg_b')).resolves.toEqual({ success: true, delivered: 1 });
+      expect(db.joinRequests.get(JR_PATH).deliveredTo).toEqual(['uid_captain_join', 'uid_coach_join']);
+      await expect(send(db, 'uid_captain_join', 'msg_c')).resolves.toEqual({ success: true, delivered: 0 });
+      expect(db.readInbox('uid_captain_join', 'msg_c')).toBeNull();
+      expect(db.appliedWrites).toHaveLength(2);
+    });
+
+    test('a different round within 24h is failed-precondition JOIN_REQUEST_PENDING with retryAfterHours', async () => {
+      const db = joinTeamDb();
+      db.joinRequests.set(JR_PATH, {
+        applicantUid: caller, groupId: 'tjr_1729000000000_old1', previousGroupIds: [], deliveredTo: ['uid_captain_join'],
+        status: 'pending', requestedAt: DeliverTimestamp.fromMillis(Date.now() - 60 * 60 * 1000),
+      });
+      await expect(send(db, 'uid_captain_join', 'msg_a')).rejects.toMatchObject({
+        code: 'failed-precondition', message: 'JOIN_REQUEST_PENDING', details: { retryAfterHours: 23 },
+      });
+      expect(db.appliedWrites).toHaveLength(0);
+    });
+
+    test('rejected within 24h is failed-precondition JOIN_REQUEST_COOLDOWN', async () => {
+      const db = joinTeamDb();
+      db.joinRequests.set(JR_PATH, {
+        applicantUid: caller, groupId: TEAM_JOIN_GROUP, status: 'rejected', reviewedAt: DeliverTimestamp.fromMillis(Date.now() - 1000),
+      });
+      await expect(send(db, 'uid_captain_join', 'msg_a')).rejects.toMatchObject({
+        code: 'failed-precondition', message: 'JOIN_REQUEST_COOLDOWN', details: { retryAfterHours: 24 },
+      });
+      expect(db.appliedWrites).toHaveLength(0);
+    });
+
+    test('existing inbox id inside the transaction maps to already-exists', async () => {
+      const db = joinTeamDb();
+      await send(db, 'uid_captain_join', 'msg_a');
+      await expect(send(db, 'uid_captain_join', 'msg_a')).rejects.toMatchObject({
+        code: 'already-exists', message: 'MESSAGE_ID_ALREADY_EXISTS',
+      });
+    });
+
+    test('legacy team sent by public id keys the central doc by document id', async () => {
+      const db = createDeliverInboxMemoryDb({
+        users: { [caller]: { role: 'user' }, uid_cap: { role: 'captain' } },
+        teams: { legacy_doc: { id: 'tPublic', name: '舊隊', captainUid: 'uid_cap' } },
+      });
+      await expect(send(db, 'uid_cap', 'msg_a', { teamId: 'tPublic' })).resolves.toEqual({ success: true, delivered: 1 });
+      expect([...db.joinRequests.keys()]).toEqual(['teams/legacy_doc/joinRequests/uid_applicant_join']);
+    });
+
+    test('other action types do not touch joinRequests', async () => {
+      const db = createDeliverInboxMemoryDb({
+        users: { uid_applicant_reg: { role: 'user' }, uid_creator_reg: { role: 'user' } },
+        tournaments: { tnReg: { id: 'tnReg', name: '週末聯賽', creatorUid: 'uid_creator_reg' } },
+      });
+      const callable = loadDeliverToInbox(db, makeConsole());
+      await expect(callable.handler({
+        auth: { uid: 'uid_applicant_reg' },
+        data: { message: registerMessage(registerMeta()), targetUid: 'uid_creator_reg' },
+      })).resolves.toEqual({ success: true, delivered: 1 });
+      expect(db.joinRequestWrites).toEqual([]);
+    });
   });
 
   test('allow: tournament_register_request to creatorUid', async () => {
