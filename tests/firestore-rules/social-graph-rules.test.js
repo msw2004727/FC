@@ -140,8 +140,12 @@ describe.each(INBOX_IDS)("收件匣伺服器專用 ID %s", (msgId) => {
     await assertFails(updateDoc(ref(db()), { actionStatus: "approved" }));
     await assertFails(updateDoc(ref(db()), { typeName: "系統" }));
   });
-  test("管理員只改 read、readAt：allow", async () => {
-    await assertSucceeds(updateDoc(ref(admin()), { read: true, readAt: new Date() }));
+  test.each([["管理員", admin], ["超級管理員", superAdmin]])("%s 只改 read、readAt：allow", async (_l, db) => {
+    await assertSucceeds(updateDoc(ref(db()), { read: true, readAt: new Date() }));
+  });
+  test("未登入讀／改已讀：deny", async () => {
+    await assertFails(getDoc(ref(guest())));
+    await assertFails(updateDoc(ref(guest()), { read: true, readAt: new Date() }));
   });
   test("管理員 create：deny", async () => {
     await assertFails(setDoc(doc(admin(), "users", "uidMe", "inbox", msgId.slice(0, 4) + "admin"), { read: false }));
@@ -156,6 +160,12 @@ describe.each(INBOX_IDS)("收件匣伺服器專用 ID %s", (msgId) => {
 });
 
 describe("收件匣一般訊息（回歸）", () => {
+  test.each(["FRQ_Upper", "Flw_20261208"])("大寫前綴 %s 也算伺服器專用：管理員改 meta deny", async (id) => {
+    await testEnv.withSecurityRulesDisabled(async (c) => {
+      await setDoc(doc(c.firestore(), "users", "uidMe", "inbox", id), { read: false, meta: {} });
+    });
+    await assertFails(updateDoc(doc(admin(), "users", "uidMe", "inbox", id), { meta: { count: 1 } }));
+  });
   test("管理員改一般訊息任意欄位：allow（既有行為不變）", async () => {
     await assertSucceeds(updateDoc(doc(admin(), "users", "uidMe", "inbox", LEGACY_ID), {
       actionStatus: "approved", meta: { count: 2 }, typeName: "系統",

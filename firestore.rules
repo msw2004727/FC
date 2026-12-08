@@ -62,9 +62,10 @@ service cloud.firestore {
     }
 
     // 好友申請 frq_、關注通知 flw_ 只由 socialAction（Admin SDK）寫；客戶端（含管理員）只能改已讀與刪除。
+    // 不分大小寫，與 DELIVER_INBOX_RESERVED_ID_RE 的 /i 一致（Opus 審 P3-2）。
     // 前綴清單須與 functions/index.js DELIVER_INBOX_RESERVED_ID_RE 的 frq_／flw_ 分支一致（tests/unit/social-inbox-reserved-id.test.js 鎖住）。
     function isServerOnlyInboxId(msgId) {
-      return msgId.matches('^(frq|flw)_.*');
+      return msgId.matches('(?i)^(frq|flw)_.*');
     }
 
 
