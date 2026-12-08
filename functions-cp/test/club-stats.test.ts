@@ -252,6 +252,29 @@ describe('applyContribution（扣舊加新）', () => {
     expect(r.agg.comps).toEqual({});
     expect(r.agg.members).toEqual({});
   });
+  it('第三期遷移：舊貢獻沒有 cs，重算只加這一場的 cs，不扣成負值（Opus 審 O3）', () => {
+    const strip = (c: typeof next): typeof next => ({
+      ...c,
+      members: Object.fromEntries(Object.entries(c.members).map(([k, v]) => {
+        const { cs: _cs, ...rest } = v as Record<string, number>;
+        return [k, rest];
+      })) as typeof c.members,
+    });
+    const oldNoCs = strip(next);
+    const CID2 = 'cp_' + 'M'.repeat(20);
+    let agg = applyContribution(null, CID, null, oldNoCs).agg;
+    agg = applyContribution(agg, CID2, null, oldNoCs).agg;
+    // 正本還是第一期形狀（成員 cs 為 0 或缺）
+    expect(agg.members.u1.cs ?? 0).toBe(0);
+    const r = applyContribution(agg, CID, oldNoCs, next);
+    expect(r.changed).toBe(true);
+    expect(r.negative).toBe(false);
+    expect(r.agg.members.u1.cs).toBe(next.members.u1.cs);
+    expect(r.agg.members.u1.reg).toBe(agg.members.u1.reg); // reg 不變，只補這場的 cs
+    // 另一場（CID2）還沒重算：cs 只涵蓋已重算的賽事，所以部署後要全量回填
+    expect(next.members.u1.cs).toBeGreaterThan(0);
+  });
+
   it('兩場賽事：只扣這場，另一場留著', () => {
     const CID2 = 'cp_' + 'K'.repeat(20);
     let agg = applyContribution(null, CID, null, next).agg;
