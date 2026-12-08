@@ -81,7 +81,7 @@ beforeEach(async () => {
   await seedUsers(8);
 });
 
-test("follow：graph、avatars（merge）、flw_ 通知；unfollow 後 avatars 保留、entry 刪除", async () => {
+test("follow：graph、avatars（merge）、flw_ 通知；unfollow 後 entry 與 avatars 鍵都刪除", async () => {
   const h = handler();
   await call(h, A, { action: "follow", peerUid: B });
   expect((await read(`socialGraph/${A}`)).entries[B]).toMatchObject({ f: true, n: "小美" });
@@ -91,6 +91,7 @@ test("follow：graph、avatars（merge）、flw_ 通知；unfollow 後 avatars �
   expect(notice.createdAt).toBeTruthy();
   await call(h, A, { action: "unfollow", peerUid: B });
   expect((await read(`socialGraph/${A}`)).entries).toEqual({});
+  expect(await read(`socialGraph/${A}/meta/avatars`)).toEqual({});
 });
 
 test("頭像變成不合法：set merge 搭 FieldValue.delete 移除該鍵", async () => {

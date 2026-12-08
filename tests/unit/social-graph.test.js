@@ -395,6 +395,28 @@ describe("request", () => {
     await expect(env2.call(A, { action: "request", peerUid: B })).resolves.toMatchObject({ ok: true });
     expect(env2.graph(A).rl).toMatchObject({ day: DAY, req: 1 });
   });
+  test("每日上限真的累加：對 30 個不同的人申請後第 31 次 → RATE_DAY（Opus 審 P3-4）", async () => {
+    const seed = {};
+    for (let i = 0; i <= SOCIAL_RATE_DAY_REQUESTS; i += 1) seed[`users/${uid(i)}`] = profile(`人${i}`);
+    const env = setup(seed);
+    for (let i = 0; i < SOCIAL_RATE_DAY_REQUESTS; i += 1) {
+      env.setNow(NOW + i * 60000); // 每分鐘一次，避開每分鐘上限
+      await env.call(A, { action: "request", peerUid: uid(i) });
+    }
+    expect(env.graph(A).rl.req).toBe(SOCIAL_RATE_DAY_REQUESTS);
+    env.setNow(NOW + SOCIAL_RATE_DAY_REQUESTS * 60000);
+    await expectCode(env.call(A, { action: "request", peerUid: uid(SOCIAL_RATE_DAY_REQUESTS) }), "resource-exhausted", "RATE_DAY");
+  });
+  test("同時申請路徑也檢查 500 上限：我已滿、對方先申請、我再申請 → GRAPH_FULL，對方申請維持 pending（Opus 審 P3-5）", async () => {
+    const env = setup();
+    await env.call(B, { action: "request", peerUid: A });
+    const full = env.graph(A) || {};
+    full.entries = full.entries || {};
+    for (let i = 0; i < SOCIAL_MAX_ENTRIES; i += 1) full.entries[uid(i)] = { f: true, fr: false };
+    env.db.store.set(`socialGraph/${A}`, full);
+    await expectCode(env.call(A, { action: "request", peerUid: B }), "resource-exhausted", "GRAPH_FULL");
+    expect(env.req(B, A).status).toBe("pending");
+  });
   test("request 新增 entry 超過 500 → GRAPH_FULL", async () => {
     const entries = {};
     for (let i = 0; i < SOCIAL_MAX_ENTRIES; i += 1) entries[uid(i)] = { f: true, fr: false };
@@ -615,6 +637,27 @@ describe("setPrefs", () => {
 });
 
 describe("節流與清理", () => {
+  test("每分鐘上限真的累加：同一分鐘第 21 次操作 → RATE_MINUTE（Opus 審 P3-4）", async () => {
+    const env = setup();
+    for (let i = 0; i < SOCIAL_RATE_MINUTE_OPS; i += 1) {
+      await env.call(A, { action: i % 2 === 0 ? "follow" : "unfollow", peerUid: B });
+    }
+    expect(env.graph(A).rl.ops).toBe(SOCIAL_RATE_MINUTE_OPS);
+    await expectCode(env.call(A, { action: "follow", peerUid: C }), "resource-exhausted", "RATE_MINUTE");
+  });
+  test("移出名單時刪 avatars 的鍵；同一次只寫一筆 avatars（Opus 審 P3-3）", async () => {
+    const env = setup();
+    await env.call(A, { action: "follow", peerUid: B });
+    await env.call(A, { action: "follow", peerUid: C });
+    expect(Object.keys(env.db.data(`socialGraph/${A}/meta/avatars`)).sort()).toEqual([B, C].sort());
+    await env.call(A, { action: "unfollow", peerUid: B });
+    expect(env.db.data(`socialGraph/${A}/meta/avatars`)).toEqual({ [C]: "https://img.example/阿凱.png" });
+    // 好友解除（主動方 entry 刪除）也清
+    await env.call(A, { action: "request", peerUid: C });
+    await env.call(C, { action: "accept", peerUid: A });
+    await env.call(A, { action: "unfriend", peerUid: C });
+    expect(env.db.data(`socialGraph/${A}/meta/avatars`)).toEqual({});
+  });
   test("每分鐘 20 次 → RATE_MINUTE；下一分鐘重算", async () => {
     const minute = Math.floor(NOW / 60000);
     const env = setup({ [`socialGraph/${A}`]: { rl: { minute, ops: SOCIAL_RATE_MINUTE_OPS } } });
@@ -661,6 +704,26 @@ describe("log 與隱私（B.6.3、B.9）", () => {
     await env.call(A, { action: "follow", peerUid: B });
     expect(env.logger.calls.warn.map((c) => c[0])).toContain("[socialAction] transaction retried");
     expect(env.inbox(B, `flw_${DAY}`).meta.count).toBe(1);
+  });
+  test("error log 的錯誤訊息遮罩 uid（Opus 審 P3-2）", async () => {
+    const env = setup();
+    env.db.runTransaction = async () => { throw new Error(`ALREADY_EXISTS users/${B}/inbox/frq_x socialGraph/${A}`); };
+    await expect(env.call(A, { action: "follow", peerUid: B })).rejects.toMatchObject({ code: "internal" });
+    const logged = JSON.stringify(env.logger.calls.error);
+    expect(logged).toContain("ALREADY_EXISTS");
+    expect(logged).not.toContain(A);
+    expect(logged).not.toContain(B);
+  });
+  test("只有 NOT_FOUND 才略過收件匣重跑；其他 commit 錯誤只跑一次、回 internal（Opus 審 P3-6）", async () => {
+    const env = setup();
+    await env.call(A, { action: "request", peerUid: B });
+    const commitsBefore = env.db.stats.commits;
+    const txBefore = env.db.stats.transactions;
+    env.db.beforeCommit = async () => { const e = new Error("ALREADY_EXISTS x"); e.code = 6; throw e; };
+    await expect(env.call(B, { action: "accept", peerUid: A })).rejects.toMatchObject({ code: "internal", details: { code: "INTERNAL" } });
+    expect(env.db.stats.transactions - txBefore).toBe(1);
+    expect(env.db.stats.commits).toBe(commitsBefore);
+    expect(env.req(A, B).status).toBe("pending");
   });
   test("非預期錯誤包成 internal，不洩漏內部訊息", async () => {
     const env = setup();

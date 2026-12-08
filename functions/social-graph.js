@@ -269,6 +269,8 @@ function planSocialAction(ctx) {
   const callerName = userDisplayName(callerUser.data);
   const peerName = docs.peerUser ? userDisplayName(docs.peerUser.data) : "";
   const g = normalizeGraph(docs.callerGraph.data);
+  // 動作前就在名單上的人：之後被移出名單時順手刪 meta/avatars 的鍵（Opus 審 P3-3，避免頭像文件只增不減）。
+  const entriesBefore = Object.keys(g.entries);
   const peerGraphExists = !!(docs.peerGraph && docs.peerGraph.exists);
   const pg = docs.peerGraph ? normalizeGraph(docs.peerGraph.data) : null;
   const callerGraphRef = db.collection("socialGraph").doc(callerUid);
@@ -282,13 +284,11 @@ function planSocialAction(ctx) {
   let notice = null;
 
   const noop = () => ({ noop: true, writes: [], graph: finalizeGraph(g, days) });
+  // 頭像改成先收集、最後併成一筆 set merge（同一文件只寫一次）。
+  const avatarPatch = {};
   const writeAvatar = () => {
     const url = userAvatarUrl(docs.peerUser && docs.peerUser.data);
-    writes.push({
-      op: "setMerge",
-      ref: db.collection("socialGraph").doc(callerUid).collection("meta").doc("avatars"),
-      data: { [peerUid]: url || FieldValue.delete() },
-    });
+    avatarPatch[peerUid] = url || FieldValue.delete();
   };
   const updateInboxStatus = (uid, msgId, actionStatus) => {
     if (skipInbox || typeof msgId !== "string" || !msgId) return;
@@ -521,6 +521,16 @@ function planSocialAction(ctx) {
 
   finalizeGraph(g, days);
   writes.unshift({ op: "set", ref: callerGraphRef, data: { ...g, updatedAt: FieldValue.serverTimestamp() } });
+  entriesBefore.forEach((uid) => {
+    if (!g.entries[uid] && !(uid in avatarPatch)) avatarPatch[uid] = FieldValue.delete();
+  });
+  if (Object.keys(avatarPatch).length > 0) {
+    writes.splice(1, 0, {
+      op: "setMerge",
+      ref: db.collection("socialGraph").doc(callerUid).collection("meta").doc("avatars"),
+      data: avatarPatch,
+    });
+  }
   if (touchPeerGraph && pg) {
     finalizeGraph(pg, days);
     writes.push({ op: "set", ref: peerGraphRef, data: { ...pg, updatedAt: FieldValue.serverTimestamp() } });
@@ -628,7 +638,9 @@ function createSocialActionHandler({
         throw new HttpsError(err.httpsCode, err.message, { code: err.socialCode });
       }
       logFields.code = "INTERNAL";
-      logger.error("[socialAction] failed", { action: logFields.action, peer: logFields.peer, error: String((err && err.message) || err) });
+      // Firestore 錯誤訊息可能含完整文件路徑（含 uid）：先遮罩再記（Opus 審 P3-2）。
+      const rawError = String((err && err.message) || err).replace(/U[0-9a-f]{32}/gi, (m) => maskUid(m));
+      logger.error("[socialAction] failed", { action: logFields.action, peer: logFields.peer, error: rawError });
       throw new HttpsError("internal", "操作失敗，請稍後再試", { code: "INTERNAL" });
     } finally {
       emitLog(logger, logFields);
