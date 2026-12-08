@@ -4593,6 +4593,28 @@ describe('syncGroupActionStatus caller authorization', () => {
       expect(db._joinRequests.get(JR_PATH)).toEqual(other);
     });
 
+    // 退修 r3：舊一輪被拒不動集中文件（仍是新一輪 pending）；舊一輪被同意則刪除。
+    test('[退修 r3] previous round rejected: central doc untouched, newer round stays pending', async () => {
+      const newer = pendingJr({ groupId: 'tjr_1800000099999_new1', previousGroupIds: [G] });
+      const db = setup(newer);
+      await expect(run(db, 'rejected')).resolves.toEqual({ success: true, updated: 2 });
+      expect(db._joinRequests.get(JR_PATH)).toEqual(newer);
+    });
+
+    test('[退修 r3] previous round approved: central doc deleted', async () => {
+      const db = setup(pendingJr({ groupId: 'tjr_1800000099999_new1', previousGroupIds: [G] }));
+      await run(db, 'approved');
+      expect(db._joinRequests.has(JR_PATH)).toBe(false);
+    });
+
+    test('[退修 r3] reviewerName from the request is trimmed and capped at 80 chars in the central doc', async () => {
+      const db = setup();
+      await loadSyncGroupActionStatus(db, makeAccess('user', [])).callable.handler({
+        auth: { uid: 'uid-captain' }, data: { groupId: G, newStatus: 'rejected', reviewerName: `  ${'x'.repeat(120)} ` },
+      });
+      expect(db._joinRequests.get(JR_PATH).reviewerName).toBe('x'.repeat(80));
+    });
+
     test('copies whose fromUid is not the applicant are not reconciled', async () => {
       const db = setup(pendingJr(), { fromUid: 'uid-forger' });
       await run(db, 'approved');

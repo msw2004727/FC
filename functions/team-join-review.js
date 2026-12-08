@@ -294,8 +294,11 @@ function createReviewTeamJoinHandler({
         const alreadyReviewed = !!first || jrRejectsRound;
         // 退修 r2 對帳（取代「alreadyReviewed 時完全不碰集中文件」）：官方俱樂部舊前端走直寫＋syncGroupActionStatus，
         // 副本已結案但集中文件仍 pending；被審這一輪在它的輪次清單內時，同交易依副本結果清掉或改 rejected。不通知、不寫操作紀錄。
-        const reconcile = !!first && ["approved", "rejected"].includes(first.actionStatus)
-          && jr?.status === "pending" && joinRequestRounds(jr).includes(groupId);
+        // 退修 r3（取代「任一輪次都對帳」）：同意＝已入隊、整份申請結束，任一輪都可刪；拒絕只認目前這一輪
+        // （jr.groupId），舊輪次被拒不動集中文件，避免把仍待審的新一輪誤標成 rejected（審查 r2 P2-1）。
+        const reconcile = !!first && jr?.status === "pending"
+          && ((first.actionStatus === "approved" && joinRequestRounds(jr).includes(groupId))
+            || (first.actionStatus === "rejected" && jr.groupId === groupId));
         const jrReviewerName = typeof jr?.reviewerName === "string" ? jr.reviewerName : "";
         const reviewerName = !alreadyReviewed ? (callerData.displayName || "審核人")
           : (first?.actionStatus === actionStatus && first.reviewerName) || (jrRejectsRound ? jrReviewerName : "") || "";

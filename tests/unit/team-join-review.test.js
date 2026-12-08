@@ -857,6 +857,24 @@ describe("reviewTeamJoin club-unify §10 central join request", () => {
     await expect(h.handler(request())).resolves.toMatchObject({ alreadyReviewed: true, actionStatus: "approved" });
     expect(h.get(JR)).toEqual(before);
   });
+  test("[退修 r3] previous round rejected via legacy path: central doc untouched, newer round stays pending", async () => {
+    const G2 = "tjr_1700000050000_round2";
+    const seed = base(); seed[JR] = pendingJr({ groupId: G2, previousGroupIds: [GROUP] });
+    seed[INBOX] = message({ actionStatus: "rejected", reviewerName: "First", rejectedAt: NOW - 1000 });
+    seed[SECOND] = message({ actionStatus: "rejected", reviewerName: "First", rejectedAt: NOW - 1000 });
+    const h = harness(seed), before = h.get(JR);
+    await expect(h.handler(request())).resolves.toMatchObject({ alreadyReviewed: true, actionStatus: "rejected" });
+    expect(h.get(JR)).toEqual(before);
+    expect(h.state.writes.some(w => w.path === JR)).toBe(false);
+  });
+  test("[退修 r3] previous round approved via legacy path: central doc is deleted", async () => {
+    const G2 = "tjr_1700000050000_round2";
+    const seed = base(); seed[JR] = pendingJr({ groupId: G2, previousGroupIds: [GROUP] });
+    seed[INBOX] = message({ actionStatus: "approved", reviewerName: "First" });
+    const h = harness(seed);
+    await expect(h.handler(request())).resolves.toMatchObject({ alreadyReviewed: true, actionStatus: "approved" });
+    expect(h.get(JR)).toBeUndefined();
+  });
   test("[退修 r2] ignored-only round without a central doc: nothing reconciled", async () => {
     const seed = base(); seed[INBOX] = message({ actionStatus: "ignored", reviewerName: "Old" });
     const h = harness(seed);

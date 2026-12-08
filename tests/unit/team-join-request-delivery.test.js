@@ -247,6 +247,21 @@ describe("reconcileAfterGroupSync (r2)", () => {
     h.writes.length = 0;
     await expectNoWrites(h, h.deliver("coach"), "failed-precondition", "JOIN_REQUEST_COOLDOWN", { retryAfterHours: 24 });
   });
+  test("[退修 r3] rejected on a previous round: central doc untouched, still the newer pending round", async () => {
+    const seed = jr({ groupId: G_OLD, previousGroupIds: [GROUP] });
+    const h = harness({ [JR]: seed });
+    await expect(h.reconcile({ newStatus: "rejected" })).resolves.toEqual({ reconciled: false });
+    expect(h.get(JR)).toEqual(seed);
+    expect(h.writes).toEqual([]);
+  });
+  test("[退修 r3] reviewerName is trimmed and capped at 80 chars; non-string becomes empty", async () => {
+    const h = harness({ [JR]: jr() });
+    await h.reconcile({ newStatus: "rejected", reviewerName: `  ${"名".repeat(100)}  ` });
+    expect(h.get(JR).reviewerName).toBe("名".repeat(80));
+    const h2 = harness({ [JR]: jr() });
+    await h2.reconcile({ newStatus: "rejected", reviewerName: { evil: true } });
+    expect(h2.get(JR).reviewerName).toBe("");
+  });
   test("ignored is never reconciled", async () => {
     const h = harness({ [JR]: jr() });
     await expect(h.reconcile({ newStatus: "ignored" })).resolves.toEqual({ reconciled: false });

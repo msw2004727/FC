@@ -200,19 +200,23 @@ test("[退修 r2] 舊路徑拒絕後再審：集中文件變 rejected，reviewed
   })).rejects.toMatchObject({ code: "failed-precondition", message: "JOIN_REQUEST_COOLDOWN", details: { retryAfterHours: 23 } });
 });
 
-test("[退修 r2] syncGroupActionStatus 後對帳：approved 刪除、rejected 改寫、ignored 不動、輪次不含不動", async () => {
+test("[退修 r2/r3] syncGroupActionStatus 後對帳：approved 任一輪刪除、rejected 只認目前一輪、ignored 不動、輪次不含不動", async () => {
   const delivery = makeDelivery();
   const base = { teamId: TEAM, applicantUid: "U_app", reviewerName: "主席" };
   await expect(delivery.reconcileAfterGroupSync({ ...base, groupId: G1, newStatus: "ignored" })).resolves.toEqual({ reconciled: false });
   await expect(delivery.reconcileAfterGroupSync({ ...base, groupId: "tjr_1800000900000_none", newStatus: "rejected" }))
     .resolves.toEqual({ reconciled: false });
   expect(await data(JR)).toMatchObject({ status: "pending" });
-  await expect(delivery.reconcileAfterGroupSync({ ...base, groupId: G1, newStatus: "rejected" })).resolves.toEqual({ reconciled: true });
+  // 退修 r3：舊一輪（G1）被拒不動集中文件；只有目前這一輪（G2）被拒才改 rejected。
+  await expect(delivery.reconcileAfterGroupSync({ ...base, groupId: G1, newStatus: "rejected" })).resolves.toEqual({ reconciled: false });
+  expect(await data(JR)).toMatchObject({ status: "pending", groupId: G2 });
+  await expect(delivery.reconcileAfterGroupSync({ ...base, groupId: G2, newStatus: "rejected" })).resolves.toEqual({ reconciled: true });
   const jr = await data(JR);
   expect(jr).toMatchObject({ status: "rejected", reviewerName: "主席", groupId: G2, previousGroupIds: [G1] });
   expect(jr.expiresAt.toMillis() - jr.reviewedAt.toMillis()).toBe(30 * 24 * 3600 * 1000);
   await db.doc(JR).update({ status: "pending" });
-  await expect(delivery.reconcileAfterGroupSync({ ...base, groupId: G2, newStatus: "approved" })).resolves.toEqual({ reconciled: true });
+  // 同意：舊一輪也可觸發刪除。
+  await expect(delivery.reconcileAfterGroupSync({ ...base, groupId: G1, newStatus: "approved" })).resolves.toEqual({ reconciled: true });
   expect(await data(JR)).toBeUndefined();
 });
 

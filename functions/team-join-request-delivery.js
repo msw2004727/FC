@@ -124,7 +124,9 @@ function createTeamJoinRequestDelivery({
       const jrSnap = await tx.get(jrRef);
       const jr = jrSnap.exists ? (jrSnap.data() || {}) : null;
       if (!jr || jr.status !== "pending" || jr.applicantUid !== applicantUid) return { reconciled: false };
-      if (!groupIdList([jr.groupId, ...groupIdList(jr.previousGroupIds)]).includes(groupId)) return { reconciled: false };
+      // 退修 r3（取代「任一輪次都對帳」）：同意可由任一輪觸發刪除；拒絕只認目前這一輪（審查 r2 P2-1）。
+      const inRounds = groupIdList([jr.groupId, ...groupIdList(jr.previousGroupIds)]).includes(groupId);
+      if (newStatus === "approved" ? !inRounds : jr.groupId !== groupId) return { reconciled: false };
       if (newStatus === "approved") {
         tx.delete(jrRef);
       } else {
@@ -136,7 +138,8 @@ function createTeamJoinRequestDelivery({
           requestedAt: jr.requestedAt ?? null,
           status: "rejected",
           reviewedAt: Timestamp.fromMillis(nowMs),
-          reviewerName: typeof reviewerName === "string" ? reviewerName : "",
+          // 退修 r3：reviewerName 來自請求，比照操作紀錄先去空白、截 80 字，非字串寫空字串（審查 r2 P3-1）。
+          reviewerName: typeof reviewerName === "string" ? reviewerName.trim().slice(0, 80) : "",
           expiresAt: Timestamp.fromMillis(nowMs + REJECTED_TTL_MS),
         });
       }
