@@ -904,6 +904,33 @@ describe('deliverToInbox 防護（顯示欄位由伺服器決定與節流）', (
     });
   });
 
+  // 好友／關注（build-spec B.8）：frq_（好友申請）、flw_（關注通知）只由 socialAction 寫。
+  describe('保留 id：好友申請 frq_、關注通知 flw_', () => {
+    test.each(['frq_abc', 'FRQ_abc', 'flw_20261208', 'FLW_x'])('點對點用 %s 被拒、不寫入', async (id) => {
+      const env = load({ users: baseUsers() });
+      await expect(env.call({ message: msg({ id }), targetUid: TARGET }))
+        .rejects.toMatchObject({ code: 'invalid-argument', message: 'RESERVED_MESSAGE_ID' });
+      expect(env.db.paths('users/' + TARGET + '/inbox/')).toHaveLength(0);
+    });
+
+    test('admin 全體廣播也不能覆寫已存在的關注通知', async () => {
+      const real = { id: 'flw_20261208', title: '關注通知', meta: { count: 1 } };
+      const env = load({
+        users: { ...baseUsers(), [CALLER]: { role: 'admin', displayName: '管理員' } },
+        extraSeed: { [`users/${TARGET}/inbox/flw_20261208`]: real },
+      });
+      await expect(env.call({ message: msg({ id: 'flw_20261208' }), targetType: 'all' }))
+        .rejects.toMatchObject({ code: 'invalid-argument', message: 'RESERVED_MESSAGE_ID' });
+      expect(env.inbox(TARGET, 'flw_20261208')).toEqual(real);
+    });
+
+    test.each(['msg_1730000000000_ab12', 'frqx_1', 'xfrq_1', 'flwx'])('%s 不是保留 id，照常投遞（回歸）', async (id) => {
+      const env = load({ users: baseUsers() });
+      await expect(env.call({ message: msg({ id }), targetUid: TARGET }))
+        .resolves.toEqual({ success: true, delivered: 1 });
+    });
+  });
+
   describe('T-090f B3 inbox 俱樂部範圍收斂', () => {
     const B3_CASES = [
       ['member 保留 teamId', 'team_role_assignment:member', { teamId: 't1' }],

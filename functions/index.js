@@ -15,6 +15,7 @@ const logger = require("firebase-functions/logger");
 const { getStorage } = require("firebase-admin/storage");
 const { createListUserDirectoryCallable } = require("./user-directory");
 const { createIncrementEventViewCountCallable } = require("./event-view-count");
+const { createSocialActionCallable } = require("./social-graph");
 const { createRecordProfileViewCallable } = require("./profile-view-count");
 const { createIssueQaTestTokenCallable } = require("./qa-test-mode");
 const { createAutoPromoteTeamRoleCallable } = require("./team-role-promotion");
@@ -114,6 +115,16 @@ exports.incrementEventViewCount = createIncrementEventViewCountCallable({
   HttpsError,
   FieldValue,
   db,
+});
+
+// 好友／關注（2026-12-08 build-spec B）：單一 Callable，不設 minInstances。
+exports.socialAction = createSocialActionCallable({
+  onCall,
+  HttpsError,
+  db,
+  FieldValue,
+  Timestamp,
+  logger,
 });
 
 exports.recordProfileView = createRecordProfileViewCallable({
@@ -16978,7 +16989,8 @@ const DELIVER_INBOX_TOURNAMENT_REG_GROUP_RE = /^trg_\d{10,16}_[a-z0-9]{1,8}$/;
 const DELIVER_INBOX_REVIEW_GROUP_PREFIX_RE = /^(tjr|trg|tfa)_/i;
 // 保留 id：reviewTeamJoin 伺服器端審核結果通知 msg_<groupId>_review（team-join-review.js buildReviewNoticeMessageId）。
 // 客戶端不得使用，否則可先種同 id 假訊息讓真通知被當重複、或用廣播 set 覆寫（終驗 P3）。
-const DELIVER_INBOX_RESERVED_ID_RE = /^msg_tjr_[A-Za-z0-9_-]*_review$/i;
+// 2026-12-08 好友／關注：frq_（好友申請）、flw_（關注通知）由 socialAction 寫，客戶端不得先種同 ID；對應 Rules isServerOnlyInboxId（兩邊前綴清單由 tests/unit/social-inbox-reserved-id.test.js 鎖住）。
+const DELIVER_INBOX_RESERVED_ID_RE = /^(?:msg_tjr_[A-Za-z0-9_-]*_review|frq_[A-Za-z0-9_-]*|flw_[A-Za-z0-9_-]*)$/i;
 
 async function getDeliverInboxTournament(tournamentId) {
   const directSnap = await db.collection("tournaments").doc(tournamentId).get();
