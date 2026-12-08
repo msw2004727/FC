@@ -65,13 +65,14 @@ describe('休息／活動時段：generateSchedule', () => {
     const d = c.days[0]!;
     const other = addDaysYmd(c.days[c.days.length - 1]!, 30)!;
     const ok1 = seg(d, '10:00', '10:30', '休息');
-    const cases: Array<[Record<string, unknown>, string]> = [
-      [{ breaks: [ok1], breakStart: '12:00', breakEnd: '13:00' }, 'FIELD_RANGE'],
-      [{ breaks: [seg(other, '10:00', '10:30', '休息')] }, 'FIELD_RANGE'],
-      [{ breaks: [ok1, seg(d, '10:20', '11:00', '合照')] }, 'FIELD_RANGE'],
-      [{ breaks: ['09', '10', '11', '12', '13'].map(h => seg(d, `${h}:00`, `${h}:30`, '休息')) }, 'FIELD_RANGE'],
-      [{ breaks: Array.from({ length: 21 }, (_, i) => seg(d, `${String(5 + Math.floor(i / 2)).padStart(2, '0')}:${i % 2 ? '30' : '00'}`, `${String(5 + Math.floor(i / 2)).padStart(2, '0')}:${i % 2 ? '45' : '15'}`, '休息')) }, 'FIELD_RANGE'],
-      [{ breaks: [seg(d, '10:30', '10:30', '休息')] }, 'FIELD_RANGE'],
+    // 同為 FIELD_RANGE 的幾條再比 params，確定擋下的是那一條（Opus 交叉審 P3-9）
+    const cases: Array<[Record<string, unknown>, string, Record<string, unknown>?]> = [
+      [{ breaks: [ok1], breakStart: '12:00', breakEnd: '13:00' }, 'FIELD_RANGE', { field: 'breaks', reason: 'exclusive' }],
+      [{ breaks: [seg(other, '10:00', '10:30', '休息')] }, 'FIELD_RANGE', { field: 'breaks.0.date' }],
+      [{ breaks: [ok1, seg(d, '10:20', '11:00', '合照')] }, 'FIELD_RANGE', { field: 'breaks', reason: 'overlap' }],
+      [{ breaks: ['09', '10', '11', '12', '13'].map(h => seg(d, `${h}:00`, `${h}:30`, '休息')) }, 'FIELD_RANGE', { field: 'breaks', max: 4 }],
+      [{ breaks: Array.from({ length: 21 }, (_, i) => seg(d, `${String(5 + Math.floor(i / 2)).padStart(2, '0')}:${i % 2 ? '30' : '00'}`, `${String(5 + Math.floor(i / 2)).padStart(2, '0')}:${i % 2 ? '45' : '15'}`, '休息')) }, 'FIELD_RANGE', { field: 'breaks', max: 20 }],
+      [{ breaks: [seg(d, '10:30', '10:30', '休息')] }, 'FIELD_RANGE', { field: 'breaks.0' }],
       [{ breaks: [seg(d, '10:00', '10:30', '   ')] }, 'FIELD_REQUIRED'],
       [{ breaks: [seg(d, '10:00', '10:30', '一二三四五六七八九十一')] }, 'FIELD_LENGTH'],
       [{ breaks: [seg(d, '10:00', '10:30', '官方合照')] }, 'BANNED_WORD'],
@@ -80,7 +81,11 @@ describe('休息／活動時段：generateSchedule', () => {
       [{ breaks: ok1 }, 'FIELD_TYPE'],
       [{ breaks: [{ ...ok1, label: 3 }] }, 'FIELD_REQUIRED']
     ];
-    for (const [over, code] of cases) await fails(gen(c, { dryRun: true, ...over }), code);
+    for (const [over, code, params] of cases) {
+      const out = await gen(c, { dryRun: true, ...over });
+      await fails(Promise.resolve(out), code);
+      if (params && !out.ok) expect(out.error.params, JSON.stringify(over).slice(0, 80)).toEqual(params);
+    }
     // 首尾相接、正好 10 字、正好 4 段可以
     await ok(gen(c, { dryRun: true, breaks: [
       seg(d, '10:00', '10:30', '一二三四五六七八九十'), seg(d, '10:30', '11:00', '合照'), seg(d, '12:00', '13:00', '午休'), seg(d, '18:00', '19:00', '頒獎')
@@ -105,6 +110,41 @@ describe('休息／活動時段：shiftMatchDay 整天平移', () => {
     expect((await dvData(c)).schedule.breaks).toEqual(expected);
     const audit = await auditsOf(c.cid, 'shiftMatchDay');
     expect(audit[0]).toMatchObject({ fromDate, toDate, breaksShifted: 1 });
+  });
+
+  it('toDate 原本就有段：重疊的那段留原日不搬，不重疊的照搬；存檔同日不重疊、稽核記 breaksKept（Opus P3-1、Flash P1）', async () => {
+    const c = await setupComp(['甲', '乙', '丙', '丁']);
+    const fromDate = c.days[0]!;
+    const toDate = addDaysYmd(fromDate, 10)!;
+    // 先排好再把 toDate 的段寫進組別（toDate 不是比賽日，generateSchedule 不收；模擬之前那天已有活動）
+    await generate(c, ADMIN, { breaks: [seg(fromDate, '10:45', '11:05', '合照'), seg(fromDate, '13:30', '14:00', '頒獎')] });
+    const ref = adminDb().doc(`competitions/${c.cid}/divisions/${c.dvId}`);
+    const cur = (await ref.get()).get('schedule.breaks');
+    await ref.update({ 'schedule.breaks': [...cur, seg(toDate, '10:30', '11:00', '開幕')] });
+    await ok(call(handleCpHost, ADMIN, { action: 'shiftMatchDay', cid: c.cid, fromDate, toDate, reason: '大雨順延' }));
+    expect((await dvData(c)).schedule.breaks).toEqual([
+      seg(fromDate, '10:45', '11:05', '合照'), seg(toDate, '10:30', '11:00', '開幕'), seg(toDate, '13:30', '14:00', '頒獎')
+    ]);
+    expect((await auditsOf(c.cid, 'shiftMatchDay'))[0]).toMatchObject({ breaksShifted: 1, breaksKept: 1 });
+  });
+
+  it('原日還有已賽完的場次（只順延後段）：已經過去的段留原日，最早被搬場次之後的段才搬（Opus P3-2）', async () => {
+    const c = await setupComp(['甲', '乙', '丙', '丁']);
+    const fromDate = c.days[0]!;
+    const toDate = addDaysYmd(fromDate, 10)!;
+    await generate(c, ADMIN, {});
+    const day1 = (await matchesOf(c)).filter(m => taipeiYmd((m.kickoffAt as any).toMillis()) === fromDate)
+      .sort((a, b) => (a.kickoffAt as any).toMillis() - (b.kickoffAt as any).toMillis());
+    expect(day1.length).toBeGreaterThanOrEqual(2);
+    // 第一場已賽完（不會被搬）；段：第一場開賽前結束的「開幕」留原日，最後一場之後的「頒獎」搬走
+    await adminDb().doc(`competitions/${c.cid}/matches/${day1[0]!.id}`).update({ status: 'finished' });
+    const hm = (ms: number) => new Date(ms + 8 * 3600_000).toISOString().slice(11, 16);
+    const firstMoved = (day1[1]!.kickoffAt as any).toMillis() as number;
+    const open = seg(fromDate, '00:00', hm(firstMoved), '開幕');
+    const award = seg(fromDate, '23:00', '23:30', '頒獎');
+    await adminDb().doc(`competitions/${c.cid}/divisions/${c.dvId}`).update({ 'schedule.breaks': [open, award] });
+    await ok(call(handleCpHost, ADMIN, { action: 'shiftMatchDay', cid: c.cid, fromDate, toDate, reason: '大雨順延' }));
+    expect((await dvData(c)).schedule.breaks).toEqual([open, { ...award, date: toDate }]);
   });
 
   it('組別沒有 breaks（或只有舊午休）：平移不寫組別、稽核不帶 breaksShifted', async () => {

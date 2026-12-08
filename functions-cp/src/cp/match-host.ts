@@ -1134,6 +1134,11 @@ export async function rescheduleMatch(deps: CpDeps, caller: Caller, gate: GateRe
   });
 }
 
+/** 開賽 ms → 台北時鐘 HH:MM（比賽日從 05:00 起算，不能拿比賽日窗起點相減）。 */
+function taipeiHhmm(ms: number): string {
+  return new Date(ms + 8 * 3600_000).toISOString().slice(11, 16);
+}
+
 /**
  * 把 fromDate（台北日）上未開賽的場次平移到 toDate，時刻與場地不變。
  * 來源日是精確的一天；目標日的撞期窗含前 240 分鐘。
@@ -1182,20 +1187,31 @@ export async function shiftMatchDay(deps: CpDeps, caller: Caller, gate: GateResu
       tx.update(m.ref, { kickoffAt: ts(m.next), status: 'scheduled', rev: m.rev + 1, updatedAt: now });
     }
     // 有場次被搬走的組：schedule.breaks 裡 fromDate 的段一起改到 toDate（時刻、名稱不變）。舊午休沒有日期，不用動。
-    const movedDvs = new Set(movable.map(m => divisionIdOf(m.snap)));
+    // 這組在 fromDate 還有沒搬走的場次時，只搬結束晚於最早被搬場次開賽的段（已過去的留原日）；和 toDate 原有段衝突的也留原日。
+    const firstMoved = new Map<string, number>();
+    for (const m of movable) {
+      const dv = divisionIdOf(m.snap);
+      const k = kickoffMsOf(m.snap)!;
+      firstMoved.set(dv, Math.min(firstMoved.get(dv) ?? k, k));
+    }
+    const leftOn = new Set(fromDocs.filter(d => !movedIds.has(d.id)).map(d => divisionIdOf(d)));
     let breaksShifted = 0;
+    let breaksKept = 0;
     for (const doc of dvDocs) {
-      if (!movedDvs.has(doc.id)) continue;
-      const next = shiftBreaksDate(doc.get('schedule.breaks'), fromDate, toDate);
+      const first = firstMoved.get(doc.id);
+      if (first == null) continue;
+      const since = leftOn.has(doc.id) ? taipeiHhmm(first) : null;
+      const next = shiftBreaksDate(doc.get('schedule.breaks'), fromDate, toDate, BREAKS_PER_DAY_MAX, since);
       if (!next) continue;
-      tx.update(doc.ref, { 'schedule.breaks': next, updatedAt: now });
-      breaksShifted += 1;
+      tx.update(doc.ref, { 'schedule.breaks': next.breaks, updatedAt: now });
+      breaksShifted += next.moved;
+      breaksKept += next.kept;
     }
     const notice = appendSystemNotice(tx, noticeBoard(deps, cid, comp, caller), {
       kind: 'system', text: shiftDayNoticeText(fromDate, toDate)
     }, extensionPatch(comp, movable.map(m => m.next)));
     writeAudit(deps, tx, cid, caller, 'shiftMatchDay', {
-      fromDate, toDate, reason, moved: movable.length, ...(breaksShifted > 0 ? { breaksShifted } : {}), ...conflictAudit(hit, force)
+      fromDate, toDate, reason, moved: movable.length, ...(breaksShifted > 0 ? { breaksShifted } : {}), ...(breaksKept > 0 ? { breaksKept } : {}), ...conflictAudit(hit, force)
     });
     return { fromDate, toDate, moved: movable.length, noticeId: notice.id };
   });

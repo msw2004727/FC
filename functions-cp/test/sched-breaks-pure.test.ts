@@ -144,19 +144,54 @@ describe('休息／活動時段：共用小函式', () => {
     expect(sortBreaks(list).map(b => b.label)).toEqual(['合照', '頒獎', 'b']);
   });
 
-  it('shiftBreaksDate：只搬 fromDate 的段（時刻、名稱不變）、結果重新排序；沒有 fromDate 或不是陣列回 null', () => {
+  it('shiftBreaksDate：只搬 fromDate 的段（時刻、名稱不變）、結果重新排序；沒有段被搬或不是陣列回 null', () => {
     const raw = [
       { date: '2026-12-13', start: '10:45', end: '11:05', label: '合照' },
       { date: '2026-12-14', start: '09:00', end: '09:30', label: '開幕' },
       { date: '2026-12-13', start: '13:30', end: '14:00', label: '頒獎' }
     ];
-    expect(shiftBreaksDate(raw, '2026-12-13', '2026-12-20')).toEqual([
+    expect(shiftBreaksDate(raw, '2026-12-13', '2026-12-20', 4)).toEqual({ moved: 2, kept: 0, breaks: [
       { date: '2026-12-14', start: '09:00', end: '09:30', label: '開幕' },
       { date: '2026-12-20', start: '10:45', end: '11:05', label: '合照' },
       { date: '2026-12-20', start: '13:30', end: '14:00', label: '頒獎' }
+    ] });
+    expect(shiftBreaksDate(raw, '2026-12-15', '2026-12-20', 4)).toBeNull();
+    expect(shiftBreaksDate(undefined, '2026-12-13', '2026-12-20', 4)).toBeNull();
+    expect(shiftBreaksDate({ date: '2026-12-13' }, '2026-12-13', '2026-12-20', 4)).toBeNull();
+  });
+
+  it('shiftBreaksDate：和 toDate 原有段重疊、或 toDate 已滿每日上限的段留在原日；存檔仍不重疊（Opus P3-1、Flash P1）', () => {
+    const raw = [
+      { date: '2026-12-13', start: '10:45', end: '11:05', label: '合照' },
+      { date: '2026-12-13', start: '13:30', end: '14:00', label: '頒獎' },
+      { date: '2026-12-20', start: '10:30', end: '11:00', label: '開幕' }
+    ];
+    expect(shiftBreaksDate(raw, '2026-12-13', '2026-12-20', 4)).toEqual({ moved: 1, kept: 1, breaks: [
+      { date: '2026-12-13', start: '10:45', end: '11:05', label: '合照' },
+      { date: '2026-12-20', start: '10:30', end: '11:00', label: '開幕' },
+      { date: '2026-12-20', start: '13:30', end: '14:00', label: '頒獎' }
+    ] });
+    // 首尾相接不算重疊
+    expect(shiftBreaksDate([raw[0], { date: '2026-12-20', start: '10:00', end: '10:45', label: '開幕' }], '2026-12-13', '2026-12-20', 4)?.moved).toBe(1);
+    // 目標日已滿上限：全部留原日 → 沒有段被搬，回 null
+    const full = ['08', '09', '11', '12'].map(h => ({ date: '2026-12-20', start: `${h}:00`, end: `${h}:30`, label: '滿' }));
+    expect(shiftBreaksDate([...full, { date: '2026-12-13', start: '15:00', end: '15:30', label: 'x' }], '2026-12-13', '2026-12-20', 4)).toBeNull();
+  });
+
+  it('shiftBreaksDate：since（原日還有沒搬的場次）只搬結束晚於 since 的段；不合格式的段原樣留下（Opus P3-2、Flash P3）', () => {
+    const raw = [
+      { date: '2026-12-13', start: '10:45', end: '11:05', label: '合照' },
+      { date: '2026-12-13', start: '12:00', end: '13:00', label: '午休' },
+      { date: '2026-12-13', start: '17:00', end: '17:30', label: '頒獎' },
+      { date: '2026-12-13', start: '09:00', label: '缺結束' }
+    ];
+    const r = shiftBreaksDate(raw, '2026-12-13', '2026-12-20', 4, '13:00')!;
+    expect(r.moved).toBe(1);
+    expect(r.breaks).toEqual([
+      { date: '2026-12-13', start: '10:45', end: '11:05', label: '合照' },
+      { date: '2026-12-13', start: '12:00', end: '13:00', label: '午休' },
+      { date: '2026-12-20', start: '17:00', end: '17:30', label: '頒獎' },
+      { date: '2026-12-13', start: '09:00', label: '缺結束' }
     ]);
-    expect(shiftBreaksDate(raw, '2026-12-15', '2026-12-20')).toBeNull();
-    expect(shiftBreaksDate(undefined, '2026-12-13', '2026-12-20')).toBeNull();
-    expect(shiftBreaksDate({ date: '2026-12-13' }, '2026-12-13', '2026-12-20')).toBeNull();
   });
 });
