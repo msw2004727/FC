@@ -3,6 +3,7 @@
  * generateSchedule 的 breaks 驗證、dryRun 回傳、存進 divisions.schedule.breaks；shiftMatchDay 整天平移時段跟著搬。
  */
 import { beforeEach, describe, expect, it } from 'vitest';
+import { Timestamp } from 'firebase-admin/firestore';
 import { adminDb } from '../test-rules/_harness.js';
 import { handleCpHost } from '../src/cp/host.js';
 import { addDaysYmd } from '../src/cp/schedule-flex.js';
@@ -157,6 +158,53 @@ describe('休息／活動時段：shiftMatchDay 整天平移', () => {
   it('原日留下的是取消的場次：不算已賽完，整天的段照搬（Opus 複審 P3-1）', async () => {
     const { got, open, award, toDate } = await shiftAfterFirst('cancelled');
     expect(got).toEqual([{ ...open, date: toDate }, { ...award, date: toDate }]);
+  });
+
+  it('最早被搬的是過午夜場（原日還有已賽完場次）：當天段全部留原日、不寫組別（Opus 快審 P3-a）', async () => {
+    const c = await setupComp(['甲', '乙', '丙', '丁']);
+    const fromDate = c.days[0]!;
+    const toDate = addDaysYmd(fromDate, 10)!;
+    await generate(c, ADMIN, {});
+    const day1 = (await matchesOf(c)).filter(m => taipeiYmd((m.kickoffAt as any).toMillis()) === fromDate)
+      .sort((a, b) => (a.kickoffAt as any).toMillis() - (b.kickoffAt as any).toMillis());
+    expect(day1.length).toBeGreaterThanOrEqual(2);
+    expect(day1.length).toBeLessThanOrEqual(6);
+    const k0 = (day1[0]!.kickoffAt as any).toMillis() as number;
+    await adminDb().doc(`competitions/${c.cid}/matches/${day1[0]!.id}`).update({ status: 'finished' });
+    // 其餘場次改到隔天凌晨 00:30 起（仍屬同一比賽日，窗到隔天 05:00）
+    const midnight = Date.parse(`${addDaysYmd(fromDate, 1)}T00:30:00+08:00`);
+    for (const [i, m] of day1.slice(1).entries()) {
+      await adminDb().doc(`competitions/${c.cid}/matches/${m.id}`).update({ kickoffAt: Timestamp.fromMillis(midnight + i * 40 * 60_000) });
+    }
+    const breaks = [seg(fromDate, '12:00', '13:00', '午休'), seg(fromDate, '23:00', '23:30', '頒獎')];
+    await adminDb().doc(`competitions/${c.cid}/divisions/${c.dvId}`).update({ 'schedule.breaks': breaks });
+    const before = await dvData(c);
+    const deps = { ...makeDeps(), now: () => new Date(k0 + 60_000) };
+    const r = await ok<any>(call(handleCpHost, ADMIN, { action: 'shiftMatchDay', cid: c.cid, fromDate, toDate, reason: '大雨順延' }, deps));
+    expect(r.moved).toBe(day1.length - 1);
+    const after = await dvData(c);
+    expect(after.schedule.breaks).toEqual(breaks);
+    expect(after.updatedAt.toMillis()).toBe(before.updatedAt.toMillis());
+  });
+
+  it('目標日已有 4 段：搬不過去的段留原日、組別不寫；稽核與回傳帶 breaksKept（Opus 快審 P3-a）', async () => {
+    const c = await setupComp(['甲', '乙', '丙', '丁']);
+    const fromDate = c.days[0]!;
+    const toDate = addDaysYmd(fromDate, 10)!;
+    await generate(c, ADMIN, {});
+    const full = ['08', '09', '11', '12'].map(h => seg(toDate, `${h}:00`, `${h}:30`, '活動'));
+    const breaks = [seg(fromDate, '15:00', '15:30', '合照'), ...full];
+    const ref = adminDb().doc(`competitions/${c.cid}/divisions/${c.dvId}`);
+    await ref.update({ 'schedule.breaks': breaks });
+    const before = await dvData(c);
+    const r = await ok<any>(call(handleCpHost, ADMIN, { action: 'shiftMatchDay', cid: c.cid, fromDate, toDate, reason: '大雨順延' }));
+    expect(r.breaksKept).toBe(1);
+    const after = await dvData(c);
+    expect(after.schedule.breaks).toEqual(breaks);
+    expect(after.updatedAt.toMillis()).toBe(before.updatedAt.toMillis());
+    const audit = (await auditsOf(c.cid, 'shiftMatchDay'))[0]!;
+    expect(audit).toMatchObject({ breaksKept: 1 });
+    expect(audit).not.toHaveProperty('breaksShifted');
   });
 
   it('組別沒有 breaks（或只有舊午休）：平移不寫組別、稽核不帶 breaksShifted', async () => {
