@@ -107,6 +107,33 @@ describe('S3 午休與 perDay', () => {
     expect(r.perDay).toEqual([{ date: '2026-12-13', n: 6, am: 3, pm: 3 }]);
   });
 
+  it('午休前後不留緩衝：兩個場地、每隊休息 10 分、午休不在 5 分格點上（11:43～12:47）、跨兩天只有第一天有午休', () => {
+    const input = base({
+      teams: slotTeams(8), matchMinutes: 30, bufferMinutes: 10, minRestMinutes: 10,
+      days: [{ date: '2026-12-13', start: '09:03', end: '18:00' }, { date: '2026-12-14', start: '13:00', end: '18:00' }],
+      breakStart: '11:43', breakEnd: '12:47'
+    });
+    const r = planRoundRobin(input);
+    expect(r.unplacedCount).toBe(0);
+    const bs = ms('2026-12-13', '11:43');
+    const be = ms('2026-12-13', '12:47');
+    const dur = input.matchMinutes * 60_000;
+    const day1 = r.matches.filter(m => m.kickoffMs != null && m.kickoffMs < ms('2026-12-14', '00:00'));
+    for (const m of day1) expect(m.kickoffMs! + dur <= bs || m.kickoffMs! >= be, new Date(m.kickoffMs!).toISOString()).toBe(true);
+    // B 場 11:13 開賽、11:43（午休開始）剛好踢完，沒有多空 10 分間隔（改前最晚只能 11:03 開賽）
+    expect(day1.filter(m => m.venueIdx === 1).map(m => m.kickoffMs)).toContain(ms('2026-12-13', '11:13'));
+    // 兩個場地下午都在午休結束後第一個 5 分格點 12:48 開賽
+    for (const v of [0, 1]) {
+      const pm = day1.filter(m => m.venueIdx === v && m.kickoffMs! >= be).map(m => m.kickoffMs!);
+      expect(Math.min(...pm)).toBe(ms('2026-12-13', '12:48'));
+    }
+    const d1 = r.perDay.find(d => d.date === '2026-12-13')!;
+    expect(d1.am! + d1.pm!).toBe(d1.n);
+    const d2 = r.perDay.find(d => d.date === '2026-12-14');
+    if (d2) expect(Object.keys(d2).sort()).toEqual(['date', 'n']);
+  });
+
+  // 午休不長於場間緩衝時沿用整段佔用（午休前仍會多空一段緩衝，屬已知例外，見 schedule-plan 註解）
   it('午休不長於場間緩衝：整段午休仍不能開賽，也不能踢進午休', () => {
     const input = base({
       teams: slotTeams(4), matchMinutes: 30, bufferMinutes: 10,

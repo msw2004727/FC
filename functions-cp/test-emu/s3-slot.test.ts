@@ -319,7 +319,7 @@ describe('籤位模型 S3：generateSchedule 午休、perDay、逐場清單', ()
   const tight = (over: Record<string, unknown> = {}) => ({ venueIdx: [0], matchMinutes: 30, bufferMinutes: 10, seed: 4242, ...over });
   const withDays = (s: S3, start = '10:00', end = '20:00') => ({ days: s.days.map(date => ({ date, start, end })) });
 
-  it('S3-G1 同 seed 對照：沒給午休與「午休不在時段內」結果相同；給午休後沒有場次的比賽＋間隔落在午休內，perDay 有 am／pm', async () => {
+  it('S3-G1 同 seed 對照：沒給午休與「午休不在時段內」結果相同；給午休後沒有場次的比賽時間落在午休內（午休前後不留間隔，站長 12-08），perDay 有 am／pm', async () => {
     const s = await setup([{ max: 6, approve: 0 }], 1);
     const dvId = s.dvIds[0];
     const none = await ok<any>(gen(s, dvId, tight({ ...withDays(s), dryRun: true })));
@@ -329,7 +329,7 @@ describe('籤位模型 S3：generateSchedule 午休、perDay、逐場清單', ()
     expect(none.matchCount).toBe(15);
     expect(lunch.matchCount).toBe(15);
     expect(lunch.rows).not.toEqual(none.rows);
-    const span = 40 * 60_000;
+    const span = 30 * 60_000;
     for (const r of lunch.rows) {
       const date = new Date(r.at + 8 * 3600_000).toISOString().slice(0, 10);
       const bs = Date.parse(`${date}T12:00:00+08:00`);

@@ -214,7 +214,7 @@ export function planRoundRobin(input: PlanInput): PlanResult {
     if (!win) fail('days');
     // 午休：每個場地推一段佔用（不改引擎）。上午最後一場踢到午休開始即可、下午最早在午休結束開賽，午休前後都不另留場間緩衝
     // （站長 12-08 選定；取代原本「比賽＋間隔」都要在午休前結束）。引擎用「比賽＋間隔」比對佔用，所以佔用起點往後挪一段間隔；
-    // 午休不長於間隔時沿用原本的整段佔用，避免佔用變成空的。與當天時段沒交集就當那天沒有午休。teamIds 空，不影響每隊休息判斷。
+    // 午休不長於間隔時沿用原本的整段佔用（已知例外：這時午休前仍多空一段間隔；不推起點大於終點的佔用，免得依賴引擎比對寫法）。與當天時段沒交集就當那天沒有午休。teamIds 空，不影響每隊休息判斷。
     if (brk) {
       const bw = breakWindow(day.date, brk, utcOffset);
       if (bw && bw.startMs < win.endMs && bw.endMs > win.startMs) {
