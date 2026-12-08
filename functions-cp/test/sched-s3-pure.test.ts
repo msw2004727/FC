@@ -40,11 +40,11 @@ describe('S3 午休與 perDay', () => {
     }
   });
 
-  it('有午休：沒有任何場次的「比賽＋間隔」與午休重疊；上午最後一場在午休前結束，下午第一場不早於午休結束', () => {
+  it('有午休：沒有任何場次的比賽時間與午休重疊；上午最後一場在午休開始前踢完，下午第一場不早於午休結束', () => {
     const input = base({ breakStart: '12:00', breakEnd: '13:30' });
     const r = planRoundRobin(input);
     expect(r.unplacedCount).toBe(0);
-    const span = (input.matchMinutes + input.bufferMinutes) * 60_000;
+    const span = input.matchMinutes * 60_000;
     let am = 0;
     let pm = 0;
     for (const m of r.matches) {
@@ -92,6 +92,34 @@ describe('S3 午休與 perDay', () => {
     expect(d1.am).toBeGreaterThan(0);
     expect(d1.pm).toBeGreaterThan(0);
     expect(Object.keys(d2).sort()).toEqual(['date', 'n']);
+  });
+
+  it('午休前後不留場間緩衝：比賽可以踢到午休開始，午休結束就開賽（站長 12-08）', () => {
+    // 站長 12-13 那場：一個場地、4 隊單循環 6 場、45＋5 分，08:20～13:30，大合照 10:45～11:05 當午休
+    const r = planRoundRobin(base({
+      teams: slotTeams(4), matchMinutes: 45, bufferMinutes: 5, playersOnField: 11,
+      days: [{ date: '2026-12-13', start: '08:20', end: '13:30' }], venues: [{ venueIdx: 0, name: 'A' }],
+      breakStart: '10:45', breakEnd: '11:05'
+    }));
+    expect(r.unplacedCount).toBe(0);
+    const at = r.matches.map(m => new Date(m.kickoffMs! + 8 * 3600_000).toISOString().slice(11, 16)).sort();
+    expect(at).toEqual(['08:20', '09:10', '10:00', '11:05', '11:55', '12:45']);
+    expect(r.perDay).toEqual([{ date: '2026-12-13', n: 6, am: 3, pm: 3 }]);
+  });
+
+  it('午休不長於場間緩衝：整段午休仍不能開賽，也不能踢進午休', () => {
+    const input = base({
+      teams: slotTeams(4), matchMinutes: 30, bufferMinutes: 10,
+      days: [{ date: '2026-12-13', start: '09:00', end: '18:00' }], venues: [{ venueIdx: 0, name: 'A' }],
+      breakStart: '10:15', breakEnd: '10:20'
+    });
+    const r = planRoundRobin(input);
+    const bs = ms('2026-12-13', '10:15');
+    const be = ms('2026-12-13', '10:20');
+    for (const m of r.matches) {
+      const k = m.kickoffMs!;
+      expect(k + input.matchMinutes * 60_000 <= bs || k >= be, new Date(k).toISOString()).toBe(true);
+    }
   });
 
   it('午休參數不合：只給一個、格式錯、開始不早於結束 → RangeError(break)', () => {

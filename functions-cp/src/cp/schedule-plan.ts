@@ -212,14 +212,17 @@ export function planRoundRobin(input: PlanInput): PlanResult {
     // 隔天 05:00 之後仍可當結束時間（比賽可踢過切點），開賽必須早於切點。
     const win = scheduleDayWindow(day.date, day.start, day.end, utcOffset);
     if (!win) fail('days');
-    // 午休：每個場地推一段佔用（不改引擎）。比賽＋間隔不得與佔用重疊，所以上午最後一場在午休前結束、下午最早在午休結束開賽。
-    // 與當天時段沒交集就當那天沒有午休。teamIds 空，不影響每隊休息判斷。
+    // 午休：每個場地推一段佔用（不改引擎）。上午最後一場踢到午休開始即可、下午最早在午休結束開賽，午休前後都不另留場間緩衝
+    // （站長 12-08 選定；取代原本「比賽＋間隔」都要在午休前結束）。引擎用「比賽＋間隔」比對佔用，所以佔用起點往後挪一段間隔；
+    // 午休不長於間隔時沿用原本的整段佔用，避免佔用變成空的。與當天時段沒交集就當那天沒有午休。teamIds 空，不影響每隊休息判斷。
     if (brk) {
       const bw = breakWindow(day.date, brk, utcOffset);
       if (bw && bw.startMs < win.endMs && bw.endMs > win.startMs) {
         // 三方審 B3：只有和當天時段有交集才分上下午；沒交集的日子 perDay 不帶 am／pm
         breakStartOf.set(day.date, bw.startMs);
-        for (const v of engineVenues) occupied.push({ venueId: v.venueId, startMs: bw.startMs, endMs: bw.endMs, teamIds: [] });
+        const shifted = bw.startMs + bufferMinutes * 60_000;
+        const blockStart = shifted < bw.endMs ? shifted : bw.startMs;
+        for (const v of engineVenues) occupied.push({ venueId: v.venueId, startMs: blockStart, endMs: bw.endMs, teamIds: [] });
       }
     }
 
