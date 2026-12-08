@@ -767,6 +767,50 @@ describe("reviewTeamJoin club-unify §10 central join request", () => {
     expect(opLogs(h)).toEqual([]);
     expect(h.state.writes.map(w => w.path).sort()).toEqual([SECOND, INBOX].sort());
   });
+  // 退修 r1：舊前端 ignore 過的一輪，集中文件仍 pending 時不算已審；新前端同意／拒絕照新決定處理，該輪 ignored 副本一起改。
+  test.each([["approve", "approved"], ["reject", "rejected"]])("[退修 r1] legacy frontend ignored first, new frontend %s still decides", async (action, status) => {
+    const h = harness(twoRounds());
+    h.change("teams/tm_test", { coachUids: ["staff_coach"] });
+    h.change("users/staff_coach", { uid: "staff_coach", role: "user", displayName: "Coach" });
+    await h.handler(request({ action: "ignore" }));
+    expect(h.get(INBOX).actionStatus).toBe("ignored");
+    h.change(OLD1, { actionStatus: "ignored", reviewerName: "Old" });
+    const result = await h.handler(request({ action }, "staff_coach"));
+    expect(result).toMatchObject({ alreadyReviewed: false, actionStatus: status, reviewerName: "Coach", updatedMessages: 3,
+      membershipAdded: action === "approve" });
+    // 被審的那一輪：ignored 副本也改；其他輪次只改 pending（OLD1 已 ignored 保留）。
+    expect(h.get(INBOX)).toMatchObject({ actionStatus: status, reviewerName: "Coach" });
+    expect(h.get(SECOND)).toMatchObject({ actionStatus: status, reviewerName: "Coach" });
+    expect(h.get(OLD2)).toMatchObject({ actionStatus: status, reviewerName: "Coach" });
+    expect(h.get(OLD1)).toMatchObject({ actionStatus: "ignored", reviewerName: "Old" });
+    if (action === "approve") {
+      expect(h.get(JR)).toBeUndefined();
+      expect(h.get(USER).teamIds).toEqual(["tm_old", "tm_test"]);
+    } else {
+      expect(h.get(JR)).toMatchObject({ status: "rejected", reviewerName: "Coach" });
+      expect(h.get(INBOX).rejectedAt).toBe(NOW);
+    }
+    expect(opLogs(h)).toHaveLength(1);
+    expect(result.notification).toMatchObject({ kind: action });
+  });
+  test("[退修 r1] pending mixed with ignored copies in the reviewed round is reopened too", async () => {
+    const seed = base(); seed[JR] = pendingJr(); seed[INBOX].actionStatus = "ignored";
+    const h = harness(seed);
+    await expect(h.handler(request())).resolves.toMatchObject({ alreadyReviewed: false, actionStatus: "approved", updatedMessages: 2 });
+    expect(h.get(INBOX).actionStatus).toBe("approved");
+  });
+  test("[退修 r1] without a central doc, ignored still counts as reviewed (legacy logic)", async () => {
+    const h = harness(); h.change(INBOX, { actionStatus: "ignored", reviewerName: "Old" });
+    await expect(h.handler(request())).resolves.toMatchObject({ alreadyReviewed: true, actionStatus: "ignored", reviewerName: "Old" });
+    expect(h.get(INBOX).actionStatus).toBe("ignored");
+    expect(h.get(USER).teamIds).toEqual(["tm_old"]);
+  });
+  test("[退修 r1] ignored plus approved copies in the reviewed round stay already reviewed (conflict rule unchanged)", async () => {
+    const seed = base(); seed[JR] = pendingJr(); seed[INBOX].actionStatus = "approved"; seed[INBOX].reviewerName = "First";
+    const h = harness(seed);
+    await expect(h.handler(request({ action: "reject" }))).resolves.toMatchObject({ alreadyReviewed: true, actionStatus: "approved" });
+  });
+
   test("alreadyReviewed returns the first reviewer's name", async () => {
     const h = harness(); h.change(INBOX, { actionStatus: "approved", reviewerName: "First" });
     await expect(h.handler(request({ action: "reject" }))).resolves.toMatchObject({
@@ -803,7 +847,7 @@ describe("reviewTeamJoin club-unify §10 central join request", () => {
     expect(logs[0].data).toEqual({
       time: new Date(NOW).toISOString(), operator: "Reviewer", type: "team_join_review", typeName: "入隊審核",
       content: `${action === "approve" ? "同意" : "拒絕"}「Test FC」的入隊申請`, createdAt: "SERVER_TS",
-      actorUid: "owner", targetUid: "applicant", teamDocId: "tm_test", source: "callable",
+      actorUid: "owner", targetUid: "applicant", teamId: "tm_test", source: "callable",
     });
     expect(logs[0].data.content).not.toMatch(/owner|applicant/);
   });
@@ -814,7 +858,7 @@ describe("reviewTeamJoin club-unify §10 central join request", () => {
     await expect(h.handler(request({ action: "reject" }))).resolves.toMatchObject({ teamId: "legacy_doc" });
     expect(h.get("teams/legacy_doc/joinRequests/applicant")).toMatchObject({ status: "rejected" });
     expect(h.get(JR)).toBeUndefined();
-    expect(opLogs(h)[0].data.teamDocId).toBe("legacy_doc");
+    expect(opLogs(h)[0].data.teamId).toBe("legacy_doc");
   });
   test("all rounds together are capped at 450 copies; 453 writes at the cap", async () => {
     const seed = base(); delete seed[SECOND];

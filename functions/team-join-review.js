@@ -274,7 +274,12 @@ function createReviewTeamJoinHandler({
         const reviewed = group.docs.filter(doc => FINAL_STATUSES.includes(doc.data().actionStatus));
         const finalStatuses = new Set(reviewed.map(doc => doc.data().actionStatus));
         if (finalStatuses.size > 1) fail("failed-precondition", "TEAM_JOIN_REVIEW_CONFLICT");
-        const first = reviewed[0]?.data();
+        // 退修 r1（取代「該輪有 ignored 副本就算已審」）：集中文件 pending、本次是同意／拒絕，且該輪只有 ignored／pending
+        // （沒有 approved／rejected）時，舊前端的「忽略」不算結案，照新決定處理，該輪 ignored 副本一起改。
+        // 沒有集中文件（上線前的舊申請）或本次也是 ignore：維持舊邏輯，ignored 算已審。
+        const reopenIgnored = jr?.status === "pending" && action !== "ignore"
+          && reviewed.every(doc => doc.data().actionStatus === "ignored");
+        const first = reopenIgnored ? undefined : reviewed[0]?.data();
         // 防禦：集中文件已是 rejected 且涵蓋被審這一輪 → 視為已審（拒絕），審核人取集中文件。
         // 副本與集中文件同交易更新，正常不會不一致；副本卻寫「已同意」時無法判定，fail-closed。
         const jrRejectsRound = jr?.status === "rejected" && joinRequestRounds(jr).includes(groupId);
@@ -330,7 +335,8 @@ function createReviewTeamJoinHandler({
         const teamName = typeof teamData.name === "string" && teamData.name.trim() ? teamData.name.trim() : teamId;
         stage = "commit";
         if (membershipAdded) tx.update(applicant.ref, membership);
-        const pending = group.docs.filter(doc => doc.data().actionStatus === "pending");
+        const pending = group.docs.filter(doc => doc.data().actionStatus === "pending"
+          || (reopenIgnored && doc.data().actionStatus === "ignored"));
         pending.forEach(doc => tx.update(doc.ref, update));
         if (decides) {
           // 其他輪次只改仍待審的副本；已終結的不動。
@@ -363,7 +369,8 @@ function createReviewTeamJoinHandler({
             }),
             actorUid: callerUid,
             targetUid: applicantUid,
-            teamDocId: team.id,
+            // 退修 r1：欄位名改 teamId（與 transferUserTeam 一致，取代 teamDocId），值仍是文件代號。
+            teamId: team.id,
             source: "callable",
           });
         }

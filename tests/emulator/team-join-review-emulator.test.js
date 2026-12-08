@@ -120,7 +120,7 @@ async function expectConsistent(winner, loser) {
   }
   const logs = (await db.collection("operationLogs").get()).docs.map((d) => d.data());
   expect(logs).toHaveLength(1);
-  expect(logs[0]).toMatchObject({ type: "team_join_review", actorUid: expect.any(String), targetUid: "U_app", teamDocId: TEAM, source: "callable" });
+  expect(logs[0]).toMatchObject({ type: "team_join_review", actorUid: expect.any(String), targetUid: "U_app", teamId: TEAM, source: "callable" });
 }
 
 test.each(RUNS)("兩位幹部同時同意（不同輪次）第 %i 次：只有一人生效、三者一致", async () => {

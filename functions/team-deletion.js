@@ -10,7 +10,7 @@
  *   Phase 1 伺服器查成員集合 → 分批清 users 四欄（每批 ≤450，見 team-deletion-members.js）；
  *           清完後再查一次「仍含本隊」的人（recheck），有新加入者就再清，最多共 3 次 recheck；仍 >0 → TEAM_MEMBERS_CHURNING；
  *           有成員重試耗盡仍清不掉 → 回 partial、不進 Phase 2～4（team 文件與所有角色都沒動，呼叫者重跑即可）
- *   Phase 1b 清入隊申請集中文件 teams/{文件代號}/joinRequests（每批 400 筆 batch delete 到空）；失敗就拋，team 保留、可重跑
+ *   Phase 1b reauthorize 通過後清入隊申請集中文件 teams/{文件代號}/joinRequests（每批 400 筆 batch delete 到空）；失敗就拋，team 保留、可重跑
  *   Phase 2/3 幹部角色重算（排除本隊）＋站內信（見 team-deletion-roles.js）；呼叫者本人的降級留給 Phase 4
  *   Phase 4 同一個交易：重讀 team 重驗准入（擁有者已轉移 → TEAM_OWNER_CHANGED，T-090h P3）後，
  *           呼叫者本人的角色變更（若有）＋ operationLog ＋ 刪 team 文件（帶 exists 前置條件）；Phase 2 前另有一次便宜的預檢
@@ -135,7 +135,14 @@ function createDeleteTeamHandler({
         };
       }
 
-      // club-unify §10.8：成員清完後刪入隊申請集中文件；每 400 份 1 讀 400 寫，一般俱樂部 0～數份。失敗直接拋（team 保留、可重跑）。
+      // T-090h P3：Phase 1 期間擁有者可能已被 transferUserTeam 轉走；降級他人前先便宜地重讀一次（1 讀），
+      // 真正的關卡在 Phase 4 交易內再驗一次。查無 team 時交給 Phase 4 走 alreadyDeleted。
+      phase = "reauthorize";
+      const beforeRoles = await teamSnap.ref.get();
+      if (beforeRoles.exists) assertStillDeleter(beforeRoles.data() || {});
+
+      // club-unify §10.8：刪入隊申請集中文件；每 400 份 1 讀 400 寫，一般俱樂部 0～數份。失敗直接拋（team 保留、可重跑）。
+      // 退修 r1：排在 reauthorize 通過之後（取代「成員清完、reauthorize 之前」），途中失去刪除權時申請不會先被刪。
       phase = "clean-join-requests";
       const joinRequests = teamSnap.ref.collection("joinRequests");
       for (;;) {
@@ -145,12 +152,6 @@ function createDeleteTeamHandler({
         page.docs.forEach((doc) => batch.delete(doc.ref));
         await batch.commit();
       }
-
-      // T-090h P3：Phase 1 期間擁有者可能已被 transferUserTeam 轉走；降級他人前先便宜地重讀一次（1 讀），
-      // 真正的關卡在 Phase 4 交易內再驗一次。查無 team 時交給 Phase 4 走 alreadyDeleted。
-      phase = "reauthorize";
-      const beforeRoles = await teamSnap.ref.get();
-      if (beforeRoles.exists) assertStillDeleter(beforeRoles.data() || {});
 
       phase = "recalculate-roles";
       const recalculator = createStaffRoleRecalculator({

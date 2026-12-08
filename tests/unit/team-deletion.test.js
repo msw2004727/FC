@@ -1635,6 +1635,18 @@ describe("T-090h P3：刪除途中擁有者被轉移 → 交易內重驗，拒�
     expect(logger.error).toHaveBeenCalledWith("[deleteTeam] failed", expect.objectContaining({ phase: "reauthorize" }));
   });
 
+  // 退修 r1：clean-join-requests 排在 reauthorize 通過之後；reauthorize 失敗時入隊申請不刪。
+  test("[退修 r1] reauthorize 失敗（Phase 1 期間被轉移）→ joinRequests 不刪", async () => {
+    const docs = { ...userCreatedDocs(), [`${TEAM_PATH}/joinRequests/U-app`]: { applicantUid: "U-app", status: "pending" } };
+    const { call, fake } = setup({ docs, access: OWNER_TEAM_CREATE });
+    fake.state.beforeCommit = ({ commitNumber }) => {
+      if (commitNumber === 1) transfer(fake);
+    };
+    expect(await rejection(call())).toMatchObject({ code: "failed-precondition", message: "TEAM_OWNER_CHANGED" });
+    expect(fake.has(`${TEAM_PATH}/joinRequests/U-app`)).toBe(true);
+    expect(fake.state.writes.some((item) => item.path.includes("/joinRequests/"))).toBe(false);
+  });
+
   test("未被轉移的自建俱樂部照常刪除，呼叫者降級與 team_delete 同一次交易提交", async () => {
     const { call, fake } = setup({ docs: userCreatedDocs(), access: OWNER_TEAM_CREATE });
     await expect(call()).resolves.toMatchObject({ ok: true, alreadyDeleted: false, roleChanges: 3 });
