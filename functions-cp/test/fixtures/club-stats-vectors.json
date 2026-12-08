@@ -39,7 +39,8 @@
     { "code": "gd", "scope": "club", "in": { "gf": 9, "ga": 12 }, "out": -3 },
     { "code": "csr", "scope": "member", "in": { "reg": 5, "cs": 2 }, "out": 40 },
     { "code": "csr", "scope": "member", "in": { "reg": 3, "cs": 1 }, "out": 33 },
-    { "code": "csr", "scope": "member", "in": { "reg": 0, "cs": 0 }, "out": null }
+    { "code": "csr", "scope": "member", "in": { "reg": 0, "cs": 0 }, "out": null },
+    { "code": "csr", "scope": "member", "in": { "reg": 4 }, "out": null }
   ],
   "paths": {
     "dirtyCollection": "cpClubDirty",

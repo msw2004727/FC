@@ -76,7 +76,7 @@ export const HEX_NON_COMPETITIVE: readonly string[] = Object.freeze(['reg', 'g',
  * - gd：gf − ga。
  * - gpa：g／reg，小數 2 位。
  * - disc：clamp(round(100 − 50 ×（y＋3r）÷ reg), 0, 100)。
- * - csr：成員 cs／reg，0～100 整數（四捨五入）。
+ * - csr：成員 cs／reg，0～100 整數（四捨五入）；沒有 cs 代號回 null。
  */
 export function derivedStat(code: string, s: Record<string, number | undefined>, scope: StatScope): number | null {
   const n = (k: string) => (typeof s[k] === 'number' && Number.isFinite(s[k]) ? (s[k] as number) : 0);
@@ -90,7 +90,9 @@ export function derivedStat(code: string, s: Record<string, number | undefined>,
     case 'gpa':
       return n('reg') > 0 ? Math.round((n('g') * 100) / n('reg')) / 100 : null;
     case 'csr':
-      return scope === 'member' && n('reg') > 0 ? Math.round((n('cs') * 100) / n('reg')) : null;
+      // 舊貢獻沒有 cs（第三期前算的）：回 null，不當 0（與前端 memberStat 一致，Flash 審 F3）
+      if (scope !== 'member' || typeof s.cs !== 'number') return null;
+      return n('reg') > 0 ? Math.round((n('cs') * 100) / n('reg')) : null;
     case 'disc': {
       if (n('reg') <= 0) return null;
       const v = Math.round(100 - (50 * (n('y') + 3 * n('r'))) / n('reg'));
