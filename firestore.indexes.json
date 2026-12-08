@@ -9,6 +9,14 @@
       ]
     },
     {
+      "collectionGroup": "joinRequests",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "status", "order": "ASCENDING" },
+        { "fieldPath": "requestedAt", "order": "ASCENDING" }
+      ]
+    },
+    {
       "collectionGroup": "inbox",
       "queryScope": "COLLECTION_GROUP",
       "fields": [
