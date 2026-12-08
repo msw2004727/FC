@@ -611,7 +611,7 @@ const isStoredBreak = (x: unknown): x is StoredBreak => {
  * - since（HH:MM）有值＝這組在 fromDate 還有沒搬走的場次（例如上午已賽完、下午順延）：只搬結束晚於最早被搬場次開賽的段，
  *   已經過去的段留在原日（Opus 交叉審 P3-2）。
  * - 搬過去會和 toDate 原有的段重疊、或 toDate 已滿每日上限時，那段留在原日不搬，存檔仍守「同日不重疊、每日上限」（Opus P3-1、Flash P1）。
- * - 不合格式的段原樣留下、不參與搬移。沒有任何段被搬時回 null（呼叫端就不寫）。
+ * - 不合格式的段原樣留下、不參與搬移。fromDate 沒有要搬的段時回 null；有但全部留原日時 moved＝0（呼叫端不寫、只記 kept）。
  */
 export function shiftBreaksDate(raw: unknown, fromDate: string, toDate: string, perDayMax: number, since: string | null = null):
   { breaks: unknown[]; moved: number; kept: number } | null {
@@ -628,6 +628,6 @@ export function shiftBreaksDate(raw: unknown, fromDate: string, toDate: string, 
     target.push({ ...b, date: toDate });
     moved += 1;
   }
-  if (moved === 0) return null;
+  if (moved === 0 && kept === 0) return null;
   return { breaks: [...sortBreaks([...rest, ...target]), ...bad], moved, kept };
 }

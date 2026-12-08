@@ -1187,25 +1187,33 @@ export async function shiftMatchDay(deps: CpDeps, caller: Caller, gate: GateResu
       tx.update(m.ref, { kickoffAt: ts(m.next), status: 'scheduled', rev: m.rev + 1, updatedAt: now });
     }
     // 有場次被搬走的組：schedule.breaks 裡 fromDate 的段一起改到 toDate（時刻、名稱不變）。舊午休沒有日期，不用動。
-    // 這組在 fromDate 還有沒搬走的場次時，只搬結束晚於最早被搬場次開賽的段（已過去的留原日）；和 toDate 原有段衝突的也留原日。
+    // 這組在 fromDate 有「已經開賽過、沒被搬走」的場次（上午已賽完、下午順延）時，只搬結束晚於最早被搬場次開賽的段（已過去的留原日）；
+    // 取消、還沒到開賽時刻的場次不算（Opus 複審 P3-1）。最早被搬的是過午夜場（日曆日不是 fromDate）時，當天的段都已過去，全部留原日（複審 P3-2）。
+    // 和 toDate 原有段衝突的也留原日。
     const firstMoved = new Map<string, number>();
     for (const m of movable) {
       const dv = divisionIdOf(m.snap);
       const k = kickoffMsOf(m.snap)!;
       firstMoved.set(dv, Math.min(firstMoved.get(dv) ?? k, k));
     }
-    const leftOn = new Set(fromDocs.filter(d => !movedIds.has(d.id)).map(d => divisionIdOf(d)));
+    const nowMs = deps.now().getTime();
+    const leftOn = new Set(fromDocs.filter(d => {
+      if (movedIds.has(d.id) || d.get('status') === 'cancelled') return false;
+      const k = kickoffMsOf(d);
+      return k != null && k <= nowMs;
+    }).map(d => divisionIdOf(d)));
     let breaksShifted = 0;
     let breaksKept = 0;
     for (const doc of dvDocs) {
       const first = firstMoved.get(doc.id);
       if (first == null) continue;
-      const since = leftOn.has(doc.id) ? taipeiHhmm(first) : null;
+      const since = !leftOn.has(doc.id) ? null : taipeiYmd(first) === fromDate ? taipeiHhmm(first) : '24:00';
       const next = shiftBreaksDate(doc.get('schedule.breaks'), fromDate, toDate, BREAKS_PER_DAY_MAX, since);
       if (!next) continue;
+      breaksKept += next.kept;
+      if (next.moved === 0) continue;
       tx.update(doc.ref, { 'schedule.breaks': next.breaks, updatedAt: now });
       breaksShifted += next.moved;
-      breaksKept += next.kept;
     }
     const notice = appendSystemNotice(tx, noticeBoard(deps, cid, comp, caller), {
       kind: 'system', text: shiftDayNoticeText(fromDate, toDate)
@@ -1213,7 +1221,7 @@ export async function shiftMatchDay(deps: CpDeps, caller: Caller, gate: GateResu
     writeAudit(deps, tx, cid, caller, 'shiftMatchDay', {
       fromDate, toDate, reason, moved: movable.length, ...(breaksShifted > 0 ? { breaksShifted } : {}), ...(breaksKept > 0 ? { breaksKept } : {}), ...conflictAudit(hit, force)
     });
-    return { fromDate, toDate, moved: movable.length, noticeId: notice.id };
+    return { fromDate, toDate, moved: movable.length, ...(breaksKept > 0 ? { breaksKept } : {}), noticeId: notice.id };
   });
 }
 

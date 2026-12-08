@@ -173,9 +173,12 @@ describe('休息／活動時段：共用小函式', () => {
     ] });
     // 首尾相接不算重疊
     expect(shiftBreaksDate([raw[0], { date: '2026-12-20', start: '10:00', end: '10:45', label: '開幕' }], '2026-12-13', '2026-12-20', 4)?.moved).toBe(1);
-    // 目標日已滿上限：全部留原日 → 沒有段被搬，回 null
+    // 目標日已滿上限：全部留原日 → moved 0、kept 1（呼叫端不寫、稽核記 breaksKept；Opus 複審 P3-3）
     const full = ['08', '09', '11', '12'].map(h => ({ date: '2026-12-20', start: `${h}:00`, end: `${h}:30`, label: '滿' }));
-    expect(shiftBreaksDate([...full, { date: '2026-12-13', start: '15:00', end: '15:30', label: 'x' }], '2026-12-13', '2026-12-20', 4)).toBeNull();
+    const r0 = shiftBreaksDate([...full, { date: '2026-12-13', start: '15:00', end: '15:30', label: 'x' }], '2026-12-13', '2026-12-20', 4);
+    expect(r0 && { moved: r0.moved, kept: r0.kept }).toEqual({ moved: 0, kept: 1 });
+    // since 是 '24:00'（最早被搬的是過午夜場）：當天段都不搬、也不算 kept → null
+    expect(shiftBreaksDate(raw, '2026-12-13', '2026-12-20', 4, '24:00')).toBeNull();
   });
 
   it('shiftBreaksDate：since（原日還有沒搬的場次）只搬結束晚於 since 的段；不合格式的段原樣留下（Opus P3-2、Flash P3）', () => {

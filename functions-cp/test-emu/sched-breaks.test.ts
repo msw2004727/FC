@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { adminDb } from '../test-rules/_harness.js';
 import { handleCpHost } from '../src/cp/host.js';
 import { addDaysYmd } from '../src/cp/schedule-flex.js';
-import { ADMIN, call, fails, ok, resetAll, setBannedWords } from './_cp.js';
+import { ADMIN, call, fails, makeDeps, ok, resetAll, setBannedWords } from './_cp.js';
 import { generate, matchesOf, scheduleInput, setupComp, taipeiYmd, type Comp } from './_step3.js';
 
 const dvData = async (c: Comp) => (await adminDb().doc(`competitions/${c.cid}/divisions/${c.dvId}`).get()).data()!;
@@ -128,7 +128,8 @@ describe('休息／活動時段：shiftMatchDay 整天平移', () => {
     expect((await auditsOf(c.cid, 'shiftMatchDay'))[0]).toMatchObject({ breaksShifted: 1, breaksKept: 1 });
   });
 
-  it('原日還有已賽完的場次（只順延後段）：已經過去的段留原日，最早被搬場次之後的段才搬（Opus P3-2）', async () => {
+  // 原日第一場改成 status、時鐘撥到第一場開賽後，再整天順延；回傳順延後的組別時段
+  async function shiftAfterFirst(status: string) {
     const c = await setupComp(['甲', '乙', '丙', '丁']);
     const fromDate = c.days[0]!;
     const toDate = addDaysYmd(fromDate, 10)!;
@@ -136,15 +137,26 @@ describe('休息／活動時段：shiftMatchDay 整天平移', () => {
     const day1 = (await matchesOf(c)).filter(m => taipeiYmd((m.kickoffAt as any).toMillis()) === fromDate)
       .sort((a, b) => (a.kickoffAt as any).toMillis() - (b.kickoffAt as any).toMillis());
     expect(day1.length).toBeGreaterThanOrEqual(2);
-    // 第一場已賽完（不會被搬）；段：第一場開賽前結束的「開幕」留原日，最後一場之後的「頒獎」搬走
-    await adminDb().doc(`competitions/${c.cid}/matches/${day1[0]!.id}`).update({ status: 'finished' });
+    const k0 = (day1[0]!.kickoffAt as any).toMillis() as number;
+    await adminDb().doc(`competitions/${c.cid}/matches/${day1[0]!.id}`).update({ status });
     const hm = (ms: number) => new Date(ms + 8 * 3600_000).toISOString().slice(11, 16);
     const firstMoved = (day1[1]!.kickoffAt as any).toMillis() as number;
     const open = seg(fromDate, '00:00', hm(firstMoved), '開幕');
     const award = seg(fromDate, '23:00', '23:30', '頒獎');
     await adminDb().doc(`competitions/${c.cid}/divisions/${c.dvId}`).update({ 'schedule.breaks': [open, award] });
-    await ok(call(handleCpHost, ADMIN, { action: 'shiftMatchDay', cid: c.cid, fromDate, toDate, reason: '大雨順延' }));
-    expect((await dvData(c)).schedule.breaks).toEqual([open, { ...award, date: toDate }]);
+    const deps = { ...makeDeps(), now: () => new Date(k0 + 60_000) };
+    await ok(call(handleCpHost, ADMIN, { action: 'shiftMatchDay', cid: c.cid, fromDate, toDate, reason: '大雨順延' }, deps));
+    return { got: (await dvData(c)).schedule.breaks, open, award, toDate };
+  }
+
+  it('原日還有已賽完的場次（只順延後段）：已經過去的段留原日，最早被搬場次之後的段才搬（Opus P3-2）', async () => {
+    const { got, open, award, toDate } = await shiftAfterFirst('finished');
+    expect(got).toEqual([open, { ...award, date: toDate }]);
+  });
+
+  it('原日留下的是取消的場次：不算已賽完，整天的段照搬（Opus 複審 P3-1）', async () => {
+    const { got, open, award, toDate } = await shiftAfterFirst('cancelled');
+    expect(got).toEqual([{ ...open, date: toDate }, { ...award, date: toDate }]);
   });
 
   it('組別沒有 breaks（或只有舊午休）：平移不寫組別、稽核不帶 breaksShifted', async () => {
