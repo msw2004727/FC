@@ -119,6 +119,30 @@ describe('讀取：允許的身分', () => {
   });
 });
 
+// r1 補測（Opus P3）：fixture 的 rolePermissions/admin 含 team.manage_all，上面的 admin 案例會靠 canManageAnyTeam() 通過；
+// 這裡把 admin 角色的權限清單種成空的，單獨證明規則裡的 isAdmin() 這一項有作用。
+describe('admin 角色但沒有 team.manage_all（單獨走 isAdmin）', () => {
+  beforeEach(async () => {
+    await h.seed('rolePermissions', 'admin', { permissions: [] });
+  });
+
+  test('前提：此帳號不是 canManageAnyTeam（直改俱樂部管理欄位被拒）', async () => {
+    await assertFails(updateDoc(doc(h.db('admin'), 'teams', ID), { pinned: true }));
+  });
+
+  test('get、where status == pending 的 list 與 count 都可以', async () => {
+    await assertSucceeds(getDoc(reqRef(h.db('admin'), APPLICANT)));
+    await assertSucceeds(getDocs(pendingQuery(h.db('admin'))));
+    const count = await assertSucceeds(getCountFromServer(pendingQuery(h.db('admin'))));
+    expect(count.data().count).toBe(2);
+  });
+});
+
+// r1 補測（Opus P3）：申請人讀自己只能用 get；用欄位查詢只查自己那一份，Rules 無法由查詢條件證明 {applicantUid} == 自己，實測被拒。
+test('申請人用 where applicantUid == 自己 查集中文件被拒（讀自己只能用 get）', async () => {
+  await assertFails(getDocs(query(collection(h.db(APPLICANT), 'teams', ID, 'joinRequests'), where('applicantUid', '==', APPLICANT))));
+});
+
 describe('公開代號 ≠ 文件代號的舊俱樂部', () => {
   beforeEach(async () => {
     await h.seed('teams', LEGACY_DOC_ID, {
