@@ -46,6 +46,7 @@ import {
   categoryOf,
   competitionName,
   contactNoteOf,
+  orgsOf,
   coverOf,
   divisionsOf,
   feeNoteOf,
@@ -108,7 +109,7 @@ function divisionDoc(d: DivisionInput, order: number) {
 const CREATE_KEYS = [
   'action', 'name', 'hostType', 'hostTeamId', 'hostDisplay', 'sport', 'timezone', 'category',
   'regOpenAt', 'regCloseAt', 'firstMatchAt', 'lastMatchAt', 'venues', 'feeNote', 'liveLinks', 'divisions',
-  'contactNote', 'cover'
+  'contactNote', 'cover', 'orgs'
 ];
 
 export async function createCompetition(deps: CpDeps, caller: Caller, gate: GateResult, input: Record<string, unknown>) {
@@ -128,6 +129,8 @@ export async function createCompetition(deps: CpDeps, caller: Caller, gate: Gate
   const liveLinks = liveLinksOf(input.liveLinks);
   const feeNote = feeNoteOf(input.feeNote, hostType);
   const contactNote = contactNoteOf(input.contactNote, gate.bannedWords);
+  // 協辦方／指導單位／贊助商（站長 12-08）：選填，全空不寫這個鍵（舊賽事形狀不變）
+  const orgs = orgsOf(input.orgs, gate.bannedWords);
   // 封面選填（顧問 §3.536 做法甲）：沒帶或 null 寫 null；帶了就驗兩個網址
   const cover = input.cover == null ? null : coverOf(input.cover);
   const divisions = divisionsOf(input.divisions);
@@ -223,6 +226,7 @@ export async function createCompetition(deps: CpDeps, caller: Caller, gate: Gate
       firstMatchAt: ts(sched.firstMatchAt), lastMatchAt: ts(sched.lastMatchAt),
       endedAt: null, endedBy: null, rostersLockedAt: null, ageBasisAt: null,
       timezone, venues, feeNote, liveLinks, contactNote, cover, notices: [],
+      ...(orgs ? { orgs } : {}),
       // K10：已發出的最大成員編號。個人主辦的 staff 同時寫 memberNo 1。俱樂部沒有主辦 staff，1 先占著。
       stateVersion: 1, staffSeq: HOST_MEMBER_NO, createdAt: now, updatedAt: now
     });
@@ -311,7 +315,7 @@ function standingGroupIds(schedule: unknown): string[] {
 // ── update ─────────────────────────────────────────────────────────────
 const UPDATE_KEYS = [
   'action', 'cid', 'name', 'category', 'hostDisplay', 'regOpenAt', 'regCloseAt', 'firstMatchAt', 'lastMatchAt',
-  'venues', 'feeNote', 'liveLinks', 'divisions', 'contactNote', 'cover', 'dryRun', 'ackAffected'
+  'venues', 'feeNote', 'liveLinks', 'divisions', 'contactNote', 'cover', 'orgs', 'dryRun', 'ackAffected'
 ];
 const SCHEDULE_KEYS = ['regOpenAt', 'regCloseAt', 'firstMatchAt', 'lastMatchAt'];
 
@@ -392,6 +396,10 @@ export async function updateCompetition(deps: CpDeps, caller: Caller, gate: Gate
     if (has('feeNote')) patch.feeNote = feeNoteOf(input.feeNote, comp.hostType);
     if (has('liveLinks')) patch.liveLinks = liveLinksOf(input.liveLinks);
     if (has('contactNote')) patch.contactNote = contactNoteOf(input.contactNote, gate.bannedWords);
+    if (has('orgs')) {
+      const orgs = orgsOf(input.orgs, gate.bannedWords);
+      patch.orgs = orgs ?? FieldValue.delete();
+    }
     if (cover !== undefined) patch.cover = cover;
 
     // 組別：送來的是完整清單（有 dvId＝更新、沒有＝新增、清單外＝刪除）

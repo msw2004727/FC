@@ -24,6 +24,12 @@ export const LIMITS = Object.freeze({
   divisionsMax: 8,
   divisionNameMax: 30,
   contactNoteMax: 60,
+  // 協辦方／指導單位／贊助商（站長 12-08，與 FC-B data/types.ts ORG_LIMITS 相同）
+  orgsCoMax: 10,
+  orgsGuideMax: 10,
+  orgsSponsorsMax: 40,
+  orgsTitleMax: 3,
+  orgNameMax: 30,
   teamsMin: 2,
   teamsMax: 64,
   rosterMaxCap: 40,
@@ -203,6 +209,69 @@ export function contactNoteOf(v: unknown, bannedWords: readonly string[]): strin
   }
   if (findBannedWord(s, bannedWords)) throw bad('BANNED_WORD', { field: 'contactNote' });
   return s;
+}
+
+/** 協辦方、指導單位、贊助商（站長 12-08）。贊助商 tier：title＝冠名、major＝主要，不帶＝一般。 */
+export interface OrgsInput {
+  co: string[];
+  guide: string[];
+  sponsors: Array<{ name: string; tier?: 'title' | 'major' }>;
+}
+const ORG_KEYS = ['co', 'guide', 'sponsors'] as const;
+const SPONSOR_TIERS = ['title', 'major'] as const;
+
+function orgNameOf(v: unknown, field: string, bannedWords: readonly string[]): string {
+  if (typeof v !== 'string') throw bad('FIELD_TYPE', { field });
+  if (/[\r\n]/.test(v)) throw bad('FIELD_FORMAT', { field });
+  const s = requireLine(v, field, 1, LIMITS.orgNameMax);
+  if (findBannedWord(s, bannedWords)) throw bad('BANNED_WORD', { field });
+  return s;
+}
+
+function orgListOf(v: unknown, field: string, max: number): unknown[] {
+  if (v == null) return [];
+  if (!Array.isArray(v)) throw bad('FIELD_TYPE', { field });
+  if (v.length > max) throw bad('FIELD_RANGE', { field, min: 0, max });
+  return v;
+}
+
+/**
+ * 協辦方／指導單位／贊助商（站長 12-08）：主辦（含協辦人、管理員）可填，建立與編輯都收。
+ * - null／缺值＝清空（回 null，呼叫端寫 null 或刪鍵）；物件只能有 co、guide、sponsors 三鍵，各自可省略（＝空）。
+ * - 名稱：單行、cleanLine、1～30 字、禁用詞；同一類重複名稱（清理後相同）只留第一筆，不報錯。
+ * - 筆數：協辦 ≤10、指導 ≤10、贊助 ≤40（算送來的筆數，去重前）；冠名 ≤3。
+ * - 三類去重後都空 → null，根文件不留空殼。
+ */
+export function orgsOf(v: unknown, bannedWords: readonly string[]): OrgsInput | null {
+  if (v == null) return null;
+  if (typeof v !== 'object' || Array.isArray(v)) throw bad('FIELD_TYPE', { field: 'orgs' });
+  const o = v as Record<string, unknown>;
+  onlyKeys(o, ORG_KEYS);
+  const names = (list: unknown[], field: string): string[] => {
+    const out: string[] = [];
+    list.forEach((x, i) => {
+      const name = orgNameOf(x, `${field}.${i}`, bannedWords);
+      if (!out.includes(name)) out.push(name);
+    });
+    return out;
+  };
+  const co = names(orgListOf(o.co, 'orgs.co', LIMITS.orgsCoMax), 'orgs.co');
+  const guide = names(orgListOf(o.guide, 'orgs.guide', LIMITS.orgsGuideMax), 'orgs.guide');
+  const sponsors: OrgsInput['sponsors'] = [];
+  orgListOf(o.sponsors, 'orgs.sponsors', LIMITS.orgsSponsorsMax).forEach((x, i) => {
+    const field = `orgs.sponsors.${i}`;
+    if (!x || typeof x !== 'object' || Array.isArray(x)) throw bad('FIELD_TYPE', { field });
+    const row = x as Record<string, unknown>;
+    onlyKeys(row, ['name', 'tier']);
+    const name = orgNameOf(row.name, `${field}.name`, bannedWords);
+    const tier = row.tier == null ? null : requireEnum(row.tier, SPONSOR_TIERS, `${field}.tier`);
+    if (sponsors.some(s => s.name === name)) return;
+    sponsors.push(tier ? { name, tier } : { name });
+  });
+  if (sponsors.filter(s => s.tier === 'title').length > LIMITS.orgsTitleMax) {
+    throw bad('FIELD_RANGE', { field: 'orgs.sponsors.title', min: 0, max: LIMITS.orgsTitleMax });
+  }
+  return co.length + guide.length + sponsors.length > 0 ? { co, guide, sponsors } : null;
 }
 
 export function epochMs(v: unknown, field: string): number {
