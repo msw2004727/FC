@@ -334,6 +334,8 @@ export async function updateCompetition(deps: CpDeps, caller: Caller, gate: Gate
   const divisions = has('divisions') ? divisionsOf(input.divisions) : null;
   // 封面：null＝移除；物件＝換新（交易前先驗網址）
   const cover = has('cover') ? coverOf(input.cover) : undefined;
+  // 協辦方／指導單位／贊助商：交易前先驗（壞資料不白花讀取，Opus 審 P3）；null＝清空（刪鍵）、undefined＝沒送不動
+  const orgs = has('orgs') ? orgsOf(input.orgs, gate.bannedWords) : undefined;
   // 顧問 §3.536 第 3 點：已結束／已取消時主辦與管理員都只能「只送 cover: null」移除封面，換新與其他欄位照舊擋
   const removeCoverOnly = cover === null && Object.keys(input).every(k => k === 'action' || k === 'cid' || k === 'cover');
   let mineSync: { name: string; firstMatchAt: Timestamp; category: 'league' | 'cup' | 'friendly' } | null = null;
@@ -396,10 +398,7 @@ export async function updateCompetition(deps: CpDeps, caller: Caller, gate: Gate
     if (has('feeNote')) patch.feeNote = feeNoteOf(input.feeNote, comp.hostType);
     if (has('liveLinks')) patch.liveLinks = liveLinksOf(input.liveLinks);
     if (has('contactNote')) patch.contactNote = contactNoteOf(input.contactNote, gate.bannedWords);
-    if (has('orgs')) {
-      const orgs = orgsOf(input.orgs, gate.bannedWords);
-      patch.orgs = orgs ?? FieldValue.delete();
-    }
+    if (orgs !== undefined) patch.orgs = orgs ?? FieldValue.delete();
     if (cover !== undefined) patch.cover = cover;
 
     // 組別：送來的是完整清單（有 dvId＝更新、沒有＝新增、清單外＝刪除）

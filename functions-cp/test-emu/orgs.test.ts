@@ -1,6 +1,6 @@
 /**
  * 協辦方／指導單位／贊助商（站長 12-08，模擬器）：建賽與改賽寫入 orgs、清空刪鍵、只改 orgs 不動其他欄、
- * 協辦人可改、非主辦拒絕、已結束拒絕，改賽讀取次數與只改聯絡文字相同（不另讀）。
+ * 主辦與管理員可改、非主辦拒絕、驗證錯誤不讀賽事、已取消／已結束拒絕，改賽讀取次數與只改聯絡文字相同（不另讀）。
  */
 import { beforeEach, describe, expect, it } from 'vitest';
 import { adminDb } from '../test-rules/_harness.js';
@@ -58,7 +58,17 @@ describe('協辦方／指導單位／贊助商', () => {
     await fails(call(handleCpHost, TESTER, createInput({ orgs: { sponsors: [{ name: '甲', url: 'https://x.example' }] } })), 'UNKNOWN_FIELD');
     expect((await docOf(cid)).get('orgs.co')).toEqual(['三重運動中心']);
 
-    await adminDb().doc(`competitions/${cid}`).update({ status: 'cancelled' });
+    // 驗證在交易前：壞資料一次都不讀
+    const bad = new ReadMeter();
+    await fails(call(handleCpHost, TESTER, { action: 'update', cid, orgs: { co: ['甲\n乙'] } }, makeDeps(0, bad)), 'FIELD_FORMAT');
+    expect(bad.reads).toBeLessThanOrEqual(2); // 只有閘門
+    // 管理員改別人的賽事
+    await ok(call(handleCpHost, ADMIN, { action: 'update', cid, orgs: { guide: ['教育部體育署'] } }));
+    expect((await docOf(cid)).get('orgs.guide')).toEqual(['教育部體育署']);
+
+    await adminDb().doc(`competitions/${cid}`).update({ endedAt: new Date(), endedBy: 'host' });
+    await fails(call(handleCpHost, TESTER, { action: 'update', cid, orgs: ORGS }), 'COMPETITION_CLOSED');
+    await adminDb().doc(`competitions/${cid}`).update({ endedAt: null, endedBy: null, status: 'cancelled' });
     await fails(call(handleCpHost, TESTER, { action: 'update', cid, orgs: ORGS }), 'COMPETITION_CLOSED');
   });
 });
