@@ -10,6 +10,9 @@
  *   因此「狀態改寫」用 tx.update 直接寫（不先讀），訊息已被本人／管理員刪除時 commit 回 NOT_FOUND，
  *   整筆改用「略過收件匣」重跑一次（取代 build-spec B.5「收件匣訊息併進 getAll」，因為那需要第二趟讀取）。
  * - uid 只存在本人私有文件（socialGraph、收件匣）；log 一律 maskUid（顧問第 5 點）。
+ * - graph 每次都整份 set（normalizeGraph → finalizeGraph → set）：normalizeGraph 沒列到的欄位寫回時會被丟掉。
+ *   日後要在 socialGraph 加欄位，必須先加進 normalizeGraph（顧問 §3.1430 P3-2）。
+ * - peerUid 只收 PEER_UID_RE（U＋32 碼十六進位，LINE userId 形狀）；驗收腳本與模擬器測試的帳號要用這個形狀（P3-3）。
  */
 
 const crypto = require("crypto");
@@ -532,8 +535,17 @@ function planSocialAction(ctx) {
     });
   }
   if (touchPeerGraph && pg) {
+    const callerWasInPeer = isPlainObject(pg.entries[callerUid]);
     finalizeGraph(pg, days);
     writes.push({ op: "set", ref: peerGraphRef, data: { ...pg, updatedAt: FieldValue.serverTimestamp() } });
+    // 對方名單裡的我因此被刪掉（例：對方只當好友沒關注、我解除好友）：對方 meta/avatars 的鍵一起刪（顧問 §3.1430 P3-1）。
+    if (callerWasInPeer && !pg.entries[callerUid]) {
+      writes.push({
+        op: "setMerge",
+        ref: peerGraphRef.collection("meta").doc("avatars"),
+        data: { [callerUid]: FieldValue.delete() },
+      });
+    }
   }
   return { noop: false, writes, graph: g, deferredError, notice };
 }

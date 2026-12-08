@@ -623,6 +623,23 @@ describe("unfriend（Q7 站長 12-08）", () => {
     await env.call(A, { action: "follow", peerUid: B });
     await expect(env.call(A, { action: "unfriend", peerUid: B })).resolves.toMatchObject({ entry: { f: true, fr: false } });
   });
+  test("被動方名單裡的主動方因此被刪：被動方 avatars 的鍵一起刪；被動方還關注著就保留（顧問 §3.1430 P3-1）", async () => {
+    const env = setup();
+    await env.call(A, { action: "request", peerUid: B });
+    await env.call(B, { action: "accept", peerUid: A });
+    await env.call(A, { action: "request", peerUid: C });
+    await env.call(C, { action: "accept", peerUid: A });
+    expect(Object.keys(env.db.data(`socialGraph/${B}/meta/avatars`))).toContain(A);
+    expect(Object.keys(env.db.data(`socialGraph/${C}/meta/avatars`))).toContain(A);
+    // B 只當好友、不關注 A；C 仍關注 A
+    await env.call(B, { action: "unfollow", peerUid: A });
+    await env.call(A, { action: "unfriend", peerUid: B });
+    await env.call(A, { action: "unfriend", peerUid: C });
+    expect(env.graph(B).entries[A]).toBeUndefined();
+    expect(env.db.data(`socialGraph/${B}/meta/avatars`)).not.toHaveProperty(A);
+    expect(env.graph(C).entries[A]).toMatchObject({ f: true, fr: false });
+    expect(env.db.data(`socialGraph/${C}/meta/avatars`)).toHaveProperty(A);
+  });
 });
 
 describe("setPrefs", () => {
