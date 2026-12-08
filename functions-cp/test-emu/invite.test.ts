@@ -5,6 +5,7 @@
  */
 import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { FieldValue } from 'firebase-admin/firestore';
 import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { ReadMeter, actorHash } from '../src/cp/context.js';
 import { handleCpHost } from '../src/cp/host.js';
@@ -289,7 +290,10 @@ describe('K11 邀請記分員', () => {
     expect((await adminDb().doc(`cpMine/tester3/items/${cid}`).get()).get('roles')).toEqual(['referee']);
   });
 
-  it('只有接受邀請會寫顯示名：主辦用 assignStaff 指派自己不寫 displayName', async () => {
+  it('assignStaff 不寫 displayName：主辦的名字只在建賽時寫（12-08 F2），指派自己不新增也不改', async () => {
+    expect((await staffSnap(cid, 'tester')).get('displayName')).toBe('代表乙');
+    // 取代原「主辦 staff 沒有 displayName」：站長 12-08 要主辦顯示真名，改由建賽寫入。這裡證明 assignStaff 本身不寫。
+    await adminDb().doc(`competitions/${cid}/staff/tester`).update({ displayName: FieldValue.delete() });
     await ok(call(handleCpHost, TESTER, { action: 'assignStaff', cid, uid: 'tester', roles: ['scorer'], matchIds: [MT] }));
     const host = (await staffSnap(cid, 'tester')).data()!;
     expect(host.roles).toEqual(['host', 'scorer']);

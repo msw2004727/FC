@@ -968,6 +968,44 @@ export async function revokeInvite(deps: CpDeps, caller: Caller, gate: GateResul
   });
 }
 
+/** 同一張邀請最多換幾次連結（rotateCount，只增不減）。不占 inviteSeq，只防無限重發寫稽核。 */
+export const INVITE_ROTATE_MAX = 10;
+const ROTATE_INVITE_KEYS = ['action', 'cid', 'ivId'];
+
+/**
+ * 換新連結（主辦或共同主辦）：同一張 open 邀請重發代碼，codeHash 換掉，舊連結立即失效。
+ * 不改 inviteSeq、roles、matchIds、expiresAt、createdBy、issuer；共同主辦邀請只限主辦換（同撤銷）。
+ * 新代碼只在回傳時給一次，文件與稽核仍只有雜湊。已結束、已過期、非 open 都不換。
+ * 讀取：閘門 ≤2＋賽事 1＋主辦判斷 ≤2＋邀請 1。
+ */
+export async function rotateInvite(deps: CpDeps, caller: Caller, gate: GateResult, input: Record<string, unknown>) {
+  onlyKeys(input, ROTATE_INVITE_KEYS);
+  const cid = requireId(input.cid, CID_RE, 'cid');
+  const ivId = requireId(input.ivId, IVID_RE, 'ivId');
+
+  return deps.db.runTransaction(async tx => {
+    const { comp, access } = await openHost(deps, tx, caller, gate, cid);
+    if (comp.endedAt) throw pre('COMPETITION_ENDED');
+    const ref = deps.db.doc(`competitions/${cid}/invites/${ivId}`);
+    const snap = await readDoc(deps, tx, ref);
+    if (!snap.exists) throw notFound('INVITE_NOT_FOUND');
+    if (stringList(snap, 'roles').includes('coHost') && !access.primary) throw deny('NOT_PRIMARY_HOST');
+    if (snap.get('status') !== 'open') throw pre('INVITE_NOT_OPEN');
+    const exp = snap.get('expiresAt');
+    const expMs = exp && typeof exp.toMillis === 'function' ? (exp.toMillis() as number) : null;
+    if (expMs == null || deps.now().getTime() >= expMs) throw pre('INVITE_EXPIRED');
+    const raw = snap.get('rotateCount');
+    const count = typeof raw === 'number' && Number.isInteger(raw) && raw > 0 ? raw : 0;
+    if (count >= INVITE_ROTATE_MAX) {
+      throw new CpError('resource-exhausted', 'INVITE_ROTATE_LIMIT', { max: INVITE_ROTATE_MAX });
+    }
+    const code = newInviteCode();
+    tx.update(ref, { codeHash: inviteCodeHash(code), rotateCount: count + 1, updatedAt: FieldValue.serverTimestamp() });
+    writeAudit(deps, tx, cid, caller, 'rotateInvite', { ivId });
+    return { ivId, code, expiresAt: expMs };
+  });
+}
+
 function requireUid(value: unknown): string {
   if (typeof value !== 'string' || !UID_RE.test(value)) throw bad('BAD_ID', { field: 'uid' });
   return value;
@@ -978,6 +1016,7 @@ export const STAFF_ACTIONS = {
   removeStaff,
   createInvite,
   revokeInvite,
+  rotateInvite,
   addCoHosts,
   leaveCoHost
 } as const;

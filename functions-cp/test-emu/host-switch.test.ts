@@ -135,6 +135,8 @@ describe('卡 beC：switchHostToClub', () => {
     const staffTester = (await db.doc(`competitions/${cid}/staff/tester`).get()).data()!;
     expect(staffTester.roles).toEqual(['coHost']);
     expect(staffTester.memberNo).toBe(1);
+    // 建賽時寫的主辦暱稱，轉成共同主辦後保留（12-08 F2）
+    expect(staffTester.displayName).toBe('代表乙');
     expect(staffTester.expiresAt).toBeNull();
 
     const mine = (await db.doc(`cpMine/tester/items/${cid}`).get()).data()!;

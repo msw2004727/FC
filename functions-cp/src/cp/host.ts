@@ -62,7 +62,7 @@ import { cleanLine, findBannedWord } from './text.js';
 import { collectMineHolders, patchMineHolders, patchMineUids, prepareMine } from './mine.js';
 import { MATCH_HOST_ACTIONS } from './match-host.js';
 import { setDivisionRules } from './rules-host.js';
-import { COHOST_MAX, HOST_MEMBER_NO, INVITE_MAX, STAFF_ACTIONS, coHostCapacity, coHostCountOf, stringList } from './staff-host.js';
+import { COHOST_MAX, HOST_MEMBER_NO, INVITE_MAX, STAFF_ACTIONS, coHostCapacity, coHostCountOf, staffDisplayName, stringList } from './staff-host.js';
 import { MODERATE_ACTIONS } from './moderate.js';
 import { standingRef } from './match-trigger.js';
 import { preSlotsOf, prunePreSlots } from './schedule-plan.js';
@@ -136,6 +136,7 @@ export async function createCompetition(deps: CpDeps, caller: Caller, gate: Gate
 
   let hostTeamId: string | null = null;
   let personalDisplay: string | null = null;
+  let hostStaffName: string | null = null;
   if (hostType === 'club') {
     if (typeof input.hostTeamId !== 'string' || !TEAM_ID_RE.test(input.hostTeamId)) throw bad('BAD_ID', { field: 'hostTeamId' });
     hostTeamId = input.hostTeamId;
@@ -143,11 +144,17 @@ export async function createCompetition(deps: CpDeps, caller: Caller, gate: Gate
     if (input.hostDisplay != null) throw bad('UNKNOWN_FIELD', { field: 'hostDisplay' });
   } else {
     if (input.hostTeamId != null) throw bad('UNKNOWN_FIELD', { field: 'hostTeamId' });
+    // 主辦 staff 的 displayName 與接受邀請同一做法：主庫暱稱經 staffDisplayName（≤30 字、禁用字或空 → null）。
+    // 送了 hostDisplay 時原本不讀主庫，為了這個名字多讀 1 次（建賽才有，量很小）。
+    // 送了 hostDisplay 時這次讀取只為主辦名字：讀不到就不寫名字、照樣建賽（Opus 審 P3），不讓原本不需要的讀取擋住建賽。
+    const user = input.hostDisplay != null
+      ? await readDoc(deps, null, deps.mainDb.doc(`users/${caller.uid}`)).catch(() => null)
+      : await readDoc(deps, null, deps.mainDb.doc(`users/${caller.uid}`));
+    hostStaffName = user?.exists ? staffDisplayName(user.get('displayName'), gate.bannedWords) : null;
     if (input.hostDisplay != null) {
       personalDisplay = hostDisplayName(input.hostDisplay, gate.bannedWords);
     } else {
-      const user = await readDoc(deps, null, deps.mainDb.doc(`users/${caller.uid}`));
-      const fallback = cleanLine(user.get('displayName')) ?? '';
+      const fallback = cleanLine(user?.get('displayName')) ?? '';
       // 主站顯示名含禁用字時退回「主辦」，不回報使用者沒送的欄位（Opus 終審 P3）
       const candidate = fallback.slice(0, 30);
       personalDisplay = candidate && !findBannedWord(candidate, gate.bannedWords) ? candidate : '主辦';
@@ -227,7 +234,7 @@ export async function createCompetition(deps: CpDeps, caller: Caller, gate: Gate
     // 個人主辦身分寫在 staff/{uid}（host），固定編號 1；俱樂部主辦只認目前代表，不寫 staff（建立者只留在雜湊稽核）
     if (hostType === 'personal') {
       tx.create(deps.db.doc(`competitions/${cid}/staff/${caller.uid}`), {
-        roles: ['host'], matchIds: [], expiresAt: null, memberNo: HOST_MEMBER_NO, createdAt: now
+        roles: ['host'], matchIds: [], expiresAt: null, memberNo: HOST_MEMBER_NO, displayName: hostStaffName, createdAt: now
       });
       writeMine!();
     }

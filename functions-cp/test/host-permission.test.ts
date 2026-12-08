@@ -108,14 +108,20 @@ describe('createCompetition 主辦開關', () => {
   it('super_admin 不讀文件即通過', async () => {
     const { deps, reads, meter } = fakeDeps({ 'rolePermissions/super_admin': { disabledCodes: [COMPETITION_HOST_CODE] } });
     expect(await outcome(deps, { uid: 'u1', role: 'super_admin' })).toBe(TX_REACHED);
-    expect(reads).toEqual([]);
-    expect(meter.reads).toBe(0);
+    // 主辦開關不讀；之後只讀建立者暱稱 1 次（寫進主辦 staff.displayName，12-08）。
+    expect(reads).toEqual(['main:users/u1']);
+    expect(meter.reads).toBe(1);
   });
   it('user 文件不存在 → 通過，多 1 讀', async () => {
     const { deps, reads, meter } = fakeDeps();
     expect(await outcome(deps, { uid: 'u1', role: null })).toBe(TX_REACHED);
-    expect(reads).toEqual([`main:${USER_DOC}`]);
-    expect(meter.reads).toBe(1);
+    expect(reads).toEqual([`main:${USER_DOC}`, 'main:users/u1']);
+    expect(meter.reads).toBe(2);
+  });
+  it('送了 hostDisplay 時主庫 users 讀不到：不寫主辦名字、照樣建賽（12-08 Opus 審 P3）', async () => {
+    const { deps, reads } = fakeDeps({ 'users/u1': 'throw' });
+    expect(await outcome(deps, { uid: 'u1', role: 'super_admin' })).toBe(TX_REACHED);
+    expect(reads).toEqual(['main:users/u1']);
   });
   it('空字串角色當 user', async () => {
     const { deps, reads } = fakeDeps({ [USER_DOC]: { disabledCodes: [USER_COMPETITION_HOST_CODE] } });
