@@ -2386,6 +2386,15 @@ service cloud.firestore {
           && (canManageAnyTeam() || isCurrentUserTeamCaptainOrLeader(teamId));
       }
 
+      // ── 入隊申請集中文件（12-08 俱樂部統一 §10.8 一）──
+      // {teamId} 一律是俱樂部文件代號（舊俱樂部的公開代號由伺服器先解成文件代號）；一位申請人一份，只由 Functions（Admin SDK）寫。
+      // 讀：本隊幹部（主席／經理／教練）、全站管理；申請人只能讀自己那一份（一般成員 list 會被拒）。
+      match /joinRequests/{applicantUid} {
+        allow read: if isCurrentUserTeamStaff(teamId) || canManageAnyTeam() || isAdmin()
+          || (isAuth() && request.auth.uid == applicantUid);
+        allow write: if false;
+      }
+
       // ── Education: Course Plans（課程方案）──
       // 公開可讀；俱樂部幹部（含教練）或管理員可 CUD
       match /coursePlans/{planId} {
