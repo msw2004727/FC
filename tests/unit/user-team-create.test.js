@@ -120,8 +120,10 @@ describe("createUserTeam happy path and server-forced fields", () => {
     expect(h.get(ME)).toMatchObject({ teamId: "tm_old", teamName: "Old", teamIds: ["tm_old", result.teamId], teamNames: ["Old", "雷霆隊"] });
     expect(new Set(h.state.writes.map(w => w.attempt)).size).toBe(1);
     expect(h.state.writes.map(w => w.op).sort()).toEqual(["create", "set", "update"]);
+    // club-joined-at：建立者加入日期與會籍同一次 update（點路徑，key＝新俱樂部文件 id）。
     expect(h.state.writes.find(w => w.op === "update").data).toEqual({
       teamId: "tm_old", teamName: "Old", teamIds: ["tm_old", result.teamId], teamNames: ["Old", "雷霆隊"],
+      [`teamJoinedAtByTeam.${result.teamId}`]: "SERVER_TS",
     });
     expect(h.get(GUARD)).toEqual({
       updatedAt: "SERVER_TS", lastAction: "create", teamId: result.teamId,

@@ -501,6 +501,9 @@ const CHANGE_WATCH_USER_TEAM_FIELDS = new Set([
   "teamIds",
   "teamNames",
   "updatedAt",
+  // club-joined-at：加入日期與會籍同一次寫入（reviewTeamJoin／createUserTeam 寫、removeTeamMember／deleteTeam 刪），
+  // 列入同組，Functions 的正常入隊／移除才會照舊略過不記；client 寫不進此欄（Rules 白名單）。
+  "teamJoinedAtByTeam",
 ]);
 const CHANGE_WATCH_USER_PRIVILEGE_FIELDS = new Set([
   "role",

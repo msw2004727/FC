@@ -17,6 +17,7 @@
  */
 
 const { normalizeId, resolveTeamSnapshot } = require("./team-membership-core");
+const { joinedAtSetFields } = require("./team-joined-at");
 const { hasEffectivePermission } = require("./team-permission");
 const { buildInboxMessageDoc } = require("./inbox-message-doc");
 const { formatTaipeiDateTime } = require("./notification-fields");
@@ -347,7 +348,8 @@ function createReviewTeamJoinHandler({
         if (actionStatus === "rejected") update.rejectedAt = first?.rejectedAt ?? nowMs;
         const teamName = typeof teamData.name === "string" && teamData.name.trim() ? teamData.name.trim() : teamId;
         stage = "commit";
-        if (membershipAdded) tx.update(applicant.ref, membership);
+        // 加入日期（club-joined-at）：key 同寫進 teamIds 的 teamId；已是成員不寫，保留原日期。
+        if (membershipAdded) tx.update(applicant.ref, { ...membership, ...joinedAtSetFields(teamId, FieldValue) });
         const pending = group.docs.filter(doc => doc.data().actionStatus === "pending"
           || (reopenIgnored && doc.data().actionStatus === "ignored"));
         pending.forEach(doc => tx.update(doc.ref, update));

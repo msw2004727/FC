@@ -48,9 +48,11 @@ const message = (patch = {}) => ({
   meta: { teamId: "tm_test", applicantUid: "applicant", groupId: GROUP }, ...patch,
 });
 // 核准後四個成員欄位的期望形狀（同 Rules isSafeGrantedTeamReviewJoinUpdate）。
+// club-joined-at：同一個 update 帶加入日期點路徑；假交易淺合併，所以文件上是字面 key（真實巢狀語意見模擬器測試）。
+const JOINED_TS = id => ({ [`teamJoinedAtByTeam.${id}`]: "SERVER_TS" });
 const joined = (before, id = "tm_test", name = "Test FC", oldNames = ["Old"]) => ({
   ...before, teamIds: [...before.teamIds, id], teamNames: [...oldNames, name],
-  teamId: before.teamIds[0], teamName: oldNames[0],
+  teamId: before.teamIds[0], teamName: oldNames[0], ...JOINED_TS(id),
 });
 const base = () => ({
   "teams/tm_test": { id: "tm_test", name: "Test FC", createdVia: "user_capability", ownerUid: "owner" },
@@ -184,6 +186,7 @@ describe("reviewTeamJoin authorization and scope", () => {
     expect(new Set(h.state.writes.map(w => w.attempt)).size).toBe(1);
     expect(h.state.writes.find(w => w.path === USER).data).toEqual({
       teamId: "tm_old", teamName: "Old", teamIds: ["tm_old", "tm_test"], teamNames: ["Old", "tm_test"],
+      ...JOINED_TS("tm_test"),
     });
     expect(h.get(INBOX)).toMatchObject({ actionStatus: "approved", reviewerName: "Reviewer" });
     expect(h.get(SECOND).actionStatus).toBe("approved");
@@ -391,7 +394,7 @@ describe("reviewTeamJoin request authenticity and lifecycle", () => {
     const h = harness(); h.change(USER, { teamIds: ["tm_old", "tm_old", "tm_other"], exp: 999 });
     const before = h.get(USER); await h.handler(request());
     expect(h.get(USER)).toEqual({ ...before, teamId: "tm_old", teamName: "Old",
-      teamIds: ["tm_old", "tm_other", "tm_test"], teamNames: ["Old", "", "Test FC"] });
+      teamIds: ["tm_old", "tm_other", "tm_test"], teamNames: ["Old", "", "Test FC"], ...JOINED_TS("tm_test") });
   });
   // P2-1：teamIds 非空但單值 teamId 不在清單時要聯集保留；修正前 B 會遺失（結果為 ['A','tm_test']）。
   test("scalar teamId missing from teamIds is kept (union, old order first)", async () => {
@@ -421,7 +424,7 @@ describe("reviewTeamJoin request authenticity and lifecycle", () => {
     const seed = base(); seed[USER] = { uid: "applicant", role: "user", teamId: null, teamIds: [], teamNames: [] };
     const h = harness(seed); await h.handler(request());
     expect(h.get(USER)).toEqual({ uid: "applicant", role: "user", teamId: "tm_test", teamName: "Test FC",
-      teamIds: ["tm_test"], teamNames: ["Test FC"] });
+      teamIds: ["tm_test"], teamNames: ["Test FC"], ...JOINED_TS("tm_test") });
   });
   test("team without name stores its document id as the name (A fallback)", async () => {
     const h = harness(); h.change("teams/tm_test", { name: "  " }); await h.handler(request());
@@ -984,5 +987,33 @@ describe("reviewTeamJoin club-unify §10 central join request", () => {
       expect(h.get(USER).teamIds).toEqual(["tm_old"]);
     }
     expect(opLogs(h)).toHaveLength(1);
+  });
+});
+
+describe("club-joined-at：核准寫加入日期", () => {
+  test("核准：申請者那一筆 update 帶 teamJoinedAtByTeam.<teamId>＝serverTimestamp，與會籍同一次寫入", async () => {
+    const h = harness();
+    await expect(h.handler(request())).resolves.toMatchObject({ ok: true, membershipAdded: true });
+    const userWrites = h.state.writes.filter(w => w.path === USER);
+    expect(userWrites).toHaveLength(1);
+    expect(userWrites[0].data).toMatchObject({ teamIds: ["tm_old", "tm_test"], "teamJoinedAtByTeam.tm_test": "SERVER_TS" });
+  });
+  test("已是成員：不寫 users，原本的加入日期保留", async () => {
+    const h = harness();
+    h.change(USER, { teamIds: ["tm_old", "tm_test"], teamNames: ["Old", "Test FC"], teamJoinedAtByTeam: { tm_test: "original" } });
+    await expect(h.handler(request())).resolves.toMatchObject({ alreadyMember: true, membershipAdded: false });
+    expect(h.state.writes.filter(w => w.path === USER)).toEqual([]);
+    expect(h.get(USER).teamJoinedAtByTeam).toEqual({ tm_test: "original" });
+  });
+  test("teamId 含點（點路徑會拆層）：入隊照常、只略過日期", async () => {
+    const seed = base();
+    seed["teams/tm.dot"] = { ...seed["teams/tm_test"], id: "tm.dot" };
+    const meta = { teamId: "tm.dot", applicantUid: "applicant", groupId: GROUP };
+    seed[INBOX] = message({ meta }); seed[SECOND] = message({ meta });
+    const h = harness(seed);
+    await expect(h.handler(request({ teamId: "tm.dot" }))).resolves.toMatchObject({ ok: true, membershipAdded: true });
+    const [write] = h.state.writes.filter(w => w.path === USER);
+    expect(write.data.teamIds).toEqual(["tm_old", "tm.dot"]);
+    expect(Object.keys(write.data).filter(k => k.startsWith("teamJoinedAtByTeam"))).toEqual([]);
   });
 });

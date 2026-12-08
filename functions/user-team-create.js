@@ -23,6 +23,7 @@
 const crypto = require("crypto");
 const { normalizeId } = require("./team-membership-core");
 const { buildJoinedMembership } = require("./team-join-review");
+const { joinedAtSetFields } = require("./team-joined-at");
 const { hasEffectivePermission } = require("./team-permission");
 
 const TEAM_CREATE_CAPABILITY = "user.activity.team_create";
@@ -285,7 +286,8 @@ function createUserTeamHandler({
         };
         stage = "commit";
         tx.create(teams.doc(teamId), teamDoc);
-        tx.update(userRef, membership);
+        // 建立者加入日期（club-joined-at）：key＝新俱樂部文件 id（同 teamIds 寫入值）。
+        tx.update(userRef, { ...membership, ...joinedAtSetFields(teamId, FieldValue) });
         tx.set(guardRef, {
           updatedAt: FieldValue.serverTimestamp(),
           lastAction: "create",

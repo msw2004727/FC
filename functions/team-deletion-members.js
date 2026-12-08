@@ -22,6 +22,7 @@ const {
   readTeamNames,
   resolveMembershipTeamIds,
 } = require("./team-membership-core");
+const { joinedAtDeleteFields } = require("./team-joined-at");
 
 const BATCH_LIMIT = 450;
 const MAX_ATTEMPTS = 3;
@@ -84,6 +85,8 @@ async function cleanMemberships({ db, FieldValue, memberDocs, teamDocId, members
   };
   const updatesFor = (doc, names) => ({
     ...membershipTeamIds.reduce((data, id) => buildNextMembership(data, id, names), doc.data() || {}),
+    // 加入日期（club-joined-at 甲案）：同次更新刪掉被刪俱樂部的 key。
+    ...joinedAtDeleteFields(doc.data() || {}, membershipTeamIds, FieldValue),
     updatedAt: FieldValue.serverTimestamp(),
   });
   const precondition = (doc) => ({ lastUpdateTime: doc.updateTime });
@@ -102,6 +105,7 @@ async function cleanMemberships({ db, FieldValue, memberDocs, teamDocId, members
     const names = await readTeamNames(remainingIds, (id) => tx.get(db.collection("teams").doc(id)));
     currentDocs.forEach((doc) => tx.update(doc.ref, {
       ...removedIds.reduce((data, id) => buildNextMembership(data, id, names), doc.data() || {}),
+      ...joinedAtDeleteFields(doc.data() || {}, removedIds, FieldValue),
       updatedAt: FieldValue.serverTimestamp(),
     }));
     return currentDocs.length;

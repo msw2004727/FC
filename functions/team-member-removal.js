@@ -31,6 +31,7 @@ const {
   resolveTeamSnapshot,
   isCurrentTeamOwner,
 } = require("./team-membership-core");
+const { joinedAtDeleteFields } = require("./team-joined-at");
 
 const TEAM_JOIN_REPAIR_PERMISSION = "admin.repair.team_join_repair";
 // 與 deleteTeam 相同（12-07 §13.7 只認現任主席）；只採 resolver／transaction 讀到的文件資料。
@@ -148,6 +149,8 @@ function createRemoveTeamMemberHandler({
 
         tx.update(userRef, {
           ...membershipTeamIds.reduce((data, id) => buildNextMembership(data, id, teamNames), userData),
+          // 加入日期（club-joined-at 甲案）：同次更新刪掉本隊（含安全別名）的 key。
+          ...joinedAtDeleteFields(userData, membershipTeamIds, FieldValue),
           updatedAt: FieldValue.serverTimestamp(),
         });
         tx.set(opRef, {

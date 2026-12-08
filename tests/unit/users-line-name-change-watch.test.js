@@ -319,6 +319,37 @@ describe("classifyUsersChange 只改 lineDisplayName 不產生告警", () => {
       expect.arrayContaining(["user_team_membership_changed"])
     );
   });
+
+  // club-joined-at：Functions 入隊／移除同次寫加入日期，不得因多一個欄位就產生監控紀錄。
+  test.each([
+    ["入隊（加 key）", {}, { teamJoinedAtByTeam: { t2: "TS" } }],
+    ["移除（刪 key）", { teamJoinedAtByTeam: { t2: "TS", t9: "TS" } }, { teamJoinedAtByTeam: { t9: "TS" } }],
+  ])("案例 6b：service_account 改會籍＋加入日期（%s）→ null", async (_label, beforeExtra, afterExtra) => {
+    const result = await classifyUsersChange({
+      changeType: "update",
+      beforeData: makeUserData({ teamIds: ["t1"], ...beforeExtra }),
+      afterData: makeUserData({ teamIds: ["t1", "t2"], ...afterExtra }),
+      actorType: "service_account",
+      actorId: "",
+      actorRole: "service_account",
+      documentId: "U1",
+    });
+    expect(result).toBeNull();
+  });
+
+  test("案例 6c：別人改加入日期 → 非 null，reasonCodes 含 user_team_membership_changed", async () => {
+    const result = await classifyUsersChange({
+      changeType: "update",
+      beforeData: makeUserData(),
+      afterData: makeUserData({ teamJoinedAtByTeam: { t1: "TS" } }),
+      actorType: "unknown",
+      actorId: "U2",
+      actorRole: "user",
+      documentId: "U1",
+    });
+    expect(result).not.toBeNull();
+    expect(result.reasonCodes).toEqual(expect.arrayContaining(["user_team_membership_changed"]));
+  });
 });
 
 // ── syncTeamReservationSeatsForUserChange 專用 ──
