@@ -32,7 +32,13 @@ export interface PlanInput {
   /** 午休 HH:MM（籤位模型 S3＝排賽程 1b，backend-design §3.2）。兩個都有或都沒有；沒給時排法與原本逐位元相同。 */
   breakStart?: string;
   breakEnd?: string;
+  /**
+   * 休息／活動時段（站長 12-08）：每段指定日期，可多段。與 breakStart／breakEnd 互斥。
+   * 和當天時段有交集的段才佔場地；完全在時段外的段（例如最後一場之後的頒獎）不影響排程。perDay 不帶 am／pm。
+   */
+  breaks?: PlanBreak[];
 }
+export interface PlanBreak { date: string; start: string; end: string }
 export interface PlannedMatch {
   round: number;
   matchNo: number;
@@ -142,6 +148,29 @@ function assertBreak(start: unknown, end: unknown): { start: string; end: string
   return { start, end };
 }
 
+/** 多段時段：最多 20 段；日期、時刻格式要對，開始早於結束。違規拋 RangeError('breaks')。 */
+function assertBreaks(raw: unknown): PlanBreak[] {
+  if (raw == null) return [];
+  if (!Array.isArray(raw) || raw.length > 20) fail('breaks');
+  for (const x of raw) {
+    if (!x || typeof x !== 'object') fail('breaks');
+    const b = x as PlanBreak;
+    if (typeof b.date !== 'string' || !validYmd(b.date)) fail('breaks');
+    if (typeof b.start !== 'string' || typeof b.end !== 'string' || !validHhmm(b.start) || !validHhmm(b.end) || !(b.start < b.end)) fail('breaks');
+  }
+  return raw as PlanBreak[];
+}
+
+/**
+ * 時段佔用的起點：段開始＋場間緩衝（時段前最後一場踢到段開始即可，不另留緩衝；站長 12-08）。
+ * 引擎用「比賽＋間隔」比對佔用，所以起點往後挪一段間隔；段不長於間隔時沿用整段（已知例外：這時段前仍多空一段間隔；
+ * 不推起點大於終點的佔用，免得依賴引擎比對寫法）。單一午休與多段時段共用。
+ */
+export function breakBlockStartMs(bw: { startMs: number; endMs: number }, bufferMinutes: number): number {
+  const shifted = bw.startMs + bufferMinutes * 60_000;
+  return shifted < bw.endMs ? shifted : bw.startMs;
+}
+
 /** 某比賽日的午休毫秒區段（用當天日期換算）。 */
 function breakWindow(date: string, brk: { start: string; end: string }, utcOffset: string): { startMs: number; endMs: number } | null {
   const startMs = Date.parse(`${date}T${brk.start}:00${utcOffset}`);
@@ -182,6 +211,8 @@ export function planRoundRobin(input: PlanInput): PlanResult {
   if (!isInt(input.seed)) fail('seed');
   const utcOffset = assertOffset(input.utcOffset);
   const brk = assertBreak(input.breakStart, input.breakEnd);
+  const segs = assertBreaks(input.breaks);
+  if (brk && segs.length > 0) fail('breaks');
 
   const ordered = drawOrder(teams, input.seed);
   // 隊徽依 enId 對照報名快照。引擎 orderedTeams 只帶 teamId／name，不帶 logo、也不讀 logoUrl。
@@ -220,10 +251,17 @@ export function planRoundRobin(input: PlanInput): PlanResult {
       if (bw && bw.startMs < win.endMs && bw.endMs > win.startMs) {
         // 三方審 B3：只有和當天時段有交集才分上下午；沒交集的日子 perDay 不帶 am／pm
         breakStartOf.set(day.date, bw.startMs);
-        const shifted = bw.startMs + bufferMinutes * 60_000;
-        const blockStart = shifted < bw.endMs ? shifted : bw.startMs;
+        const blockStart = breakBlockStartMs(bw, bufferMinutes);
         for (const v of engineVenues) occupied.push({ venueId: v.venueId, startMs: blockStart, endMs: bw.endMs, teamIds: [] });
       }
+    }
+    // 多段時段（站長 12-08）：同一套佔用做法，每段、每個場地各推一筆；不分上下午。
+    for (const seg of segs) {
+      if (seg.date !== day.date) continue;
+      const bw = breakWindow(day.date, seg, utcOffset);
+      if (!bw || bw.startMs >= win.endMs || bw.endMs <= win.startMs) continue;
+      const blockStart = breakBlockStartMs(bw, bufferMinutes);
+      for (const v of engineVenues) occupied.push({ venueId: v.venueId, startMs: blockStart, endMs: bw.endMs, teamIds: [] });
     }
 
     const { placed, unplaced } = placeMatches({
@@ -548,4 +586,31 @@ export function derivedScoreOf(
     else if (ev.side === 'away') away += 1;
   }
   return { home, away, goals: home + away };
+}
+
+// ── 休息／活動時段（站長 12-08）──────────────────────────────────────────
+export interface StoredBreak { date: string; start: string; end: string; label: string }
+
+/** 依日期、開始排序（決定性順序；同日同開始時看結束、名稱）。 */
+export function sortBreaks<T extends PlanBreak & { label?: string }>(list: readonly T[]): T[] {
+  const key = (b: T) => `${b.date} ${b.start} ${b.end} ${b.label ?? ''}`;
+  return [...list].sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0));
+}
+
+/**
+ * 整天平移（shiftMatchDay）時，組別 schedule.breaks 裡 fromDate 的段改成 toDate，時刻、名稱不變。
+ * 讀不到合格陣列、或沒有 fromDate 的段時回 null（呼叫端就不寫）。不合格式的段原樣留下（只搬 fromDate 的）。
+ */
+export function shiftBreaksDate(raw: unknown, fromDate: string, toDate: string): unknown[] | null {
+  if (!Array.isArray(raw)) return null;
+  let hit = false;
+  const next = raw.map(x => {
+    if (!x || typeof x !== 'object' || (x as { date?: unknown }).date !== fromDate) return x;
+    hit = true;
+    return { ...(x as Record<string, unknown>), date: toDate };
+  });
+  if (!hit) return null;
+  const ok = next.filter((x): x is StoredBreak => !!x && typeof x === 'object' && typeof (x as StoredBreak).date === 'string' && typeof (x as StoredBreak).start === 'string');
+  const bad = next.filter(x => !ok.includes(x as StoredBreak));
+  return [...sortBreaks(ok), ...bad];
 }

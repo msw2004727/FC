@@ -64,7 +64,10 @@ import {
   slotTeams,
   standingMatchesOf,
   statusAfterReset,
+  shiftBreaksDate,
+  sortBreaks,
   type PlanDay,
+  type StoredBreak,
   type SlotTeam
 } from './schedule-plan.js';
 import { correctedAtMs, summaryEntryOf, summaryShardIdOf } from './summary.js';
@@ -243,8 +246,13 @@ function writeShards(tx: Transaction, shards: Map<string, { ref: DocumentReferen
 
 const SCHEDULE_KEYS = [
   'action', 'cid', 'dvId', 'legs', 'ranking', 'matchMinutes', 'bufferMinutes', 'minRestMinutes',
-  'days', 'venueIdx', 'seed', 'dryRun', 'lockRosters', 'breakStart', 'breakEnd'
+  'days', 'venueIdx', 'seed', 'dryRun', 'lockRosters', 'breakStart', 'breakEnd', 'breaks'
 ];
+
+/** 休息／活動時段上限（站長 12-08）：每天 4 段、全部 20 段、名稱 1～10 字。 */
+const BREAKS_PER_DAY_MAX = 4;
+const BREAKS_MAX = 20;
+const BREAK_LABEL_MAX = 10;
 
 const HHMM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 
@@ -261,6 +269,47 @@ function breakOf(input: Record<string, unknown>): { breakStart: string; breakEnd
   if (!HHMM_RE.test(e)) throw bad('FIELD_FORMAT', { field: 'breakEnd' });
   if (!(s < e)) throw bad('FIELD_RANGE', { field: 'break' });
   return { breakStart: s, breakEnd: e };
+}
+
+/**
+ * 休息／活動時段（站長 12-08，design §1.1）：選填陣列，每段 { date, start, end, label }。
+ * date 要是本次 days 之一；同日不重疊（首尾相接可以）；不必和當天比賽時段有交集（例如最後一場之後的頒獎）。
+ * label 走單行清理＋禁用詞（公開賽程表會顯示）。空陣列等同沒給。回傳依日期、開始排序。
+ */
+function breaksOf(v: unknown, days: readonly PlanDay[], bannedWords: readonly string[]): StoredBreak[] {
+  if (v == null) return [];
+  if (!Array.isArray(v)) throw bad('FIELD_TYPE', { field: 'breaks' });
+  if (v.length > BREAKS_MAX) throw bad('FIELD_RANGE', { field: 'breaks', max: BREAKS_MAX });
+  const dates = new Set(days.map(d => d.date));
+  const out = v.map((x, i): StoredBreak => {
+    if (!x || typeof x !== 'object' || Array.isArray(x)) throw bad('FIELD_TYPE', { field: `breaks.${i}` });
+    const o = x as Record<string, unknown>;
+    onlyKeys(o, ['date', 'start', 'end', 'label']);
+    for (const k of ['date', 'start', 'end'] as const) {
+      if (typeof o[k] !== 'string') throw bad('FIELD_TYPE', { field: `breaks.${i}.${k}` });
+    }
+    const date = o.date as string;
+    const start = o.start as string;
+    const end = o.end as string;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw bad('FIELD_FORMAT', { field: `breaks.${i}.date` });
+    if (!HHMM_RE.test(start)) throw bad('FIELD_FORMAT', { field: `breaks.${i}.start` });
+    if (!HHMM_RE.test(end)) throw bad('FIELD_FORMAT', { field: `breaks.${i}.end` });
+    if (!dates.has(date)) throw bad('FIELD_RANGE', { field: `breaks.${i}.date` });
+    if (!(start < end)) throw bad('FIELD_RANGE', { field: `breaks.${i}` });
+    const label = requireLine(o.label, `breaks.${i}.label`, 1, BREAK_LABEL_MAX);
+    if (findBannedWord(label, bannedWords)) throw bad('BANNED_WORD', { field: `breaks.${i}.label` });
+    return { date, start, end, label };
+  });
+  const sorted = sortBreaks(out);
+  let count = 0;
+  for (let i = 0; i < sorted.length; i += 1) {
+    const cur = sorted[i]!;
+    const prev = i > 0 ? sorted[i - 1]! : null;
+    count = prev && prev.date === cur.date ? count + 1 : 1;
+    if (count > BREAKS_PER_DAY_MAX) throw bad('FIELD_RANGE', { field: 'breaks', max: BREAKS_PER_DAY_MAX });
+    if (prev && prev.date === cur.date && cur.start < prev.end) throw bad('FIELD_RANGE', { field: 'breaks', reason: 'overlap' });
+  }
+  return sorted;
 }
 
 /** dryRun 逐場清單上限（＝單組場次上限）。 */
@@ -361,6 +410,9 @@ export async function generateSchedule(deps: CpDeps, caller: Caller, gate: GateR
   // 抽籤 seed 在交易外取一次：交易重試時同一次呼叫的抽籤結果不變
   const drawSeed = dryRun ? 0 : newDrawSeed();
   const brk = breakOf(input);
+  const breaks = breaksOf(input.breaks, days, gate.bannedWords);
+  // 新舊兩種時段互斥：同時給拒絕（舊前端只送 breakStart／breakEnd，新前端只送 breaks）
+  if (brk && breaks.length > 0) throw bad('FIELD_RANGE', { field: 'breaks', reason: 'exclusive' });
 
   return deps.db.runTransaction(async tx => {
     const comp = await hostComp(deps, tx, caller, gate, cid);
@@ -395,7 +447,8 @@ export async function generateSchedule(deps: CpDeps, caller: Caller, gate: GateR
         dvId, teams: slotTeams(n), legs, matchMinutes, bufferMinutes, minRestMinutes, days,
         venues: venueIdx.map(i => ({ venueIdx: i, name: String(venues[i]?.name ?? `場地 ${i + 1}`) })),
         playersOnField: Number(dv.get('playersOnField')) || 5, seed, utcOffset: UTC_OFFSET,
-        ...(brk ?? {})
+        ...(brk ?? {}),
+        ...(breaks.length > 0 ? { breaks: breaks.map(({ date, start, end }) => ({ date, start, end })) } : {})
       });
     } catch (e) {
       if (e instanceof RangeError) throw bad('FIELD_RANGE', { field: e.message || 'schedule' });
@@ -410,7 +463,10 @@ export async function generateSchedule(deps: CpDeps, caller: Caller, gate: GateR
       // 鎖定中而且舊 draw 可沿用（D3）時，正式產生會沿用同一組籤位 → 清單帶隊名；其他情況只帶籤位。
       // 只有「鎖定中＋有舊 draw」才多讀一次核准報隊（≤17 讀），不合就不帶隊名、不回錯（正式產生時才判 SLOTS_UNFILLED）
       const names = comp.rostersLockedAt && prevSchedule?.draw ? await previewNames(deps, tx, cid, dvId, n, prevSchedule.draw) : null;
-      return { ...preview, dryRun: true, perDay: plan.perDay, rows: previewRows(plan.matches, names) };
+      return {
+        ...preview, dryRun: true, perDay: plan.perDay, rows: previewRows(plan.matches, names),
+        ...(breaks.length > 0 ? { breaks } : {})
+      };
     }
     if (plan.unplacedCount > 0) throw pre('SCHEDULE_UNPLACED', { count: plan.unplacedCount });
 
@@ -497,6 +553,7 @@ export async function generateSchedule(deps: CpDeps, caller: Caller, gate: GateR
         mode: 'slot', slotCount: n,
         format: 'roundRobin', legs, ranking, matchMinutes, bufferMinutes, minRestMinutes, seed,
         ...(brk ?? {}),
+        ...(breaks.length > 0 ? { breaks } : {}),
         ...(groups && draw ? { groups, draw } : {}),
         matchCount: plan.matchCount,
         version: (typeof prevSchedule?.version === 'number' ? prevSchedule.version : 0) + 1,
@@ -977,9 +1034,17 @@ const SLOT_FALLBACK_MATCH_MIN = 180;
 const SLOT_FALLBACK_BUFFER_MIN = 60;
 
 async function divisionMinutes(deps: CpDeps, tx: Transaction, cid: string): Promise<Map<string, SlotMinutes>> {
-  const snap = await readQuery(deps, tx, deps.db.collection(`competitions/${cid}/divisions`).limit(LIMITS.divisionsMax));
+  return minutesOfDivisions(await divisionDocs(deps, tx, cid));
+}
+
+/** 賽事全部組別（≤ divisionsMax）。 */
+async function divisionDocs(deps: CpDeps, tx: Transaction, cid: string) {
+  return (await readQuery(deps, tx, deps.db.collection(`competitions/${cid}/divisions`).limit(LIMITS.divisionsMax))).docs;
+}
+
+function minutesOfDivisions(docs: readonly DocumentSnapshot[]): Map<string, SlotMinutes> {
   const map = new Map<string, SlotMinutes>();
-  for (const doc of snap.docs) {
+  for (const doc of docs) {
     const raw = doc.get('schedule');
     const o = raw && typeof raw === 'object' ? raw as { matchMinutes?: unknown; bufferMinutes?: unknown } : {};
     // 缺分鐘設定時採保守值（不當 0，避免漏判撞期；Flash 初審 P2）。正常資料由 generateSchedule 寫入。
@@ -1101,7 +1166,9 @@ export async function shiftMatchDay(deps: CpDeps, caller: Caller, gate: GateResu
     }
     if (movable.length === 0) throw pre('NOTHING_TO_SHIFT');
     for (const m of movable) assertKickoffInWindow(m.next, comp, 'toDate');
-    const durations = await divisionMinutes(deps, tx, cid);
+    // 組別只讀一次：撞期用的分鐘數＋休息／活動時段平移（站長 12-08，PM 裁定待決 2）
+    const dvDocs = await divisionDocs(deps, tx, cid);
+    const durations = minutesOfDivisions(dvDocs);
     // 查詢窗：起點取最早那場的窗起點，終點取所有搬動場次最晚的窗終點（Opus 終審 P3：晚場跨午夜）
     const wins = movable.map(m => conflictWindowOfKickoff(m.next));
     const target = { start: Math.min(...wins.map(w => w.start)), end: Math.max(...wins.map(w => w.end)) };
@@ -1114,11 +1181,21 @@ export async function shiftMatchDay(deps: CpDeps, caller: Caller, gate: GateResu
     for (const m of movable) {
       tx.update(m.ref, { kickoffAt: ts(m.next), status: 'scheduled', rev: m.rev + 1, updatedAt: now });
     }
+    // 有場次被搬走的組：schedule.breaks 裡 fromDate 的段一起改到 toDate（時刻、名稱不變）。舊午休沒有日期，不用動。
+    const movedDvs = new Set(movable.map(m => divisionIdOf(m.snap)));
+    let breaksShifted = 0;
+    for (const doc of dvDocs) {
+      if (!movedDvs.has(doc.id)) continue;
+      const next = shiftBreaksDate(doc.get('schedule.breaks'), fromDate, toDate);
+      if (!next) continue;
+      tx.update(doc.ref, { 'schedule.breaks': next, updatedAt: now });
+      breaksShifted += 1;
+    }
     const notice = appendSystemNotice(tx, noticeBoard(deps, cid, comp, caller), {
       kind: 'system', text: shiftDayNoticeText(fromDate, toDate)
     }, extensionPatch(comp, movable.map(m => m.next)));
     writeAudit(deps, tx, cid, caller, 'shiftMatchDay', {
-      fromDate, toDate, reason, moved: movable.length, ...conflictAudit(hit, force)
+      fromDate, toDate, reason, moved: movable.length, ...(breaksShifted > 0 ? { breaksShifted } : {}), ...conflictAudit(hit, force)
     });
     return { fromDate, toDate, moved: movable.length, noticeId: notice.id };
   });
