@@ -181,6 +181,12 @@ function joinRequestRounds(jr) {
   return [...new Set([jr.groupId, ...previous].filter(id => typeof id === "string" && GROUP_ID_RE.test(id)))];
 }
 
+// 退修 r2 對帳用：副本 rejectedAt 可能是毫秒數字或 Timestamp；不是有效時間就用 now。
+function toReviewedMillis(value, fallbackMs) {
+  const ms = typeof value?.toMillis === "function" ? value.toMillis() : value;
+  return typeof ms === "number" && Number.isFinite(ms) && ms > 0 ? ms : fallbackMs;
+}
+
 function createReviewTeamJoinHandler({
   db, HttpsError, isTeamStaffForData, normalizeRole, logger = console, now = Date.now,
   FieldValue = null, enqueueLineFromServer = null, Timestamp = null, buildOperationLogPayload = null,
@@ -286,6 +292,10 @@ function createReviewTeamJoinHandler({
         if (jrRejectsRound && first?.actionStatus === "approved") fail("failed-precondition", "TEAM_JOIN_REVIEW_CONFLICT");
         const actionStatus = jrRejectsRound ? "rejected" : (first?.actionStatus || STATUS_BY_ACTION[action]);
         const alreadyReviewed = !!first || jrRejectsRound;
+        // 退修 r2 對帳（取代「alreadyReviewed 時完全不碰集中文件」）：官方俱樂部舊前端走直寫＋syncGroupActionStatus，
+        // 副本已結案但集中文件仍 pending；被審這一輪在它的輪次清單內時，同交易依副本結果清掉或改 rejected。不通知、不寫操作紀錄。
+        const reconcile = !!first && ["approved", "rejected"].includes(first.actionStatus)
+          && jr?.status === "pending" && joinRequestRounds(jr).includes(groupId);
         const jrReviewerName = typeof jr?.reviewerName === "string" ? jr.reviewerName : "";
         const reviewerName = !alreadyReviewed ? (callerData.displayName || "審核人")
           : (first?.actionStatus === actionStatus && first.reviewerName) || (jrRejectsRound ? jrReviewerName : "") || "";
@@ -374,6 +384,24 @@ function createReviewTeamJoinHandler({
             source: "callable",
           });
         }
+        if (reconcile) {
+          if (first.actionStatus === "approved") {
+            tx.delete(jrRef);
+          } else {
+            const reviewedAtMs = toReviewedMillis(first.rejectedAt, nowMs);
+            tx.set(jrRef, {
+              applicantUid,
+              groupId: jr.groupId,
+              previousGroupIds: jr.previousGroupIds ?? [],
+              deliveredTo: jr.deliveredTo ?? [],
+              requestedAt: jr.requestedAt ?? null,
+              status: "rejected",
+              reviewedAt: Timestamp.fromMillis(reviewedAtMs),
+              reviewerName: typeof first.reviewerName === "string" ? first.reviewerName : "",
+              expiresAt: Timestamp.fromMillis(reviewedAtMs + REJECTED_TTL_MS),
+            });
+          }
+        }
         // 只有本次交易做出決定（非 alreadyReviewed）才通知；收件人取自已驗證的申請文件，不取請求內容。
         const notice = alreadyReviewed ? null : buildReviewNotice({ actionStatus, membershipAdded, reviewerName, teamName });
         const updatedMessages = pending.length
@@ -410,4 +438,5 @@ function createReviewTeamJoinCallable({ onCall, ...dependencies }) {
 
 module.exports = {
   createReviewTeamJoinCallable, createReviewTeamJoinHandler, buildJoinedMembership, buildReviewNoticeMessageId, MAX_GROUP_MESSAGES,
+  normalizeMembership,
 };

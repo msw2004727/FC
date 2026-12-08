@@ -54,10 +54,12 @@ function harness(seed = {}) {
         create: (ref, data) => pending.push({ op: "create", path: ref.path, data: clone(data) }),
         set: (ref, data) => pending.push({ op: "set", path: ref.path, data: clone(data) }),
         update: (ref, data) => pending.push({ op: "update", path: ref.path, data: clone(data) }),
+        delete: ref => pending.push({ op: "delete", path: ref.path }),
       };
       const result = await callback(tx);
       pending.forEach(write => {
         if (write.op === "create" && store.has(write.path)) throw new Error("ALREADY_EXISTS");
+        if (write.op === "delete") { store.delete(write.path); writes.push(write); return; }
         store.set(write.path, write.op === "update" ? { ...store.get(write.path), ...write.data } : write.data);
         writes.push(write);
       });
@@ -80,7 +82,10 @@ function harness(seed = {}) {
     inboxRef: doc(inboxPath(targetUid)), inboxMessage: { ...MESSAGE, meta: { ...MESSAGE.meta, groupId: patch.groupId || GROUP } },
     ...patch,
   });
-  return { deliver, store, writes, get: key => clone(store.get(key)), setNow: ms => { nowMs = ms; } };
+  const reconcile = (patch = {}) => delivery.reconcileAfterGroupSync({
+    teamId: "tm_test", applicantUid: "applicant", groupId: GROUP, newStatus: "approved", reviewerName: "R2", ...patch,
+  });
+  return { deliver, reconcile, store, writes, get: key => clone(store.get(key)), setNow: ms => { nowMs = ms; } };
 }
 
 const jr = (patch = {}) => ({
@@ -188,5 +193,88 @@ describe("team join request delivery (club-unify §10 A)", () => {
     expect(h.get("teams/legacy_doc/joinRequests/applicant")).toEqual(fresh("cap"));
     expect(h.store.has(JR)).toBe(false);
     expect(h.store.has("teams/L_public/joinRequests/applicant")).toBe(false);
+  });
+});
+
+// 退修 r2 (3)：申請人已是本隊成員 → 不建也不改集中文件，副本照常投遞；同一輪剛被拒仍回冷卻。
+describe("deliver: applicant already a member (r2)", () => {
+  test("same round delivered after approval: copy is created, central doc is not rebuilt", async () => {
+    const h = harness();
+    await expect(h.deliver("coach", { applicantTeamIds: ["tm_test"] })).resolves.toEqual({ delivered: 1 });
+    expect(h.store.has(inboxPath("coach"))).toBe(true);
+    expect(h.store.has(JR)).toBe(false);
+    expect(h.writes.map(w => w.op)).toEqual(["create"]);
+  });
+  test("member by public id of a legacy team: central doc is not created", async () => {
+    const h = harness({ "teams/legacy_doc": { id: "L_public", captainUid: "cap" } });
+    await expect(h.deliver("cap", { teamId: "legacy_doc", applicantTeamIds: ["L_public"] })).resolves.toEqual({ delivered: 1 });
+    expect(h.store.has("teams/legacy_doc/joinRequests/applicant")).toBe(false);
+  });
+  test("existing pending central doc is left untouched", async () => {
+    const h = harness({ [JR]: jr() });
+    await expect(h.deliver("coach", { applicantTeamIds: ["tm_test"] })).resolves.toEqual({ delivered: 1 });
+    expect(h.get(JR)).toEqual(jr());
+  });
+  test("same round just rejected: still JOIN_REQUEST_COOLDOWN", async () => {
+    const h = harness({ [JR]: jr({ status: "rejected", reviewedAt: FakeTimestamp.fromMillis(NOW - HOUR) }) });
+    await expectNoWrites(h, h.deliver("coach", { applicantTeamIds: ["tm_test"] }), "failed-precondition",
+      "JOIN_REQUEST_COOLDOWN", { retryAfterHours: 23 });
+  });
+  test("membership in another team does not skip the central doc", async () => {
+    const h = harness();
+    await expect(h.deliver("cap", { applicantTeamIds: ["other_team"] })).resolves.toEqual({ delivered: 1 });
+    expect(h.get(JR)).toEqual(fresh("cap"));
+  });
+});
+
+// 退修 r2 (2)：syncGroupActionStatus 後的集中文件對帳。
+describe("reconcileAfterGroupSync (r2)", () => {
+  test("approved: pending central doc containing the round is deleted", async () => {
+    const h = harness({ [JR]: jr() });
+    await expect(h.reconcile()).resolves.toEqual({ reconciled: true });
+    expect(h.store.has(JR)).toBe(false);
+  });
+  test("approved on a previous round still clears the central doc", async () => {
+    const h = harness({ [JR]: jr({ groupId: G_OLD, previousGroupIds: [GROUP] }) });
+    await expect(h.reconcile()).resolves.toEqual({ reconciled: true });
+    expect(h.store.has(JR)).toBe(false);
+  });
+  test("rejected: central doc becomes rejected with cooldown and 30-day expiry", async () => {
+    const h = harness({ [JR]: jr() });
+    await expect(h.reconcile({ newStatus: "rejected" })).resolves.toEqual({ reconciled: true });
+    expect(h.get(JR)).toEqual({ ...jr(), status: "rejected", reviewedAt: FakeTimestamp.fromMillis(NOW),
+      reviewerName: "R2", expiresAt: FakeTimestamp.fromMillis(NOW + 30 * 24 * HOUR) });
+    h.writes.length = 0;
+    await expectNoWrites(h, h.deliver("coach"), "failed-precondition", "JOIN_REQUEST_COOLDOWN", { retryAfterHours: 24 });
+  });
+  test("ignored is never reconciled", async () => {
+    const h = harness({ [JR]: jr() });
+    await expect(h.reconcile({ newStatus: "ignored" })).resolves.toEqual({ reconciled: false });
+    expect(h.get(JR)).toEqual(jr());
+    expect(h.writes).toEqual([]);
+  });
+  test("rounds not containing this groupId: central doc untouched", async () => {
+    const h = harness({ [JR]: jr({ groupId: G_OLD }) });
+    await expect(h.reconcile({ newStatus: "rejected" })).resolves.toEqual({ reconciled: false });
+    expect(h.get(JR)).toEqual(jr({ groupId: G_OLD }));
+  });
+  test("already rejected central doc is not rewritten", async () => {
+    const seed = jr({ status: "rejected", reviewedAt: FakeTimestamp.fromMillis(NOW - HOUR) });
+    const h = harness({ [JR]: seed });
+    await expect(h.reconcile()).resolves.toEqual({ reconciled: false });
+    expect(h.get(JR)).toEqual(seed);
+  });
+  test("missing central doc or team: no writes", async () => {
+    const h = harness();
+    await expect(h.reconcile()).resolves.toEqual({ reconciled: false });
+    h.store.delete("teams/tm_test");
+    await expect(h.reconcile()).resolves.toEqual({ reconciled: false });
+    expect(h.writes).toEqual([]);
+  });
+  test("legacy team by public id: reconciles the document-id central doc", async () => {
+    const path = "teams/legacy_doc/joinRequests/applicant";
+    const h = harness({ "teams/legacy_doc": { id: "L_public", captainUid: "cap" }, [path]: jr() });
+    await expect(h.reconcile({ teamId: "L_public" })).resolves.toEqual({ reconciled: true });
+    expect(h.store.has(path)).toBe(false);
   });
 });

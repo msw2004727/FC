@@ -162,3 +162,67 @@ test("投遞交易：真實 Timestamp 與文件代號路徑；同一輪重送冪
     code: "failed-precondition", message: "JOIN_REQUEST_COOLDOWN", details: { retryAfterHours: 24 },
   });
 });
+
+// 退修 r2：舊前端（官方俱樂部直寫＋syncGroupActionStatus）結案後的集中文件對帳，真實交易與 Timestamp。
+function makeDelivery() {
+  const getTeamDocByTeamIdInTransaction = async (tx, teamId) => {
+    const doc = await resolveTeamSnapshot(db, teamId, HttpsError, (ref) => tx.get(ref));
+    return doc ? { ref: doc.ref, docId: doc.id, data: doc.data() || {} } : null;
+  };
+  return createTeamJoinRequestDelivery({
+    db, HttpsError, Timestamp, getTeamDocByTeamIdInTransaction, isTeamStaffForData: helpers.isTeamStaffForData,
+  });
+}
+
+test("[退修 r2] 舊路徑同意後再審：集中文件被清掉，不寫操作紀錄", async () => {
+  for (const p of COPIES.slice(2)) await db.doc(p).update({ actionStatus: "approved", reviewerName: "主席" });
+  const { handler } = makeHandler();
+  await expect(review(handler, "U_coach", G2, "reject")).resolves.toMatchObject({
+    alreadyReviewed: true, actionStatus: "approved", reviewerName: "主席", notification: null,
+  });
+  expect(await data(JR)).toBeUndefined();
+  expect((await db.collection("operationLogs").get()).size).toBe(0);
+});
+
+test("[退修 r2] 舊路徑拒絕後再審：集中文件變 rejected，reviewedAt 取副本 rejectedAt，並有冷卻", async () => {
+  const rejectedAt = Date.now() - 3600 * 1000;
+  for (const p of COPIES.slice(2)) await db.doc(p).update({ actionStatus: "rejected", reviewerName: "主席", rejectedAt });
+  const { handler } = makeHandler();
+  await expect(review(handler, "U_coach", G2, "approve")).resolves.toMatchObject({ alreadyReviewed: true, actionStatus: "rejected" });
+  const jr = await data(JR);
+  expect(jr).toMatchObject({ status: "rejected", reviewerName: "主席", groupId: G2, previousGroupIds: [G1] });
+  expect(jr.reviewedAt.toMillis()).toBe(rejectedAt);
+  expect(jr.expiresAt.toMillis() - rejectedAt).toBe(30 * 24 * 3600 * 1000);
+  const delivery = makeDelivery();
+  await expect(delivery.deliver({
+    targetUid: "U_cap", applicantUid: "U_app", teamId: TEAM, groupId: "tjr_1800000300000_emu4",
+    inboxRef: db.doc("users/U_cap/inbox/n9"), inboxMessage: copy("tjr_1800000300000_emu4"),
+  })).rejects.toMatchObject({ code: "failed-precondition", message: "JOIN_REQUEST_COOLDOWN", details: { retryAfterHours: 23 } });
+});
+
+test("[退修 r2] syncGroupActionStatus 後對帳：approved 刪除、rejected 改寫、ignored 不動、輪次不含不動", async () => {
+  const delivery = makeDelivery();
+  const base = { teamId: TEAM, applicantUid: "U_app", reviewerName: "主席" };
+  await expect(delivery.reconcileAfterGroupSync({ ...base, groupId: G1, newStatus: "ignored" })).resolves.toEqual({ reconciled: false });
+  await expect(delivery.reconcileAfterGroupSync({ ...base, groupId: "tjr_1800000900000_none", newStatus: "rejected" }))
+    .resolves.toEqual({ reconciled: false });
+  expect(await data(JR)).toMatchObject({ status: "pending" });
+  await expect(delivery.reconcileAfterGroupSync({ ...base, groupId: G1, newStatus: "rejected" })).resolves.toEqual({ reconciled: true });
+  const jr = await data(JR);
+  expect(jr).toMatchObject({ status: "rejected", reviewerName: "主席", groupId: G2, previousGroupIds: [G1] });
+  expect(jr.expiresAt.toMillis() - jr.reviewedAt.toMillis()).toBe(30 * 24 * 3600 * 1000);
+  await db.doc(JR).update({ status: "pending" });
+  await expect(delivery.reconcileAfterGroupSync({ ...base, groupId: G2, newStatus: "approved" })).resolves.toEqual({ reconciled: true });
+  expect(await data(JR)).toBeUndefined();
+});
+
+test("[退修 r2] 已是成員時同一輪再投遞：副本照常建立、集中文件不重建", async () => {
+  await db.doc(JR).delete();
+  const delivery = makeDelivery();
+  await expect(delivery.deliver({
+    targetUid: "U_coach", applicantUid: "U_app", teamId: TEAM, groupId: G2,
+    inboxRef: db.doc("users/U_coach/inbox/late"), inboxMessage: copy(G2), applicantTeamIds: ["tm_old", TEAM],
+  })).resolves.toEqual({ delivered: 1 });
+  expect(await data("users/U_coach/inbox/late")).toMatchObject({ actionStatus: "pending" });
+  expect(await data(JR)).toBeUndefined();
+});

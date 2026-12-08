@@ -810,6 +810,59 @@ describe("reviewTeamJoin club-unify §10 central join request", () => {
     const h = harness(seed);
     await expect(h.handler(request({ action: "reject" }))).resolves.toMatchObject({ alreadyReviewed: true, actionStatus: "approved" });
   });
+  // 退修 r2：舊路徑（前端直寫＋syncGroupActionStatus）已結案但集中文件仍 pending → 再審時同交易對帳，不通知、不寫操作紀錄。
+  test("[退修 r2] legacy-path approval, then review: central doc is cleared, response stays alreadyReviewed", async () => {
+    const seed = base(); seed[JR] = pendingJr();
+    seed[INBOX] = message({ actionStatus: "approved", reviewerName: "First" });
+    seed[SECOND] = message({ actionStatus: "approved", reviewerName: "First" });
+    const h = harness(seed), before = h.get(USER);
+    await expect(h.handler(request({ action: "reject" }))).resolves.toMatchObject({
+      alreadyReviewed: true, actionStatus: "approved", reviewerName: "First", membershipAdded: false, notification: null,
+    });
+    expect(h.get(JR)).toBeUndefined();
+    expect(h.get(USER)).toEqual(before);
+    expect(opLogs(h)).toEqual([]);
+    expect(h.state.writes.map(w => [w.op, w.path])).toEqual([["delete", JR]]);
+  });
+  test("[退修 r2] same-round delivery rebuilt a pending central doc after approval: review clears it", async () => {
+    const seed = base(); seed[JR] = pendingJr({ deliveredTo: ["staff"] });
+    seed[INBOX] = message({ actionStatus: "approved", reviewerName: "First" });
+    const h = harness(seed);
+    await expect(h.handler(request())).resolves.toMatchObject({ alreadyReviewed: true, actionStatus: "approved", reviewerName: "First" });
+    expect(h.get(JR)).toBeUndefined();
+    expect(h.get(SECOND)).toMatchObject({ actionStatus: "approved", reviewerName: "First" });
+  });
+  test.each([["with rejectedAt", NOW - 2 * 60 * 60 * 1000], ["without rejectedAt", undefined]])("[退修 r2] legacy-path rejection (%s), then review: central doc becomes rejected with cooldown", async (_name, rejectedAt) => {
+    const seed = base(); seed[JR] = pendingJr();
+    seed[INBOX] = message({ actionStatus: "rejected", reviewerName: "First", rejectedAt });
+    seed[SECOND] = message({ actionStatus: "rejected", reviewerName: "First", rejectedAt });
+    const h = harness(seed);
+    await expect(h.handler(request())).resolves.toMatchObject({
+      alreadyReviewed: true, actionStatus: "rejected", reviewerName: "First", notification: null,
+    });
+    const reviewedAt = rejectedAt ?? NOW;
+    expect(h.get(JR)).toEqual({
+      applicantUid: "applicant", groupId: GROUP, previousGroupIds: [], deliveredTo: ["owner", "staff"],
+      requestedAt: FakeTimestamp.fromMillis(NOW - 3 * DAY), status: "rejected",
+      reviewedAt: FakeTimestamp.fromMillis(reviewedAt), reviewerName: "First", expiresAt: FakeTimestamp.fromMillis(reviewedAt + 30 * DAY),
+    });
+    // reviewedAt 在 24 小時內 → 投遞端會回 JOIN_REQUEST_COOLDOWN（見 team-join-request-delivery 測試）。
+    expect(NOW - h.get(JR).reviewedAt.toMillis()).toBeLessThan(DAY);
+    expect(opLogs(h)).toEqual([]);
+  });
+  test("[退修 r2] central doc whose rounds do not include the reviewed round is left untouched", async () => {
+    const seed = base(); seed[JR] = pendingJr({ groupId: "tjr_1700000050000_round2" });
+    seed[INBOX] = message({ actionStatus: "approved", reviewerName: "First" });
+    const h = harness(seed), before = h.get(JR);
+    await expect(h.handler(request())).resolves.toMatchObject({ alreadyReviewed: true, actionStatus: "approved" });
+    expect(h.get(JR)).toEqual(before);
+  });
+  test("[退修 r2] ignored-only round without a central doc: nothing reconciled", async () => {
+    const seed = base(); seed[INBOX] = message({ actionStatus: "ignored", reviewerName: "Old" });
+    const h = harness(seed);
+    await expect(h.handler(request())).resolves.toMatchObject({ alreadyReviewed: true, actionStatus: "ignored" });
+    expect(h.state.writes.some(w => w.path === JR)).toBe(false);
+  });
 
   test("alreadyReviewed returns the first reviewer's name", async () => {
     const h = harness(); h.change(INBOX, { actionStatus: "approved", reviewerName: "First" });

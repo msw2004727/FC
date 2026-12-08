@@ -11,6 +11,7 @@ const vm = require('vm');
 const fields = require('../../functions/notification-fields');
 const { resolveTeamSnapshot } = require('../../functions/team-membership-core');
 const { createTeamJoinRequestDelivery } = require('../../functions/team-join-request-delivery');
+const { normalizeMembership } = require('../../functions/team-join-review');
 // club-unify §10：入隊申請交易用的 Timestamp 替身（本檔的 deliverToInbox 測試只需 fromMillis）。
 const Timestamp = { fromMillis: (ms) => ({ ms, toMillis: () => ms }) };
 const { createNotificationGuards } = require('../../functions/notification-guards');
@@ -797,6 +798,7 @@ describe('deliverToInbox 防護（顯示欄位由伺服器決定與節流）', (
       resolveTeamSnapshot,
       // club-unify §10：deliverToInbox 區段新增入隊申請交易工廠（index.js 模組層建立）。
       createTeamJoinRequestDelivery,
+      normalizeMembership,
       Timestamp,
       ...createRelationSandbox({ db: env.db, guards: env.guards }),
     };

@@ -19,6 +19,7 @@ const { createNotificationGuards } = require('../../functions/notification-guard
 const { createRelationSandbox } = require('./notification-guards-test-helpers');
 const { resolveTeamSnapshot } = require('../../functions/team-membership-core');
 const { createTeamJoinRequestDelivery } = require('../../functions/team-join-request-delivery');
+const { normalizeMembership } = require('../../functions/team-join-review');
 
 // ===========================================================================
 // Constants extracted from functions/index.js:27-74
@@ -3848,6 +3849,7 @@ describe('syncGroupActionStatus caller authorization', () => {
   }
 
   function cloneDeep(value) {
+    if (value instanceof SyncTimestamp) return value;
     if (Array.isArray(value)) return value.map(cloneDeep);
     if (!value || typeof value !== 'object') return value;
     return Object.entries(value).reduce((copy, [k, v]) => {
@@ -3864,8 +3866,10 @@ describe('syncGroupActionStatus caller authorization', () => {
   }
 
   // ASSUMPTION: inbox items are { path: 'users/{uid}/inbox/{msgId}', data: { ...meta } }
-  function createSyncGroupMemoryDb({ inbox = [], teams = {}, tournaments = {}, failQuery = false, ignoreQueryFilters = false } = {}) {
+  function createSyncGroupMemoryDb({ inbox = [], teams = {}, tournaments = {}, failQuery = false, ignoreQueryFilters = false, joinRequests = {} } = {}) {
     const inboxDocs = inbox.map(item => ({ path: item.path, data: cloneDeep(item.data) }));
+    // 退修 r2：集中文件 teams/{文件代號}/joinRequests/{uid}（key 為完整路徑），供對帳交易讀寫。
+    const joinRequestsMap = new Map(Object.entries(joinRequests).map(([k, v]) => [k, cloneDeep(v)]));
     const teamsMap = new Map(Object.entries(teams).map(([k, v]) => [k, cloneDeep(v)]));
     const tournamentsMap = new Map(Object.entries(tournaments).map(([k, v]) => [k, cloneDeep(v)]));
     const db = { commits: [] };
@@ -3924,7 +3928,11 @@ describe('syncGroupActionStatus caller authorization', () => {
         }
         if (name === 'teams') {
           const data = teamsMap.get(id);
-          return { id, async get() { return makeTeamSnap(id, data, !!data); } };
+          return {
+            id,
+            async get() { return makeTeamSnap(id, data, !!data); },
+            collection: sub => ({ doc: docId => ({ id: docId, path: `teams/${id}/${sub}/${docId}` }) }),
+          };
         }
         const data = tournamentsMap.get(id);
         return { id, async get() { return makeTournamentSnap(id, data, !!data); } };
@@ -3968,11 +3976,35 @@ describe('syncGroupActionStatus caller authorization', () => {
       };
     };
 
+    db.runTransaction = async (callback) => {
+      const writes = [];
+      const tx = {
+        async get(ref) {
+          const data = joinRequestsMap.get(ref.path);
+          return { exists: !!data, data: () => cloneDeep(data) };
+        },
+        set(ref, data) { writes.push(() => joinRequestsMap.set(ref.path, cloneDeep(data))); },
+        delete(ref) { writes.push(() => joinRequestsMap.delete(ref.path)); },
+      };
+      const result = await callback(tx);
+      writes.forEach(apply => apply());
+      return result;
+    };
+
     db._inboxDocs = inboxDocs;
+    db._teamsMap = teamsMap;
+    db._joinRequests = joinRequestsMap;
     return db;
   }
 
-  function loadSyncGroupActionStatus(db, access, consoleImpl = console) {
+  class SyncTimestamp {
+    constructor(ms) { this.ms = ms; }
+    static fromMillis(ms) { return new SyncTimestamp(ms); }
+    toMillis() { return this.ms; }
+  }
+  const SYNC_NOW = 1800000000000;
+
+  function loadSyncGroupActionStatus(db, access, consoleImpl = console, deliveryOverride = null) {
     const normalizeRoleSource = readSourceBetween('function normalizeRole(', 'function normalizeBuiltInRole');
     const teamDocSources = readSourceBetween('async function getTeamDocByTeamId(', 'function isRoleAdminOrAbove');
     const roleAdminSources = readSourceBetween('function isRoleAdminOrAbove', 'function getEduCourseRosterAgentUids');
@@ -3990,6 +4022,21 @@ describe('syncGroupActionStatus caller authorization', () => {
       resolveTeamSnapshot,
       exports: {},
       console: consoleImpl,
+      // 退修 r2：副本更新後的集中文件對帳用真實模組；team 以文件代號或公開代號解析（同 resolveTeamSnapshot 語意）。
+      DELIVER_INBOX_SAFE_ID_RE: /^[A-Za-z0-9_-]{1,120}$/,
+      teamJoinRequestDelivery: deliveryOverride || createTeamJoinRequestDelivery({
+        db,
+        HttpsError: TestHttpsError,
+        Timestamp: SyncTimestamp,
+        getTeamDocByTeamIdInTransaction: async (_tx, teamId) => {
+          if (!db._teamsMap) return null;
+          if (db._teamsMap.has(teamId)) return { docId: teamId, data: cloneDeep(db._teamsMap.get(teamId)) };
+          const hit = [...db._teamsMap.entries()].find(([, data]) => data && data.id === teamId);
+          return hit ? { docId: hit[0], data: cloneDeep(hit[1]) } : null;
+        },
+        isTeamStaffForData: () => true,
+        now: () => SYNC_NOW,
+      }),
     };
     vm.runInNewContext(`
       ${normalizeRoleSource}
@@ -4492,6 +4539,97 @@ describe('syncGroupActionStatus caller authorization', () => {
     })).rejects.toMatchObject({ code: 'internal' });
     expect(db.commits.length).toBe(0);
   });
+  // 退修 r2：舊前端（官方俱樂部直寫＋本函式）把副本改成 approved／rejected 後，同步對帳集中文件；ignored 不動。
+  describe('[退修 r2] central join request reconcile', () => {
+    const G = 'tjr_1800000000000_abc1';
+    const JR_PATH = 'teams/t1/joinRequests/uid-app';
+    const copy = (patch = {}) => ({
+      ...teamJoinDoc('t1', G, { applicantUid: 'uid-app' }), fromUid: 'uid-app', ...patch,
+    });
+    const pendingJr = (patch = {}) => ({
+      applicantUid: 'uid-app', groupId: G, previousGroupIds: [], deliveredTo: ['uid-captain', 'uid-coach'],
+      status: 'pending', requestedAt: SyncTimestamp.fromMillis(SYNC_NOW - 3600000),
+      reviewedAt: null, reviewerName: null, expiresAt: null, ...patch,
+    });
+    const setup = (jr = pendingJr(), inboxPatch = {}) => createSyncGroupMemoryDb({
+      inbox: [
+        { path: 'users/uid-captain/inbox/m1', data: copy(inboxPatch) },
+        { path: 'users/uid-coach/inbox/m2', data: copy(inboxPatch) },
+      ],
+      teams: { t1: { id: 't1', captainUid: 'uid-captain', coachUids: ['uid-coach'] } },
+      joinRequests: jr ? { [JR_PATH]: jr } : {},
+    });
+    const run = (db, newStatus, deliveryOverride, consoleImpl) => loadSyncGroupActionStatus(
+      db, makeAccess('user', []), consoleImpl, deliveryOverride,
+    ).callable.handler({ auth: { uid: 'uid-captain' }, data: { groupId: G, newStatus, reviewerName: 'Capt' } });
+
+    test('approved: copies updated and pending central doc deleted', async () => {
+      const db = setup();
+      await expect(run(db, 'approved')).resolves.toEqual({ success: true, updated: 2 });
+      expect(db._inboxDocs.every(i => i.data.actionStatus === 'approved')).toBe(true);
+      expect(db._joinRequests.has(JR_PATH)).toBe(false);
+    });
+
+    test('rejected: central doc becomes rejected with reviewedAt now, reviewerName and 30-day expiry', async () => {
+      const db = setup();
+      await expect(run(db, 'rejected')).resolves.toEqual({ success: true, updated: 2 });
+      expect(db._joinRequests.get(JR_PATH)).toEqual({
+        ...pendingJr(), status: 'rejected', reviewedAt: SyncTimestamp.fromMillis(SYNC_NOW), reviewerName: 'Capt',
+        expiresAt: SyncTimestamp.fromMillis(SYNC_NOW + 30 * 24 * 3600000),
+      });
+    });
+
+    test('ignored: copies updated, central doc untouched', async () => {
+      const db = setup();
+      await expect(run(db, 'ignored')).resolves.toEqual({ success: true, updated: 2 });
+      expect(db._inboxDocs.every(i => i.data.actionStatus === 'ignored')).toBe(true);
+      expect(db._joinRequests.get(JR_PATH)).toEqual(pendingJr());
+    });
+
+    test('rounds not containing this groupId: central doc untouched', async () => {
+      const other = pendingJr({ groupId: 'tjr_1800000099999_new1' });
+      const db = setup(other);
+      await run(db, 'rejected');
+      expect(db._joinRequests.get(JR_PATH)).toEqual(other);
+    });
+
+    test('copies whose fromUid is not the applicant are not reconciled', async () => {
+      const db = setup(pendingJr(), { fromUid: 'uid-forger' });
+      await run(db, 'approved');
+      expect(db._joinRequests.get(JR_PATH)).toEqual(pendingJr());
+    });
+
+    test('one reconcile per applicant even with several copies', async () => {
+      const db = setup();
+      const reconcileAfterGroupSync = jest.fn(async () => ({ reconciled: true }));
+      await run(db, 'approved', { reconcileAfterGroupSync });
+      expect(reconcileAfterGroupSync).toHaveBeenCalledTimes(1);
+      expect(reconcileAfterGroupSync).toHaveBeenCalledWith({
+        teamId: 't1', applicantUid: 'uid-app', groupId: G, newStatus: 'approved', reviewerName: 'Capt',
+      });
+    });
+
+    test('reconcile failure is logged only; response and copy updates unchanged', async () => {
+      const consoleImpl = { ...makeConsole(), errors: [] };
+      consoleImpl.error = (...args) => consoleImpl.errors.push(args);
+      const db = setup();
+      const reconcileAfterGroupSync = jest.fn(async () => { throw Object.assign(new Error('boom uid-app'), { code: 'unavailable' }); });
+      await expect(run(db, 'rejected', { reconcileAfterGroupSync }, consoleImpl)).resolves.toEqual({ success: true, updated: 2 });
+      expect(db._inboxDocs.every(i => i.data.actionStatus === 'rejected')).toBe(true);
+      expect(consoleImpl.errors).toHaveLength(1);
+      expect(JSON.stringify(consoleImpl.errors)).not.toContain('uid-app');
+    });
+
+    test('authorization unchanged: non-staff without permission is denied before any reconcile', async () => {
+      const db = setup();
+      const reconcileAfterGroupSync = jest.fn();
+      await expect(loadSyncGroupActionStatus(db, makeAccess('user', []), console, { reconcileAfterGroupSync }).callable.handler({
+        auth: { uid: 'uid-outsider' }, data: { groupId: G, newStatus: 'approved', reviewerName: 'X' },
+      })).rejects.toMatchObject({ code: 'permission-denied' });
+      expect(reconcileAfterGroupSync).not.toHaveBeenCalled();
+      expect(db._joinRequests.get(JR_PATH)).toEqual(pendingJr());
+    });
+  });
 });
 
 describe('deliverToInbox actionType/meta guard (T-022)', () => {
@@ -4872,6 +5010,7 @@ describe('deliverToInbox actionType/meta guard (T-022)', () => {
       resolveTeamSnapshot,
       // club-unify §10：入隊申請交易用真實模組與 Timestamp 替身。
       createTeamJoinRequestDelivery,
+      normalizeMembership,
       Timestamp: DeliverTimestamp,
       ...createRelationSandbox({ db, guards: notificationGuards }),
     };
@@ -5181,6 +5320,32 @@ describe('deliverToInbox actionType/meta guard (T-022)', () => {
       });
       await expect(send(db, 'uid_cap', 'msg_a', { teamId: 'tPublic' })).resolves.toEqual({ success: true, delivered: 1 });
       expect([...db.joinRequests.keys()]).toEqual(['teams/legacy_doc/joinRequests/uid_applicant_join']);
+    });
+
+    // 退修 r2：第一位幹部已同意（申請人已入隊）後，同一輪後面幹部的投遞照常建副本，但不重建集中文件。
+    test('[退修 r2] applicant already a member: same-round copy delivered, central doc not rebuilt', async () => {
+      const db = joinTeamDb({ uid_applicant_join: { role: 'user', name: '王小明', teamIds: ['tOther', 'tJoin'] } });
+      await expect(send(db, 'uid_coach_join', 'msg_b')).resolves.toEqual({ success: true, delivered: 1 });
+      expect(db.readInbox('uid_coach_join', 'msg_b')).not.toBeNull();
+      expect(db.joinRequestWrites).toEqual([]);
+      expect(db.joinRequests.has(JR_PATH)).toBe(false);
+    });
+
+    test('[退修 r2] member via single teamId field also skips the central doc', async () => {
+      const db = joinTeamDb({ uid_applicant_join: { role: 'user', name: '王小明', teamId: 'tJoin' } });
+      await expect(send(db, 'uid_captain_join', 'msg_a')).resolves.toEqual({ success: true, delivered: 1 });
+      expect(db.joinRequestWrites).toEqual([]);
+    });
+
+    test('[退修 r2] member but the same round was just rejected: still JOIN_REQUEST_COOLDOWN', async () => {
+      const db = joinTeamDb({ uid_applicant_join: { role: 'user', name: '王小明', teamIds: ['tJoin'] } });
+      db.joinRequests.set(JR_PATH, {
+        applicantUid: caller, groupId: TEAM_JOIN_GROUP, status: 'rejected', reviewedAt: DeliverTimestamp.fromMillis(Date.now() - 1000),
+      });
+      await expect(send(db, 'uid_captain_join', 'msg_a')).rejects.toMatchObject({
+        code: 'failed-precondition', message: 'JOIN_REQUEST_COOLDOWN', details: { retryAfterHours: 24 },
+      });
+      expect(db.appliedWrites).toHaveLength(0);
     });
 
     test('other action types do not touch joinRequests', async () => {

@@ -34,6 +34,8 @@ const { createRecountTeamMembersCallable } = require("./team-member-count");
 const { createRemoveTeamMemberCallable } = require("./team-member-removal");
 const { createSubgroupInviteCallable } = require("./subgroup-invite");
 const { createReviewTeamJoinCallable } = require("./team-join-review");
+// 退修 r2：deliverToInbox 判斷申請人是否已是成員，與 reviewTeamJoin 同一取法。
+const { normalizeMembership } = require("./team-join-review");
 const { createTeamJoinRequestDelivery } = require("./team-join-request-delivery");
 const { createUserTeamCallable } = require("./user-team-create");
 const { createTransferUserTeamCallable } = require("./team-transfer");
@@ -17422,6 +17424,8 @@ exports.deliverToInbox = onCall(
           groupId: sanitized.meta.groupId,
           inboxRef: db.collection("users").doc(targetUid).collection("inbox").doc(safeMessage.id),
           inboxMessage,
+          // 退修 r2：申請人（＝呼叫者，sanitize 已驗）交易外讀到的所屬俱樂部，判斷方式比照 reviewTeamJoin。
+          applicantTeamIds: normalizeMembership(callerData).ids,
         });
         return { success: true, delivered };
       }
@@ -17610,6 +17614,28 @@ exports.syncGroupActionStatus = onCall(
         count++;
       });
       await batch.commit();
+
+      // 退修 r2：官方俱樂部舊前端走「直寫＋本函式」，副本結案後集中文件仍 pending。副本更新成功後 best-effort 對帳；
+      // 現行是 batch（授權讀取在交易外），不改成交易，失敗只記 log、不改回應。只認 fromUid＝meta.applicantUid 的副本。
+      if (newStatus === "approved" || newStatus === "rejected") {
+        const targets = new Map();
+        snapshot.docs.forEach(doc => {
+          const data = doc.data() || {};
+          const teamId = String(data.meta?.teamId || "").trim();
+          const applicantUid = data.meta?.applicantUid;
+          if (data.actionType !== "team_join_request" || !DELIVER_INBOX_SAFE_ID_RE.test(teamId)
+            || typeof applicantUid !== "string" || !DELIVER_INBOX_SAFE_ID_RE.test(applicantUid)
+            || data.fromUid !== applicantUid) return;
+          targets.set(`${teamId}/${applicantUid}`, { teamId, applicantUid });
+        });
+        for (const { teamId, applicantUid } of targets.values()) {
+          try {
+            await teamJoinRequestDelivery.reconcileAfterGroupSync({ teamId, applicantUid, groupId, newStatus, reviewerName });
+          } catch (reconcileErr) {
+            console.error("[syncGroupActionStatus] joinRequest reconcile failed", { code: reconcileErr?.code || null });
+          }
+        }
+      }
 
       return { success: true, updated: count };
     } catch (err) {

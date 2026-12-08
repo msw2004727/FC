@@ -12,6 +12,8 @@
 const COOLDOWN_MS = 24 * 60 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
 const MAX_PREVIOUS_GROUP_IDS = 5;
+// 與 team-join-review.js REJECTED_TTL_MS 同值：被拒文件 30 天後由 TTL 清除。
+const REJECTED_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 // 與 deliverToInbox 的 DELIVER_INBOX_TEAM_JOIN_GROUP_RE 相同。
 const GROUP_ID_RE = /^tjr_\d{10,16}_[a-z0-9]{1,8}$/;
 
@@ -30,7 +32,7 @@ function remainingHours(since, nowMs) {
 function createTeamJoinRequestDelivery({
   db, HttpsError, Timestamp, getTeamDocByTeamIdInTransaction, isTeamStaffForData, now = Date.now,
 }) {
-  async function deliver({ targetUid, applicantUid, teamId, groupId, inboxRef, inboxMessage }) {
+  async function deliver({ targetUid, applicantUid, teamId, groupId, inboxRef, inboxMessage, applicantTeamIds = [] }) {
     // 交易內只丟 HttpsError；ABORTED 原樣往外，保留 SDK 重試。
     return db.runTransaction(async tx => {
       const nowMs = now();
@@ -45,6 +47,22 @@ function createTeamJoinRequestDelivery({
       const jrRef = db.collection("teams").doc(team.docId).collection("joinRequests").doc(applicantUid);
       const jrSnap = await tx.get(jrRef);
       const jr = jrSnap.exists ? (jrSnap.data() || {}) : null;
+
+      // 退修 r2（取代「一律建／改集中文件」）：申請人已是本隊成員（例如第一位幹部已同意、後面幹部的投遞才到），
+      // 不建也不改集中文件，副本照常投遞；只有同一輪剛被拒時照舊回冷卻。
+      const publicId = typeof team.data?.id === "string" ? team.data.id : "";
+      const applicantIsMember = Array.isArray(applicantTeamIds)
+        && applicantTeamIds.some(id => id === team.docId || id === teamId || (publicId && id === publicId));
+      if (applicantIsMember) {
+        if (jr && jr.status === "rejected" && jr.groupId === groupId) {
+          const retryAfterHours = remainingHours(jr.reviewedAt, nowMs);
+          if (retryAfterHours > 0) {
+            throw new HttpsError("failed-precondition", "JOIN_REQUEST_COOLDOWN", { retryAfterHours });
+          }
+        }
+        tx.create(inboxRef, inboxMessage);
+        return { delivered: 1 };
+      }
 
       const fresh = () => ({
         applicantUid,
@@ -93,7 +111,39 @@ function createTeamJoinRequestDelivery({
       return { delivered: 1 };
     });
   }
-  return { deliver };
+
+  // 退修 r2：syncGroupActionStatus 把某輪 pending 副本改成 approved／rejected 後的集中文件對帳（best-effort，由呼叫端吞錯）。
+  // 只在集中文件仍 pending、申請人相符、輪次清單包含這一輪時才動：approved 刪除；rejected 改成 rejected 並起算冷卻。
+  async function reconcileAfterGroupSync({ teamId, applicantUid, groupId, newStatus, reviewerName }) {
+    if (newStatus !== "approved" && newStatus !== "rejected") return { reconciled: false };
+    return db.runTransaction(async tx => {
+      const nowMs = now();
+      const team = await getTeamDocByTeamIdInTransaction(tx, teamId);
+      if (!team) return { reconciled: false };
+      const jrRef = db.collection("teams").doc(team.docId).collection("joinRequests").doc(applicantUid);
+      const jrSnap = await tx.get(jrRef);
+      const jr = jrSnap.exists ? (jrSnap.data() || {}) : null;
+      if (!jr || jr.status !== "pending" || jr.applicantUid !== applicantUid) return { reconciled: false };
+      if (!groupIdList([jr.groupId, ...groupIdList(jr.previousGroupIds)]).includes(groupId)) return { reconciled: false };
+      if (newStatus === "approved") {
+        tx.delete(jrRef);
+      } else {
+        tx.set(jrRef, {
+          applicantUid,
+          groupId: jr.groupId,
+          previousGroupIds: jr.previousGroupIds ?? [],
+          deliveredTo: jr.deliveredTo ?? [],
+          requestedAt: jr.requestedAt ?? null,
+          status: "rejected",
+          reviewedAt: Timestamp.fromMillis(nowMs),
+          reviewerName: typeof reviewerName === "string" ? reviewerName : "",
+          expiresAt: Timestamp.fromMillis(nowMs + REJECTED_TTL_MS),
+        });
+      }
+      return { reconciled: true };
+    });
+  }
+  return { deliver, reconcileAfterGroupSync };
 }
 
 module.exports = { createTeamJoinRequestDelivery, COOLDOWN_MS };
