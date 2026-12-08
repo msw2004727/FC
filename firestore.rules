@@ -61,6 +61,12 @@ service cloud.firestore {
         && authRole() == 'super_admin';
     }
 
+    // 好友申請 frq_、關注通知 flw_ 只由 socialAction（Admin SDK）寫；客戶端（含管理員）只能改已讀與刪除。
+    // 前綴清單須與 functions/index.js DELIVER_INBOX_RESERVED_ID_RE 的 frq_／flw_ 分支一致（tests/unit/social-inbox-reserved-id.test.js 鎖住）。
+    function isServerOnlyInboxId(msgId) {
+      return msgId.matches('^(frq|flw)_.*');
+    }
+
 
     function hasUserPermissionGrantForUid(uid, perm) {
       let grantPath = /databases/$(database)/documents/userPermissionGrants/$(uid);
@@ -2030,9 +2036,11 @@ service cloud.firestore {
       match /inbox/{msgId} {
         allow create: if false;  // 所有寫入透過 Cloud Function (Admin SDK)
         allow read: if isOwner(userId);
-        allow update: if (isOwner(userId)
+        // 2026-12-08 好友／關注：管理員改任意欄位限縮為非 frq_／flw_；frq_／flw_ 管理員也只能改已讀與刪除
+        // （取代 build-spec A.2 字面版「|| (isAdmin() && !isServerOnlyInboxId)」，因字面版連管理員改已讀也擋，與 A.4 測試表、顧問 §3.1429 第 1 點不符）。
+        allow update: if ((isOwner(userId) || isAdmin())
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read', 'readAt']))
-          || isAdmin();
+          || (isAdmin() && !isServerOnlyInboxId(msgId));
         allow delete: if isOwner(userId) || isAdmin();
       }
 
@@ -2946,6 +2954,25 @@ service cloud.firestore {
         || canManageAutoExpSiteConfig(docId)
         || canUpdateNotificationFeatureFlags(docId));
       allow delete: if false;
+    }
+
+    // ═══════════════════════════════════════════
+    //  Social Graph（好友／關注，2026-12-08）
+    //  只有本人可讀自己的名單（管理員也不行）；所有寫入只走 socialAction（Admin SDK）。
+    //  friendRequests/{fromUid}__{toUid} 伺服器專用，客戶端一律拒絕。
+    // ═══════════════════════════════════════════
+    match /socialGraph/{uid} {
+      allow get: if isOwner(uid);
+      allow list: if false;
+      allow write: if false;
+      match /meta/{docId} {
+        allow get: if isOwner(uid);
+        allow list, write: if false;
+      }
+    }
+
+    match /friendRequests/{reqId} {
+      allow read, write: if false;
     }
 
     // ═══════════════════════════════════════════
