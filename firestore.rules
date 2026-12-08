@@ -2262,7 +2262,7 @@ service cloud.firestore {
       function isScopedTeamUpdateSafe() {
         let changed = request.resource.data.diff(resource.data).affectedKeys();
         return !changed.hasAny([
-            'id', 'creatorUid', 'ownerUid', 'createdVia',
+            'id', 'creatorUid', 'ownerUid', 'createdVia', 'joinGate', // 12-08 俱樂部加入開關 G2：joinGate 只經 Callable clubJoinGate 寫
             'captainUid', 'active', 'pinned', 'pinOrder', 'attentionEffectEnabled', 'attentionEffectColor',
             'teamExp', 'viewCount', 'views', 'wins', 'draws', 'losses', 'gf', 'ga', 'history',
             // T-090i：教學旗標與 createUserTeam 一致（建立時就拒絕 eduSettings），A 也會把 isTeaching／educationTag 當教學。
