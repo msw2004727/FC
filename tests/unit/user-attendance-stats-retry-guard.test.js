@@ -4,7 +4,7 @@ const {
   calculateUserAttendanceSummary,
   createUserAttendanceStatsExports,
 } = require('../../functions/user-attendance-stats');
-const { computeUserAttendanceStats } = require('../../functions/user-attendance-stats-core');
+const { buildCoEventDigest, computeUserAttendanceStats } = require('../../functions/user-attendance-stats-core');
 
 const UID = 'U1234567890abcdef';
 const NOW = Date.parse('2026-11-12T10:00:00Z');
@@ -206,6 +206,7 @@ describe('O4 stats trigger stale-event guard', () => {
       countedIncompleteCount: core.countedIncompleteCount,
       countedNoShowCount: core.countedNoShowCount,
       countedSince: core.countedSince,
+      ...buildCoEventDigest({ eventIds: core.expectedEventIds, events: data.events }),
       updatedAt: 'now-ts',
     });
     const direct = await calculateUserAttendanceSummary({

@@ -8,7 +8,7 @@ const {
   isCompanion,
   normalizeText,
 } = require("./user-attendance-stats-core");
-const { ATTENDANCE_FLAG_COLLECTION, SUMMARY_COLLECTION, safeUid } = require("./user-attendance-stats");
+const { ATTENDANCE_FLAG_COLLECTION, SUMMARY_COLLECTION, buildSummaryPayload, safeUid } = require("./user-attendance-stats");
 
 const V2_FIELDS = [
   "participatedCount",
@@ -49,7 +49,9 @@ function sameSummary(current, next) {
     && Number(current?.completedCount || 0) === next.completedCount
     && Number(current?.attendRate || 0) === next.attendRate
     && V2_FIELDS.every((field) => Number(current?.[field] || 0) === next[field])
-    && normalizeText(current?.countedSince) === next.countedSince;
+    && normalizeText(current?.countedSince) === next.countedSince
+    && normalizeText(current?.coEvents) === normalizeText(next.coEvents)
+    && (current?.coEventsCapped === true) === (next.coEventsCapped === true);
 }
 
 async function loadInputs() {
@@ -114,21 +116,8 @@ function buildSummaries(input) {
       attendanceRecords: attendanceByUid.get(uid) || [],
       attendanceFlags: input.attendanceFlags,
     });
-    summaries.push({
-      uid,
-      sourceVersion: SOURCE_VERSION,
-      expectedCount: result.expectedCount,
-      attendedCount: result.attendedCount,
-      completedCount: result.completedCount,
-      attendRate: result.attendRate,
-      participatedCount: result.participatedCount,
-      countedCount: result.countedCount,
-      countedCompletedCount: result.countedCompletedCount,
-      countedIncompleteCount: result.countedIncompleteCount,
-      countedNoShowCount: result.countedNoShowCount,
-      countedSince: result.countedSince,
-      updatedAt,
-    });
+    // 2026-12-09：改用 Functions 同一個組 payload 的函式（含 coEvents），取代原本這裡自己組欄位，避免兩個寫入者口徑分歧（顧問 §3.1467）。
+    summaries.push(buildSummaryPayload(uid, result, updatedAt, input.events));
   });
   return summaries;
 }

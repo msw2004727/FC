@@ -202,7 +202,7 @@ describe('user attendance stats v2 counted fields', () => {
   });
   const flags = (...docIds) => new Map(docIds.map((docId) => [docId, true]));
 
-  test('source version is 2 and old fields keep their meaning', () => {
+  test('source version is 3 and old fields keep their meaning', () => {
     const result = calculate({
       events: [endedAfter()],
       registrations: [confirmed()],
@@ -210,9 +210,9 @@ describe('user attendance stats v2 counted fields', () => {
       attendanceFlags: flags('doc-e1'),
       since,
     });
-    expect(SOURCE_VERSION).toBe(2);
+    expect(SOURCE_VERSION).toBe(3);
     expect(result).toMatchObject({
-      sourceVersion: 2,
+      sourceVersion: 3,
       expectedCount: 1,
       attendedCount: 1,
       completedCount: 0,

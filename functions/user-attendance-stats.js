@@ -2,6 +2,7 @@
 
 const {
   SOURCE_VERSION,
+  buildCoEventDigest,
   collectRelevantEventIds,
   computeUserAttendanceStats,
   isCompanion,
@@ -113,7 +114,19 @@ async function loadUserAttendanceStatsInput({ db, uid }) {
   return { uid: targetUid, events, registrations, activityRecords, attendanceRecords, attendanceFlags };
 }
 
-function buildSummaryPayload(uid, result, updatedAt) {
+// 好友「一起參與」雜湊串：只有這一段包 try/catch；失敗時不寫這兩個欄位（前端顯示「—」），其他欄位照寫（顧問 §3.1467）。
+function safeCoEventFields(result, events) {
+  try {
+    return buildCoEventDigest({ eventIds: result?.expectedEventIds, events });
+  } catch (error) {
+    console.warn("[userAttendanceStats] coEvents digest skipped", {
+      error: normalizeText(error?.message || error).slice(0, 200),
+    });
+    return {};
+  }
+}
+
+function buildSummaryPayload(uid, result, updatedAt, events) {
   return {
     uid,
     sourceVersion: SOURCE_VERSION,
@@ -127,6 +140,7 @@ function buildSummaryPayload(uid, result, updatedAt) {
     countedIncompleteCount: result.countedIncompleteCount,
     countedNoShowCount: result.countedNoShowCount,
     countedSince: result.countedSince,
+    ...safeCoEventFields(result, events),
     updatedAt,
   };
 }
@@ -134,7 +148,7 @@ function buildSummaryPayload(uid, result, updatedAt) {
 async function calculateUserAttendanceSummary({ db, Timestamp, uid }) {
   const input = await loadUserAttendanceStatsInput({ db, uid });
   const result = computeUserAttendanceStats(input);
-  return buildSummaryPayload(input.uid, result, Timestamp.now());
+  return buildSummaryPayload(input.uid, result, Timestamp.now(), input.events);
 }
 
 async function rebuildUserAttendanceSummary({ db, Timestamp, uid }) {
@@ -506,6 +520,7 @@ module.exports = {
   MAX_RETRY_EVENT_AGE_MS,
   QUEUE_COLLECTION,
   SUMMARY_COLLECTION,
+  buildSummaryPayload,
   calculateUserAttendanceSummary,
   createUserAttendanceStatsExports,
   enqueueUserAttendanceStats,
