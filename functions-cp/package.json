@@ -15,7 +15,9 @@
         "test:rules:unit": "vitest run -c vitest.rules.config.ts",
         "test:rules": "firebase emulators:exec --config firebase.rules-test.json --only firestore --project demo-cp-rules \"npm run test:rules:unit\"",
         "test:emu:unit": "vitest run -c vitest.emu.config.ts",
-        "test:emu": "firebase emulators:exec --config firebase.rules-test.json --only firestore --project demo-cp-rules \"npm run test:emu:unit\""
+        "test:emu": "firebase emulators:exec --config firebase.rules-test.json --only firestore --project demo-cp-rules \"npm run test:emu:unit\"",
+        "test:sim:unit": "vitest run -c vitest.sim.config.ts",
+        "test:sim": "firebase emulators:exec --config firebase.rules-test.json --only firestore --project demo-cp-rules \"npm run test:sim:unit\""
     },
     "devDependencies": {
         "@types/node": "^22",

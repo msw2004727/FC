@@ -62,6 +62,8 @@ jobs:
           - { name: emu-2, run: 'npx firebase emulators:exec --config firebase.rules-test.json --only firestore --project demo-cp-rules "npx vitest run -c vitest.emu.config.ts --shard=2/4"' }
           - { name: emu-3, run: 'npx firebase emulators:exec --config firebase.rules-test.json --only firestore --project demo-cp-rules "npx vitest run -c vitest.emu.config.ts --shard=3/4"' }
           - { name: emu-4, run: 'npx firebase emulators:exec --config firebase.rules-test.json --only firestore --project demo-cp-rules "npx vitest run -c vitest.emu.config.ts --shard=4/4"' }
+          # 全流程模擬劇本（第 1 批起；本機單次約 75～100 秒）
+          - { name: sim, run: 'npm run test:sim' }
     name: cp-emulator (${{ matrix.name }})
     steps:
       - uses: actions/checkout@v6
