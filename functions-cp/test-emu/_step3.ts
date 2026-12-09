@@ -7,7 +7,7 @@ import { handleCpEntry } from '../src/cp/entry.js';
 import { handleCpHost } from '../src/cp/host.js';
 import { handleMatchWritten } from '../src/cp/match-trigger.js';
 import type { CpDeps } from '../src/cp/context.js';
-import { ADMIN, DAY, TESTER, call, createInput, makeDeps, ok, type Who } from './_cp.js';
+import { ADMIN, DAY, TESTER, call, createInput, makeDeps, meetRosterMin, ok, type Who } from './_cp.js';
 
 /** 開賽後（首場＝現在＋20 天），登錄比分要在開賽時間之後 */
 export const LATER = 25 * DAY;
@@ -40,6 +40,7 @@ export async function setupComp(teams: string[], opts: { host?: Who } = {}): Pro
     enIdOf[teams[i]] = r.enId;
     await ok(call(handleCpEntry, ADMIN, { action: 'reviewEntry', cid, enId: r.enId, decision: 'approve' }));
   }
+  await meetRosterMin(cid);
   await ok(call(handleCpEntry, ADMIN, { action: 'lockRosters', cid }));
   const comp = (await db.doc(`competitions/${cid}`).get()).data()!;
   const first = comp.firstMatchAt.toMillis();

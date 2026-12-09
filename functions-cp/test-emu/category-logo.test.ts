@@ -238,8 +238,8 @@ describe('讀取預算（§3.264）', () => {
     await alignQuota(cid);
     const meter = new ReadMeter();
     await ok(call(handleCpEntry, ADMIN, { action: 'lockRosters', cid }, makeDeps(0, meter)));
-    // 管理員：閘門 1＋賽事 1＋主辦 0＋組別 2＋待審空查詢 1（籤位模型 S2 階段 A）＋已核准空查詢 1＋需調整空查詢 1（定稿 4.3 fixNeeded 檢查）
-    expect(meter.reads).toBe(7);
+    // 管理員：閘門 1＋賽事 1＋主辦 0＋組別 2＋待審空查詢 1（籤位模型 S2 階段 A）＋已核准空查詢 1＋需調整空查詢 1（定稿 4.3 fixNeeded 檢查）＋名單人數下限的已核准空查詢 1（站長 12-09）
+    expect(meter.reads).toBe(8);
   });
 
   it('lockRosters：兩支不同的已核准隊伍各讀 1 次，且不超過組別隊數上限', async () => {
@@ -261,9 +261,9 @@ describe('讀取預算（§3.264）', () => {
     const teams = 2;
     expect(teams).toBeLessThanOrEqual(maxTeamsSum);
     expect(approved).toBeLessThanOrEqual(maxTeamsSum);
-    // 閘門 1＋賽事 1＋主辦 0＋組別 2＋待審空查詢 1（籤位模型 S2 階段 A）＋需調整空查詢 1（定稿 4.3）＋查詢筆數＋每隊 1
-    expect(meter.reads).toBe(1 + 1 + 0 + 4 + approved + teams);
-    expect(meter.reads).toBeLessThanOrEqual(1 + 1 + 0 + 4 + maxTeamsSum + maxTeamsSum);
+    // 閘門 1＋賽事 1＋主辦 0＋組別 2＋待審空查詢 1（籤位模型 S2 階段 A）＋需調整空查詢 1（定稿 4.3）＋名單人數下限查詢筆數（站長 12-09）＋隊徽查詢筆數＋每隊 1
+    expect(meter.reads).toBe(1 + 1 + 0 + 4 + approved + approved + teams);
+    expect(meter.reads).toBeLessThanOrEqual(1 + 1 + 0 + 4 + maxTeamsSum + maxTeamsSum + maxTeamsSum);
     expect(maxTeamsSum).toBeLessThanOrEqual(LIMITS.divisionsMax * LIMITS.teamsMax);
   });
 
@@ -281,8 +281,8 @@ describe('讀取預算（§3.264）', () => {
     await alignQuota(cid);
     const meter = new ReadMeter();
     await ok(call(handleCpEntry, ADMIN, { action: 'lockRosters', cid }, makeDeps(0, meter)));
-    // 組別 2＋待審空查詢 1（籤位模型 S2 階段 A）＋需調整空查詢 1（定稿 4.3）、查詢 2 筆、隊伍 1
-    expect(meter.reads).toBe(1 + 1 + 0 + 4 + 2 + 1);
+    // 組別 2＋待審空查詢 1（籤位模型 S2 階段 A）＋需調整空查詢 1（定稿 4.3）、名單人數下限查詢 2 筆（站長 12-09）、隊徽查詢 2 筆、隊伍 1
+    expect(meter.reads).toBe(1 + 1 + 0 + 4 + 2 + 2 + 1);
     expect((await adminDb().doc(`competitions/${cid}/entries/${a.enId}`).get()).get('teamLogo')).toBe(LOGO_A);
     expect((await adminDb().doc(`competitions/${cid}/entries/${b.enId}`).get()).get('teamLogo')).toBe(LOGO_A);
   });

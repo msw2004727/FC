@@ -1421,6 +1421,8 @@ export async function unconfirmRoster(deps: CpDeps, caller: Caller, gate: GateRe
 
 // ── lockRosters（籤位模型 S2：鎖定＝抽籤補位，設計書 sched-slot §2.3；D1 先鎖再逐組補位）──────────
 const intOr0 = (v: unknown): number => (typeof v === 'number' && Number.isInteger(v) ? v : 0);
+/** ROSTERS_SHORT 錯誤最多列幾隊（其餘以 more 表示）。 */
+const ROSTERS_SHORT_NAMES_MAX = 10;
 
 /** slot 模式而且還沒有 draw（待補位）的組。 */
 function slotPending(d: { get(field: string): unknown }): boolean {
@@ -1439,7 +1441,7 @@ export async function lockRosters(deps: CpDeps, caller: Caller, gate: GateResult
     // 已發布、下架只限管理員（roster-lock.ts）
     assertRostersLockable(comp, caller);
     const dvs = await readQuery(deps, tx, deps.db.collection(`competitions/${cid}/divisions`)
-      .select('maxTeams', 'approvedCount', 'schedule').limit(LIMITS.divisionsMax));
+      .select('maxTeams', 'approvedCount', 'schedule', 'rosterMin').limit(LIMITS.divisionsMax));
     const sorted = [...dvs.docs].sort((x, y) => (x.id < y.id ? -1 : 1));
     const todo = sorted.filter(slotPending).map(d => d.id);
     if (comp.rostersLockedAt) return { lockedNow: false, todo };
@@ -1459,6 +1461,23 @@ export async function lockRosters(deps: CpDeps, caller: Caller, gate: GateResult
       // 「有沒有賽程」和 host.ts 刪組／改上限、match-trigger 同一個判斷：schedule 整包存在（Fable 補審 P3-1）
       const emptyUnscheduled = approved === 0 && d.get('schedule') == null;
       if (approved !== slots && !emptyUnscheduled) throw pre('SLOTS_UNFILLED', { dvId: d.id, approved, slots });
+    }
+    // 站長 12-09（顧問 §3.1520）：已核准隊伍名單人數要達組別下限（rosterMin，至少 1 人）才能鎖定；只看人數，名單未確認不擋。
+    // 空組沒有已核准報隊，自然放行。讀已核准報隊（上限＝各組 maxTeams 合計），不需新增索引；組別已不存在的報隊不算。
+    const minOf = new Map(sorted.map(d => [d.id, Math.max(1, intOr0(d.get('rosterMin')))]));
+    const approvedEntries = await readQuery(deps, tx, deps.db.collection(`competitions/${cid}/entries`)
+      .where('status', '==', 'approved').select('dvId', 'name', 'rosterCount').limit(LIMITS.divisionsMax * LIMITS.teamsMax));
+    const short: { dvId: string; name: string; n: number; min: number }[] = [];
+    for (const e of approvedEntries.docs) {
+      const dvId = String(e.get('dvId') ?? '');
+      const min = minOf.get(dvId);
+      const n = intOr0(e.get('rosterCount'));
+      if (min !== undefined && n < min) short.push({ dvId, name: String(e.get('name') ?? ''), n, min });
+    }
+    if (short.length > 0) {
+      short.sort((x, y) => (x.dvId === y.dvId ? (x.name < y.name ? -1 : 1) : (x.dvId < y.dvId ? -1 : 1)));
+      const names = short.slice(0, ROSTERS_SHORT_NAMES_MAX).map(t => `${t.name} ${t.n}/${t.min}`).join('、');
+      throw pre('ROSTERS_SHORT', { teams: short.length, names, more: short.length > ROSTERS_SHORT_NAMES_MAX });
     }
     const now = FieldValue.serverTimestamp();
     tx.update(deps.db.doc(`competitions/${cid}`), {

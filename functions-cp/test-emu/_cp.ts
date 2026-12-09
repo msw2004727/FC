@@ -113,4 +113,23 @@ export async function alignQuota(cid: string): Promise<void> {
   const b = adminDb().batch();
   for (const d of dvs.docs) b.update(d.ref, { maxTeams: d.get('approvedCount') ?? 0 });
   await b.commit();
+  await meetRosterMin(cid);
+}
+
+/**
+ * lockRosters 也要求已核准隊伍名單人數達組別下限（rosterMin，至少 1 人；站長 12-09，顧問 §3.1520）。
+ * 既有測試的主題不是名單人數時，鎖定前用這支把已核准報隊的 rosterCount 補到下限（只改計數，不建球員文件，不經 callable）。
+ */
+export async function meetRosterMin(cid: string): Promise<void> {
+  const db = adminDb();
+  const dvs = await db.collection(`competitions/${cid}/divisions`).get();
+  const minOf = new Map(dvs.docs.map(d => [d.id, Math.max(1, Number(d.get('rosterMin') ?? 0))]));
+  const ens = await db.collection(`competitions/${cid}/entries`).where('status', '==', 'approved').get();
+  const b = db.batch();
+  let n = 0;
+  for (const e of ens.docs) {
+    const min = minOf.get(String(e.get('dvId')));
+    if (min !== undefined && Number(e.get('rosterCount') ?? 0) < min) { b.update(e.ref, { rosterCount: min }); n++; }
+  }
+  if (n > 0) await b.commit();
 }

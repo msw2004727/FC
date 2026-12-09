@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { adminDb } from '../test-rules/_harness.js';
 import { handleCpEntry } from '../src/cp/entry.js';
 import { handleCpHost } from '../src/cp/host.js';
-import { ADMIN, TESTER, TESTER3, call, createInput, fails, ok, resetAll, type Who } from './_cp.js';
+import { ADMIN, TESTER, TESTER3, call, createInput, fails, meetRosterMin, ok, resetAll, type Who } from './_cp.js';
 import { act, later, scheduleInput, taipeiYmd, type Comp } from './_step3.js';
 
 const db = () => adminDb();
@@ -44,7 +44,8 @@ async function setup(divs: Array<{ max: number; approve: number }>): Promise<S> 
 
 const asComp = (s: S, dvId: string): Comp => ({ cid: s.cid, dvId, enIdOf: {}, nameOf: {}, days: s.days });
 const gen = (s: S, dvId: string) => call(handleCpHost, ADMIN, scheduleInput(asComp(s, dvId), {}));
-const lock = (s: S) => call(handleCpEntry, ADMIN, { action: 'lockRosters', cid: s.cid });
+// 名單人數下限不是這裡的主題：鎖定前把已核准報隊的人數補到下限（_cp.ts meetRosterMin）
+const lock = async (s: S) => { await meetRosterMin(s.cid); return call(handleCpEntry, ADMIN, { action: 'lockRosters', cid: s.cid }); };
 const shuffleAt = (phase: 'pre' | 'drawn') => (s: S, dvId: string, ver: number, who: Who = ADMIN, deps?: Parameters<typeof call>[3]) =>
   call(handleCpHost, who, { action: 'shuffleSlots', cid: s.cid, dvId, phase, ver }, deps);
 const shufflePre = shuffleAt('pre');

@@ -8,7 +8,7 @@ import { adminDb } from '../test-rules/_harness.js';
 import { handleCpEntry } from '../src/cp/entry.js';
 import { handleCpHost } from '../src/cp/host.js';
 import type { CpDeps } from '../src/cp/context.js';
-import { ADMIN, DAY, TESTER, TESTER2, TESTER3, call, createInput, fails, makeDeps, ok, resetAll, type Who } from './_cp.js';
+import { ADMIN, DAY, TESTER, TESTER2, TESTER3, call, createInput, fails, makeDeps, meetRosterMin, ok, resetAll, type Who } from './_cp.js';
 import { scheduleInput, taipeiYmd, type Comp } from './_step3.js';
 
 const db = () => adminDb();
@@ -54,7 +54,8 @@ async function setupS2(divs: Array<{ max: number; approve: number; pending?: num
 const asComp = (s: S2, dvId: string): Comp => ({ cid: s.cid, dvId, enIdOf: {}, nameOf: {}, days: s.days });
 const gen = (s: S2, dvId: string, over: Record<string, unknown> = {}, who: Who = ADMIN, deps?: CpDeps) =>
   call(handleCpHost, who, scheduleInput(asComp(s, dvId), over), deps);
-const lock = (s: S2, deps?: CpDeps, who: Who = ADMIN) => call(handleCpEntry, who, { action: 'lockRosters', cid: s.cid }, deps);
+// 名單人數下限不是這裡的主題：鎖定前把已核准報隊的人數補到下限（_cp.ts meetRosterMin）
+const lock = async (s: S2, deps?: CpDeps, who: Who = ADMIN) => { await meetRosterMin(s.cid); return call(handleCpEntry, who, { action: 'lockRosters', cid: s.cid }, deps); };
 const unlock = (s: S2, over: Record<string, unknown> = {}, deps?: CpDeps) =>
   call(handleCpEntry, ADMIN, { action: 'unlockRosters', cid: s.cid, reason: REASON, ...over }, deps);
 

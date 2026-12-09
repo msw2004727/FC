@@ -13,7 +13,7 @@ import { adminDb } from '../test-rules/_harness.js';
 import { handleCpEntry } from '../src/cp/entry.js';
 import { handleCpHost } from '../src/cp/host.js';
 import type { CpDeps } from '../src/cp/context.js';
-import { ADMIN, DAY, TESTER, alignQuota, call, createInput, fails, makeDeps, ok, resetAll } from './_cp.js';
+import { ADMIN, DAY, TESTER, alignQuota, call, createInput, fails, makeDeps, meetRosterMin, ok, resetAll } from './_cp.js';
 import { LATER, generate, matchesOf, scheduleInput, setupComp, standingOf, taipeiYmd, type Comp } from './_step3.js';
 
 const TEAMS4 = ['甲', '乙', '丙', '丁'];
@@ -153,6 +153,7 @@ describe('排賽程 1L→S2：generateSchedule 不再一併鎖定名單', () => 
 
   // S2：回傳 lockedRosters:false → filled:true（鎖定中直接補位）；稽核 lockedRosters:false → filled:true
   it('7. 已鎖定＋lockRosters:true → 照常產生（直接補位），不寫鎖定稽核、rostersLockedAt 不變', async () => {
+    await meetRosterMin(c.cid);
     await ok(call(handleCpEntry, ADMIN, { action: 'lockRosters', cid: c.cid }));
     const before = await compData(c.cid);
     const lockAudits = (await auditsOf(c.cid, 'lockRosters')).length;
@@ -253,6 +254,7 @@ async function setupMulti(divisionCount: number, opts: { host?: typeof ADMIN; te
     }
   }
   if (per < 2) await alignQuota(cid);
+  await meetRosterMin(cid);
   await ok(call(handleCpEntry, ADMIN, { action: 'lockRosters', cid }));
   const comp = await compData(cid);
   const days = [taipeiYmd(comp.firstMatchAt.toMillis()), taipeiYmd(comp.lastMatchAt.toMillis())].filter((d, i, a) => a.indexOf(d) === i);
