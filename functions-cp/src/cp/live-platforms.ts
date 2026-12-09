@@ -59,7 +59,7 @@ function platformOf(key: unknown): LivePlatform | null {
 
 /** 主辦貼的網址 → 已驗證連結；不合格回 null。 */
 export function parseLiveUrl(raw: unknown): LiveLink | null {
-  if (typeof raw !== 'string') return null;
+  if (typeof raw !== 'string' || raw.length > LIVE_URL_MAX * 2) return null;
   const s = raw.normalize('NFKC').trim();
   if (!s || s.length > LIVE_URL_MAX) return null;
   let u: URL;

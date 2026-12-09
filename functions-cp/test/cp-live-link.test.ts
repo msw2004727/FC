@@ -23,6 +23,14 @@ const ACCEPT: Array<[string, { p: string; id: string }]> = [
 ];
 
 const REJECT: string[] = [
+  'https://www.youtube.com@evil.com/watch?v=4t4AQ15yj1M', // @ 混淆
+  'https://evil.com\\@www.youtube.com/watch?v=4t4AQ15yj1M', // 反斜線混淆
+  'https://youtube.com./watch?v=4t4AQ15yj1M', // 尾點
+  'https://www.youtube.com:0/watch?v=4t4AQ15yj1M', // 埠號 0
+  'https://xn--yutube-wqf.com/watch?v=4t4AQ15yj1M', // punycode 仿冒
+  'https://www.youtube.com/watch?v=4t4AQ15yj1M%2F', // ID 夾 %2F
+  '//www.youtube.com/watch?v=4t4AQ15yj1M', // 無協定
+  'https://discord.gg/abc%2F..%2Fx', // 邀請碼夾 %2F
   'http://www.youtube.com/watch?v=4t4AQ15yj1M',          // 非 https
   'javascript:alert(1)',
   'data:text/html,<script>alert(1)</script>',
@@ -96,6 +104,10 @@ describe('讀取端與摘要', () => {
     expect(storedLiveLinks([{ p: 'discord', id: 'demo-cup' }, { p: 'youtube', id: 'aqz-KE-bpKQ' }])).toEqual([
       { p: 'discord', id: 'demo-cup' }, { p: 'youtube', id: 'aqz-KE-bpKQ' }
     ]);
+  });
+  it('summaryEntryOf：已取消的場次不帶 lv', () => {
+    const m = { status: 'cancelled', live: [{ p: 'youtube', id: 'aqz-KE-bpKQ' }] } as Record<string, unknown>;
+    expect('lv' in summaryEntryOf(m, null)).toBe(false);
   });
   it('summaryEntryOf：有直播才寫 lv，沒有就不帶這個鍵', () => {
     const base = { divisionId: 'dv_a', status: 'scheduled', home: { teamId: 'a', name: '甲' }, away: { teamId: 'b', name: '乙' } };

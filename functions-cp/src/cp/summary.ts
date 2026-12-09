@@ -124,7 +124,8 @@ export function summaryEntryOf(match: Record<string, unknown>, kickoffMs: number
   const no = typeof match.matchNo === 'number' && Number.isFinite(match.matchNo) ? match.matchNo : null;
   const penalty = penaltyPair(match.penaltyScore);
   const cx = correctedAtMs(match.scoreCorrectedAt);
-  const lv = storedLiveLinks(match.live);
+  // 已取消的場次不帶直播連結（取消不清場次的 live，觀眾端一律不顯示）
+  const lv = match.status === 'cancelled' ? [] : storedLiveLinks(match.live);
   return {
     dv: typeof match.divisionId === 'string' ? match.divisionId : '',
     r: round,

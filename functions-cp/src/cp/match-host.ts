@@ -1250,7 +1250,8 @@ export async function rescheduleMatch(deps: CpDeps, caller: Caller, gate: GateRe
  * 場次直播連結（站長 12-09）：links 是主辦貼的網址陣列，空陣列＝清除。
  * 只存 { p, id }（live-platforms.ts），不存原始網址。
  * 不核也不加 rev：直播常在比賽中途補，避免和記分員的直寫（rev 遞增）互相衝突；live 不在記分直寫白名單內。
- * 已取消的場次不收。摘要片的 lv 由觸發器同步（WATCHED 含 live）。
+ * 已取消的場次不收；已結束的場次可補（賽後換成錄影連結）。assertResultEditable 沿用其「賽事須已發布」的限制。
+ * 摘要片的 lv 由觸發器同步（WATCHED 含 live）。
  */
 export async function setMatchLive(deps: CpDeps, caller: Caller, gate: GateResult, input: Record<string, unknown>) {
   onlyKeys(input, ['action', 'cid', 'mtId', 'links']);
