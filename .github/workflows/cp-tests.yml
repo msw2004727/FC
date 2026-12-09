@@ -26,6 +26,10 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
+# 最小權限：只讀 repo（顧問 §3.1518）
+permissions:
+  contents: read
+
 defaults:
   run:
     working-directory: functions-cp

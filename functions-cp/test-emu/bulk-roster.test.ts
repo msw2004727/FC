@@ -153,13 +153,17 @@ describe('bulkAddRoster', () => {
   });
 
   it('1. 代表全隊 10 人（bulk-club）成功：名單、cpMine、俱樂部背號帶入、站內信、稽核皆正確', async () => {
-    const uids = Array.from({ length: 10 }, (_, i) => `m${String(i + 1).padStart(2, '0')}`);
+    // 這條要斷言稽核整份不含 uid 原文，uid 改用 18 碼的長字串：3 碼 uid（m01～m10）會撞到隨機 enId（例如 en_…m10…）
+    // 而偶發誤判（2026-12-09 CI 分片實測重現，顧問 §3.1518 裁定換測試資料、斷言不放寬）。
+    // 不用更長：顯示名「暱稱＋uid 第 2 碼起」會被截在 20 字，下面的 displayName 斷言要完整相等。
+    const uids = Array.from({ length: 10 }, (_, i) => `m${String(i + 1).padStart(2, '0')}q7Zx3Lk9Vw2Rt8Yp`);
+    await seedMembers(uids);
     const teamId = (await entryOf()).teamId;
     await adminDb(MAIN).doc(`teams/${teamId}`).set({
       memberMatchData: {
-        m01: { jerseyNumber: '7' },
-        m02: { jerseyNumber: '#10' },
-        m03: { jerseyNumber: '０８' }
+        [uids[0]]: { jerseyNumber: '7' },
+        [uids[1]]: { jerseyNumber: '#10' },
+        [uids[2]]: { jerseyNumber: '０８' }
       }
     }, { merge: true });
 
@@ -191,16 +195,14 @@ describe('bulkAddRoster', () => {
 
     // 背號：依俱樂部背號帶入；未給俱樂部背號的人是 null
     const byUid = new Map(r.added.map((a: any) => [a.uid, a.number]));
-    expect(byUid.get('m01')).toBe(7);
-    expect(byUid.get('m02')).toBe(10);
-    expect(byUid.get('m03')).toBe(8);
+    expect(byUid.get(uids[0])).toBe(7);
+    expect(byUid.get(uids[1])).toBe(10);
+    expect(byUid.get(uids[2])).toBe(8);
     for (const uid of uids.slice(3)) expect(byUid.get(uid)).toBeNull();
 
     const privs = await rosterPrivs();
     const privByUid = new Map(privs.map(p => [p.uid, p]));
-    expect(privByUid.get('m01')!.numberSource).toBe('club');
-    expect(privByUid.get('m02')!.numberSource).toBe('club');
-    expect(privByUid.get('m03')!.numberSource).toBe('club');
+    for (const uid of uids.slice(0, 3)) expect(privByUid.get(uid)!.numberSource).toBe('club');
     for (const uid of uids.slice(3)) expect(privByUid.get(uid)!.numberSource).toBe('none');
 
     // roster 文件欄位與內容
@@ -226,8 +228,7 @@ describe('bulkAddRoster', () => {
     expect(Object.keys(a.details).sort()).toEqual(['added', 'enId', 'skipped', 'source']);
     expect(a.details).toMatchObject({ enId, source: 'bulk-club', added: 10, skipped: 0 });
     const json = JSON.stringify(a);
-    // 比對帶引號的字串值：uid 只有 3 碼（m01～m10），不加引號時隨機 enId（例如 en_…m10…）會偶發誤判（2026-12-09 CI 分片實測重現）
-    for (const uid of uids) expect(json).not.toContain(`"${uid}"`);
+    for (const uid of uids) expect(json).not.toContain(uid);
   });
 
   it('2. 已用 1、2、5；俱樂部背號 2、3、空 → 2 被佔寫 null、3、null', async () => {
