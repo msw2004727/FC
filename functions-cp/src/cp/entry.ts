@@ -8,7 +8,8 @@
  * 未成年公開名只能是姓氏候選之一。
  *
  * 一鍵報名（bulkAddRoster）讀寫預算：寫入 ≤ 100×4＋entry 1＋entryPrivate 1＋fixAgeBasis ≤1＋audit 1 ＝ ≤404（單交易上限 500）。
- * BulkSkipReason 只有六種（NEEDS_PROXY／ALREADY_JOINED／ALREADY_IN_ROSTER／NOT_MEMBER／SELF_LEFT／ROSTER_FULL），
+ * BulkSkipReason 只有五種（ALREADY_JOINED／ALREADY_IN_ROSTER／NOT_MEMBER／SELF_LEFT／ROSTER_FULL）；
+ * 未成年、生日不明、年齡不符、要求真名、沒有名字不再跳過，改成加入並在 added[].attn 標出要留意的地方（站長 12-09），
  * 不洩漏年齡或停權原因。本人退出（leaveRoster self）在 entryPrivate 記 actorHash，之後一鍵與手動勾選都會跳過（SELF_LEFT）；
  * 本人自己再 joinRoster 不受影響。
  */
@@ -79,8 +80,15 @@ export const ENTRY_RETRY_MAX = 3;
 const PREV_ENTRY_SCAN = ENTRY_RETRY_MAX + 1;
 
 // ── 一鍵報名（bulkAddRoster）共用常數 ────────────────────────────────
-/** 跳過原因只有六種，只用於回傳，不寫任何文件；不洩漏年齡／停權原因。 */
-export type BulkSkipReason = 'NEEDS_PROXY' | 'ALREADY_JOINED' | 'ALREADY_IN_ROSTER' | 'NOT_MEMBER' | 'SELF_LEFT' | 'ROSTER_FULL';
+/** 跳過原因只用於回傳，不寫任何文件；不洩漏停權原因（NOT_MEMBER 的 detail 不區分「帳號不存在」與「停權」）。 */
+export type BulkSkipReason = 'ALREADY_JOINED' | 'ALREADY_IN_ROSTER' | 'NOT_MEMBER' | 'SELF_LEFT' | 'ROSTER_FULL';
+/** NOT_MEMBER 的細分：帳號無法加入（不存在或停權，不區分）／不是本俱樂部或本小組成員。 */
+export type BulkNotMemberDetail = 'ACCOUNT_UNAVAILABLE' | 'NOT_CLUB_MEMBER';
+/**
+ * 已加入但要留意的地方（站長 12-09：未成年或資料不齊照樣加入，用文字提醒；順序固定）。
+ * 只回給代表或教練，不寫任何文件；不含年齡數字或生日。
+ */
+export type BulkAttn = 'minor' | 'birthdayMissing' | 'ageMismatch' | 'realName' | 'noName';
 /** 一次最多處理 100 人（單交易寫入上限 500 的預算，見檔頭）。 */
 export const BULK_MAX = 100;
 
@@ -975,24 +983,58 @@ export function bulkUidsInput(v: unknown): string[] {
 /**
  * 逐人跳過原因（順序固定）：不存在或停權 → NOT_MEMBER；非本隊成員 → NOT_MEMBER；
  * 已在同隊名單 → ALREADY_JOINED；已在別隊名單 → ALREADY_IN_ROSTER（本人退出後自己又回來報名的人歸這兩類，排在 SELF_LEFT 前）；
- * 本人退出過且現在不在任何名單 → SELF_LEFT；
- * 需要代理（未成年、年齡不符、需要真名、沒有可用名字等一律只回 NEEDS_PROXY，不區分原因）。
- * 名額另外在 bulkAddRoster 內處理，不在這裡。
+ * 本人退出過且現在不在任何名單 → SELF_LEFT。
+ * 年齡、真名、名字不再造成跳過（改由 decideBulkAttn 標提醒）。名額另外在 bulkAddRoster 內處理，不在這裡。
  */
 export function decideBulkSkip(i: {
   profile: MainProfileForBulk;
   isMember: boolean;
   selfLeft: boolean;
   existingPlayer: 'same' | 'other' | null;
-  needsProxy: boolean;
 }): BulkSkipReason | null {
   if (!i.profile.exists || i.profile.restricted) return 'NOT_MEMBER';
   if (!i.isMember) return 'NOT_MEMBER';
   if (i.existingPlayer === 'same') return 'ALREADY_JOINED';
   if (i.existingPlayer === 'other') return 'ALREADY_IN_ROSTER';
   if (i.selfLeft) return 'SELF_LEFT';
-  if (i.needsProxy) return 'NEEDS_PROXY';
   return null;
+}
+
+/** NOT_MEMBER 細分：帳號不存在或停權一律 ACCOUNT_UNAVAILABLE（不區分，避免洩漏停權）；其餘 NOT_CLUB_MEMBER。 */
+export function bulkNotMemberDetail(profile: MainProfileForBulk): BulkNotMemberDetail {
+  return !profile.exists || profile.restricted ? 'ACCOUNT_UNAVAILABLE' : 'NOT_CLUB_MEMBER';
+}
+
+/**
+ * 逐人提醒（純函式）：age 為 evaluateAge 結果（skipAge 時呼叫端傳 null 也視為不看年齡）。
+ * protect＝未成年或生日不明（要看年齡時）：比照未成年保護（公開名遮字、role 'user'、不收暱稱、待補真名與監護人同意）。
+ * 保護列不另標 noName（公開名本來就是遮字或「球員」）。
+ */
+export function decideBulkAttn(i: {
+  age: { isMinor: boolean; ageEligible: boolean } | null;
+  skipAge: boolean;
+  requireRealName: boolean;
+  names: unknown | null;
+}): { attn: BulkAttn[]; protect: boolean } {
+  const attn: BulkAttn[] = [];
+  const birthdayMissing = !i.skipAge && i.age === null;
+  const minor = !i.skipAge && i.age !== null && i.age.isMinor;
+  const protect = minor || birthdayMissing;
+  if (minor) attn.push('minor');
+  if (birthdayMissing) attn.push('birthdayMissing');
+  if (!i.skipAge && i.age !== null && !i.age.ageEligible) attn.push('ageMismatch');
+  if (i.requireRealName) attn.push('realName');
+  if (!protect && i.names === null) attn.push('noName');
+  return { attn, protect };
+}
+
+/** 批量加入的公開名：保護列一律遮字（LINE 名優先、退路顯示名），遮不出來寫「球員」；其餘照本人成年名字，沒有寫「球員」。 */
+export function bulkPublicName(protect: boolean, lineName: string | null, profileName: string | null): string {
+  if (protect) {
+    const src = originalNameOf(lineName) ?? originalNameOf(profileName);
+    return (src && maskedPublicName(src)) || '球員';
+  }
+  return selfAdultNames(null, lineName, profileName)?.displayName ?? '球員';
 }
 
 // ── bulkAddRoster（代表或報隊教練一次加入俱樂部／小組成員；不需成員同意）────────
@@ -1025,8 +1067,8 @@ export async function bulkAddRoster(deps: CpDeps, caller: Caller, gate: GateResu
       : Promise.resolve(null)
   ]));
 
-  const added: Array<{ uid: string; plId: string; number: number | null }> = [];
-  const skipped: Array<{ uid: string; reason: BulkSkipReason }> = [];
+  const added: Array<{ uid: string; plId: string; number: number | null; attn: BulkAttn[] }> = [];
+  const skipped: Array<{ uid: string; reason: BulkSkipReason; detail?: BulkNotMemberDetail }> = [];
 
   await deps.db.runTransaction(async tx => {
     // 交易可能重試：外層累積用的陣列先清空
@@ -1098,23 +1140,31 @@ export async function bulkAddRoster(deps: CpDeps, caller: Caller, gate: GateResu
       }) === 'ok';
     };
 
-    // 5. 逐人判定（uids 原順序）：needsProxy 一律只回 NEEDS_PROXY，不區分原因
+    // 5. 逐人判定（uids 原順序）：未成年／生日不明／年齡不符／要求真名／沒有名字照樣加入，只標 attn（站長 12-09）
     const skipAge = skipAgeCheck(gate, dv.data);
-    const eligible: Array<{ uid: string; names: NonNullable<ReturnType<typeof selfAdultNames>>; role: MainProfileForBulk['role'] }> = [];
+    const eligible: Array<{
+      uid: string; names: ReturnType<typeof selfAdultNames>; role: MainProfileForBulk['role'];
+      attn: BulkAttn[]; protect: boolean; ageEligible: boolean | null; publicName: string;
+    }> = [];
     for (const uid of uids) {
       const profile = profiles.get(uid);
-      if (!profile) { skipped.push({ uid, reason: 'NOT_MEMBER' }); continue; }
+      if (!profile) { skipped.push({ uid, reason: 'NOT_MEMBER', detail: 'ACCOUNT_UNAVAILABLE' }); continue; }
       const isMember = isMemberOf(uid, profile);
       const selfLeft = selfLeftHashes.has(actorHash(cid, uid));
       const existingPlayer = existing.get(uid) ?? null;
-      const age = skipAge ? ADULT_RESULT : evaluateAge(profile.birthday, ageBasisOf(comp), dv.data);
+      const reason = decideBulkSkip({ profile, isMember, selfLeft, existingPlayer });
+      if (reason) {
+        skipped.push(reason === 'NOT_MEMBER' ? { uid, reason, detail: bulkNotMemberDetail(profile) } : { uid, reason });
+        continue;
+      }
+      const age = skipAge ? null : evaluateAge(profile.birthday, ageBasisOf(comp), dv.data);
       const names = selfAdultNames(null, profile.lineDisplayName, profile.displayName);
-      const needsProxy = !age || !age.ageEligible || age.isMinor || dv.data.requireRealName || names === null;
-      const reason = decideBulkSkip({ profile, isMember, selfLeft, existingPlayer, needsProxy });
-      if (reason) { skipped.push({ uid, reason }); continue; }
-      // reason === null ⇒ needsProxy false ⇒ names 非 null（防禦性再檢查）
-      if (!names) { skipped.push({ uid, reason: 'NEEDS_PROXY' }); continue; }
-      eligible.push({ uid, names, role: profile.role });
+      const { attn, protect } = decideBulkAttn({ age, skipAge, requireRealName: dv.data.requireRealName, names });
+      eligible.push({
+        uid, names, role: profile.role, attn, protect,
+        ageEligible: skipAge ? true : (age ? age.ageEligible : null),
+        publicName: bulkPublicName(protect, profile.lineDisplayName, profile.displayName)
+      });
     }
 
     // 6. 名額：bulk 模式超額整批不寫並 throw；manual 模式取前 room 個，其餘 ROSTER_FULL
@@ -1161,14 +1211,19 @@ export async function bulkAddRoster(deps: CpDeps, caller: Caller, gate: GateResu
       const item = toAdd[idx];
       const plId = plIds[idx];
       const number = jerseyNumbers[idx];
+      // 保護列（未成年或生日不明）比照未成年登錄：不寫原名欄位、公開名遮字、role 'user'；沒有名字的成年列也不寫原名欄位
+      const adultNames = !item.protect && item.names ? item.names : null;
       tx.create(deps.db.doc(`competitions/${cid}/roster/${plId}`), {
-        enId, dvId: entry.data.dvId, displayName: item.names.displayName,
-        originalName: item.names.originalName, nickname: null, nameSource: item.names.nameSource,
-        number, position: null, positionText: null, isMinor: false, createdAt: now, role: item.role
+        enId, dvId: entry.data.dvId, displayName: item.publicName,
+        ...(adultNames ? { originalName: adultNames.originalName, nickname: null, nameSource: adultNames.nameSource } : {}),
+        number, position: null, positionText: null, isMinor: item.protect, createdAt: now,
+        role: item.protect ? 'user' : item.role
       });
       tx.create(deps.db.doc(`competitions/${cid}/rosterPrivate/${plId}`), {
         enId, dvId: entry.data.dvId, teamId: entry.data.teamId, uid: item.uid, realName: null,
-        isMinor: false, ageEligible: true, guardianConsent: null, ageRuleVer: dv.data.ageRuleVer ?? 0, source,
+        isMinor: item.protect, ageEligible: item.ageEligible, guardianConsent: item.protect ? false : null,
+        ...(item.attn.includes('birthdayMissing') ? { ageUnknown: true } : {}),
+        ageRuleVer: dv.data.ageRuleVer ?? 0, source,
         numberSource: number === null ? 'none' : 'club',
         addedByUid: caller.uid, privacyAckAt: now, createdAt: now
       });
@@ -1184,7 +1239,7 @@ export async function bulkAddRoster(deps: CpDeps, caller: Caller, gate: GateResu
         newHashes.push(h);
         notifiedHashes.add(h);
       }
-      added.push({ uid: item.uid, plId, number });
+      added.push({ uid: item.uid, plId, number, attn: item.attn });
     }
 
     tx.update(entry.ref, {
@@ -1624,7 +1679,7 @@ export async function unlockRosters(deps: CpDeps, caller: Caller, gate: GateResu
 // ── updateRosterPlayer（名單內編輯【四】）────────────
 // 權限（站長 12-09）：本人（rosterPrivate.uid 是自己，只能改背號、暱稱）；或 canEditRosterPlayer（該俱樂部代表或任何教練、主辦、協辦、管理員）。
 export async function updateRosterPlayer(deps: CpDeps, caller: Caller, gate: GateResult, input: Record<string, unknown>) {
-  onlyKeys(input, ['action', 'cid', 'plId', 'number', 'nickname', 'position', 'positionText', 'note']);
+  onlyKeys(input, ['action', 'cid', 'plId', 'number', 'nickname', 'position', 'positionText', 'note', 'realName', 'guardianConsent']);
   const cid = requireId(input.cid, CID_RE, 'cid');
   const plId = requireId(input.plId, PLID_RE, 'plId');
   const has = (k: string) => Object.prototype.hasOwnProperty.call(input, k);
@@ -1633,9 +1688,15 @@ export async function updateRosterPlayer(deps: CpDeps, caller: Caller, gate: Gat
   const hasPosition = has('position');
   const hasPositionText = has('positionText');
   const hasNote = has('note');
-  if (!hasNumber && !hasNickname && !hasPosition && !hasPositionText && !hasNote) {
+  // 補資料（站長 12-09）：只給批量加入的列補真名與監護人同意；監護人同意只收 true
+  const hasRealName = has('realName');
+  const hasGuardian = has('guardianConsent');
+  if (!hasNumber && !hasNickname && !hasPosition && !hasPositionText && !hasNote && !hasRealName && !hasGuardian) {
     throw pre('NOTHING_TO_UPDATE');
   }
+  const fillRealName = hasRealName ? requireLine(input.realName, 'realName', 1, 40) : null;
+  if (fillRealName && findBannedWord(fillRealName, gate.bannedWords)) throw bad('BANNED_WORD', { field: 'realName' });
+  if (hasGuardian && input.guardianConsent !== true) throw bad('FIELD_FORMAT', { field: 'guardianConsent' });
   const nowMs = nowMsOf(deps);
   await deps.db.runTransaction(async tx => {
     const comp = await loadComp(deps, tx, cid);
@@ -1739,6 +1800,29 @@ export async function updateRosterPlayer(deps: CpDeps, caller: Caller, gate: Gat
       fields.push('note');
     }
 
+    if (hasRealName || hasGuardian) {
+      // 只限批量加入的列：本人登錄與代為新增的真名由當事人或代填當下決定，代表事後不得改寫
+      const src = rp.get('source');
+      if (!(typeof src === 'string' && (BULK_SOURCES as readonly string[]).includes(src))) throw pre('FILL_NOT_ALLOWED');
+      const minor = rp.get('isMinor') === true;
+      const curReal = rp.get('realName');
+      const finalReal = fillRealName ?? (typeof curReal === 'string' && curReal ? curReal : null);
+      if (hasGuardian) {
+        if (!minor) throw pre('GUARDIAN_NOT_NEEDED');
+        if (!finalReal) throw bad('REAL_NAME_REQUIRED', { field: 'realName' });
+        privPatch.guardianConsent = true;
+        fields.push('guardianConsent');
+      }
+      if (fillRealName) {
+        privPatch.realName = fillRealName;
+        // 真名改了而這次沒一起勾同意：之前的監護人同意綁的是舊名字，改回待補
+        if (!hasGuardian && rp.get('guardianConsent') === true && fillRealName !== curReal) privPatch.guardianConsent = false;
+        // 保護列（未成年或生日不明）公開名改用真名遮字；成年列公開名不動（不得把真名寫進公開名單）
+        if (minor) rosterPatch.displayName = maskedPublicName(fillRealName) || '球員';
+        fields.push('realName');
+      }
+    }
+
     if (Object.keys(rosterPatch).length > 0) tx.update(rosterRef, rosterPatch);
     if (Object.keys(privPatch).length > 0) tx.update(privRef, privPatch);
     if (fields.length > 0) writeAudit(deps, tx, cid, caller, 'updateRosterPlayer', { enId, plId, fields });
@@ -1798,18 +1882,49 @@ export async function recheckRosterAge(deps: CpDeps, caller: Caller, gate: GateR
     const status = entry.data.status;
     if (status !== 'pending' && status !== 'approved') throw pre('ENTRY_STATE', { status });
     const dv = await loadDivision(deps, tx, cid, entry.data.dvId);
-    if (!hasAgeLimit(dv.data)) return;
+    const limited = hasAgeLimit(dv.data);
     const ver = dv.data.ageRuleVer ?? 0;
     const rp = await readQuery(deps, tx, rosterPrivate.where('enId', '==', enId).limit(60));
+    // 生日不明的批量列（ageUnknown，站長 12-09）不論組別有沒有年齡限制都要重算；其餘照舊只處理年齡規則過期的列
+    const hasUnknown = rp.docs.some(d => d.get('ageUnknown') === true);
+    if (!limited && !hasUnknown) return;
     for (const d of rp.docs) {
-      if (((d.get('ageRuleVer') as number | undefined) ?? 0) >= ver) continue;
+      if (d.get('removedAt') != null) continue;
+      const unknown = d.get('ageUnknown') === true;
+      const stale = limited && ((d.get('ageRuleVer') as number | undefined) ?? 0) < ver;
+      if (!unknown && !stale) continue;
       const uid = d.get('uid');
       if (typeof uid !== 'string' || uid.length === 0) { needsProxy.push(d.id); continue; }
       const profile = profiles.get(uid);
       if (!profile || !profile.exists) { needsProxy.push(d.id); continue; }
       const age = evaluateAge(profile.birthday, ageBasisOf(comp), dv.data);
+      if (unknown) {
+        // 生日還沒補：維持保護與 ageUnknown，不列入 needsProxy（名單頁已標「待補生日」；needsProxy 的畫面說明是「移除後代為新增」，不適用）
+        if (!age) continue;
+        // 年齡不符只提醒（站長 12-09）：照實寫 ageEligible，不擋
+        if (!age.isMinor) {
+          // 補了生日確認成年：解除保護（公開名改回本人名字、帶回身分快照；監護人欄清掉）
+          const names = selfAdultNames(null, profile.lineDisplayName, profile.displayName);
+          tx.update(deps.db.doc(`competitions/${cid}/roster/${d.id}`), {
+            isMinor: false, role: profile.role, displayName: names?.displayName ?? '球員',
+            ...(names ? { originalName: names.originalName, nickname: null, nameSource: names.nameSource } : {})
+          });
+          tx.update(d.ref, { isMinor: false, guardianConsent: null, ageEligible: age.ageEligible, ageUnknown: FieldValue.delete(), ageRuleVer: ver });
+        } else {
+          tx.update(d.ref, { ageEligible: age.ageEligible, ageUnknown: FieldValue.delete(), ageRuleVer: ver });
+        }
+        updated += 1;
+        continue;
+      }
+      if (age && age.isMinor && d.get('isMinor') !== true) { needsProxy.push(d.id); continue; }
+      // 批量加入的列年齡不符只提醒（站長 12-09）：照實寫 ageEligible 並更新版號，確認名單不再卡；其他來源照舊
+      const bulkRow = (BULK_SOURCES as readonly string[]).includes(d.get('source') as string);
+      if (age && !age.ageEligible && bulkRow) {
+        tx.update(d.ref, { ageEligible: false, ageRuleVer: ver });
+        updated += 1;
+        continue;
+      }
       if (!age || !age.ageEligible) { needsProxy.push(d.id); continue; }
-      if (age.isMinor && d.get('isMinor') !== true) { needsProxy.push(d.id); continue; }
       tx.update(d.ref, { ageEligible: true, ageRuleVer: ver });
       updated += 1;
     }

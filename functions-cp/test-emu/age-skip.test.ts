@@ -194,7 +194,7 @@ describe('E4：開關開＋沒開組 joinRoster 帶 guardianConsent', () => {
 
 // ── E5（含 P12） ─────────────────────────────────────────────────────
 describe('E5：開關開＋沒開組 bulkAddRoster（含 P12 一鍵不擴權）', () => {
-  it('E5/P12：requireRealName:true 的沒開組，一鍵全部 skipped NEEDS_PROXY', async () => {
+  it('E5/P12：requireRealName:true 的沒開組，一鍵照樣加入、attn realName、真名待補（不擴權：公開名不含真名）', async () => {
     await enableAgeNoLimitSkip();
     await adminDb().doc(`competitions/${cid}/divisions/${adultDv}`).update({ requireRealName: true });
     await seedClubMember('m01');
@@ -202,10 +202,10 @@ describe('E5：開關開＋沒開組 bulkAddRoster（含 P12 一鍵不擴權）'
     const enId = await registerAndApprove(adultDv);
 
     const r = await ok<any>(bulkAddRoster(enId, ['m01', 'm02']));
-    expect(r.added).toHaveLength(0);
-    expect(r.skipped).toHaveLength(2);
-    for (const s of r.skipped) expect(s.reason).toBe('NEEDS_PROXY');
-    expect((await adminDb().collection(`competitions/${cid}/roster`).get()).docs).toHaveLength(0);
+    expect(r.skipped).toHaveLength(0);
+    expect(r.added.map((a: any) => a.attn)).toEqual([['realName'], ['realName']]);
+    const rps = await adminDb().collection(`competitions/${cid}/rosterPrivate`).get();
+    expect(rps.docs.map(d => d.get('realName'))).toEqual([null, null]);
   });
 
   it('E5：requireRealName:false 的沒開組，主站 10 歲成員 → added、isMinor:false、ageRuleVer:0', async () => {
@@ -271,7 +271,7 @@ describe('E6：開關關，沒開組行為與改前相同（回歸）', () => {
     expect(pl2.get('displayName')).toBe('林O華');
   });
 
-  it('E6：bulkAddRoster 沒開組——無生日、10 歲皆 NEEDS_PROXY；成年成員照常 added 且 ageRuleVer:0（與改前等價）', async () => {
+  it('E6：bulkAddRoster 沒開組——無生日、10 歲照樣加入並保護（attn birthdayMissing／minor）；成年成員照常 added 且 ageRuleVer:0', async () => {
     const fm = await firstMatchMs();
     await seedClubMember('m_none', { birthday: null });
     await seedClubMember('m_kid', { birthday: birthdayForAge(10, fm) });
@@ -279,12 +279,13 @@ describe('E6：開關關，沒開組行為與改前相同（回歸）', () => {
     const enId = await registerAndApprove(adultDv);
 
     const r = await ok<any>(bulkAddRoster(enId, ['m_none', 'm_kid', 'm_adult']));
-    expect(r.added).toHaveLength(1);
-    expect(r.skipped.map((s: any) => [s.uid, s.reason]).sort()).toEqual([['m_kid', 'NEEDS_PROXY'], ['m_none', 'NEEDS_PROXY']]);
+    expect(r.skipped).toHaveLength(0);
+    expect(r.added.map((a: any) => [a.uid, a.attn])).toEqual([['m_none', ['birthdayMissing']], ['m_kid', ['minor']], ['m_adult', []]]);
     const rps = await adminDb().collection(`competitions/${cid}/rosterPrivate`).get();
-    expect(rps.docs).toHaveLength(1);
-    expect(rps.docs[0].get('uid')).toBe('m_adult');
-    expect(rps.docs[0].get('ageRuleVer')).toBe(0);
+    const byUid = new Map(rps.docs.map(d => [d.get('uid'), d.data()]));
+    expect(byUid.get('m_adult')).toMatchObject({ isMinor: false, ageRuleVer: 0 });
+    expect(byUid.get('m_kid')).toMatchObject({ isMinor: true, guardianConsent: false });
+    expect(byUid.get('m_none')).toMatchObject({ isMinor: true, ageUnknown: true });
   });
 });
 
@@ -330,7 +331,7 @@ describe('E1：有限制組（U16）抽樣，開關開也照舊', () => {
     await fails(addRosterByRep(enId, '趙六', { number: 8, birthday: birthdayForAge(20, fm) }), 'AGE_NOT_ELIGIBLE');
   });
 
-  it('E1：U16 bulkAddRoster 12 歲 → NEEDS_PROXY；20 歲 → NEEDS_PROXY', async () => {
+  it('E1：U16 bulkAddRoster 12 歲 → 加入、attn minor；20 歲 → 加入、attn ageMismatch（站長 12-09：只提醒）', async () => {
     await enableAgeNoLimitSkip();
     const fm = await firstMatchMs();
     await seedClubMember('m12', { birthday: birthdayForAge(12, fm) });
@@ -338,9 +339,11 @@ describe('E1：有限制組（U16）抽樣，開關開也照舊', () => {
     const enId = await registerAndApprove(u16Dv);
 
     const r = await ok<any>(bulkAddRoster(enId, ['m12', 'm20']));
-    expect(r.added).toHaveLength(0);
-    expect(r.skipped).toHaveLength(2);
-    for (const s of r.skipped) expect(s.reason).toBe('NEEDS_PROXY');
+    expect(r.skipped).toHaveLength(0);
+    const attnOf = new Map(r.added.map((a: any) => [a.uid, a.attn]));
+    expect(attnOf.get('m12')).toEqual(expect.arrayContaining(['minor']));
+    expect(attnOf.get('m20')).toEqual(expect.arrayContaining(['ageMismatch']));
+    expect(attnOf.get('m20')).not.toContain('minor');
   });
 });
 

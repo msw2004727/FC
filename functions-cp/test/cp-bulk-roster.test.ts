@@ -6,7 +6,10 @@ import { describe, expect, it } from 'vitest';
 import {
   BULK_MAX,
   BULK_SOURCES,
+  bulkNotMemberDetail,
+  bulkPublicName,
   bulkUidsInput,
+  decideBulkAttn,
   decideBulkSkip
 } from '../src/cp/entry.js';
 
@@ -107,8 +110,7 @@ describe('decideBulkSkip', () => {
     profile: P(),
     isMember: true,
     selfLeft: false,
-    existingPlayer: null as 'same' | 'other' | null,
-    needsProxy: false
+    existingPlayer: null as 'same' | 'other' | null
   };
 
   it('不存在又 selfLeft → NOT_MEMBER（不存在優先）', () => {
@@ -140,16 +142,65 @@ describe('decideBulkSkip', () => {
     expect(decideBulkSkip({ ...base, existingPlayer: 'other' })).toBe('ALREADY_IN_ROSTER');
   });
 
-  it('已在名單又 needsProxy → ALREADY_JOINED／ALREADY_IN_ROSTER（名單優先）', () => {
-    expect(decideBulkSkip({ ...base, existingPlayer: 'same', needsProxy: true })).toBe('ALREADY_JOINED');
-    expect(decideBulkSkip({ ...base, existingPlayer: 'other', needsProxy: true })).toBe('ALREADY_IN_ROSTER');
-  });
-
-  it('只有 needsProxy → NEEDS_PROXY', () => {
-    expect(decideBulkSkip({ ...base, needsProxy: true })).toBe('NEEDS_PROXY');
-  });
-
-  it('全部 OK → null', () => {
+  it('全部 OK → null（年齡、真名、名字不再造成跳過）', () => {
     expect(decideBulkSkip(base)).toBeNull();
+  });
+});
+
+describe('bulkNotMemberDetail', () => {
+  it('帳號不存在或停權 → ACCOUNT_UNAVAILABLE（不區分兩者）', () => {
+    expect(bulkNotMemberDetail(P({ exists: false }))).toBe('ACCOUNT_UNAVAILABLE');
+    expect(bulkNotMemberDetail(P({ restricted: true }))).toBe('ACCOUNT_UNAVAILABLE');
+  });
+  it('帳號正常但不是成員 → NOT_CLUB_MEMBER', () => {
+    expect(bulkNotMemberDetail(P())).toBe('NOT_CLUB_MEMBER');
+  });
+});
+
+describe('decideBulkAttn', () => {
+  const adult = { age: 29, isMinor: false, ageEligible: true };
+  const names = { displayName: 'a', originalName: 'a', nickname: null, nameSource: 'line' as const };
+  const base = { age: adult as typeof adult | null, skipAge: false, requireRealName: false, names: names as typeof names | null };
+
+  it('成年、符合、有名字 → 無提醒、不保護', () => {
+    expect(decideBulkAttn(base)).toEqual({ attn: [], protect: false });
+  });
+  it('未成年 → minor，保護', () => {
+    expect(decideBulkAttn({ ...base, age: { age: 12, isMinor: true, ageEligible: true } })).toEqual({ attn: ['minor'], protect: true });
+  });
+  it('生日不明（要看年齡時）→ birthdayMissing，比照未成年保護', () => {
+    expect(decideBulkAttn({ ...base, age: null })).toEqual({ attn: ['birthdayMissing'], protect: true });
+  });
+  it('不看年齡（開關開且沒開組）時 age 為成年結果 → 不提醒生日', () => {
+    expect(decideBulkAttn({ ...base, skipAge: true, age: null })).toEqual({ attn: [], protect: false });
+  });
+  it('年齡不符組別 → ageMismatch（成年不保護）', () => {
+    expect(decideBulkAttn({ ...base, age: { age: 29, isMinor: false, ageEligible: false } })).toEqual({ attn: ['ageMismatch'], protect: false });
+  });
+  it('組別要求真名 → realName', () => {
+    expect(decideBulkAttn({ ...base, requireRealName: true })).toEqual({ attn: ['realName'], protect: false });
+  });
+  it('沒有可用名字（成年）→ noName；保護列不另標 noName', () => {
+    expect(decideBulkAttn({ ...base, names: null })).toEqual({ attn: ['noName'], protect: false });
+    expect(decideBulkAttn({ ...base, names: null, age: null })).toEqual({ attn: ['birthdayMissing'], protect: true });
+  });
+  it('多項同時成立依固定順序', () => {
+    expect(decideBulkAttn({ ...base, age: { age: 9, isMinor: true, ageEligible: false }, requireRealName: true }))
+      .toEqual({ attn: ['minor', 'ageMismatch', 'realName'], protect: true });
+  });
+});
+
+describe('bulkPublicName', () => {
+  it('不保護：用 selfAdultNames 的顯示名；沒有名字寫「球員」', () => {
+    expect(bulkPublicName(false, '暱稱甲', '成員甲')).toBe('暱稱甲');
+    expect(bulkPublicName(false, null, '成員甲')).toBe('成員甲');
+    expect(bulkPublicName(false, null, null)).toBe('球員');
+  });
+  it('保護：一律遮字，不出現原名；遮不出來寫「球員」', () => {
+    const masked = bulkPublicName(true, '林小傑', null);
+    expect(masked).not.toBe('林小傑');
+    expect(masked.startsWith('林')).toBe(true);
+    expect(bulkPublicName(true, null, null)).toBe('球員');
+    expect(bulkPublicName(true, '⚽⚽', null)).toBe('球員');
   });
 });

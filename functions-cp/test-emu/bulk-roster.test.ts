@@ -11,7 +11,7 @@ import { actorHash, type CpDeps } from '../src/cp/context.js';
 import { handleCpEntry } from '../src/cp/entry.js';
 import { handleCpHost } from '../src/cp/host.js';
 import {
-  ADMIN, DAY, MAIN, TESTER, TESTER2, TESTER3, call, createInput, fails, makeDeps, ok, resetAll, scanAll, type Who
+  ADMIN, DAY, MAIN, TESTER, TESTER2, TESTER3, call, createInput, fails, makeDeps, ok, resetAll, scanAll, setBannedWords, type Who
 } from './_cp.js';
 
 let cid = '';
@@ -139,9 +139,11 @@ const bulkOutbox = async () =>
 const auditsOf = async (action: string) =>
   (await adminDb().collection(`competitions/${cid}/audits`).where('action', '==', action).get()).docs.map(d => d.data()) as any[];
 
+/** 回應不得帶年齡數字、組別年齡設定或生日（attn 代碼只說「要留意什麼」，不含數值）。 */
 function expectNoAgeLeak(result: unknown) {
   const s = JSON.stringify(result);
-  for (const w of ['minAge', 'maxAge', 'birthday', 'age']) expect(s).not.toContain(w);
+  for (const w of ['minAge', 'maxAge', '"birthday"', '"age"', '1990/01/01']) expect(s).not.toContain(w);
+  expect(s).not.toMatch(/\d{4}\/\d{2}\/\d{2}/);
 }
 
 describe('bulkAddRoster', () => {
@@ -364,87 +366,96 @@ describe('bulkAddRoster', () => {
     expect((await entryOf()).rosterCount).toBe(5);
   });
 
-  it('9a. 未成年（成人組）→ NEEDS_PROXY，其他人照加', async () => {
+  it('9a. 未成年（成人組）→ 照樣加入、attn minor；公開名遮字不帶原名、role user、待補真名與監護人同意', async () => {
     const fm = await firstMatchMs();
     await seedMembers(['x9a']);
-    await adminDb(MAIN).doc('users/x9a').update({ birthday: birthdayForAge(15, fm) });
+    await adminDb(MAIN).doc('users/x9a').update({ birthday: birthdayForAge(15, fm), lineDisplayName: '林小傑', role: 'coach' });
 
     const r = await ok<any>(bulk(['x9a', 'm02']));
-    expect(r.added.map((a: any) => a.uid)).toEqual(['m02']);
-    expect(r.skipped).toEqual([{ uid: 'x9a', reason: 'NEEDS_PROXY' }]);
+    expect(r.added.map((a: any) => [a.uid, a.attn])).toEqual([['x9a', ['minor']], ['m02', []]]);
+    expect(r.skipped).toEqual([]);
     expectNoAgeLeak(r);
-    expect(await plIdsOfUid('x9a')).toHaveLength(0);
-    expect((await bulkOutbox()).map(o => o.toUid)).toEqual(['m02']);
+    const [plId] = await plIdsOfUid('x9a');
+    const pub = (await adminDb().doc(`competitions/${cid}/roster/${plId}`).get()).data() as any;
+    expect(pub.isMinor).toBe(true);
+    expect(pub.role).toBe('user');
+    expect(pub.displayName).not.toContain('小傑');
+    expect(pub.displayName.startsWith('林')).toBe(true);
+    expect('originalName' in pub).toBe(false);
+    expect('nickname' in pub).toBe(false);
+    const priv = (await adminDb().doc(`competitions/${cid}/rosterPrivate/${plId}`).get()).data() as any;
+    expect(priv).toMatchObject({ isMinor: true, guardianConsent: false, realName: null, ageEligible: true });
+    expect('ageUnknown' in priv).toBe(false);
+    expect((await bulkOutbox()).map(o => o.toUid).sort()).toEqual(['m02', 'x9a']);
   });
 
-  it('9b. U16 組成人年齡不符 → NEEDS_PROXY；整批不寫', async () => {
-    // 規格不符：U16 組（10～15 歲）所有人 isMinor 必為 true，needsProxy 一律成立，
-    // 不可能有「合格者」可加入；本案例只驗證成人被跳過、無寫入。
+  it('9b. U16 組：成人年齡不符照樣加入（ageMismatch、不保護），未成年符合者 minor', async () => {
     const youthEnId = (await ok<{ enId: string }>(register(TESTER, youthDv))).enId;
     const fm = await firstMatchMs();
     await seedMembers(['x9b', 'y9b']);
     await adminDb(MAIN).doc('users/y9b').update({ birthday: birthdayForAge(14, fm) });
 
     const r = await ok<any>(bulk(['x9b', 'y9b'], { enId: youthEnId }));
-    expect(r.added).toHaveLength(0);
-    expect(r.skipped).toEqual([
-      { uid: 'x9b', reason: 'NEEDS_PROXY' },
-      { uid: 'y9b', reason: 'NEEDS_PROXY' }
-    ]);
+    const attnOf = new Map(r.added.map((a: any) => [a.uid, a.attn]));
+    expect(attnOf.get('x9b')).toEqual(expect.arrayContaining(['ageMismatch']));
+    expect(attnOf.get('x9b')).not.toContain('minor');
+    expect(attnOf.get('y9b')).toEqual(expect.arrayContaining(['minor']));
+    expect(attnOf.get('y9b')).not.toContain('ageMismatch');
     expectNoAgeLeak(r);
-    expect(await plIdsOfUid('x9b')).toHaveLength(0);
-    expect(await plIdsOfUid('y9b')).toHaveLength(0);
-    expect((await entryOf(youthEnId)).rosterCount).toBe(0);
-    expect((await bulkOutbox()).length).toBe(0);
+    const [px] = await plIdsOfUid('x9b');
+    const privX = (await adminDb().doc(`competitions/${cid}/rosterPrivate/${px}`).get()).data() as any;
+    expect(privX).toMatchObject({ isMinor: false, ageEligible: false, guardianConsent: null });
+    expect((await entryOf(youthEnId)).rosterCount).toBe(2);
   });
 
-  it('9b2. 年齡限制組別但不要求真名：成人年齡不符仍回 NEEDS_PROXY（requireRealName 擋不到時由年齡條件負責）', async () => {
+  it('9b2. 年齡限制組別但不要求真名：成人年齡不符只標 ageMismatch', async () => {
     const youthEnId = (await ok<{ enId: string }>(register(TESTER, youthDv))).enId;
     await adminDb().doc(`competitions/${cid}/divisions/${youthDv}`).update({ requireRealName: false });
     await seedMembers(['x9f']);
     const r = await ok<any>(bulk(['x9f'], { enId: youthEnId }));
-    expect(r.added).toHaveLength(0);
-    expect(r.skipped).toEqual([{ uid: 'x9f', reason: 'NEEDS_PROXY' }]);
+    expect(r.added.map((a: any) => [a.uid, a.attn])).toEqual([['x9f', ['ageMismatch']]]);
+    expect(r.skipped).toEqual([]);
     expectNoAgeLeak(r);
-    expect(await plIdsOfUid('x9f')).toHaveLength(0);
-    expect((await entryOf(youthEnId)).rosterCount).toBe(0);
+    const [pl] = await plIdsOfUid('x9f');
+    const pub = (await adminDb().doc(`competitions/${cid}/roster/${pl}`).get()).data() as any;
+    expect(pub).toMatchObject({ isMinor: false, displayName: '暱稱9f', originalName: '暱稱9f' });
   });
 
-  it('9c. 未填生日 → NEEDS_PROXY，其他人照加', async () => {
+  it('9c. 未填生日 → 照樣加入、attn birthdayMissing，比照未成年保護並記 ageUnknown', async () => {
     await adminDb(MAIN).doc('users/x9c').set({ displayName: '成員9c', lineDisplayName: '暱稱9c', teamIds: ['club_a'] });
     const r = await ok<any>(bulk(['x9c', 'm02']));
-    expect(r.added.map((a: any) => a.uid)).toEqual(['m02']);
-    expect(r.skipped).toEqual([{ uid: 'x9c', reason: 'NEEDS_PROXY' }]);
+    expect(r.added.map((a: any) => [a.uid, a.attn])).toEqual([['x9c', ['birthdayMissing']], ['m02', []]]);
     expectNoAgeLeak(r);
-    expect(await plIdsOfUid('x9c')).toHaveLength(0);
-    expect((await bulkOutbox()).map(o => o.toUid)).toEqual(['m02']);
+    const [pl] = await plIdsOfUid('x9c');
+    const pub = (await adminDb().doc(`competitions/${cid}/roster/${pl}`).get()).data() as any;
+    expect(pub.isMinor).toBe(true);
+    expect(pub.displayName).not.toBe('暱稱9c');
+    expect('originalName' in pub).toBe(false);
+    const priv = (await adminDb().doc(`competitions/${cid}/rosterPrivate/${pl}`).get()).data() as any;
+    expect(priv).toMatchObject({ isMinor: true, guardianConsent: false, ageUnknown: true, ageEligible: null });
   });
 
-  it('9d. 組別 requireRealName → NEEDS_PROXY（整批不寫）', async () => {
-    // 規格不符：requireRealName 會讓該組所有成員 needsProxy 成立，不可能有合格者；僅驗證不合格與無寫入。
+  it('9d. 組別 requireRealName → 照樣加入、attn realName，realName 待補', async () => {
     await adminDb().doc(`competitions/${cid}/divisions/${dvId}`).update({ requireRealName: true });
     const r = await ok<any>(bulk(['m01', 'm02']));
-    expect(r.added).toHaveLength(0);
-    expect(r.skipped).toEqual([
-      { uid: 'm01', reason: 'NEEDS_PROXY' },
-      { uid: 'm02', reason: 'NEEDS_PROXY' }
-    ]);
+    expect(r.added.map((a: any) => [a.uid, a.attn])).toEqual([['m01', ['realName']], ['m02', ['realName']]]);
+    expect(r.skipped).toEqual([]);
     expectNoAgeLeak(r);
-    expect((await rosterDocs()).length).toBe(0);
-    expect((await bulkOutbox()).length).toBe(0);
+    expect((await rosterPrivs()).every(p => p.realName === null)).toBe(true);
   });
 
-  it('9e. 沒有名字 → NEEDS_PROXY，其他人照加', async () => {
+  it('9e. 沒有名字 → 照樣加入、attn noName，公開名「球員」', async () => {
     await adminDb(MAIN).doc('users/x9e').set({ birthday: '1990/01/01', teamIds: ['club_a'] });
     const r = await ok<any>(bulk(['x9e', 'm02']));
-    expect(r.added.map((a: any) => a.uid)).toEqual(['m02']);
-    expect(r.skipped).toEqual([{ uid: 'x9e', reason: 'NEEDS_PROXY' }]);
+    expect(r.added.map((a: any) => [a.uid, a.attn])).toEqual([['x9e', ['noName']], ['m02', []]]);
     expectNoAgeLeak(r);
-    expect(await plIdsOfUid('x9e')).toHaveLength(0);
-    expect((await bulkOutbox()).map(o => o.toUid)).toEqual(['m02']);
+    const [pl] = await plIdsOfUid('x9e');
+    const pub = (await adminDb().doc(`competitions/${cid}/roster/${pl}`).get()).data() as any;
+    expect(pub).toMatchObject({ displayName: '球員', isMinor: false });
+    expect('originalName' in pub).toBe(false);
   });
 
-  it('10. 停權（新舊欄位）與不存在 → NOT_MEMBER，其他人照加', async () => {
+  it('10. 停權（新舊欄位）與不存在 → NOT_MEMBER＋ACCOUNT_UNAVAILABLE（不區分），其他人照加', async () => {
     await seedMembers(['xr1', 'xr2']);
     await adminDb(MAIN).doc('users/xr1').update({ isRestricted: true });
     await adminDb(MAIN).doc('users/xr2').update({ restricted: true });
@@ -452,13 +463,13 @@ describe('bulkAddRoster', () => {
     const r = await ok<any>(bulk(['xr1', 'xr2', 'nouser1', 'm02']));
     expect(r.added.map((a: any) => a.uid)).toEqual(['m02']);
     expect(r.skipped).toEqual([
-      { uid: 'xr1', reason: 'NOT_MEMBER' },
-      { uid: 'xr2', reason: 'NOT_MEMBER' },
-      { uid: 'nouser1', reason: 'NOT_MEMBER' }
+      { uid: 'xr1', reason: 'NOT_MEMBER', detail: 'ACCOUNT_UNAVAILABLE' },
+      { uid: 'xr2', reason: 'NOT_MEMBER', detail: 'ACCOUNT_UNAVAILABLE' },
+      { uid: 'nouser1', reason: 'NOT_MEMBER', detail: 'ACCOUNT_UNAVAILABLE' }
     ]);
   });
 
-  it('11. 小組隊：只加 memberUids 內的人；幹部不在小組也是 NOT_MEMBER', async () => {
+  it('11. 小組隊：只加 memberUids 內的人；幹部不在小組也是 NOT_MEMBER＋NOT_CLUB_MEMBER', async () => {
     await seedTeamWithSubgroup(['m01', 'm02'], []);
     const sgEnId = (await ok<{ enId: string }>(call(handleCpEntry, TESTER, {
       action: 'registerEntry', cid, dvId, teamId: 'club_a', subgroupId: 'sg01', subgroupGen: GEN
@@ -466,9 +477,9 @@ describe('bulkAddRoster', () => {
 
     const r = await ok<any>(bulk(['m01', 'm02', 'm03', 'tester'], { enId: sgEnId }));
     expect(r.added.map((a: any) => a.uid).sort()).toEqual(['m01', 'm02']);
-    const skipped = new Map(r.skipped.map((s: any) => [s.uid, s.reason]));
-    expect(skipped.get('m03')).toBe('NOT_MEMBER');
-    expect(skipped.get('tester')).toBe('NOT_MEMBER');
+    const skipped = new Map(r.skipped.map((s: any) => [s.uid, [s.reason, s.detail]]));
+    expect(skipped.get('m03')).toEqual(['NOT_MEMBER', 'NOT_CLUB_MEMBER']);
+    expect(skipped.get('tester')).toEqual(['NOT_MEMBER', 'NOT_CLUB_MEMBER']);
   });
 
   it('12. 同報隊已在名單 → ALREADY_JOINED', async () => {
@@ -723,5 +734,134 @@ describe('bulkAddRoster', () => {
     const roster = await rosterDocs();
     expect(roster.filter(d => d.number === 7).length).toBeLessThanOrEqual(1);
     expect((await entryOf()).rosterCount).toBe(roster.length);
+  });
+});
+
+describe('批量加入後補資料（updateRosterPlayer realName／guardianConsent、recheckRosterAge）', () => {
+  beforeEach(async () => {
+    await resetAll();
+    await setupComp();
+    await seedMembers(['m01', 'm02']);
+    enId = (await ok<{ enId: string }>(register())).enId;
+  });
+
+  const fill = (plId: string, extra: Record<string, unknown>, who: Who = TESTER) =>
+    call(handleCpEntry, who, { action: 'updateRosterPlayer', cid, plId, ...extra });
+  const pubOf = async (plId: string) => (await adminDb().doc(`competitions/${cid}/roster/${plId}`).get()).data() as any;
+  const privOf = async (plId: string) => (await adminDb().doc(`competitions/${cid}/rosterPrivate/${plId}`).get()).data() as any;
+
+  async function addMinor(uid = 'k01') {
+    const fm = await firstMatchMs();
+    await seedMembers([uid]);
+    await adminDb(MAIN).doc(`users/${uid}`).update({ birthday: birthdayForAge(12, fm) });
+    await ok(bulk([uid]));
+    return (await plIdsOfUid(uid))[0];
+  }
+
+  it('F1. 未成年列：代表補真名＋監護人同意 → 私密寫入、公開名改真名遮字、稽核只記欄位名', async () => {
+    const plId = await addMinor();
+    await ok(fill(plId, { realName: '王大明', guardianConsent: true }));
+    const priv = await privOf(plId);
+    expect(priv).toMatchObject({ realName: '王大明', guardianConsent: true, isMinor: true });
+    const pub = await pubOf(plId);
+    expect(pub.displayName).not.toContain('大明');
+    expect(pub.displayName.startsWith('王')).toBe(true);
+    const audits = await auditsOf('updateRosterPlayer');
+    expect(audits).toHaveLength(1);
+    expect(JSON.stringify(audits[0])).not.toContain('王大明');
+  });
+
+  it('F2. 監護人同意要有真名；只收 true；成年列不收監護人同意', async () => {
+    const plId = await addMinor();
+    await fails(fill(plId, { guardianConsent: true }), 'REAL_NAME_REQUIRED');
+    await fails(fill(plId, { guardianConsent: false }), 'FIELD_FORMAT');
+    await ok(bulk(['m01']));
+    const [adultPl] = await plIdsOfUid('m01');
+    await fails(fill(adultPl, { realName: '陳成年', guardianConsent: true }), 'GUARDIAN_NOT_NEEDED');
+  });
+
+  it('F3. 成年列補真名：只寫私密，公開名不變（真名不進公開名單）', async () => {
+    await adminDb().doc(`competitions/${cid}/divisions/${dvId}`).update({ requireRealName: true });
+    await ok(bulk(['m01']));
+    const [plId] = await plIdsOfUid('m01');
+    const before = (await pubOf(plId)).displayName;
+    await ok(fill(plId, { realName: '陳成年' }));
+    expect((await privOf(plId)).realName).toBe('陳成年');
+    expect((await pubOf(plId)).displayName).toBe(before);
+    expect(JSON.stringify(await rosterDocs())).not.toContain('陳成年');
+  });
+
+  it('F4. 非批量加入的列（本人登錄）不得由代表補真名或同意', async () => {
+    await ok(join({ uid: 'm02' }, 9));
+    const [plId] = await plIdsOfUid('m02');
+    await fails(fill(plId, { realName: '改寫' }), 'FILL_NOT_ALLOWED');
+  });
+
+  it('F5. 非報隊管理者不得補資料', async () => {
+    const plId = await addMinor();
+    await fails(fill(plId, { realName: '王大明' }, TESTER2), 'NOT_CLUB_REP');
+  });
+
+  it('F6. 真名禁詞與長度檢查', async () => {
+    const plId = await addMinor();
+    await fails(fill(plId, { realName: '' }), 'FIELD_REQUIRED');
+    await fails(fill(plId, { realName: 'x'.repeat(41) }), 'FIELD_LENGTH');
+    await setBannedWords();
+    await fails(fill(plId, { realName: '官方代表' }), 'BANNED_WORD');
+  });
+
+  it('F7. 已勾同意的未成年列改真名而沒一起勾 → 監護人同意改回待補；一起勾則維持', async () => {
+    const plId = await addMinor();
+    await ok(fill(plId, { realName: '王大明', guardianConsent: true }));
+    await ok(fill(plId, { realName: '王小明' }));
+    expect(await privOf(plId)).toMatchObject({ realName: '王小明', guardianConsent: false });
+    await ok(fill(plId, { realName: '王中明', guardianConsent: true }));
+    expect(await privOf(plId)).toMatchObject({ realName: '王中明', guardianConsent: true });
+  });
+
+  it('R1. 生日不明列：本人補成年生日後重新核對 → 解除保護、公開名改回本人名字', async () => {
+    await adminDb(MAIN).doc('users/u01').set({ displayName: '成員u01', lineDisplayName: '暱稱u01', teamIds: ['club_a'] });
+    await adminDb().doc('cpConfig/launch/testers/u01').set({ addedAt: new Date() });
+    await ok(bulk(['u01']));
+    const [plId] = await plIdsOfUid('u01');
+    expect((await pubOf(plId)).isMinor).toBe(true);
+    await adminDb(MAIN).doc('users/u01').update({ birthday: '1990/01/01' });
+    const r = await ok<any>(call(handleCpEntry, TESTER, { action: 'recheckRosterAge', cid, enId }));
+    expect(r.updated).toBe(1);
+    expect(await pubOf(plId)).toMatchObject({ isMinor: false, displayName: '暱稱u01', originalName: '暱稱u01' });
+    const priv = await privOf(plId);
+    expect(priv).toMatchObject({ isMinor: false, guardianConsent: null, ageEligible: true });
+    expect('ageUnknown' in priv).toBe(false);
+  });
+
+  it('R2. 生日不明列：補的是未成年生日 → 維持保護，只清 ageUnknown；還沒補 → 維持保護、不列入待代填', async () => {
+    await adminDb(MAIN).doc('users/u02').set({ displayName: '成員u02', lineDisplayName: '暱稱u02', teamIds: ['club_a'] });
+    await adminDb().doc('cpConfig/launch/testers/u02').set({ addedAt: new Date() });
+    await ok(bulk(['u02']));
+    const [plId] = await plIdsOfUid('u02');
+    let r = await ok<any>(call(handleCpEntry, TESTER, { action: 'recheckRosterAge', cid, enId }));
+    expect(r).toMatchObject({ updated: 0, needsProxy: [] });
+    expect((await privOf(plId)).ageUnknown).toBe(true);
+    const fm = await firstMatchMs();
+    await adminDb(MAIN).doc('users/u02').update({ birthday: birthdayForAge(13, fm) });
+    r = await ok<any>(call(handleCpEntry, TESTER, { action: 'recheckRosterAge', cid, enId }));
+    expect(r.updated).toBe(1);
+    expect((await pubOf(plId)).isMinor).toBe(true);
+    expect((await pubOf(plId)).displayName).not.toBe('暱稱u02');
+    const priv = await privOf(plId);
+    expect(priv.isMinor).toBe(true);
+    expect('ageUnknown' in priv).toBe(false);
+  });
+
+  it('R3. 批量加入的年齡不符列：組別年齡版號更新後重新核對 → 照實寫 ageEligible:false 並更新版號，不列入待代填', async () => {
+    const youthEnId = (await ok<{ enId: string }>(register(TESTER, youthDv))).enId;
+    await adminDb().doc(`competitions/${cid}/divisions/${youthDv}`).update({ requireRealName: false });
+    await seedMembers(['x9r']);
+    await ok(bulk(['x9r'], { enId: youthEnId }));
+    const [pl] = await plIdsOfUid('x9r');
+    await adminDb().doc(`competitions/${cid}/divisions/${youthDv}`).update({ ageRuleVer: 5 });
+    const r = await ok<any>(call(handleCpEntry, TESTER, { action: 'recheckRosterAge', cid, enId: youthEnId }));
+    expect(r).toMatchObject({ updated: 1, needsProxy: [] });
+    expect(await privOf(pl)).toMatchObject({ ageEligible: false, ageRuleVer: 5 });
   });
 });
