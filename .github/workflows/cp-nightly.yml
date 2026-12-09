@@ -1,0 +1,86 @@
+name: CP Nightly
+
+# 2026-12-09 賽事後端每晚大量跑（賽事全流程模擬第 0 批附件，顧問 §3.1518 原則同意，建檔後送審、GO 前不合併）。
+# - 台北 03:00 跑：既有三套全跑＋全流程劇本連跑 10 次（時序類放行標準）；第 4 批起 SIM_SEEDS 放大暴力測試種子數。
+# - 只用模擬器（demo-cp-rules），不需 secret、不碰正式環境。
+# - 失敗時開／更新一則 issue（標籤 cp-nightly）。repo 公開：標題與內文只寫「每晚賽事測試失敗＋run 連結」，
+#   不貼測試名稱或錯誤訊息（顧問 §3.1518）。
+on:
+  schedule:
+    - cron: '0 19 * * *'   # UTC 19:00＝台北 03:00
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: functions-cp
+
+jobs:
+  nightly:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: unit, run: 'npm run typecheck && npm run manifest:check && npm test' }
+          - { name: rules, run: 'npm run test:rules' }
+          - { name: emu-1, run: 'npx firebase emulators:exec --config firebase.rules-test.json --only firestore --project demo-cp-rules "npx vitest run -c vitest.emu.config.ts --shard=1/4"' }
+          - { name: emu-2, run: 'npx firebase emulators:exec --config firebase.rules-test.json --only firestore --project demo-cp-rules "npx vitest run -c vitest.emu.config.ts --shard=2/4"' }
+          - { name: emu-3, run: 'npx firebase emulators:exec --config firebase.rules-test.json --only firestore --project demo-cp-rules "npx vitest run -c vitest.emu.config.ts --shard=3/4"' }
+          - { name: emu-4, run: 'npx firebase emulators:exec --config firebase.rules-test.json --only firestore --project demo-cp-rules "npx vitest run -c vitest.emu.config.ts --shard=4/4"' }
+          # 同一個模擬器連跑 10 次；任何一次紅就停
+          - { name: sim-x10, run: 'npx firebase emulators:exec --config firebase.rules-test.json --only firestore --project demo-cp-rules "for i in 1 2 3 4 5 6 7 8 9 10; do npm run test:sim:unit || exit 1; done"' }
+    name: nightly (${{ matrix.name }})
+    env:
+      SIM_SEEDS: '1000'
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: functions-cp/package-lock.json
+      - uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+      - uses: actions/cache@v5
+        with:
+          path: ~/.cache/firebase/emulators
+          key: ${{ runner.os }}-firebase-emulators-${{ hashFiles('functions-cp/package-lock.json') }}
+          restore-keys: |
+            ${{ runner.os }}-firebase-emulators-
+      - run: npm ci
+      - run: ${{ matrix.run }}
+
+  report:
+    needs: nightly
+    if: failure()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      # 內文只放 run 連結（公開 repo，不寫測試名稱或錯誤內容）
+      - run: |
+          gh label create cp-nightly -R "$GITHUB_REPOSITORY" --color B60205 --force >/dev/null
+          URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          N=$(gh issue list -R "$GITHUB_REPOSITORY" -l cp-nightly -s open --json number -q '.[0].number')
+          if [ -n "$N" ]; then
+            gh issue comment "$N" -R "$GITHUB_REPOSITORY" -b "每晚賽事測試失敗：$URL"
+          else
+            gh issue create -R "$GITHUB_REPOSITORY" -l cp-nightly -t "每晚賽事測試失敗" -b "每晚賽事測試失敗：$URL"
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
