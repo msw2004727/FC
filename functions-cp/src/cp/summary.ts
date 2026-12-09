@@ -5,6 +5,7 @@
  */
 
 import { matchDayOf } from '../engine/index.js';
+import { storedLiveLinks, type LiveLink } from './live-platforms.js';
 
 export interface SummaryEntry {
   dv: string;
@@ -26,6 +27,8 @@ export interface SummaryEntry {
   cx?: number;
   /** PK 比分 [home, away]。penaltyScore 為 null 或不是整數對時省略（§3.317-6）。 */
   p?: [number, number];
+  /** 直播連結 [{ p, id }]（站長 12-09）。沒有就省略。 */
+  lv?: LiveLink[];
 }
 
 const OFFSET_RE = /^([+-])(\d{2}):(\d{2})$/;
@@ -121,6 +124,7 @@ export function summaryEntryOf(match: Record<string, unknown>, kickoffMs: number
   const no = typeof match.matchNo === 'number' && Number.isFinite(match.matchNo) ? match.matchNo : null;
   const penalty = penaltyPair(match.penaltyScore);
   const cx = correctedAtMs(match.scoreCorrectedAt);
+  const lv = storedLiveLinks(match.live);
   return {
     dv: typeof match.divisionId === 'string' ? match.divisionId : '',
     r: round,
@@ -135,7 +139,8 @@ export function summaryEntryOf(match: Record<string, unknown>, kickoffMs: number
     wo: typeof match.walkoverSide === 'string' ? match.walkoverSide : null,
     ...(match.status === 'cancelled' && typeof match.cancelReason === 'string' ? { cr: match.cancelReason.slice(0, 100) } : {}),
     ...(cx != null ? { cx } : {}),
-    ...(penalty ? { p: penalty } : {})
+    ...(penalty ? { p: penalty } : {}),
+    ...(lv.length ? { lv } : {})
   };
 }
 

@@ -48,6 +48,7 @@ import {
   type GateResult
 } from './context.js';
 import { findBannedWord, requireLine } from './text.js';
+import { liveLinksInput } from './live-platforms.js';
 import { LIMITS, onlyKeys, requireEnum, statusReasonOf, teamLogoOf } from './validate.js';
 import {
   canCancelMatch,
@@ -1245,6 +1246,32 @@ export async function rescheduleMatch(deps: CpDeps, caller: Caller, gate: GateRe
   });
 }
 
+/**
+ * 場次直播連結（站長 12-09）：links 是主辦貼的網址陣列，空陣列＝清除。
+ * 只存 { p, id }（live-platforms.ts），不存原始網址。
+ * 不核也不加 rev：直播常在比賽中途補，避免和記分員的直寫（rev 遞增）互相衝突；live 不在記分直寫白名單內。
+ * 已取消的場次不收。摘要片的 lv 由觸發器同步（WATCHED 含 live）。
+ */
+export async function setMatchLive(deps: CpDeps, caller: Caller, gate: GateResult, input: Record<string, unknown>) {
+  onlyKeys(input, ['action', 'cid', 'mtId', 'links']);
+  const cid = requireId(input.cid, CID_RE, 'cid');
+  const mtId = requireId(input.mtId, MTID_RE, 'mtId');
+  const links = liveLinksInput(input.links);
+  return deps.db.runTransaction(async tx => {
+    const comp = await hostComp(deps, tx, caller, gate, cid);
+    assertNotEnded(deps, comp, caller);
+    assertResultEditable(comp);
+    const ref = deps.db.doc(`competitions/${cid}/matches/${mtId}`);
+    const snap = await readDoc(deps, tx, ref);
+    if (!snap.exists) throw new CpError('not-found', 'MATCH_NOT_FOUND');
+    const status = String(snap.get('status') ?? '');
+    if (status === 'cancelled') throw pre('MATCH_STATE', { status });
+    tx.update(ref, { live: links.length ? links : FieldValue.delete(), updatedAt: FieldValue.serverTimestamp() });
+    writeAudit(deps, tx, cid, caller, 'setMatchLive', { mtId, platforms: links.map(l => l.p) });
+    return { mtId, live: links };
+  });
+}
+
 /** 開賽 ms → 台北時鐘 HH:MM（比賽日從 05:00 起算，不能拿比賽日窗起點相減）。 */
 function taipeiHhmm(ms: number): string {
   return new Date(ms + 8 * 3600_000).toISOString().slice(11, 16);
@@ -2062,6 +2089,7 @@ export const MATCH_HOST_ACTIONS = {
   shuffleSlots,
   resizeDivision,
   rescheduleMatch,
+  setMatchLive,
   shiftMatchDay,
   swapMatches,
   recordResult,

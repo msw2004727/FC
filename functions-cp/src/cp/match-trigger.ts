@@ -310,7 +310,8 @@ async function syncEnded(deps: CpDeps, cid: string, wasResolved: boolean, isReso
   });
 }
 
-const WATCHED = ['status', 'score', 'penaltyScore', 'rev', 'kickoffAt', 'venueName', 'home', 'away', 'walkoverSide', 'matchNo', 'round'] as const;
+// live：直播連結（setMatchLive 不動 rev，要單獨監看才會更新摘要 lv）
+const WATCHED = ['status', 'score', 'penaltyScore', 'rev', 'kickoffAt', 'venueName', 'home', 'away', 'walkoverSide', 'matchNo', 'round', 'live'] as const;
 
 /** §6.4：只在這些欄位變動時處理（時鐘、其他欄位變動直接返回）。penaltyScore 變了要重寫摘要的 p。 */
 export function watchedChanged(before: DocumentData | null, after: DocumentData | null): boolean {
