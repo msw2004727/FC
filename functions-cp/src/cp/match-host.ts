@@ -53,6 +53,7 @@ import {
   canCancelMatch,
   canResetMatch,
   derivedScoreOf,
+  drawSlots,
   matchSlotsOf,
   placeSlots,
   planRoundRobin,
@@ -352,7 +353,7 @@ export function newDrawSeed(): number {
 type RankingPreset = 'h2hFirst' | 'goalDiffFirst';
 const rankingPresetOf = (v: unknown): RankingPreset => (v === 'goalDiffFirst' ? 'goalDiffFirst' : 'h2hFirst');
 
-interface DrawDoc { seed: number; slots: string[]; drawnAt: unknown; by: 'lock' | 'generate'; fixed?: number[] }
+interface DrawDoc { seed: number; slots: string[]; drawnAt: unknown; by: 'lock' | 'generate' | 'shuffle'; fixed?: number[] }
 
 /** 已存的 draw 是否可沿用（D3）：slots 是 n 個字串，集合等於目前核准報隊。 */
 function reusableDraw(raw: unknown, n: number, teamIds: ReadonlySet<string>): DrawDoc | null {
@@ -363,7 +364,7 @@ function reusableDraw(raw: unknown, n: number, teamIds: ReadonlySet<string>): Dr
   if (!slots.every(id => typeof id === 'string' && teamIds.has(id))) return null;
   if (new Set(slots).size !== n) return null;
   return {
-    seed: d.seed, slots: slots as string[], drawnAt: d.drawnAt ?? null, by: d.by === 'lock' ? 'lock' : 'generate',
+    seed: d.seed, slots: slots as string[], drawnAt: d.drawnAt ?? null, by: d.by === 'lock' || d.by === 'shuffle' ? d.by : 'generate',
     ...(Array.isArray(d.fixed) && d.fixed.every(x => Number.isInteger(x)) ? { fixed: d.fixed as number[] } : {})
   };
 }
@@ -830,6 +831,116 @@ export async function swapSlots(deps: CpDeps, caller: Caller, gate: GateResult, 
     });
     writeAudit(deps, tx, cid, caller, 'swapSlots', { dvId, a, b });
     return { dvId, version: curVersion + 1 };
+  });
+}
+
+/**
+ * cpHost shuffleSlots（賽程管理「隨機抽籤」，站長 12-09；時機選 A：本組沒有任何比賽結果就能抽）。
+ * phase 是前端看到的階段（'pre'｜'drawn'），與名單鎖定狀態不符回 ROSTERS_LOCKED／ROSTERS_NOT_LOCKED。
+ * 抽籤 seed 在交易外取（交易重試時結果不變），稽核記下 seed 與結果，事後可核對。
+ * - 未鎖定：前提與 cpEntry assignSlot 相同（已發布、未下架、未結束、未鎖定、首場前、2～16 籤、slot 模式或還沒排賽程）。
+ *   本組核准隊與空位一起洗牌，核准隊拿到的籤位整份覆寫 preSlots（核准不足 N 時其餘留未指定）、preSlotsVer+1。
+ *   ver＝preSlotsVer（不符 PRESLOT_CHANGED）。不碰場次。
+ * - 已鎖定、已補位：本組每場都要 scheduled／postponed（否則 RESULTS_EXIST）。重抽 draw（不看預貼），
+ *   同交易改寫每場隊伍（rev+1）、摘要片、零分積分榜、schedule.groups／draw、schedule.version+1。
+ *   ver＝schedule.version（不符 SCHEDULE_CHANGED）。寫入量與鎖定補位相同（≤200 場＋≤14 片＋3）。
+ * - 已鎖定但還沒補位：SLOTS_NOT_FILLED（照舊在報隊管理繼續抽籤）。
+ * 稽核 shuffleSlots {dvId, phase, seed, preSlots|slots}。
+ */
+export async function shuffleSlots(deps: CpDeps, caller: Caller, gate: GateResult, input: Record<string, unknown>) {
+  onlyKeys(input, ['action', 'cid', 'dvId', 'phase', 'ver']);
+  const cid = requireId(input.cid, CID_RE, 'cid');
+  const dvId = requireId(input.dvId, DVID_RE, 'dvId');
+  // Opus 審 P2-1：前端看到的階段一起送。兩個版號都從小整數起算，只比 ver 會讓過期頁面在別人鎖定／解鎖後抽到另一個階段
+  const phase = requireEnum(input.phase, ['pre', 'drawn'] as const, 'phase');
+  const ver = int(input.ver, 'ver', 0, 1_000_000);
+  const seed = newDrawSeed();
+  return deps.db.runTransaction(async tx => {
+    const comp = await hostComp(deps, tx, caller, gate, cid);
+    assertNotEnded(deps, comp, caller);
+    assertScheduleEditable(comp);
+    const dvRef = deps.db.doc(`competitions/${cid}/divisions/${dvId}`);
+    const dv = await readDoc(deps, tx, dvRef);
+    if (!dv.exists) throw new CpError('not-found', 'DIVISION_NOT_FOUND');
+    if (dv.get('removingAt') != null) throw pre('DIVISION_REMOVING');
+    const now = FieldValue.serverTimestamp();
+
+    if (phase === 'pre' && comp.rostersLockedAt) throw pre('ROSTERS_LOCKED');
+    if (phase === 'drawn' && !comp.rostersLockedAt) throw pre('ROSTERS_NOT_LOCKED');
+    if (!comp.rostersLockedAt) {
+      // 與 assignSlot 的 assertRosterPhase 同一組前提（hidden、刪除中、退件工作已由 hostComp 擋）
+      if (comp.status !== 'published') throw pre('COMPETITION_NOT_OPEN', { status: comp.status });
+      if (comp.hidden) throw pre('COMPETITION_HIDDEN');
+      if (comp.endedAt) throw pre('COMPETITION_CLOSED');
+      if (deps.now().getTime() >= comp.firstMatchAt.toMillis()) throw pre('COMPETITION_STARTED');
+      const maxTeams = dv.get('maxTeams');
+      const n = typeof maxTeams === 'number' && Number.isInteger(maxTeams) ? maxTeams : 0;
+      if (n < SCHEDULE_LIMITS.teamsMin || n > SCHEDULE_LIMITS.teamsMax) {
+        throw pre('TEAMS_RANGE', { count: n, min: SCHEDULE_LIMITS.teamsMin, max: SCHEDULE_LIMITS.teamsMax });
+      }
+      const sched = dv.get('schedule');
+      if (sched != null && (typeof sched !== 'object' || (sched as Record<string, unknown>).mode !== 'slot')) throw pre('SLOT_MODE_REQUIRED');
+      const rawVer = dv.get('preSlotsVer');
+      const curVer = typeof rawVer === 'number' && Number.isInteger(rawVer) ? rawVer : 0;
+      if (curVer !== ver) throw pre('PRESLOT_CHANGED', { ver: curVer });
+      const entries = await readQuery(deps, tx, deps.db.collection(`competitions/${cid}/entries`)
+        .where('dvId', '==', dvId).where('status', '==', 'approved').select('dvId').limit(n + 1));
+      if (entries.size > n) throw pre('SLOTS_UNFILLED', { dvId, approved: entries.size, slots: n });
+      // 核准隊＋空位（enId 用不會撞到報隊 id 的 '~'）一起洗牌：第 i 個是籤位 i+1
+      const pool = [
+        ...entries.docs.map(d => ({ enId: d.id })),
+        ...Array.from({ length: n - entries.size }, (_, i) => ({ enId: `~${String(i).padStart(2, '0')}` }))
+      ];
+      const next: Record<string, string> = {};
+      drawSlots(pool, seed).forEach((t, i) => { if (!t.enId.startsWith('~')) next[String(i + 1)] = t.enId; });
+      tx.update(dvRef, { preSlots: next, preSlotsVer: curVer + 1, updatedAt: now });
+      writeAudit(deps, tx, cid, caller, 'shuffleSlots', { dvId, phase: 'pre', seed, preSlots: next });
+      return { dvId, phase: 'pre' as const, preSlots: next, ver: curVer + 1 };
+    }
+
+    const sched = slotScheduleOf(dv);
+    if (!sched || !sched.draw) throw pre('SLOTS_NOT_FILLED');
+    const curVersion = typeof dv.get('schedule.version') === 'number' ? dv.get('schedule.version') as number : 0;
+    if (curVersion !== ver) throw pre('SCHEDULE_CHANGED', { version: curVersion });
+    const n = sched.n;
+    if (n < SCHEDULE_LIMITS.teamsMin || n > SCHEDULE_LIMITS.teamsMax) {
+      throw pre('TEAMS_RANGE', { count: n, min: SCHEDULE_LIMITS.teamsMin, max: SCHEDULE_LIMITS.teamsMax });
+    }
+    const ms = await divisionMatchDocs(deps, tx, cid, dvId);
+    if (ms.some(m => !EDITABLE_SCHEDULE.includes(String(m.get('status') ?? '')))) throw pre('RESULTS_EXIST');
+    const teams = await approvedSlotTeams(deps, tx, cid, dvId, n);
+    const order = drawSlots(teams, seed);
+    const bySlot = new Map(order.map((t, i) => [i + 1, t]));
+    const shards = await readShards(deps, tx, cid, ms.map(m => summaryShardIdOf(kickoffMsOf(m), UTC_OFFSET)));
+    const sRef = standingRef(deps, cid, dvId, 'group', 'A');
+    const prevStanding = await readDoc(deps, tx, sRef);
+    const prevStandingVersion = prevStanding.exists && typeof prevStanding.get('version') === 'number' ? prevStanding.get('version') as number : 0;
+
+    for (const m of ms) {
+      const pair = matchSlotsOf(m.get('slots'), n);
+      if (!pair) throw pre('SLOTS_NOT_FILLED');
+      const sides = slotSides(pair[0], pair[1], bySlot);
+      tx.update(m.ref, { ...sides, rev: FieldValue.increment(1), updatedAt: now });
+      const k = kickoffMsOf(m);
+      const s = shards.get(summaryShardIdOf(k, UTC_OFFSET));
+      if (s) s.m[m.id] = summaryEntryOf({ ...(m.data() ?? {}), ...sides }, k);
+    }
+    writeShards(tx, shards);
+    const slots = order.map(t => t.enId);
+    const names = Object.fromEntries(order.map(t => [t.enId, t.name]));
+    const divisionName = typeof dv.get('name') === 'string' ? dv.get('name') as string : '';
+    tx.set(sRef, {
+      ...zeroStandingDoc(cid, dvId, slots, names, (dv.data() ?? {}) as Record<string, unknown>, sched.ranking, prevStandingVersion, divisionName),
+      computedBy: 'cpHost:shuffleSlots'
+    });
+    tx.update(dvRef, {
+      'schedule.groups': [{ groupId: 'A', teamIds: slots }],
+      'schedule.draw': { seed, slots, drawnAt: now, by: 'shuffle' },
+      'schedule.version': curVersion + 1,
+      updatedAt: now
+    });
+    writeAudit(deps, tx, cid, caller, 'shuffleSlots', { dvId, phase: 'drawn', seed, slots });
+    return { dvId, phase: 'drawn' as const, slots, ver: curVersion + 1 };
   });
 }
 
@@ -1948,6 +2059,7 @@ export const MATCH_HOST_ACTIONS = {
   generateSchedule,
   clearSchedule,
   swapSlots,
+  shuffleSlots,
   resizeDivision,
   rescheduleMatch,
   shiftMatchDay,
