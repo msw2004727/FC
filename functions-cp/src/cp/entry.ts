@@ -1622,7 +1622,7 @@ export async function unlockRosters(deps: CpDeps, caller: Caller, gate: GateResu
 }
 
 // ── updateRosterPlayer（名單內編輯【四】）────────────
-// 權限（站長 12-09）：本人（自己登錄的列，只能改背號、暱稱）；或 canEditRosterPlayer（該俱樂部代表或任何教練、主辦、協辦、管理員）。
+// 權限（站長 12-09）：本人（rosterPrivate.uid 是自己，只能改背號、暱稱）；或 canEditRosterPlayer（該俱樂部代表或任何教練、主辦、協辦、管理員）。
 export async function updateRosterPlayer(deps: CpDeps, caller: Caller, gate: GateResult, input: Record<string, unknown>) {
   onlyKeys(input, ['action', 'cid', 'plId', 'number', 'nickname', 'position', 'positionText', 'note']);
   const cid = requireId(input.cid, CID_RE, 'cid');
