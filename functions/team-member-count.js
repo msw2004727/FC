@@ -234,11 +234,14 @@ async function resolveTeamDoc(db, teamId) {
   return null;
 }
 
+const PROJ_MARK_TIMEOUT_MS = 5000;
+
 function createRecountTeamMembersHandler({
   HttpsError,
   db,
   FieldValue,
   getCallerAccessContext,
+  markClubStatsProj = null,
   logger = console,
 }) {
   if (typeof HttpsError !== "function") {
@@ -259,12 +262,44 @@ function createRecountTeamMembersHandler({
       throw new HttpsError("invalid-argument", "teamId is required");
     }
     const safeTeamId = teamId.trim();
+    // 俱樂部賽事數據投影標記（club-stats-p1 已知坑 2）：teams 觸發器只在成員欄位有變時才寫標記。
+    // 重算失敗（teams 沒寫）或人數沒變（觸發器不寫）時，已退出的人會留在 clubCompMembers；這兩種情況由這裡補寫。
+    let resolvedTeamDocId = null;
+    const markProjBestEffort = async (reason) => {
+      if (typeof markClubStatsProj !== "function" || !resolvedTeamDocId) return;
+      let timer = null;
+      try {
+        // 上限 5 秒：asia-main 寫入卡住時不拖住 Callable（30 秒逾時），也不把原錯誤變成 deadline-exceeded。
+        const written = await Promise.race([
+          markClubStatsProj(resolvedTeamDocId),
+          new Promise((_, reject) => {
+            timer = setTimeout(() => reject(Object.assign(new Error("mark timeout"), { code: "mark-timeout" })), PROJ_MARK_TIMEOUT_MS);
+          }),
+        ]);
+        // writeProjMarks 會略過形狀不符 TEAM_ID_RE 的 id（回 0）：留一筆紀錄，不靜默失效。
+        if (written === 0) {
+          logger.error(JSON.stringify({ fn: "recountTeamMembers", teamId: safeTeamId, step: "clubStatsProjMark", reason, errorCode: "bad-team-id" }));
+        }
+      } catch (markErr) {
+        logger.error(JSON.stringify({
+          fn: "recountTeamMembers",
+          teamId: safeTeamId,
+          step: "clubStatsProjMark",
+          reason,
+          errorCode: markErr?.code || "unknown",
+        }));
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    };
 
     try {
       const teamDoc = await resolveTeamDoc(db, safeTeamId);
       if (!teamDoc || (typeof teamDoc.exists === "boolean" && !teamDoc.exists)) {
         throw new HttpsError("not-found", "TEAM_NOT_FOUND");
       }
+      resolvedTeamDocId = typeof teamDoc.id === "string" && teamDoc.id ? teamDoc.id : null;
+      const storedMembers = teamDoc.data()?.members;
 
       const teamData = { ...(teamDoc.data() || {}), id: teamDoc.data()?.id || safeTeamId };
 
@@ -340,6 +375,8 @@ function createRecountTeamMembersHandler({
         updatePayload.updatedAt = FieldValue.serverTimestamp();
       }
       await teamDoc.ref.update(updatePayload);
+      // 人數沒變 → teams 觸發器比對成員欄位不會寫標記，由這裡補（0 讀 1 寫）。
+      if (storedMembers === calcResult.members) await markProjBestEffort("unchanged");
 
       const response = {
         success: true,
@@ -350,6 +387,8 @@ function createRecountTeamMembersHandler({
       }
       return response;
     } catch (err) {
+      // 已找到俱樂部但重算或寫入失敗：teams 沒寫、觸發器不會補，先寫標記讓投影重做（標記失敗只記錄，不蓋掉原錯誤）。
+      await markProjBestEffort("failed");
       if (err instanceof HttpsError) {
         throw err;
       }

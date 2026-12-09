@@ -4359,6 +4359,11 @@ exports.recountTeamMembers = createRecountTeamMembersCallable({
   db,
   FieldValue,
   getCallerAccessContext,
+  // 俱樂部賽事數據：重算失敗或人數沒變時補寫 asia-main 投影標記（見 team-member-count.js markProjBestEffort）。
+  markClubStatsProj: (teamDocId) => {
+    const { CP_DATABASE_ID, writeProjMarks } = require("./club-comp-stats-marks");
+    return writeProjMarks(getFirestore(CP_DATABASE_ID), FieldValue, [teamDocId]);
+  },
 });
 
 // 剔除俱樂部一般隊員：擁有者本人，或既有隊內幹部且 coach 以上（見 team-member-removal.js）。
