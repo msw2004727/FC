@@ -271,6 +271,24 @@ export async function canManageEntry(
   return { ok: false, via: null, denyReason };
 }
 
+/**
+ * 名單內編輯（updateRosterPlayer）的管理權（站長 12-09）：比 canManageEntry 寬，只給編輯用，
+ * 新增、移除、撤隊、確認名單仍用 canManageEntry。
+ * 1. 鏡像 repUids 或 coachUids 有本人 → 該俱樂部代表或任何教練（不必是報隊人）。
+ * 2. 否則主辦、協辦或管理員（isHostOrCo；裁判、記分員不算）。
+ * 讀取：管理員 0（先判斷）；其餘 cpClubs 1，不是俱樂部代表／教練時另加 isHostOrCo（≤2）。
+ */
+export async function canEditRosterPlayer(
+  deps: CpDeps, tx: Reader, cid: string, comp: CompDoc, entry: { teamId: unknown }, caller: Caller
+): Promise<boolean> {
+  if (isAdmin(caller)) return true;
+  if (typeof entry.teamId === 'string') {
+    const club = await readClubMirror(deps, tx, entry.teamId);
+    if (club.repUids.includes(caller.uid) || club.coachUids.includes(caller.uid)) return true;
+  }
+  return isHostOrCo(deps, tx, cid, comp, caller);
+}
+
 /** 讀俱樂部目前所有代表的 uid（1 讀；teamId 形狀不對或文件不存在回 []）。 */
 export async function clubRepUids(deps: CpDeps, tx: Reader, teamId: string): Promise<string[]> {
   if (!TEAM_ID_RE.test(teamId)) return [];

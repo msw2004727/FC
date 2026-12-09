@@ -47,6 +47,7 @@ import {
   actorHash,
   assertCompVisible,
   isAdmin,
+  canEditRosterPlayer,
   canManageEntry,
   isHostOrCo,
   launchGate,
@@ -603,8 +604,6 @@ function playerInputOf(input: Record<string, unknown>, bannedWords: readonly str
 
 /** 原始暱稱與暱稱上限（LINE 名上限 20） */
 export const ROSTER_NAME_MAX = 20;
-/** 每人每賽事改暱稱次數上限（顧問 §3.903 C2） */
-export const NICK_EDIT_MAX = 5;
 const NICK_PAREN_RE = /[()]/;
 
 /**
@@ -1256,7 +1255,7 @@ export async function leaveRoster(deps: CpDeps, caller: Caller, gate: GateResult
   return { cid, plId, removed: true };
 }
 
-// ── updateRosterNickname（本人改暱稱；只限名單階段、成年本人、新規則的列；每人每賽事 NICK_EDIT_MAX 次）──
+// ── updateRosterNickname（本人改暱稱；只限名單階段、成年本人、新規則的列；不限次數，站長 12-09 取代每賽事 5 次）──
 export async function updateRosterNickname(deps: CpDeps, caller: Caller, gate: GateResult, input: Record<string, unknown>) {
   onlyKeys(input, ['action', 'cid', 'plId', 'nickname']);
   const cid = requireId(input.cid, CID_RE, 'cid');
@@ -1292,11 +1291,8 @@ export async function updateRosterNickname(deps: CpDeps, caller: Caller, gate: G
       displayName = roster.get('displayName') as string;
       return;
     }
-    const edits = typeof rp.get('nickEdits') === 'number' ? (rp.get('nickEdits') as number) : 0;
-    if (edits >= NICK_EDIT_MAX) throw new CpError('resource-exhausted', 'NICK_EDIT_LIMIT', { max: NICK_EDIT_MAX });
     const newDisplay = composeRosterName(next, originalName);
     tx.update(rosterRef, { nickname: next, displayName: newDisplay, role: mainRole });
-    tx.update(privRef, { nickEdits: FieldValue.increment(1) });
     writeAudit(deps, tx, cid, caller, 'updateRosterNickname', { plId });
     changed = true;
     displayName = newDisplay;
@@ -1305,7 +1301,7 @@ export async function updateRosterNickname(deps: CpDeps, caller: Caller, gate: G
 }
 
 // ── syncRosterName（退路列補正：本人名單階段、nameSource 'profile'、主站已有 lineDisplayName；也會更新身分快照）──
-// 冪等：條件不符回 changed:false 不寫。不計入 nickEdits。nameSource 'line' 的列名字快照永遠不改，只同步 role。
+// 冪等：條件不符回 changed:false 不寫。nameSource 'line' 的列名字快照永遠不改，只同步 role。
 export async function syncRosterName(deps: CpDeps, caller: Caller, gate: GateResult, input: Record<string, unknown>) {
   onlyKeys(input, ['action', 'cid', 'plId']);
   const cid = requireId(input.cid, CID_RE, 'cid');
@@ -1625,7 +1621,8 @@ export async function unlockRosters(deps: CpDeps, caller: Caller, gate: GateResu
   return { cid, locked: false };
 }
 
-// ── updateRosterPlayer（名單內編輯【四】；權限只用 canManageEntry）────────────
+// ── updateRosterPlayer（名單內編輯【四】）────────────
+// 權限（站長 12-09）：本人（自己登錄的列，只能改背號、暱稱）；或 canEditRosterPlayer（該俱樂部代表或任何教練、主辦、協辦、管理員）。
 export async function updateRosterPlayer(deps: CpDeps, caller: Caller, gate: GateResult, input: Record<string, unknown>) {
   onlyKeys(input, ['action', 'cid', 'plId', 'number', 'nickname', 'position', 'positionText', 'note']);
   const cid = requireId(input.cid, CID_RE, 'cid');
@@ -1653,8 +1650,14 @@ export async function updateRosterPlayer(deps: CpDeps, caller: Caller, gate: Gat
     if (typeof enIdRaw !== 'string' || !ENID_RE.test(enIdRaw)) throw notFound('PLAYER_NOT_FOUND');
     const enId = enIdRaw;
     const entry = await loadEntry(deps, tx, cid, enId);
-    const mgr = await canManageEntry(deps, tx, cid, enId, entry.data, caller.uid);
-    if (!mgr.ok) throw deny(mgr.denyReason);
+    // 本人＝rosterPrivate.uid 是自己（與 leaveRoster 同一條：自己登錄或被批量加入都算；代填列 uid 是 null）。
+    // 本人只能改背號、暱稱，位置、備註仍要管理權。本人放行時不多讀。
+    const selfFieldsOnly = !hasPosition && !hasPositionText && !hasNote;
+    const selfUid = rp.get('uid');
+    const isSelf = typeof selfUid === 'string' && selfUid === caller.uid;
+    if (!(selfFieldsOnly && isSelf) && !(await canEditRosterPlayer(deps, tx, cid, comp, entry.data, caller))) {
+      throw deny(entry.data.regRole === 'coach' ? 'NOT_ENTRY_MANAGER' : 'NOT_CLUB_REP');
+    }
     if (entry.data.status !== 'pending' && entry.data.status !== 'approved') {
       throw pre('ENTRY_STATE', { status: entry.data.status });
     }
@@ -1690,24 +1693,16 @@ export async function updateRosterPlayer(deps: CpDeps, caller: Caller, gate: Gat
     }
 
     if (hasNickname) {
-      if (roster.get('isMinor') === true) throw pre('NICKNAME_NOT_ALLOWED');
+      // 未成年也可設暱稱（站長 12-09）：沒有 originalName 的列走下方分支，清空時回到遮罩名。
       const nickname = optionalLine(input.nickname, 'nickname', ROSTER_NAME_MAX);
       assertNicknameShape(input.nickname, nickname);
       if (nickname && findBannedWord(nickname, gate.bannedWords)) throw bad('BANNED_WORD', { field: 'nickname' });
       const originalNameRaw = roster.get('originalName');
       const originalName = typeof originalNameRaw === 'string' && originalNameRaw ? originalNameRaw : null;
-      const curNickRaw = roster.get('nickname');
-      const curNick = typeof curNickRaw === 'string' ? curNickRaw : null;
       if (originalName) {
         const nextNick = nickname && nickname !== originalName ? nickname : null;
         rosterPatch.nickname = nextNick;
         rosterPatch.displayName = composeRosterName(nextNick, originalName);
-        if (nextNick !== curNick) {
-          const editsRaw = rp.get('nickEdits');
-          if (typeof editsRaw === 'number' && editsRaw >= NICK_EDIT_MAX) {
-            privPatch.nickEdits = NICK_EDIT_MAX - 1;
-          }
-        }
       } else {
         const nextNick = nickname && nickname.length > 0 ? nickname : null;
         rosterPatch.nickname = nextNick;

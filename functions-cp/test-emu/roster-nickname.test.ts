@@ -157,14 +157,12 @@ describe('名單暱稱（joinRoster 原料、updateRosterNickname、syncRosterNa
     expect(r.changed).toBe(true);
     expect((await getRoster(plId)).nickname).toBe('小黑');
     expect((await getRoster(plId)).displayName).toBe('小黑');
-    expect((await getRosterPriv(plId)).nickEdits).toBe(1);
     r = await ok<{ changed: boolean }>(call(handleCpEntry, TESTER2, { action: 'updateRosterNickname', cid, plId, nickname: null }));
     expect(r.changed).toBe(true);
     expect((await getRoster(plId)).displayName).toBe('阿傑LINE');
-    expect((await getRosterPriv(plId)).nickEdits).toBe(2);
     r = await ok<{ changed: boolean }>(call(handleCpEntry, TESTER2, { action: 'updateRosterNickname', cid, plId, nickname: null }));
     expect(r.changed).toBe(false);
-    expect((await getRosterPriv(plId)).nickEdits).toBe(2);
+    expect((await getRosterPriv(plId)).nickEdits).toBeUndefined();
   });
 
   it('10a. updateRosterNickname 權限：代表／管理員／陌生人 → NOT_ROSTER_OWNER', async () => {
@@ -196,14 +194,14 @@ describe('名單暱稱（joinRoster 原料、updateRosterNickname、syncRosterNa
     await fails(call(handleCpEntry, TESTER2, { action: 'updateRosterNickname', cid, plId, nickname: 'x' }), 'COMPETITION_HIDDEN');
   });
 
-  it('12. updateRosterNickname 次數上限 5', async () => {
+  it('12. updateRosterNickname 不限次數（站長 12-09）', async () => {
     await setLineName('阿傑LINE');
     const { enId } = await ok<{ enId: string }>(register());
     const { plId } = await ok<{ plId: string }>(join(TESTER2, enId));
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 7; i++) {
       await ok(call(handleCpEntry, TESTER2, { action: 'updateRosterNickname', cid, plId, nickname: `n${i}` }));
     }
-    await fails(call(handleCpEntry, TESTER2, { action: 'updateRosterNickname', cid, plId, nickname: 'n6' }), 'NICK_EDIT_LIMIT', 'resource-exhausted');
+    expect((await getRoster(plId)).displayName).toBe('n6');
   });
 
   it('13. updateRosterNickname 舊列 → NICKNAME_NOT_ALLOWED', async () => {
