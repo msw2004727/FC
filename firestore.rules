@@ -4104,6 +4104,13 @@ service cloud.firestore {
       allow list, create, update, delete: if false;
     }
 
+    // 首頁站內搜尋索引（home-search 計畫 §2.2）：只含公開欄位（不含 UID、名單、聯絡方式），所有人可讀；
+    // 只有 Functions（Admin SDK）寫。獨立頂層路徑，不吃 events／teams 請求的運算式預算。
+    match /searchIndex/{docId} {
+      allow read: if true;
+      allow write: if false;
+    }
+
     // ═══════════════════════════════════════════
     //  Catch-all：未列出的集合一律拒絕
     // ═══════════════════════════════════════════

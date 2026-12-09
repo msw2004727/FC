@@ -20381,6 +20381,17 @@ Object.assign(exports, createCpOutboxRelayExports({
   getLineRecipientUidFromUserDoc,
 }));
 
+// 首頁站內搜尋索引（home-search 計畫 §2.1）：events／teams／asia-main competitions → searchIndex/public；增量三支＋每日 04:30 對帳
+const { createSearchIndexExports } = require("./search-index");
+Object.assign(exports, createSearchIndexExports({
+  onDocumentWritten,
+  onSchedule,
+  db,
+  getFirestore,
+  FieldValue,
+  logger,
+}));
+
 // 網頁推播 W2-B：訂閱註冊／退訂兩支 Callable（不持秘密，只寫 webPushSubscriptions 與註冊計數；uid 取 request.auth.uid）
 const { WEB_PUSH_CALLABLE_OPTIONS } = require("./web-push-config");
 const { createWebPushSubscriptionHandlers } = require("./web-push-subscription");
