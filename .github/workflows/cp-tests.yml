@@ -1,0 +1,81 @@
+name: CP Tests
+
+# 2026-12-09 賽事後端（functions-cp）測試接進推送檢查（賽事全流程模擬第 0 批，顧問 §3.1513）。
+# - 只在賽事後端、asia-main Rules 或本檔有變動時跑（paths），主站其他推送不多花時間。
+# - job 平行：純函式＋型別檢查、asia-main Rules（模擬器）、Callable 整合（模擬器，47 檔分 4 片：
+#   不分片本機約 30 分；分片後本機每片 6～10 分。每片自己開模擬器，不互相清庫）。
+# - 模擬器專案固定 demo-cp-rules，碰不到正式環境；不需要任何 secret。
+# - 每晚大量跑（暴力測試大種子數）另案送審，顧問 GO 前不加排程。
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'functions-cp/**'
+      - 'firestore.asia-main.rules'
+      - '.github/workflows/cp-tests.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'functions-cp/**'
+      - 'firestore.asia-main.rules'
+      - '.github/workflows/cp-tests.yml'
+  workflow_dispatch:
+
+# 與 test.yml 相同：main 每個 SHA 自成一組不取消；PR 新 push 取消舊 run。
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+defaults:
+  run:
+    working-directory: functions-cp
+
+jobs:
+  cp-unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: functions-cp/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run manifest:check
+      - run: npm test
+
+  cp-emulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: rules, run: 'npm run test:rules' }
+          - { name: emu-1, run: 'npx firebase emulators:exec --config firebase.rules-test.json --only firestore --project demo-cp-rules "npx vitest run -c vitest.emu.config.ts --shard=1/4"' }
+          - { name: emu-2, run: 'npx firebase emulators:exec --config firebase.rules-test.json --only firestore --project demo-cp-rules "npx vitest run -c vitest.emu.config.ts --shard=2/4"' }
+          - { name: emu-3, run: 'npx firebase emulators:exec --config firebase.rules-test.json --only firestore --project demo-cp-rules "npx vitest run -c vitest.emu.config.ts --shard=3/4"' }
+          - { name: emu-4, run: 'npx firebase emulators:exec --config firebase.rules-test.json --only firestore --project demo-cp-rules "npx vitest run -c vitest.emu.config.ts --shard=4/4"' }
+    name: cp-emulator (${{ matrix.name }})
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: functions-cp/package-lock.json
+      - uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+      # Firestore 模擬器 jar（firebase-tools 首次執行會下載），快取避免每次重抓
+      - uses: actions/cache@v5
+        with:
+          path: ~/.cache/firebase/emulators
+          key: ${{ runner.os }}-firebase-emulators-${{ hashFiles('functions-cp/package-lock.json') }}
+          restore-keys: |
+            ${{ runner.os }}-firebase-emulators-
+      - run: npm ci
+      - run: ${{ matrix.run }}

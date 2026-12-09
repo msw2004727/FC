@@ -226,7 +226,8 @@ describe('bulkAddRoster', () => {
     expect(Object.keys(a.details).sort()).toEqual(['added', 'enId', 'skipped', 'source']);
     expect(a.details).toMatchObject({ enId, source: 'bulk-club', added: 10, skipped: 0 });
     const json = JSON.stringify(a);
-    for (const uid of uids) expect(json).not.toContain(uid);
+    // 比對帶引號的字串值：uid 只有 3 碼（m01～m10），不加引號時隨機 enId（例如 en_…m10…）會偶發誤判（2026-12-09 CI 分片實測重現）
+    for (const uid of uids) expect(json).not.toContain(`"${uid}"`);
   });
 
   it('2. 已用 1、2、5；俱樂部背號 2、3、空 → 2 被佔寫 null、3、null', async () => {
