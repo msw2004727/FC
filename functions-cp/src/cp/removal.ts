@@ -372,7 +372,8 @@ export async function processCompetition(
       }
 
       // roster 'deidentify'：公開名改成 ANON_PLAYER、rosterPrivate 去識別、stats 名字改 ANON_PLAYER
-      // 原始暱稱是 LINE 名，去識別要一併清掉；身分快照 role、賽事職務 cpRoles 也清掉（cpRoles 由觸發器寫，去識別後不再寫回）
+      // 原始暱稱是 LINE 名，去識別要一併清掉；身分快照 role、賽事職務 cpRoles、俱樂部職位 clubRole 也清掉
+      // （cpRoles、clubRole 由觸發器寫，去識別後不再寫回）
       if (plan.roster === 'deidentify') {
         for (const p of myPrivs) {
           const plId = p.id;
@@ -382,7 +383,8 @@ export async function processCompetition(
             nickname: FieldValue.delete(),
             nameSource: FieldValue.delete(),
             role: FieldValue.delete(),
-            cpRoles: FieldValue.delete()
+            cpRoles: FieldValue.delete(),
+            clubRole: FieldValue.delete()
           });
           tx.update(deps.db.doc(`competitions/${cid}/rosterPrivate/${plId}`), {
             uid: null,

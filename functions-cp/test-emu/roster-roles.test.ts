@@ -138,7 +138,7 @@ describe('名單職務同步：各寫入路徑', () => {
     expect(await cpRolesOfRow(plId)).toEqual(['coHost']);
   });
 
-  it('一鍵報名：有職務的成員寫入、沒職務的不寫（讀 3、寫 0）', async () => {
+  it('一鍵報名：有職務的成員寫入、沒職務的不寫（讀 5、寫 0）', async () => {
     await adminDb().doc(`competitions/${cid}/staff/m01`).set({ roles: ['referee'], matchIds: [], expiresAt: null });
     await ok(call(handleCpEntry, TESTER, {
       action: 'bulkAddRoster', cid, enId, uids: ['m01', 'm02'], source: 'bulk-club', privacyAck: true
@@ -149,7 +149,8 @@ describe('名單職務同步：各寫入路徑', () => {
     expect(await handleRosterPrivateWritten(makeDeps(), cid, byUid.get('m01')!.id, null, byUid.get('m01')!.data())).toBe(1);
     const meter = new ReadMeter();
     expect(await handleRosterPrivateWritten(makeDeps(0, meter), cid, byUid.get('m02')!.id, null, byUid.get('m02')!.data())).toBe(0);
-    expect(meter.reads).toBe(3);
+    // 加 clubRole 後多讀 comp（1）與俱樂部鏡像（1，teamId 有值）
+    expect(meter.reads).toBe(5);
     expect(await cpRolesOfRow(byUid.get('m01')!.id)).toEqual(['referee']);
     expect((await rosterSnap(byUid.get('m02')!.id)).data()).not.toHaveProperty('cpRoles');
   });
@@ -303,7 +304,7 @@ describe('C3：個資移除去識別會刪 cpRoles，之後不寫回', () => {
       firstMatchAt: Timestamp.fromMillis(now + 20 * DAY), lastMatchAt: Timestamp.fromMillis(now + 21 * DAY),
       endedAt: null, rostersLockedAt: null, notices: []
     });
-    await db.doc(`competitions/${RCID}/roster/${PLID}`).set({ displayName: '小明', enId: ENID, dvId: DVID, number: 10, role: 'user', cpRoles: ['referee'] });
+    await db.doc(`competitions/${RCID}/roster/${PLID}`).set({ displayName: '小明', enId: ENID, dvId: DVID, number: 10, role: 'user', cpRoles: ['referee'], clubRole: 'captain' });
     await db.doc(`competitions/${RCID}/rosterPrivate/${PLID}`).set({
       uid: TESTER2.uid, realName: '王小明', enId: ENID, dvId: DVID, teamId: 'club_a', source: 'self', addedByUid: null
     });
@@ -319,6 +320,7 @@ describe('C3：個資移除去識別會刪 cpRoles，之後不寫回', () => {
     expect(roster.get('displayName')).toBe(ANON_PLAYER);
     expect(roster.data()).not.toHaveProperty('cpRoles');
     expect(roster.data()).not.toHaveProperty('role');
+    expect(roster.data()).not.toHaveProperty('clubRole'); // 俱樂部職位一併刪除
     const after = (await adminDb().doc(`competitions/${RCID}/rosterPrivate/${PLID}`).get()).data()!;
     expect(after.uid).toBeNull();
     const meter = new ReadMeter();
@@ -327,6 +329,10 @@ describe('C3：個資移除去識別會刪 cpRoles，之後不寫回', () => {
     await adminDb().doc(`competitions/${RCID}/staff/${TESTER2.uid}`).set({ roles: ['referee'] });
     expect(await syncRosterCpRoles(makeDeps(), RCID, TESTER2.uid)).toBe(0);
     expect((await adminDb().doc(`competitions/${RCID}/roster/${PLID}`).get()).data()).not.toHaveProperty('cpRoles');
+    // 去識別後鏡像仍有本人，也不寫回 clubRole（uid 已是 null 查不到）
+    await adminDb().doc('cpClubs/club_a').set({ captainUids: [TESTER2.uid] });
+    expect(await syncRosterCpRoles(makeDeps(), RCID, TESTER2.uid)).toBe(0);
+    expect((await adminDb().doc(`competitions/${RCID}/roster/${PLID}`).get()).data()).not.toHaveProperty('clubRole');
   });
 });
 

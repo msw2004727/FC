@@ -482,7 +482,7 @@ describe('賽事個資移除審查補測（PII-P8c）', () => {
     const db = adminDb();
     await db.doc('cpClubs/club_b').set({ repUids: ['tester2'], name: '乙隊足球俱樂部' });
     await db.doc(`competitions/${cid}/roster/${PLID}`).set({
-      displayName: '小球', enId: ENID, dvId: DVID, number: 10, cpRoles: ['scorer']
+      displayName: '小球', enId: ENID, dvId: DVID, number: 10, cpRoles: ['scorer'], clubRole: 'coach'
     });
     await db.doc(`competitions/${cid}/rosterPrivate/${PLID}`).set({
       uid: 'someplayer', realName: '林小華', enId: ENID, dvId: DVID,
@@ -509,6 +509,7 @@ describe('賽事個資移除審查補測（PII-P8c）', () => {
     const rosterAfter = await db.doc(`competitions/${cid}/roster/${PLID}`).get();
     expect(rosterAfter.get('displayName')).toBe(ANON_PLAYER);
     expect(rosterAfter.data()).not.toHaveProperty('cpRoles'); // 名單職務一併刪除
+    expect(rosterAfter.data()).not.toHaveProperty('clubRole'); // 俱樂部職位一併刪除
 
     // 已去識別後又被寫了備註：再執行一次要清掉，不能因冪等直接略過
     await db.doc(`competitions/${cid}/rosterPrivate/${PLID}`).update({ note: '之後補的備註' });

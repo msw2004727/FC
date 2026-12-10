@@ -631,9 +631,9 @@ export async function removeProxyPlayerData(
       }
     }
 
-    // 寫入
+    // 寫入（去識別：公開名、賽事職務 cpRoles、俱樂部職位 clubRole 都清）
     if (rosterSnap.exists) {
-      tx.update(rosterRef, { displayName: ANON_PLAYER, cpRoles: FieldValue.delete() });
+      tx.update(rosterRef, { displayName: ANON_PLAYER, cpRoles: FieldValue.delete(), clubRole: FieldValue.delete() });
     }
     tx.update(rpRef, {
       realName: null,

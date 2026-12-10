@@ -2,7 +2,8 @@
  * 賽事 codebase（functions-cp）進入點。第 2 步：cpHost、cpEntry、cpParticipant 三支分組 Callable；
  * 第 3 步：觸發器 cpOnMatchWritten（積分增量重算、摘要片、末場確認結束）。
  * 第 4 步 K3：cpOnScorerWritten（接手稽核）。射手榜與冠軍名在 cpOnMatchWritten 的處理函式。
- * 名單職務同步：cpOnStaffWritten、cpOnRosterPrivateWritten（公開名單 cpRoles，見 cp/roster-roles.ts）。
+ * 名單職務同步：cpOnStaffWritten、cpOnRosterPrivateWritten、cpOnClubMirrorWritten
+ * （公開名單 cpRoles、clubRole，見 cp/roster-roles.ts）。
  * cpAdminOps 在主 codebase（§6.1）。尚未部署（G5 另送裁）；firebase.json 多 codebase 設定屬 G2。
  */
 import { initializeApp, getApps } from 'firebase-admin/app';
@@ -12,7 +13,7 @@ import { HttpsError, onCall, type CallableOptions, type CallableRequest } from '
 import { onDocumentWritten } from 'firebase-functions/v2/firestore';
 import { handleMatchWritten } from './cp/match-trigger.js';
 import { handleScorerWritten } from './cp/scorer-trigger.js';
-import { handleRosterPrivateWritten, handleStaffWritten } from './cp/roster-roles.js';
+import { handleClubMirrorWritten, handleRosterPrivateWritten, handleStaffWritten } from './cp/roster-roles.js';
 import { runCallable, type Handler } from './cp/callable.js';
 import type { CpDeps } from './cp/context.js';
 import { handleCpEntry } from './cp/entry.js';
@@ -146,8 +147,10 @@ export const cpOnScorerWritten = onDocumentWritten({
 });
 
 /**
- * 名單職務同步（公開名單 roster/{plId}.cpRoles）。兩支都只寫 roster 的 cpRoles 一個欄位，處理函式冪等（每次讀目前狀態重算）。
- * staff：職務（正規化後）有變才同步；rosterPrivate：只有 uid 有變才同步，判斷在任何讀取之前。
+ * 名單職務同步（公開名單 roster/{plId}.cpRoles、clubRole）。
+ * 三支都只寫 roster 的 cpRoles、clubRole 兩個欄位，處理函式冪等（每次讀目前狀態重算）。
+ * staff：職務（正規化後）有變才同步；rosterPrivate：只有 uid 有變才同步，判斷在任何讀取之前；
+ * club 鏡像：只處理俱樂部職位有變的差集 uid，只寫進行中賽事。三支共用同一份觸發器設定。
  * 資料錯誤記 log 後吞掉；log 只帶 cid（與 plId），不帶 uid，也不帶錯誤訊息（訊息可能含文件路徑）。
  */
 const ROSTER_ROLES_TRIGGER = {
@@ -188,6 +191,23 @@ export const cpOnRosterPrivateWritten = onDocumentWritten({
   } catch (e) {
     if (e instanceof TypeError || e instanceof RangeError) {
       logger.error('cpOnRosterPrivateWritten data error', { cid: event.params.cid, plId: event.params.plId, error: e.name });
+      return;
+    }
+    throw e;
+  }
+});
+
+export const cpOnClubMirrorWritten = onDocumentWritten({
+  ...ROSTER_ROLES_TRIGGER,
+  document: 'cpClubs/{teamId}'
+}, async event => {
+  const before = event.data?.before?.exists ? event.data.before.data() ?? null : null;
+  const after = event.data?.after?.exists ? event.data.after.data() ?? null : null;
+  try {
+    await handleClubMirrorWritten(getDeps(), event.params.teamId, before, after);
+  } catch (e) {
+    if (e instanceof TypeError || e instanceof RangeError) {
+      logger.error('cpOnClubMirrorWritten data error', { team: event.params.teamId.slice(0, 13), error: e.name });
       return;
     }
     throw e;
