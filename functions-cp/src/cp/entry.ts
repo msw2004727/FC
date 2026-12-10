@@ -17,7 +17,7 @@
  */
 import type { DocumentReference, Transaction } from 'firebase-admin/firestore';
 import { logger } from 'firebase-functions/v2';
-import { evaluateAge, ADULT_RESULT, hasAgeLimit } from './age.js';
+import { evaluateAge, ADULT_RESULT, hasAgeLimit, ageRuleOk } from './age.js';
 import {
   clubJerseyOf,
   mainTeamKeysOf,
@@ -1870,6 +1870,10 @@ export async function setPaymentStatus(deps: CpDeps, caller: Caller, gate: GateR
 }
 
 // ── recheckRosterAge（代表重新核對名單年齡；定稿 4.5＋3.3 P8）────────────
+// 規則：ageAtBasis 有數字（登錄時固定的年齡）時走 B1（D5(a)），不合格的非批量列一律 needsProxy；
+// null 或欄位不存在的列（舊資料、生日不明保護列、skip、代填沒給生日）照現行 B2；
+// A. 有固定值、主站帳號存在、ageChangedAt 尚未設定時，用目前生日＋同一基準日不套組別規則算年齡，和固定值不同就標記。
+// D4(a)：B2 生日不明解除 ageUnknown 時，同筆 update 一併把算出的年齡寫入 ageAtBasis（原本不是數字時才寫）。
 export async function recheckRosterAge(deps: CpDeps, caller: Caller, gate: GateResult, input: Record<string, unknown>) {
   onlyKeys(input, ['action', 'cid', 'enId']);
   const cid = requireId(input.cid, CID_RE, 'cid');
@@ -1884,10 +1888,12 @@ export async function recheckRosterAge(deps: CpDeps, caller: Caller, gate: GateR
   const profiles = await readMainOrUnavailable('recheckRosterAge', () =>
     readMainProfilesForBulk(deps, uids));
   let updated = 0;
+  let changed = 0;
   const needsProxy: string[] = [];
   await deps.db.runTransaction(async tx => {
     // 交易可能重試：外層累積用的變數先清空
     updated = 0;
+    changed = 0;
     needsProxy.length = 0;
     const comp = await loadComp(deps, tx, cid);
     assertCompVisible(comp, gate);
@@ -1900,55 +1906,111 @@ export async function recheckRosterAge(deps: CpDeps, caller: Caller, gate: GateR
     const dv = await loadDivision(deps, tx, cid, entry.data.dvId);
     const limited = hasAgeLimit(dv.data);
     const ver = dv.data.ageRuleVer ?? 0;
+    const basis = ageBasisOf(comp);
     const rp = await readQuery(deps, tx, rosterPrivate.where('enId', '==', enId).limit(60));
     // 生日不明的批量列（ageUnknown，站長 12-09）不論組別有沒有年齡限制都要重算；其餘照舊只處理年齡規則過期的列
     const hasUnknown = rp.docs.some(d => d.get('ageUnknown') === true);
-    if (!limited && !hasUnknown) return;
+    // 有固定值（不是舊資料、不是生日不明列）的列也要往下走：A 需要比對生日是否被改過
+    const hasFixed = rp.docs.some(d => d.get('removedAt') == null && typeof d.get('ageAtBasis') === 'number');
+    if (!limited && !hasUnknown && !hasFixed) return;
     for (const d of rp.docs) {
       if (d.get('removedAt') != null) continue;
+      const fixed = d.get('ageAtBasis');
+      const uid = d.get('uid');
+      const profile = typeof uid === 'string' && uid.length > 0 ? profiles.get(uid) : undefined;
+      // 每列的 rosterPrivate 只 update 一次：A 與 B 併成同一個 patch
+      const patch: Record<string, unknown> = {};
+
+      // A. 生日變動標記（不看有沒有年齡限制）：有固定值、主站帳號存在、ageChangedAt 尚未設定。
+      //    用目前生日、同一基準日、不套組別規則算年齡；和固定值不同（含生日被清空或格式不合法）就標記。
+      if (typeof fixed === 'number' && profile?.exists && d.get('ageChangedAt') == null) {
+        const nowAge = evaluateAge(profile.birthday, basis, {})?.age ?? null;
+        if (nowAge !== fixed) {
+          patch.ageChangedAt = FieldValue.serverTimestamp();
+          changed += 1;
+        }
+      }
+
       const unknown = d.get('ageUnknown') === true;
       const stale = limited && ((d.get('ageRuleVer') as number | undefined) ?? 0) < ver;
-      if (!unknown && !stale) continue;
-      const uid = d.get('uid');
-      if (typeof uid !== 'string' || uid.length === 0) { needsProxy.push(d.id); continue; }
-      const profile = profiles.get(uid);
-      if (!profile || !profile.exists) { needsProxy.push(d.id); continue; }
-      const age = evaluateAge(profile.birthday, ageBasisOf(comp), dv.data);
-      if (unknown) {
-        // 生日還沒補：維持保護與 ageUnknown，不列入 needsProxy（名單頁已標「待補生日」；needsProxy 的畫面說明是「移除後代為新增」，不適用）
-        // 年齡規則過期時只更新版號（保護與 ageUnknown 不動），確認名單才不會因為生日待補卡住（Opus 複審 P3-1）
-        if (!age) {
-          if (stale) { tx.update(d.ref, { ageRuleVer: ver }); updated += 1; }
-          continue;
-        }
-        // 年齡不符只提醒（站長 12-09）：照實寫 ageEligible，不擋
-        if (!age.isMinor) {
-          // 補了生日確認成年：解除保護（公開名改回本人名字、帶回身分快照；監護人欄清掉）
-          const names = selfAdultNames(null, profile.lineDisplayName, profile.displayName);
-          tx.update(deps.db.doc(`competitions/${cid}/roster/${d.id}`), {
-            isMinor: false, role: profile.role, displayName: names?.displayName ?? '球員',
-            ...(names ? { originalName: names.originalName, nickname: null, nameSource: names.nameSource } : {})
-          });
-          tx.update(d.ref, { isMinor: false, guardianConsent: null, ageEligible: age.ageEligible, ageUnknown: FieldValue.delete(), ageRuleVer: ver });
+      if (unknown || stale) {
+        if (typeof fixed === 'number') {
+          // B1. 有固定值：一律以固定值判斷資格，不讀目前的生日；isMinor、guardianConsent、realName 都不動。
+          //     放在「uid 空或主站帳號不存在 → needsProxy」之前，代填有生日的列、主站帳號不存在的列都可用固定值判資格。
+          const bulkRow = (BULK_SOURCES as readonly string[]).includes(d.get('source') as string);
+          if (ageRuleOk(fixed, dv.data)) {
+            patch.ageEligible = true;
+            patch.ageRuleVer = ver;
+            updated += 1;
+          } else if (bulkRow) {
+            // 批量加入的列年齡不符只提醒（站長 12-09）：照實寫 ageEligible 並更新版號
+            patch.ageEligible = false;
+            patch.ageRuleVer = ver;
+            updated += 1;
+          } else {
+            needsProxy.push(d.id);
+          }
         } else {
-          tx.update(d.ref, { ageEligible: age.ageEligible, ageUnknown: FieldValue.delete(), ageRuleVer: ver });
+          // B2. 沒有固定值（舊資料、固定值 null 的生日不明保護列、skip、代填沒給生日）：完全照現行邏輯，
+          //     只把對 d.ref 的 tx.update 併進 patch；ageUnknown 解除時依 D4(a) 同筆寫入 ageAtBasis。
+          if (typeof uid !== 'string' || uid.length === 0) {
+            needsProxy.push(d.id);
+          } else if (!profile || !profile.exists) {
+            needsProxy.push(d.id);
+          } else {
+            const age = evaluateAge(profile.birthday, basis, dv.data);
+            if (unknown) {
+              // 生日還沒補：維持保護與 ageUnknown；年齡規則過期時只更新版號
+              if (!age) {
+                if (stale) { patch.ageRuleVer = ver; updated += 1; }
+              } else if (!age.isMinor) {
+                // 補了生日確認成年：解除保護（公開名改回本人名字、帶回身分快照；監護人欄清掉）
+                const names = selfAdultNames(null, profile.lineDisplayName, profile.displayName);
+                tx.update(deps.db.doc(`competitions/${cid}/roster/${d.id}`), {
+                  isMinor: false, role: profile.role, displayName: names?.displayName ?? '球員',
+                  ...(names ? { originalName: names.originalName, nickname: null, nameSource: names.nameSource } : {})
+                });
+                patch.isMinor = false;
+                patch.guardianConsent = null;
+                patch.ageEligible = age.ageEligible;
+                patch.ageUnknown = FieldValue.delete();
+                patch.ageRuleVer = ver;
+                // D4(a)：原本不是數字時，同筆寫入算出的固定年齡；已有數字不會走進來
+                patch.ageAtBasis = age.age;
+                updated += 1;
+              } else {
+                patch.ageEligible = age.ageEligible;
+                patch.ageUnknown = FieldValue.delete();
+                patch.ageRuleVer = ver;
+                patch.ageAtBasis = age.age;
+                updated += 1;
+              }
+            } else {
+              if (age && age.isMinor && d.get('isMinor') !== true) {
+                needsProxy.push(d.id);
+              } else {
+                const bulkRow = (BULK_SOURCES as readonly string[]).includes(d.get('source') as string);
+                if (age && !age.ageEligible && bulkRow) {
+                  patch.ageEligible = false;
+                  patch.ageRuleVer = ver;
+                  updated += 1;
+                } else if (!age || !age.ageEligible) {
+                  needsProxy.push(d.id);
+                } else {
+                  patch.ageEligible = true;
+                  patch.ageRuleVer = ver;
+                  updated += 1;
+                }
+              }
+            }
+          }
         }
-        updated += 1;
-        continue;
       }
-      if (age && age.isMinor && d.get('isMinor') !== true) { needsProxy.push(d.id); continue; }
-      // 批量加入的列年齡不符只提醒（站長 12-09）：照實寫 ageEligible 並更新版號，確認名單不再卡；其他來源照舊
-      const bulkRow = (BULK_SOURCES as readonly string[]).includes(d.get('source') as string);
-      if (age && !age.ageEligible && bulkRow) {
-        tx.update(d.ref, { ageEligible: false, ageRuleVer: ver });
-        updated += 1;
-        continue;
-      }
-      if (!age || !age.ageEligible) { needsProxy.push(d.id); continue; }
-      tx.update(d.ref, { ageEligible: true, ageRuleVer: ver });
-      updated += 1;
+      if (Object.keys(patch).length > 0) tx.update(d.ref, patch);
     }
-    writeAudit(deps, tx, cid, caller, 'recheckRosterAge', { enId, updated, needsProxy: needsProxy.length });
+    // 只因 hasFixed 進來、結果沒有標記：不寫稽核
+    if (!limited && !hasUnknown && changed === 0) return;
+    writeAudit(deps, tx, cid, caller, 'recheckRosterAge', { enId, updated, needsProxy: needsProxy.length, ageChanged: changed });
   });
   return { cid, enId, updated, needsProxy };
 }

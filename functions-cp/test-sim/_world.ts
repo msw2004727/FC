@@ -14,6 +14,7 @@
  *   4. 第 2 批：劇本中途直接改寫俱樂部鏡像的代表與名稱（club-host）、主站主辦開關 roleActivityCapabilities/user（club-host）、
  *      內部期開關與測試者名單 cpConfig/launch（visibility）；正式分別由 cp-club-mirror 觸發器、主站後台、cpAdminOps 寫入。
  *   5. 第 2 批：「刪到一半中斷」用包一層會失敗的 recursiveDelete 的 deps 模擬（cancel-delete，與 test-emu/host.test.ts 同一做法）。
+ *   6. 本人改主站生日直接寫 users（age-fixed-at-join）；組別年齡規則收緊直接改組別文件的 maxAge 與 ageRuleVer（正式由主辦 update 並確認受影響隊伍）。
  */
 import { expect } from 'vitest';
 import { adminDb, clearDb, loadRules } from '../test-rules/_harness.js';

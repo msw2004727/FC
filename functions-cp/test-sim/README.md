@@ -24,6 +24,7 @@ npm run test:sim:unit   # 模擬器已開（FIRESTORE_EMULATOR_HOST 已設）時
 | `report-state.test.ts` | 檢舉只受理顯示中的賽事 |
 | `known-issues.test.ts` | 劇本跑出的疑似問題（`it.fails`）與功能缺口（`it.todo`） |
 | `host-only-status.test.ts` | 取消與結束賽事只限主辦或管理員 |
+| `age-fixed-at-join.test.ts` | 年齡判斷以登錄時為準，之後改生日會被標記 |
 
 寫新劇本的規則：
 - 伺服器動作一律指定時間點（`w.t.reg`、`w.t.preMatch`、`w.t.matchDay` 或 `taipeiAt(日, 時刻) - w.t.T0`）。
