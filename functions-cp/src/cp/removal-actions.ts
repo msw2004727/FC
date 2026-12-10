@@ -607,7 +607,7 @@ export async function removeProxyPlayerData(
 
     // 寫入
     if (rosterSnap.exists) {
-      tx.update(rosterRef, { displayName: ANON_PLAYER });
+      tx.update(rosterRef, { displayName: ANON_PLAYER, cpRoles: FieldValue.delete() });
     }
     tx.update(rpRef, {
       realName: null,

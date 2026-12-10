@@ -268,15 +268,20 @@ describe('C3：離隊、去識別的列不寫', () => {
     expect((await rosterSnap(plId)).exists).toBe(false);
   });
 
-  it('rosterPrivate 有 removedAt、或公開名是去識別名：不寫', async () => {
+  it('rosterPrivate 有 removedAt：不寫', async () => {
     const { plId } = await joinAndFire(TESTER2);
     await adminDb().doc(`competitions/${cid}/staff/tester2`).set({ roles: ['scorer'] });
     await adminDb().doc(`competitions/${cid}/rosterPrivate/${plId}`).update({ removedAt: Timestamp.now() });
     expect(await syncRosterCpRoles(makeDeps(), cid, 'tester2')).toBe(0);
-    await adminDb().doc(`competitions/${cid}/rosterPrivate/${plId}`).update({ removedAt: null });
-    await adminDb().doc(`competitions/${cid}/roster/${plId}`).update({ displayName: ANON_PLAYER });
-    expect(await syncRosterCpRoles(makeDeps(), cid, 'tester2')).toBe(0);
     expect((await rosterSnap(plId)).data()).not.toHaveProperty('cpRoles');
+  });
+
+  it('公開名剛好是「球員」的一般列（未去識別）：照常寫入', async () => {
+    const { plId } = await joinAndFire(TESTER2);
+    await adminDb().doc(`competitions/${cid}/staff/tester2`).set({ roles: ['scorer'] });
+    await adminDb().doc(`competitions/${cid}/roster/${plId}`).update({ displayName: ANON_PLAYER });
+    expect(await syncRosterCpRoles(makeDeps(), cid, 'tester2')).toBe(1);
+    expect((await rosterSnap(plId)).get('cpRoles')).toEqual(['scorer']);
   });
 });
 

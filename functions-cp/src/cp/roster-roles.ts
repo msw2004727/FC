@@ -12,7 +12,6 @@
 import { logger } from 'firebase-functions/v2';
 import { FieldPath, type DocumentReference, type DocumentSnapshot, type Query, type Transaction } from 'firebase-admin/firestore';
 import { CID_RE, FieldValue, ReadMeter, readDoc, readQuery, type CpDeps } from './context.js';
-import { ANON_PLAYER } from './removal-plan.js';
 
 /** 公開名單顯示的賽事職務，順序固定（主辦＞協辦＞裁判＞記分員）。 */
 export const CP_ROLES = ['host', 'coHost', 'referee', 'scorer'] as const;
@@ -77,12 +76,11 @@ async function targetsOf(deps: CpDeps, tx: Transaction | null, cid: string, uid:
   const next = cpRolesOf(staff.exists ? staff.get('roles') : null);
   const out: Target[] = [];
   for (const rp of rows.docs) {
-    // 去識別列（removedAt 有值）不寫；正常情況 uid 已是 null 查不到，這裡是第二道防線
+    // 去識別列（removedAt 有值）不寫；正常情況 uid 已是 null 查不到，這裡是第二道防線。不看公開名：一般球員的公開名也可能就是「球員」
     if (rp.get('removedAt') != null) continue;
     const ref = deps.db.doc(`competitions/${cid}/roster/${rp.id}`);
     const roster = await readDoc(deps, tx, ref);
     if (!roster.exists) continue;
-    if (roster.get('displayName') === ANON_PLAYER) continue;
     if (sameCpRoles(roster.get('cpRoles'), next)) continue;
     out.push({ ref, next });
   }
