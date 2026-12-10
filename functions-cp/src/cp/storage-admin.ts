@@ -19,7 +19,8 @@ export function adminStorage(app: App, buckets: readonly string[]): CpStorage {
         const [meta] = await b.file(path).getMetadata();
         const size = Number(meta.size);
         const contentType = typeof meta.contentType === 'string' ? meta.contentType : null;
-        return { size, contentType };
+        const contentEncoding = typeof meta.contentEncoding === 'string' && meta.contentEncoding !== '' ? meta.contentEncoding : null;
+        return { size, contentType, contentEncoding };
       } catch (err) {
         const e = err as { code?: number | string };
         if (e && (e.code === 404 || e.code === '404')) return null;
@@ -43,11 +44,16 @@ export function adminStorage(app: App, buckets: readonly string[]): CpStorage {
       const src = b.file(from);
       const dest = b.file(to);
       await src.copy(dest);
+      // GCS PATCH 以 null 清除欄位；型別定義不收 null，所以轉型。
       await dest.setMetadata({
         contentType: meta.contentType,
         contentDisposition: meta.contentDisposition,
-        cacheControl: meta.cacheControl
-      });
+        cacheControl: meta.cacheControl,
+        // 上傳端自訂的中繼資料不帶到公開檔
+        contentEncoding: null,
+        contentLanguage: null,
+        metadata: null
+      } as unknown as Parameters<typeof dest.setMetadata>[0]);
     },
     async remove(bucket, path) {
       const b = await getBucket(bucket);

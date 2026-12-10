@@ -13,19 +13,19 @@ import {
 
 class FakeStorage implements CpStorage {
   buckets = ['bk-asia', 'bk-default'] as const;
-  data = new Map<string, { data: Buffer; contentType: string | null; meta?: object }>();
+  data = new Map<string, { data: Buffer; contentType: string | null; contentEncoding?: string | null; meta?: object }>();
   removed: string[] = [];
   prefixRemoved: string[] = [];
   failPrefix = false;
 
   private key(bucket: string, path: string) { return `${bucket}/${path}`; }
-  put(bucket: string, path: string, data: Buffer, contentType: string | null) {
-    this.data.set(this.key(bucket, path), { data, contentType });
+  put(bucket: string, path: string, data: Buffer, contentType: string | null, contentEncoding: string | null = null) {
+    this.data.set(this.key(bucket, path), { data, contentType, contentEncoding });
   }
   async stat(bucket: string, path: string) {
     const e = this.data.get(this.key(bucket, path));
     if (!e) return null;
-    return { size: e.data.length, contentType: e.contentType };
+    return { size: e.data.length, contentType: e.contentType, contentEncoding: e.contentEncoding ?? null };
   }
   async readRange(bucket: string, path: string, start: number, end: number) {
     const e = this.data.get(this.key(bucket, path));
@@ -200,6 +200,22 @@ describe('補充規則 PDF 附件', () => {
     await setBannedWords(['官方']);
     storage.put('bk-asia', TMP, PDF, 'application/pdf');
     await fails(add(cid, TESTER, { name: '官方規則' }), 'BANNED_WORD');
+    expect(storage.data.has(`bk-asia/${TMP}`)).toBe(false);
+  });
+
+  it('名稱清理後為空 → FIELD_LENGTH，暫存被刪', async () => {
+    const cid = await setup();
+    storage.put('bk-asia', TMP, PDF, 'application/pdf');
+    await fails(add(cid, TESTER, { name: '   ' }), 'FIELD_LENGTH');
+    expect(storage.data.has(`bk-asia/${TMP}`)).toBe(false);
+  });
+
+  it('暫存帶 contentEncoding → FILE_NOT_PDF，暫存被刪，無正式檔', async () => {
+    const cid = await setup();
+    storage.put('bk-asia', TMP, PDF, 'application/pdf', 'gzip');
+    await fails(add(cid, TESTER), 'FILE_NOT_PDF');
+    expect(storage.data.has(`bk-asia/${TMP}`)).toBe(false);
+    expect([...storage.data.keys()].some((k) => k.includes('files/competitions/'))).toBe(false);
   });
 
   it('沒有注入 storage → STORAGE_UNAVAILABLE', async () => {

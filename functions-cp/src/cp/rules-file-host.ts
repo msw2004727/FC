@@ -91,13 +91,20 @@ export async function addRulesFile(
   }
   const tmpPath = input.tmpPath;
 
-  const name = cleanPdfName(input.name);
-  if (name === null) throw bad('FIELD_LENGTH', { field: 'name' });
-  if (findBannedWord(name, gate.bannedWords)) throw bad('BANNED_WORD', { field: 'name' });
-
   const removeTmp = async () => {
     try { await storage.remove(bucket, tmpPath); } catch { /* ignore */ }
   };
+
+  // bucket、路徑已確認是本人暫存檔後才檢查檔名，檔名不合時一併刪暫存。
+  const name = cleanPdfName(input.name);
+  if (name === null) {
+    await removeTmp();
+    throw bad('FIELD_LENGTH', { field: 'name' });
+  }
+  if (findBannedWord(name, gate.bannedWords)) {
+    await removeTmp();
+    throw bad('BANNED_WORD', { field: 'name' });
+  }
 
   // 6. 預檢（唯讀）：hostComp、取消擋、assertNotEnded、rev、份數
   try {
@@ -126,6 +133,8 @@ export async function addRulesFile(
     size = st.size;
     if (size > PDF_MAX_BYTES) throw bad('FILE_TOO_LARGE', { field: 'file' });
     if (size < 8 || st.contentType !== 'application/pdf') throw bad('FILE_NOT_PDF', { field: 'file' });
+    // 帶 contentEncoding（例如 gzip）時讀取會先解壓，大小與範圍讀取都不準，一律不收。
+    if (st.contentEncoding !== null) throw bad('FILE_NOT_PDF', { field: 'file' });
 
     const head = await storage.readRange(bucket, tmpPath, 0, 4);
     if (!pdfHeadOk(head)) throw bad('FILE_NOT_PDF', { field: 'file' });

@@ -54,7 +54,7 @@ export interface CpStorage {
   /** 允許的 bucket（不含 gs://）。空陣列＝一律拒絕。 */
   buckets: readonly string[];
   /** 物件不存在回 null */
-  stat(bucket: string, path: string): Promise<{ size: number; contentType: string | null } | null>;
+  stat(bucket: string, path: string): Promise<{ size: number; contentType: string | null; contentEncoding: string | null } | null>;
   /** 讀 [start, end]（含頭尾，位元組） */
   readRange(bucket: string, path: string, start: number, end: number): Promise<Buffer>;
   /** 依序讀出整份內容（一次一塊，不整份放進記憶體） */
