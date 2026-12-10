@@ -1,6 +1,6 @@
 /**
  * recheckRosterAge 以登錄時固定年齡（ageAtBasis）為準：D5(a)／D4(a)、條件 4。
- * 對應設計 §2.3 (7)、顧問 §3.1570。
+ * 對應設計 §2.2 (7)、顧問 §3.1570。
  */
 import { beforeEach, describe, expect, it } from 'vitest';
 import { FieldValue, Timestamp } from 'firebase-admin/firestore';
@@ -183,6 +183,28 @@ describe('recheckRosterAge：以登錄時固定年齡判定（D5(a)／D4(a)）',
     expect(p2.ageRuleVer).toBe(0);
   });
 
+  it('固定值成年、主站生日改成未成年 → isMinor 不變、有 ageChangedAt、不進 needsProxy', async () => {
+    const r = await ok<any>(join({ uid: 'uAdult' }, 9, enAdult));
+    const plId = r.plId;
+    const p1 = await privOf(plId);
+    expect(p1.ageAtBasis).toBe(30);
+    expect(p1.isMinor).toBe(false);
+
+    // 主站生日改成未成年（15 歲）
+    await adminDb(MAIN).doc('users/uAdult').update({ birthday: birthdayForAge(15, fm) });
+    // 組別有年齡限制且版號 +1（成人組 18-60，固定值 30 仍合格）
+    await adminDb().doc(`competitions/${cid}/divisions/${dvAdultLimit}`).update({ ageRuleVer: 5 });
+
+    const rr = await ok<any>(call(handleCpEntry, TESTER, { action: 'recheckRosterAge', cid, enId: enAdult }));
+    expect(rr.needsProxy).not.toContain(plId);
+
+    const p2 = await privOf(plId);
+    expect(p2.isMinor).toBe(false);      // 不變
+    expect(p2.ageChangedAt).toBeTruthy();
+    expect(p2.ageEligible).toBe(true);   // 固定值 30 合格
+    expect(p2.ageRuleVer).toBe(5);
+  });
+
   it('D5a：代填有生日（uid 空，固定值數字）→ 以固定值判資格、不比對不標記', async () => {
     const r = await ok<any>(addRep(TESTER, enAdult, {
       realName: '代填甲', birthday: birthdayForAge(30, fm)
@@ -254,6 +276,24 @@ describe('recheckRosterAge：以登錄時固定年齡判定（D5(a)／D4(a)）',
     expect(p2.guardianConsent).toBeNull();
   });
 
+  it('D4a：生日不明批量列補未成年生日 → 清掉 ageUnknown、寫入 ageAtBasis、isMinor 維持 true', async () => {
+    await ok(bulk(['uUnknown'], enYouth));
+    const [plId] = await plIdsOfUid('uUnknown');
+    const p1 = await privOf(plId);
+    expect(p1.ageAtBasis).toBeNull();
+    expect(p1.ageUnknown).toBe(true);
+    expect(p1.isMinor).toBe(true);
+
+    // 補未成年生日（12 歲）
+    await adminDb(MAIN).doc('users/uUnknown').update({ birthday: birthdayForAge(12, fm) });
+    await ok<any>(call(handleCpEntry, TESTER, { action: 'recheckRosterAge', cid, enId: enYouth }));
+
+    const p2 = await privOf(plId);
+    expect(p2.ageAtBasis).toBe(12);
+    expect(p2.ageUnknown).toBeUndefined();
+    expect(p2.isMinor).toBe(true);
+  });
+
   it('D4a：解除 ageUnknown 後再改生日 → recheck 標記 ageChangedAt；固定值不被覆寫', async () => {
     await ok(bulk(['uUnknown'], enYouth));
     const [plId] = await plIdsOfUid('uUnknown');
@@ -320,6 +360,34 @@ describe('recheckRosterAge：以登錄時固定年齡判定（D5(a)／D4(a)）',
     expect(after).toEqual(before);
     const auditAfter = await recheckAuditCount();
     expect(auditAfter).toBe(auditBefore);
+  });
+
+  it('沒有年齡限制的組別：生日沒改不寫文件也不寫稽核；改了才標記並寫稽核', async () => {
+    const r = await ok<any>(join({ uid: 'uAdult' }, 9, enFree));
+    const plId = r.plId;
+    const p1 = await privOf(plId);
+    expect(p1.ageAtBasis).toBe(30);
+    expect(p1.ageChangedAt).toBeUndefined();
+
+    // 先 recheck 一次：稽核數不變、rosterPrivate 文件不變
+    const auditBefore = await recheckAuditCount();
+    const before = (await adminDb().doc(`competitions/${cid}/rosterPrivate/${plId}`).get()).data();
+    const rr1 = await ok<any>(call(handleCpEntry, TESTER, { action: 'recheckRosterAge', cid, enId: enFree }));
+    expect(rr1.updated).toBe(0);
+    expect(rr1.needsProxy).toEqual([]);
+    const after1 = (await adminDb().doc(`competitions/${cid}/rosterPrivate/${plId}`).get()).data();
+    expect(after1).toEqual(before);
+    expect((await privOf(plId)).ageChangedAt).toBeUndefined();
+    expect(await recheckAuditCount()).toBe(auditBefore);
+
+    // 改生日後再 recheck：有 ageChangedAt、稽核多一筆且 details.ageChanged === 1
+    await adminDb(MAIN).doc('users/uAdult').update({ birthday: birthdayForAge(50, fm) });
+    await ok<any>(call(handleCpEntry, TESTER, { action: 'recheckRosterAge', cid, enId: enFree }));
+    const p2 = await privOf(plId);
+    expect(p2.ageChangedAt).toBeTruthy();
+    expect(await recheckAuditCount()).toBe(auditBefore + 1);
+    const audit = await lastRecheckAudit();
+    expect(audit!.details).toMatchObject({ ageChanged: 1 });
   });
 
   it('稽核 payload 有 ageChanged', async () => {
