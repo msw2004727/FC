@@ -164,6 +164,27 @@ export async function listRemovalTargets(
   return { cids: [...cids], truncated };
 }
 
+// ── 1b. purgeCheers（支持紀錄去識別）─────────────────────────────────
+/** 支持紀錄（站長 12-10、顧問 §3.1588 第 9 點）：刪掉這個 uid 在各賽事的 cheerers；計數是匿名合計，不扣回。冪等。 */
+export async function purgeCheers(deps: CpDeps, uid: string, opts: { dryRun: boolean }): Promise<number> {
+  const PAGE = 200;
+  const MAX_PAGES = 25;
+  let total = 0;
+  for (let page = 0; page < MAX_PAGES; page += 1) {
+    const q = deps.db.collectionGroup('cheerers').where('u', '==', uid).limit(PAGE);
+    const snap = await readQuery(deps, null, q);
+    const docs = snap.docs.filter(d => d.ref.parent.id === 'cheerers' && d.get('u') === uid);
+    if (opts.dryRun) return docs.length;
+    if (docs.length === 0) break;
+    const batch = deps.db.batch();
+    for (const d of docs) batch.delete(d.ref);
+    await batch.commit();
+    total += docs.length;
+    if (docs.length < PAGE) break;
+  }
+  return total;
+}
+
 // ── 2. acquireLease ──────────────────────────────────────────────────
 /**
  * 交易取得工作租約。
@@ -430,6 +451,11 @@ export async function runRemovalJob(
       return { status: 'partial', processed: 0, waiting: [] };
     }
 
+    // 支持紀錄與賽事無關，每次續跑都先清一次（冪等；失敗不擋各場移除）
+    try {
+      await purgeCheers(deps, uid, { dryRun: false });
+    } catch { /* 盡力而為，下一輪排程會再清 */ }
+
     const startPending = parsePending(startData.pending);
     const startWaiting = parseWaitingMap(startData.waiting);
 
@@ -690,6 +716,11 @@ export async function buildDryRunSummary(
     const k = `${path}|${op}`;
     collMap.set(k, (collMap.get(k) ?? 0) + count);
   };
+
+  // 支持紀錄（只算一頁，最多 200）
+  try {
+    addColl('competitions/*/cheerers', 'delete', await purgeCheers(deps, uid, { dryRun: true }));
+  } catch { warnings.push('CHEERS_COUNT_FAILED'); }
 
   for (const cid of targets.cids) {
     if (deps.now().getTime() >= deadline) {

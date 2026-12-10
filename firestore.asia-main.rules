@@ -507,6 +507,59 @@ service cloud.firestore {
         && isAssigned(cid, mt);
     }
 
+    // ── 參賽隊伍支持（站長 12-10；顧問 §3.1588）──────────────────────────
+    // 用戶端批次直寫：count 與 cheerers 同一批，用 getAfter 對 get 互相綁定；只能新增，不能刪、不能變小。
+    function cheerCountPath(cid) { return /databases/$(database)/documents/competitions/$(cid)/cheer/count; }
+    function cheerersPath(cid) { return /databases/$(database)/documents/competitions/$(cid)/cheerers/$(uid()); }
+    function cheerActor() {
+      // 正式 LINE 自訂登入的 token 一定有 firebase 欄位（sign_in_provider=custom）；用 get 防禦缺鍵的模擬器 token。
+      return signedIn() && request.auth.token.get('firebase', {}).get('sign_in_provider', '') != 'anonymous';
+    }
+    // 第 6 點：只開 published／postponed；草稿、停賽、下架、刪除中、已結束（endedAt 有值）一律拒
+    // （站長 12-10 16:27「結束的賽事也不能按」，取代顧問第 6 點原本的「已結束仍可支持」）。
+    // 刪除鎖會設 hidden:true＋deletingAt；這裡兩個都檢查。
+    function cheerCompOk(cid) {
+      let c = get(compPath(cid)).data;
+      return c.status in ['published', 'postponed'] && c.hidden == false
+        && c.get('deletingAt', null) == null && c.get('endedAt', null) == null && internalGate(c);
+    }
+    // 第 4 點：鍵必須是這場已核准的報隊
+    function cheerEntryOk(cid, k) {
+      let p = /databases/$(database)/documents/competitions/$(cid)/entries/$(k);
+      return k is string && k.size() <= 64 && exists(p) && get(p).data.status == 'approved';
+    }
+    // 第 5 點：cheerers 這次「新增的那一個 id」（before 由 get、after 由 getAfter 取）
+    function cheerNewId(cid) {
+      let after = getAfter(cheerersPath(cid)).data.ids;
+      return after[after.size() - 1];
+    }
+    function cheerIdsBefore(cid) {
+      return exists(cheerersPath(cid)) ? get(cheerersPath(cid)).data.ids : [];
+    }
+    // 第 3、5、7 點：count 只動一個鍵、恰好 +1（新鍵為 1），而且這個鍵就是 cheerers 同批新增的那個
+    function cheerCountOk(cid) {
+      let k = cheerNewId(cid);
+      let n = request.resource.data.n;
+      let old = resource == null ? {} : resource.data.n;
+      return request.resource.data.keys().hasOnly(['n']) && n is map
+        && !(k in cheerIdsBefore(cid))
+        && n.diff(old).affectedKeys().hasOnly([k])
+        && n[k] == old.get(k, 0) + 1;
+    }
+    // 第 2、5 點：cheerers 只能多一個 id，doc id＝auth.uid，欄位白名單；同批 count 必須 +1
+    function cheerersOk(cid) {
+      let b = request.resource.data;
+      let a = resource == null ? [] : resource.data.ids;
+      let k = b.ids[b.ids.size() - 1];
+      return b.keys().hasOnly(['u', 'ids']) && b.u == uid()
+        && (resource == null || resource.data.u == uid())
+        && b.ids is list && b.ids.size() == a.size() + 1 && b.ids.size() <= 128
+        && b.ids.hasAll(a) && !(k in a)
+        && cheerEntryOk(cid, k) && cheerCompOk(cid)
+        && getAfter(cheerCountPath(cid)).data.n.get(k, 0)
+             == (exists(cheerCountPath(cid)) ? get(cheerCountPath(cid)).data.n.get(k, 0) : 0) + 1;
+    }
+
     // ════════════════════════════════════════════════════════════════
     //  集合
     // ════════════════════════════════════════════════════════════════
@@ -618,6 +671,22 @@ service cloud.firestore {
       match /reports/{reportId} {
         allow read: if isAdmin();
         allow write: if false;
+      }
+
+      // ── 參賽隊伍支持（站長 12-10；顧問 §3.1588）──────────────────────────
+      // 用戶端批次直寫：cheerers 與 count 必須同一批。
+      match /cheer/{docId} {
+        allow get: if docId == 'count' && canReadComp(cid);
+        allow list: if false;
+        allow create, update: if docId == 'count' && cheerActor() && cheerCountOk(cid);
+        allow delete: if false;                       // 第 7 點
+      }
+      // 第 1 點：只有本人能讀寫，任何人都不能 list
+      match /cheerers/{cheererUid} {
+        allow get: if signedIn() && cheererUid == uid();
+        allow list: if false;
+        allow create, update: if cheererUid == uid() && cheerActor() && cheerersOk(cid);
+        allow delete: if false;                       // 第 2、7 點
       }
 
       // ── 場次（公開，不含 uid）＋直寫記分 ─────────────────────────────
