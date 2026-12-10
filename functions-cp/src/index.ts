@@ -2,6 +2,7 @@
  * 賽事 codebase（functions-cp）進入點。第 2 步：cpHost、cpEntry、cpParticipant 三支分組 Callable；
  * 第 3 步：觸發器 cpOnMatchWritten（積分增量重算、摘要片、末場確認結束）。
  * 第 4 步 K3：cpOnScorerWritten（接手稽核）。射手榜與冠軍名在 cpOnMatchWritten 的處理函式。
+ * 名單職務同步：cpOnStaffWritten、cpOnRosterPrivateWritten（公開名單 cpRoles，見 cp/roster-roles.ts）。
  * cpAdminOps 在主 codebase（§6.1）。尚未部署（G5 另送裁）；firebase.json 多 codebase 設定屬 G2。
  */
 import { initializeApp, getApps } from 'firebase-admin/app';
@@ -11,6 +12,7 @@ import { HttpsError, onCall, type CallableOptions, type CallableRequest } from '
 import { onDocumentWritten } from 'firebase-functions/v2/firestore';
 import { handleMatchWritten } from './cp/match-trigger.js';
 import { handleScorerWritten } from './cp/scorer-trigger.js';
+import { handleRosterPrivateWritten, handleStaffWritten } from './cp/roster-roles.js';
 import { runCallable, type Handler } from './cp/callable.js';
 import type { CpDeps } from './cp/context.js';
 import { handleCpEntry } from './cp/entry.js';
@@ -115,6 +117,55 @@ export const cpOnScorerWritten = onDocumentWritten({
   } catch (e) {
     if (e instanceof TypeError || e instanceof RangeError) {
       logger.error('cpOnScorerWritten data error', { cid: event.params.cid, mtId: event.params.mtId, error: e.name, message: e.message.slice(0, 200) });
+      return;
+    }
+    throw e;
+  }
+});
+
+/**
+ * 名單職務同步（公開名單 roster/{plId}.cpRoles）。兩支都只寫 roster 的 cpRoles 一個欄位，處理函式冪等（每次讀目前狀態重算）。
+ * staff：職務（正規化後）有變才同步；rosterPrivate：只有 uid 有變才同步，判斷在任何讀取之前。
+ * 資料錯誤記 log 後吞掉；log 只帶 cid（與 plId），不帶 uid，也不帶錯誤訊息（訊息可能含文件路徑）。
+ */
+const ROSTER_ROLES_TRIGGER = {
+  database: CP_DATABASE_ID,
+  region: 'asia-east1',
+  memory: '256MiB' as const,
+  timeoutSeconds: 60,
+  minInstances: 0,
+  maxInstances: 10,
+  retry: true
+};
+
+export const cpOnStaffWritten = onDocumentWritten({
+  ...ROSTER_ROLES_TRIGGER,
+  document: 'competitions/{cid}/staff/{uid}'
+}, async event => {
+  const before = event.data?.before?.exists ? event.data.before.data() ?? null : null;
+  const after = event.data?.after?.exists ? event.data.after.data() ?? null : null;
+  try {
+    await handleStaffWritten(getDeps(), event.params.cid, event.params.uid, before, after);
+  } catch (e) {
+    if (e instanceof TypeError || e instanceof RangeError) {
+      logger.error('cpOnStaffWritten data error', { cid: event.params.cid, error: e.name });
+      return;
+    }
+    throw e;
+  }
+});
+
+export const cpOnRosterPrivateWritten = onDocumentWritten({
+  ...ROSTER_ROLES_TRIGGER,
+  document: 'competitions/{cid}/rosterPrivate/{plId}'
+}, async event => {
+  const before = event.data?.before?.exists ? event.data.before.data() ?? null : null;
+  const after = event.data?.after?.exists ? event.data.after.data() ?? null : null;
+  try {
+    await handleRosterPrivateWritten(getDeps(), event.params.cid, event.params.plId, before, after);
+  } catch (e) {
+    if (e instanceof TypeError || e instanceof RangeError) {
+      logger.error('cpOnRosterPrivateWritten data error', { cid: event.params.cid, plId: event.params.plId, error: e.name });
       return;
     }
     throw e;

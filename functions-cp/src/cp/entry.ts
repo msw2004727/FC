@@ -5,6 +5,7 @@
  *
  * 個資（§4.3、§4.4、§15）：生日只用來算 isMinor／ageEligible，不寫進賽事庫；真名只在 rosterPrivate；
  * 公開 roster 只有顯示名（含原料 originalName／nickname／nameSource、身分快照 role）、背號、位置、isMinor；
+ * 另有賽事職務 cpRoles，只由觸發器寫（cp/roster-roles.ts），本檔不寫；
  * 未成年公開名只能是姓氏候選之一。
  *
  * 一鍵報名（bulkAddRoster）讀寫預算：寫入 ≤ 100×4＋entry 1＋entryPrivate 1＋fixAgeBasis ≤1＋audit 1 ＝ ≤404（單交易上限 500）。
