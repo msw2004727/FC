@@ -34,7 +34,8 @@ async function main() {
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().catch(err => {
-    console.error(`[backfill-roster-cproles] 失敗：${err && err.message ? err.message : err}`);
+    // 只印錯誤代碼或名稱（本腳本自己丟的大寫代碼照印）：Firestore 錯誤訊息可能帶文件路徑
+    console.error(`[backfill-roster-cproles] 失敗：${err && /^[A-Z_]+$/.test(String(err.message)) ? err.message : (err && (err.code ?? err.name)) || 'Error'}`);
     process.exitCode = 1;
   });
 }
