@@ -589,6 +589,12 @@ service cloud.firestore {
       );
       allow create, update, delete: if false;   // 一律 Callable（cpHost）
 
+      // 補充規則（cpHost.setRulesText 寫）：父文件可讀即可 get；不開 list、前端一律不可寫
+      match /texts/{textId} {
+        allow get: if canReadComp(cid);
+        allow list, write: if false;
+      }
+
       // 公開子集合（伺服器寫）：父文件可讀即可讀；list 限單一 cid 下、limit <= 100
       match /divisions/{dvId} {
         allow get: if canReadComp(cid);

@@ -79,6 +79,12 @@ export async function seedBase(): Promise<void> {
     b.set(db.doc(`competitions/${cid}/rosterPrivate/pl_2`), { teamId: 'club_a', uid: null, realName: '代填', addedByUid: 'rep' });
     b.set(db.doc(`competitions/${cid}/standings/dv_1__group__A`), { rows: [] });
     b.set(db.doc(`competitions/${cid}/summary/d1`), { matches: {} });
+    if (['cp_pub', 'cp_draft', 'cp_hidden', 'cp_int'].includes(cid)) {
+      b.set(db.doc(`competitions/${cid}/texts/rules`), {
+        doc: { v: 1, blocks: [{ k: 'p', s: [{ t: 'x' }] }] },
+        rev: 1
+      });
+    }
     b.set(db.doc(`competitions/${cid}/invites/iv_1`), { hash: 'h' });
     b.set(db.doc(`competitions/${cid}/audits/a1`), { action: 'x' });
     b.set(db.doc(`competitions/${cid}/reports/r1`), { reason: 'x' });

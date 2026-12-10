@@ -111,7 +111,7 @@ describe('competitions list', () => {
 
 describe('子集合', () => {
   const pub = ['divisions/dv_1', 'entries/en_h', 'roster/pl_1', 'standings/dv_1__group__A', 'summary/d1',
-    'matches/mt_1', 'matches/mt_1/timeline/e1'];
+    'texts/rules', 'matches/mt_1', 'matches/mt_1/timeline/e1'];
   it('公開子集合：父文件公開即可讀（訪客）', async () => {
     for (const p of pub) await assertSucceeds(get1(anon(), `competitions/cp_pub/${p}`));
   });
@@ -126,6 +126,15 @@ describe('子集合', () => {
     await assertSucceeds(getDocs(query(collection(db, 'competitions/cp_pub/matches/mt_1/timeline'), limit(60))));
     await assertFails(getDocs(query(collection(db, 'competitions/cp_pub/matches'), limit(101))));
     await assertFails(getDocs(collection(db, 'competitions/cp_pub/entries')));
+  });
+  it('【拒】texts list 與任何寫入', async () => {
+    const db = anon();
+    await assertFails(getDocs(query(collection(db, 'competitions/cp_pub/texts'), limit(10))));
+    const host = as('host');
+    await assertFails(getDocs(query(collection(host, 'competitions/cp_pub/texts'), limit(10))));
+    await assertFails(setDoc(doc(host, 'competitions/cp_pub/texts/rules'), { doc: null }));
+    const admin = as('admin', 'admin');
+    await assertFails(setDoc(doc(admin, 'competitions/cp_pub/texts/rules'), { doc: null }));
   });
   it('私密 entryPrivate：主辦、共同主辦、管理員、該隊代表可讀；其他不可', async () => {
     const p = 'competitions/cp_pub/entryPrivate/en_h';
