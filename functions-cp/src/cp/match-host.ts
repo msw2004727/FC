@@ -7,7 +7,7 @@
  * 契約：docs/specs/tournament-research/cp-step3/contract.md（local-only）、.grok-input/contract.md §3.272。
  *
  * 原則
- * - 權限：launchGate（內部期）→ 交易內 loadComp → assertCompVisible → assertHostOrCo（主辦、共同主辦、管理員）。
+ * - 權限：launchGate（內部期）→ 交易內 loadComp → assertCompVisible → hostAccess（主辦、共同主辦、管理員；primaryOnly 時只限主辦或管理員）。
  * - 場次寫入一律 Admin SDK；公開場次文件不放 uid（操作者只進雜湊稽核）。
  * - rev 只增不退（§3.250-6）：每次伺服器改場次都 +1，讓離線的舊直寫在 Rules 被拒；resetMatch 另記 resetRev。
  * - 積分只算 confirmed／walkover（§6.3-7）；取消不計分。積分榜由觸發器重算（match-trigger.ts）。
