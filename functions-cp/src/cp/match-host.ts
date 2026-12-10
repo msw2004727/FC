@@ -32,7 +32,7 @@ import {
   FieldValue,
   Timestamp,
   assertCompVisible,
-  assertHostOrCo,
+  hostAccess,
   isAdmin,
   loadComp,
   newId,
@@ -132,10 +132,15 @@ function taipeiYmd(ms: number): string {
 }
 
 /** 主辦判斷＋內部期閘門＋下架；回賽事文件。改規則與此共用，不另寫一份。 */
-export async function hostComp(deps: CpDeps, tx: Transaction, caller: Caller, gate: GateResult, cid: string): Promise<CompDoc> {
+export async function hostComp(
+  deps: CpDeps, tx: Transaction, caller: Caller, gate: GateResult, cid: string,
+  opts?: { primaryOnly?: boolean }
+): Promise<CompDoc> {
   const comp = await loadComp(deps, tx, cid);
   assertCompVisible(comp, gate);
-  await assertHostOrCo(deps, tx, cid, comp, caller);
+  // 主辦判斷改用 hostAccess（一次同時得到「是不是主辦方」與「是不是主辦」，讀取次數不變）
+  const access = await hostAccess(deps, tx, cid, comp, caller);
+  if (opts?.primaryOnly && !access.primary) throw deny('NOT_PRIMARY_HOST');
   if (comp.hidden && !isAdmin(caller)) throw pre('COMPETITION_HIDDEN');
   if (comp.deletingAt) throw pre('COMPETITION_DELETING');
   assertNoWithdrawJob(comp);
@@ -1728,7 +1733,8 @@ export async function endCompetition(deps: CpDeps, caller: Caller, gate: GateRes
   const cid = requireId(input.cid, CID_RE, 'cid');
   const reason = hostReasonOf(input.reason, gate.bannedWords);
   return deps.db.runTransaction(async tx => {
-    const comp = await hostComp(deps, tx, caller, gate, cid);
+    // 手動結束只限主辦或管理員
+    const comp = await hostComp(deps, tx, caller, gate, cid, { primaryOnly: true });
     if (comp.status !== 'published') throw pre('STATUS_NOT_EDITABLE', { status: comp.status });
     if (comp.endedAt) throw pre('COMPETITION_ENDED');
     // 沒排賽程也能手動結束（站長 11-23：只用來報名、不在系統排賽程的賽事）；取代原本「至少一組有賽程」的 SCHEDULE_REQUIRED。

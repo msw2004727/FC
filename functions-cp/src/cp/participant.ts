@@ -65,6 +65,8 @@ export async function reportCompetition(deps: CpDeps, caller: Caller, gate: Gate
   await deps.db.runTransaction(async tx => {
     const comp = await loadComp(deps, tx, cid);
     assertCompVisible(comp, gate);
+    // 下架或刪除中不收檢舉；回與不存在相同的錯誤碼，不另外透露狀態
+    if (comp.hidden === true || comp.deletingAt) throw notFound('COMPETITION_NOT_FOUND');
     // 草稿只有主辦看得到，不接受檢舉（避免以檢舉探測草稿 id）
     if (comp.status === 'draft' && !(await isHostOrCo(deps, tx, cid, comp, caller))) throw new CpError('not-found', 'COMPETITION_NOT_FOUND');
     const ref = deps.db.doc(`competitions/${cid}/reports/${rid}`);

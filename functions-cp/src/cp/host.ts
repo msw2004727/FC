@@ -665,7 +665,10 @@ export async function setCompetitionStatus(deps: CpDeps, caller: Caller, gate: G
   await deps.db.runTransaction(async tx => {
     const comp = await loadComp(deps, tx, cid);
     assertCompVisible(comp, gate);
-    await assertHostOrCo(deps, tx, cid, comp, caller);
+    // 主辦判斷改用 hostAccess：一次同時得到「是不是主辦方」與「是不是主辦」，讀取次數與原本相同
+    const access = await hostAccess(deps, tx, cid, comp, caller);
+    // 取消只限主辦或管理員（站長 12-10 題 1 丙）；延期、延期後恢復協辦仍可
+    if (status === 'cancelled' && !access.primary) throw deny('NOT_PRIMARY_HOST');
     assertNoWithdrawJob(comp);
     if (comp.endedAt) throw pre('COMPETITION_CLOSED');
     // 下架期間主辦不能改狀態（Flash 交叉審 P2；與 update 一致）

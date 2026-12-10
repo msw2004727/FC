@@ -21,7 +21,9 @@ npm run test:sim:unit   # 模擬器已開（FIRESTORE_EMULATOR_HOST 已設）時
 | `entry-review.test.ts` | 報隊審核、拒絕、退件、退出、取消核准／取消拒絕、重報次數上限、截止與鎖定前後、首場後 |
 | `visibility.test.ts` | 內部期與開放、草稿／發布／退回籌備／管理員下架與恢復：誰看得到、誰能操作 |
 | `cancel-delete.test.ts` | 取消賽事、刪除賽事（中斷後重跑收尾）、刪除中與刪除後各動作被擋、cpMine 下架旗標 |
+| `report-state.test.ts` | 檢舉只受理顯示中的賽事 |
 | `known-issues.test.ts` | 劇本跑出的疑似問題（`it.fails`）與功能缺口（`it.todo`） |
+| `host-only-status.test.ts` | 取消與結束賽事只限主辦或管理員 |
 
 寫新劇本的規則：
 - 伺服器動作一律指定時間點（`w.t.reg`、`w.t.preMatch`、`w.t.matchDay` 或 `taipeiAt(日, 時刻) - w.t.T0`）。

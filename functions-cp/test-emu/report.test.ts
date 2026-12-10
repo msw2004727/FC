@@ -19,6 +19,52 @@ describe('檢舉', () => {
   it('草稿不收他人檢舉（not-found，避免探測）', async () => {
     await fails(report(), 'COMPETITION_NOT_FOUND', 'not-found');
   });
+  it('下架中的賽事不受理檢舉，回應與不存在的賽事相同', async () => {
+    await ok(call(handleCpHost, ADMIN, { action: 'publish', cid }));
+    const missingCid = 'cp_' + 'x'.repeat(20);
+    const missing = await call(handleCpParticipant, TESTER2, { action: 'reportCompetition', cid: missingCid, reason: 'fake' });
+    await ok(call(handleCpHost, ADMIN, { action: 'moderate', cid, hidden: true, reason: '下架待查' }));
+    const counts = async () => ({
+      reports: (await adminDb().collection(`competitions/${cid}/reports`).get()).size,
+      outbox: (await adminDb().collection('cpOutbox').get()).size,
+      throttle: (await adminDb().collection('cpLineThrottle').get()).size
+    });
+    const before = await counts();
+    const hidden = await call(handleCpParticipant, TESTER2, { action: 'reportCompetition', cid, reason: 'fake' });
+    expect(hidden.ok).toBe(false);
+    expect(missing.ok).toBe(false);
+    if (!hidden.ok && !missing.ok) {
+      expect(hidden.error.code).toBe(missing.error.code);
+      expect(hidden.error.reason).toBe(missing.error.reason);
+      expect(hidden.error.params).toEqual(missing.error.params);
+      expect(hidden.error.reason).toBe('COMPETITION_NOT_FOUND');
+    }
+    expect(await counts()).toEqual(before);
+    await ok(call(handleCpHost, ADMIN, { action: 'moderate', cid, hidden: false }));
+    await ok(call(handleCpParticipant, TESTER2, { action: 'reportCompetition', cid, reason: 'fake' }));
+  });
+  it('刪除中的賽事不受理檢舉，不寫檢舉與外送匣', async () => {
+    await ok(call(handleCpHost, ADMIN, { action: 'publish', cid }));
+    const missingCid = 'cp_' + 'x'.repeat(20);
+    const missing = await call(handleCpParticipant, TESTER2, { action: 'reportCompetition', cid: missingCid, reason: 'fake' });
+    await adminDb().doc(`competitions/${cid}`).update({ deletingAt: new Date() });
+    const counts = async () => ({
+      reports: (await adminDb().collection(`competitions/${cid}/reports`).get()).size,
+      outbox: (await adminDb().collection('cpOutbox').get()).size,
+      throttle: (await adminDb().collection('cpLineThrottle').get()).size
+    });
+    const before = await counts();
+    const deleting = await call(handleCpParticipant, TESTER2, { action: 'reportCompetition', cid, reason: 'inappropriate' });
+    expect(deleting.ok).toBe(false);
+    expect(missing.ok).toBe(false);
+    if (!deleting.ok && !missing.ok) {
+      expect(deleting.error.code).toBe(missing.error.code);
+      expect(deleting.error.reason).toBe(missing.error.reason);
+      expect(deleting.error.params).toEqual(missing.error.params);
+      expect(deleting.error.reason).toBe('COMPETITION_NOT_FOUND');
+    }
+    expect(await counts()).toEqual(before);
+  });
   it('24 小時內同一人同賽事只能 1 次；隔天可再檢舉並累計次數', async () => {
     await ok(call(handleCpHost, ADMIN, { action: 'publish', cid }));
     await ok(report());
