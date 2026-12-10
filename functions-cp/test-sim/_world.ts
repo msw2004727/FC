@@ -10,7 +10,10 @@
  * - 測試捷徑（不走正式路徑）集中列在這裡：
  *   1. 俱樂部 cpClubs 與主站 users 直接種（正式由 cp-club-mirror 觸發器與主站寫入）。
  *   2. 觸發器手動呼叫（正式由 Firestore 事件觸發、可能重試或亂序；亂序另在第 4 批測）。
- *   3. 賽事對外狀態設為已公開（cpConfig/launch.isPublic=true），不測內部期閘門（第 2 批）。
+ *   3. 賽事對外狀態設為已公開（cpConfig/launch.isPublic=true）；內部期閘門在 visibility.test.ts 另外切換。
+ *   4. 第 2 批：劇本中途直接改寫俱樂部鏡像的代表與名稱（club-host）、主站主辦開關 roleActivityCapabilities/user（club-host）、
+ *      內部期開關與測試者名單 cpConfig/launch（visibility）；正式分別由 cp-club-mirror 觸發器、主站後台、cpAdminOps 寫入。
+ *   5. 第 2 批：「刪到一半中斷」用包一層會失敗的 recursiveDelete 的 deps 模擬（cancel-delete，與 test-emu/host.test.ts 同一做法）。
  */
 import { expect } from 'vitest';
 import { adminDb, clearDb, loadRules } from '../test-rules/_harness.js';

@@ -15,6 +15,12 @@ npm run test:sim:unit   # 模擬器已開（FIRESTORE_EMULATOR_HOST 已設）時
 | `_invariants.ts` | 20 條不變量（結構、時間、積分、計數器、rev、摘要片、私密欄位），關鍵步驟後呼叫 |
 | `full-flow.test.ts` | 聯賽／盃賽／友誼賽各一條完整流程＋「三者賽程結構相同」的現況斷言 |
 | `branches.test.ts` | 支線：取消整場、延期、改時間、換隊、整天順延、取消單場、棄權 |
+| `roster-min-lock.test.ts` | 鎖定名單：已核准隊伍人數未達組別下限要擋下 |
+| `club-host.test.ts` | 俱樂部主辦：誰能建、誰能管、代表換人後的效果；個人主辦改為俱樂部 |
+| `staff-roles.test.ts` | 主辦、協辦、記分員、裁判、路人的權限矩陣（審核、排程、指派、改時間、記分接手、確認、公告） |
+| `entry-review.test.ts` | 報隊審核、拒絕、退件、退出、取消核准／取消拒絕、重報次數上限、截止與鎖定前後、首場後 |
+| `visibility.test.ts` | 內部期與開放、草稿／發布／退回籌備／管理員下架與恢復：誰看得到、誰能操作 |
+| `cancel-delete.test.ts` | 取消賽事、刪除賽事（中斷後重跑收尾）、刪除中與刪除後各動作被擋、cpMine 下架旗標 |
 | `known-issues.test.ts` | 劇本跑出的疑似問題（`it.fails`）與功能缺口（`it.todo`） |
 
 寫新劇本的規則：
