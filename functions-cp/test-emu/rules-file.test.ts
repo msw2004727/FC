@@ -195,6 +195,24 @@ describe('補充規則 PDF 附件', () => {
     }
   });
 
+  it('寫入交易時 rev 已被改：REV_CONFLICT，已複製的正式檔與暫存都被刪', async () => {
+    const cid = await setup();
+    storage.put('bk-asia', TMP, PDF, 'application/pdf');
+    const orig = storage.copy.bind(storage);
+    storage.copy = async (
+      bucket: string,
+      from: string,
+      to: string,
+      meta: { contentType: string; contentDisposition: string; cacheControl: string },
+    ) => {
+      await orig(bucket, from, to, meta);
+      await adminDb().doc(`competitions/${cid}/texts/rules`).set({ files: [], rev: 7 });
+    };
+    await fails(add(cid, TESTER), 'REV_CONFLICT');
+    expect([...storage.data.keys()].some((k) => k.includes('files/competitions/'))).toBe(false);
+    expect(storage.data.has(`bk-asia/${TMP}`)).toBe(false);
+  });
+
   it('名稱含禁用詞 → BANNED_WORD', async () => {
     const cid = await setup();
     await setBannedWords(['官方']);
