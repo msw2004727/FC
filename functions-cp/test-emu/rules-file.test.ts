@@ -199,6 +199,7 @@ describe('補充規則 PDF 附件', () => {
     const cid = await setup();
     storage.put('bk-asia', TMP, PDF, 'application/pdf');
     const orig = storage.copy.bind(storage);
+    let copied = '';
     storage.copy = async (
       bucket: string,
       from: string,
@@ -206,9 +207,13 @@ describe('補充規則 PDF 附件', () => {
       meta: { contentType: string; contentDisposition: string; cacheControl: string },
     ) => {
       await orig(bucket, from, to, meta);
+      copied = `${bucket}/${to}`;
       await adminDb().doc(`competitions/${cid}/texts/rules`).set({ files: [], rev: 7 });
     };
     await fails(add(cid, TESTER), 'REV_CONFLICT');
+    // 真的走到複製之後，且複製出來的正式檔被刪掉
+    expect(copied).toContain('files/competitions/');
+    expect(storage.removed).toContain(copied);
     expect([...storage.data.keys()].some((k) => k.includes('files/competitions/'))).toBe(false);
     expect(storage.data.has(`bk-asia/${TMP}`)).toBe(false);
   });
