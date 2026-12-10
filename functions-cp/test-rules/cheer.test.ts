@@ -3,6 +3,7 @@
  * 出處：站長 12-10 指示；顧問 §3.1588。
  * 對應 firestore.asia-main.rules 新增的共用函式 cheer* 與 /cheer、/cheerers 子集合規則。
  * 全部代號；不涉真實 uid／email／專案 id。
+ * 收回版（顧問 §3.1604）上線後，本檔的寫法等於舊版前端（0.20261210l，只寫 u、ids）的過渡期路徑；收回與新格式見 cheer-toggle.test.ts。
  */
 import { afterAll, beforeAll, describe, it } from 'vitest';
 import { initializeApp as fbInit, deleteApp as fbDelete, type FirebaseApp } from 'firebase/app';

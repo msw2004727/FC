@@ -508,7 +508,8 @@ service cloud.firestore {
     }
 
     // ── 參賽隊伍支持（站長 12-10；顧問 §3.1588）──────────────────────────
-    // 用戶端批次直寫：count 與 cheerers 同一批，用 getAfter 對 get 互相綁定；只能新增，不能刪、不能變小。
+    // 用戶端批次直寫：count 與 cheerers 同一批，用 getAfter 對 get 互相綁定；不能刪文件。
+    // 收回版（站長 12-10 18:24「再點一次就回收愛心」、顧問 §3.1604）取代原本「只能新增、值不得變小」（顧問 §3.1588 第 2、7 點）。
     function cheerCountPath(cid) { return /databases/$(database)/documents/competitions/$(cid)/cheer/count; }
     function cheerersPath(cid) { return /databases/$(database)/documents/competitions/$(cid)/cheerers/$(uid()); }
     function cheerActor() {
@@ -528,36 +529,43 @@ service cloud.firestore {
       let p = /databases/$(database)/documents/competitions/$(cid)/entries/$(k);
       return k is string && k.size() <= 64 && exists(p) && get(p).data.status == 'approved';
     }
-    // 第 5 點：cheerers 這次「新增的那一個 id」（before 由 get、after 由 getAfter 取）
-    function cheerNewId(cid) {
-      let after = getAfter(cheerersPath(cid)).data.ids;
-      return after[after.size() - 1];
-    }
-    function cheerIdsBefore(cid) {
-      return exists(cheerersPath(cid)) ? get(cheerersPath(cid)).data.ids : [];
-    }
-    // 第 3、5、7 點：count 只動一個鍵、恰好 +1（新鍵為 1），而且這個鍵就是 cheerers 同批新增的那個
+    // 過渡期新舊格式並存（顧問 §3.1604 採 b 案；12-18 後評估收緊成只收新格式）。
+    // 舊格式寫入（0.20261210l 前端）：不碰 at（寫入前後 at 相同，含兩邊都沒有），只能新增，id＝ids 最後一個。
+    // 新格式寫入：at＝request.time、t＝這次加入或收回的 id；+1 新增、−1 收回且不小於 0；鍵減到 0 保留、ids 收到空保留。
+    // 收回不檢查隊伍是否仍核准（被拒、退出的隊也能收回）；賽事狀態（cheerCompOk）新增、收回都檢查。
+    // 冷卻：同帳號同場兩次新格式寫入要隔 2 秒以上；舊文件沒有 at，第一次升級那次不受冷卻。
     function cheerCountOk(cid) {
-      let k = cheerNewId(cid);
+      let after = getAfter(cheerersPath(cid)).data;
+      let beforeDoc = exists(cheerersPath(cid)) ? get(cheerersPath(cid)).data : {};
+      let legacy = after.get('at', null) == beforeDoc.get('at', null);
+      let k = legacy ? after.ids[after.ids.size() - 1] : after.t;
       let n = request.resource.data.n;
       let old = resource == null ? {} : resource.data.n;
-      return request.resource.data.keys().hasOnly(['n']) && n is map
-        && !(k in cheerIdsBefore(cid))
+      let before = beforeDoc.get('ids', []);
+      return request.resource.data.keys().hasOnly(['n']) && n is map && k is string
         && n.diff(old).affectedKeys().hasOnly([k])
-        && n[k] == old.get(k, 0) + 1;
+        && ((n[k] == old.get(k, 0) + 1 && !(k in before) && k in after.ids)
+          || (!legacy && n[k] == old.get(k, 0) - 1 && n[k] >= 0 && k in before && !(k in after.ids)));
     }
-    // 第 2、5 點：cheerers 只能多一個 id，doc id＝auth.uid，欄位白名單；同批 count 必須 +1
     function cheerersOk(cid) {
       let b = request.resource.data;
       let a = resource == null ? [] : resource.data.ids;
-      let k = b.ids[b.ids.size() - 1];
-      return b.keys().hasOnly(['u', 'ids']) && b.u == uid()
+      let atBefore = resource == null ? null : resource.data.get('at', null);
+      let legacy = b.get('at', null) == atBefore;
+      let k = legacy ? b.ids[b.ids.size() - 1] : b.t;
+      let cAfter = getAfter(cheerCountPath(cid)).data.n.get(k, 0);
+      let cBefore = exists(cheerCountPath(cid)) ? get(cheerCountPath(cid)).data.n.get(k, 0) : 0;
+      return b.keys().hasOnly(['u', 'ids', 't', 'at']) && b.u == uid()
         && (resource == null || resource.data.u == uid())
-        && b.ids is list && b.ids.size() == a.size() + 1 && b.ids.size() <= 128
-        && b.ids.hasAll(a) && !(k in a)
-        && cheerEntryOk(cid, k) && cheerCompOk(cid)
-        && getAfter(cheerCountPath(cid)).data.n.get(k, 0)
-             == (exists(cheerCountPath(cid)) ? get(cheerCountPath(cid)).data.n.get(k, 0) : 0) + 1;
+        && b.ids is list && k is string && cheerCompOk(cid)
+        && (legacy
+          ? (resource == null ? b.keys().hasOnly(['u', 'ids']) : b.diff(resource.data).affectedKeys().hasOnly(['ids']))
+          : (b.t is string && b.t.size() <= 64 && b.at is timestamp && b.at == request.time
+              && (atBefore == null || request.time > atBefore + duration.value(2, 's'))))
+        && ((b.ids.size() == a.size() + 1 && b.ids.size() <= 128 && b.ids.hasAll(a) && !(k in a) && k in b.ids
+              && cheerEntryOk(cid, k) && cAfter == cBefore + 1)
+          || (!legacy && resource != null && b.ids.size() == a.size() - 1 && a.hasAll(b.ids) && k in a && !(k in b.ids)
+              && cAfter == cBefore - 1));
     }
 
     // ════════════════════════════════════════════════════════════════

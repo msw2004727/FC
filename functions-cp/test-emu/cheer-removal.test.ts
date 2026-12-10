@@ -42,7 +42,8 @@ describe('支持紀錄個資移除（cheerers purge，站長 12-10）', () => {
 
     await db.doc(`competitions/${cidA}/cheerers/${TESTER.uid}`).set({ u: TESTER.uid, ids: ['en_a1', 'en_a2'] });
     await db.doc(`competitions/${cidA}/cheerers/${STRANGER.uid}`).set({ u: STRANGER.uid, ids: ['en_a3'] });
-    await db.doc(`competitions/${cidB}/cheerers/${TESTER.uid}`).set({ u: TESTER.uid, ids: ['en_b1'] });
+    // 收回版新格式（t、at）也要刪（顧問 §3.1604 c：去識別後計數不扣回）
+    await db.doc(`competitions/${cidB}/cheerers/${TESTER.uid}`).set({ u: TESTER.uid, ids: ['en_b1'], t: 'en_b1', at: new Date() });
 
     await db.doc(`competitions/${cidA}/cheer/count`).set({ n: { en_a1: 5, en_a2: 3, en_a3: 1 } });
     await db.doc(`competitions/${cidB}/cheer/count`).set({ n: { en_b1: 2 } });
