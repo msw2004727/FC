@@ -388,6 +388,8 @@ export async function processCompetition(
             uid: null,
             realName: null,
             note: null, // 代表寫的備註也清掉（顧問 §3.1282 條件 2）
+            ageAtBasis: null,
+            ageChangedAt: null,
             removedAt: FieldValue.serverTimestamp()
           });
         }

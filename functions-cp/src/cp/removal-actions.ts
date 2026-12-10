@@ -613,6 +613,8 @@ export async function removeProxyPlayerData(
       realName: null,
       addedByUid: null,
       note: null,
+      ageAtBasis: null,
+      ageChangedAt: null,
       removedAt: FieldValue.serverTimestamp()
     });
     if (statsSnap && statsSnap.exists && statsHits.length > 0) {

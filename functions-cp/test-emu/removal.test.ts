@@ -176,7 +176,11 @@ describe('賽事個資移除（PII-P7 e2e）', () => {
   it('球員本人開賽後移除 → 名單去識別、stats 名字換、稽核假名化、無 uid 原文', async () => {
     const cid = await seedRoot({});
     const { plId, dvId } = await seedPlayer({ cid, uid: TESTER.uid, withStats: true });
-    await adminDb().doc(`competitions/${cid}/rosterPrivate/${plId}`).update({ note: '左腳，可踢定位球' });
+    await adminDb().doc(`competitions/${cid}/rosterPrivate/${plId}`).update({
+      note: '左腳，可踢定位球',
+      ageAtBasis: 30,
+      ageChangedAt: Timestamp.fromMillis(Date.now() - DAY)
+    });
     await seedMine(TESTER.uid, cid, ['player']);
     const h = actorHash(cid, TESTER.uid);
     await adminDb().doc(`competitions/${cid}/audits/old1`).set({
@@ -194,6 +198,8 @@ describe('賽事個資移除（PII-P7 e2e）', () => {
     expect(priv.get('uid')).toBeNull();
     expect(priv.get('realName')).toBeNull();
     expect(priv.get('note')).toBeNull(); // 代表寫的備註一併清掉（顧問 §3.1282 條件 2）
+    expect(priv.get('ageAtBasis')).toBeNull();
+    expect(priv.get('ageChangedAt')).toBeNull();
     expect(priv.get('removedAt')).toBeTruthy();
 
     const stats = await adminDb().doc(`competitions/${cid}/stats/${dvId}`).get();
@@ -346,7 +352,8 @@ describe('賽事個資移除（PII-P7 e2e）', () => {
     });
     await db.doc(`competitions/${cid}/rosterPrivate/${PLID}`).set({
       uid: 'someplayer', realName: '王小明', enId: ENID, dvId: DVID,
-      teamId: 'club_a', source: 'rep', addedByUid: TESTER.uid
+      teamId: 'club_a', source: 'rep', addedByUid: TESTER.uid,
+      ageAtBasis: 25, ageChangedAt: Timestamp.fromMillis(Date.now() - DAY)
     });
     await db.doc(`competitions/${cid}/entries/${ENID}`).set({ rosterCount: 1, rosterConfirmed: true });
 
@@ -357,6 +364,8 @@ describe('賽事個資移除（PII-P7 e2e）', () => {
     const priv = await db.doc(`competitions/${cid}/rosterPrivate/${PLID}`).get();
     expect(priv.get('realName')).toBeNull();
     expect(priv.get('addedByUid')).toBeNull();
+    expect(priv.get('ageAtBasis')).toBeNull();
+    expect(priv.get('ageChangedAt')).toBeNull();
     const roster = await db.doc(`competitions/${cid}/roster/${PLID}`).get();
     expect(roster.get('displayName')).toBe(ANON_PLAYER);
 

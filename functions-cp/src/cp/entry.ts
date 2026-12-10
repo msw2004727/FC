@@ -4,6 +4,7 @@
  * 流程：代表報隊 → 成員登錄（或代表代填）→ 代表確認 → 主辦審核與鎖定（檢錄）。
  *
  * 個資（§4.3、§4.4、§15）：生日只用來算 isMinor／ageEligible，不寫進賽事庫；真名只在 rosterPrivate；
+ * rosterPrivate 另存登錄時以基準日計算的整數年齡 ageAtBasis，以及登錄後改過生日的標記 ageChangedAt；
  * 公開 roster 只有顯示名（含原料 originalName／nickname／nameSource、身分快照 role）、背號、位置、isMinor；
  * 另有賽事職務 cpRoles，只由觸發器寫（cp/roster-roles.ts），本檔不寫；
  * 未成年公開名只能是姓氏候選之一。
@@ -873,7 +874,8 @@ export async function joinRoster(deps: CpDeps, caller: Caller, gate: GateResult,
     });
     tx.create(deps.db.doc(`competitions/${cid}/rosterPrivate/${plId}`), {
       enId, dvId: entry.data.dvId, teamId: entry.data.teamId, uid: caller.uid, realName: names.realName,
-      isMinor: age.isMinor, ageEligible: age.ageEligible, guardianConsent: age.isMinor ? true : null,
+      isMinor: age.isMinor, ageEligible: age.ageEligible, ageAtBasis: 'age' in age ? age.age : null,
+      guardianConsent: age.isMinor ? true : null,
       ageRuleVer: dv.data.ageRuleVer ?? 0,
       source: 'self', addedByUid: null, privacyAckAt: now, createdAt: now, numberSource
     });
@@ -944,7 +946,8 @@ export async function addRosterByRep(deps: CpDeps, caller: Caller, gate: GateRes
     });
     tx.create(deps.db.doc(`competitions/${cid}/rosterPrivate/${plId}`), {
       enId, dvId: entry.data.dvId, teamId: entry.data.teamId, uid: null, realName: names.realName,
-      isMinor: age.isMinor, ageEligible: age.ageEligible, guardianConsent: age.isMinor ? true : null,
+      isMinor: age.isMinor, ageEligible: age.ageEligible, ageAtBasis: 'age' in age ? age.age : null,
+      guardianConsent: age.isMinor ? true : null,
       ageRuleVer: dv.data.ageRuleVer ?? 0,
       source: 'rep', addedByUid: caller.uid, privacyAckAt: now, createdAt: now, numberSource: number === null ? 'none' : 'rep'
     });
@@ -1148,7 +1151,7 @@ export async function bulkAddRoster(deps: CpDeps, caller: Caller, gate: GateResu
     const skipAge = skipAgeCheck(gate, dv.data);
     const eligible: Array<{
       uid: string; names: ReturnType<typeof selfAdultNames>; role: MainProfileForBulk['role'];
-      attn: BulkAttn[]; protect: boolean; ageEligible: boolean | null; publicName: string;
+      attn: BulkAttn[]; protect: boolean; ageEligible: boolean | null; ageAtBasis: number | null; publicName: string;
     }> = [];
     for (const uid of uids) {
       const profile = profiles.get(uid);
@@ -1167,6 +1170,7 @@ export async function bulkAddRoster(deps: CpDeps, caller: Caller, gate: GateResu
       eligible.push({
         uid, names, role: profile.role, attn, protect,
         ageEligible: skipAge ? true : (age ? age.ageEligible : null),
+        ageAtBasis: age ? age.age : null,
         publicName: bulkPublicName(protect, profile.lineDisplayName, profile.displayName)
       });
     }
@@ -1225,7 +1229,8 @@ export async function bulkAddRoster(deps: CpDeps, caller: Caller, gate: GateResu
       });
       tx.create(deps.db.doc(`competitions/${cid}/rosterPrivate/${plId}`), {
         enId, dvId: entry.data.dvId, teamId: entry.data.teamId, uid: item.uid, realName: null,
-        isMinor: item.protect, ageEligible: item.ageEligible, guardianConsent: item.protect ? false : null,
+        isMinor: item.protect, ageEligible: item.ageEligible, ageAtBasis: item.ageAtBasis,
+        guardianConsent: item.protect ? false : null,
         ...(item.attn.includes('birthdayMissing') ? { ageUnknown: true } : {}),
         ageRuleVer: dv.data.ageRuleVer ?? 0, source,
         numberSource: number === null ? 'none' : 'club',

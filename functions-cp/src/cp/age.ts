@@ -1,5 +1,6 @@
 /**
  * 年齡判斷（§4.3、§4.4）：生日只用來算結果，算完丟棄，不寫進賽事庫。
+ * 登錄時另外把以基準日計算的整數年齡存成 rosterPrivate.ageAtBasis。
  * 生日格式與主站相同（`functions/registration-guards.js` parseBirthdayParts：YYYY/MM/DD 或 YYYY-MM-DD）；
  * 年齡以台北日期計算，未過生日減 1，0～129 以外視為不合法。
  */
@@ -34,6 +35,11 @@ export function ageOn(birth: DateParts, ref: DateParts): number | null {
 
 export interface AgeRule { minAge?: number | null; maxAge?: number | null }
 
+/** 固定年齡是否符合組別 minAge／maxAge（含端點）。evaluateAge 改用它，行為不變。 */
+export function ageRuleOk(age: number, rule: AgeRule): boolean {
+  return (rule.minAge == null || age >= rule.minAge) && (rule.maxAge == null || age <= rule.maxAge);
+}
+
 export interface AgeResult { age: number; isMinor: boolean; ageEligible: boolean }
 
 /**
@@ -45,9 +51,7 @@ export function evaluateAge(birthday: unknown, firstMatchAt: Date, rule: AgeRule
   if (!birth) return null;
   const age = ageOn(birth, taipeiDateParts(firstMatchAt));
   if (age == null) return null;
-  const minOk = rule.minAge == null || age >= rule.minAge;
-  const maxOk = rule.maxAge == null || age <= rule.maxAge;
-  return { age, isMinor: age < 18, ageEligible: minOk && maxOk };
+  return { age, isMinor: age < 18, ageEligible: ageRuleOk(age, rule) };
 }
 
 export function hasAgeLimit(dv: { minAge?: number | null; maxAge?: number | null }): boolean {
