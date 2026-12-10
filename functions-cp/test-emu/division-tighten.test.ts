@@ -537,6 +537,10 @@ describe('組別編輯／收緊／鎖定', () => {
     const outs = await outboxDocs();
     expect(outs).toHaveLength(1);
     expect(outs[0].toUid).toBe('tester');
+    // 缺真名只提醒（站長 12-10）：代表照樣能確認名單，確認後清掉 fixNeeded
+    await ok(call(handleCpEntry, TESTER, { action: 'confirmRoster', cid, enId: enA }));
+    const confirmed = (await adminDb().doc(`competitions/${cid}/entries/${enA}`).get()).data();
+    expect(confirmed).toMatchObject({ rosterConfirmed: true, fixNeeded: false });
   });
 
   it('附加：TIGHTEN_SCAN_LIMIT 超過掃描上限', async () => {

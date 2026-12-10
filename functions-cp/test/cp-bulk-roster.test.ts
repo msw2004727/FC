@@ -148,12 +148,18 @@ describe('decideBulkSkip', () => {
 });
 
 describe('bulkNotMemberDetail', () => {
-  it('帳號不存在或停權 → ACCOUNT_UNAVAILABLE（不區分兩者）', () => {
-    expect(bulkNotMemberDetail(P({ exists: false }))).toBe('ACCOUNT_UNAVAILABLE');
-    expect(bulkNotMemberDetail(P({ restricted: true }))).toBe('ACCOUNT_UNAVAILABLE');
+  it('本隊成員而帳號不存在或停權 → ACCOUNT_UNAVAILABLE（不區分兩者）', () => {
+    expect(bulkNotMemberDetail(P({ exists: false }), true)).toBe('ACCOUNT_UNAVAILABLE');
+    expect(bulkNotMemberDetail(P({ restricted: true }), true)).toBe('ACCOUNT_UNAVAILABLE');
   });
-  it('帳號正常但不是成員 → NOT_CLUB_MEMBER', () => {
-    expect(bulkNotMemberDetail(P())).toBe('NOT_CLUB_MEMBER');
+  it('不是本隊成員一律 NOT_CLUB_MEMBER，不論帳號狀態', () => {
+    expect(bulkNotMemberDetail(P(), false)).toBe('NOT_CLUB_MEMBER');
+    expect(bulkNotMemberDetail(P({ exists: false }), false)).toBe('NOT_CLUB_MEMBER');
+    expect(bulkNotMemberDetail(P({ restricted: true }), false)).toBe('NOT_CLUB_MEMBER');
+    expect(bulkNotMemberDetail(undefined, false)).toBe('NOT_CLUB_MEMBER');
+  });
+  it('本隊成員且帳號正常 → NOT_CLUB_MEMBER（不會走到這裡，保底）', () => {
+    expect(bulkNotMemberDetail(P(), true)).toBe('NOT_CLUB_MEMBER');
   });
 });
 

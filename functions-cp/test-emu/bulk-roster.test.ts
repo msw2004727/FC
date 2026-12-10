@@ -455,17 +455,21 @@ describe('bulkAddRoster', () => {
     expect('originalName' in pub).toBe(false);
   });
 
-  it('10. 停權（新舊欄位）與不存在 → NOT_MEMBER＋ACCOUNT_UNAVAILABLE（不區分），其他人照加', async () => {
-    await seedMembers(['xr1', 'xr2']);
+  it('10. 本隊成員而帳號停權（新舊欄位）→ ACCOUNT_UNAVAILABLE；不是本隊成員（不存在、停權或正常）一律 NOT_CLUB_MEMBER', async () => {
+    await seedMembers(['xr1', 'xr2', 'xr3', 'xn4']);
     await adminDb(MAIN).doc('users/xr1').update({ isRestricted: true });
     await adminDb(MAIN).doc('users/xr2').update({ restricted: true });
+    await adminDb(MAIN).doc('users/xr3').update({ restricted: true, teamIds: [] });
+    await adminDb(MAIN).doc('users/xn4').update({ teamIds: [] });
 
-    const r = await ok<any>(bulk(['xr1', 'xr2', 'nouser1', 'm02']));
+    const r = await ok<any>(bulk(['xr1', 'xr2', 'nouser1', 'xr3', 'xn4', 'm02']));
     expect(r.added.map((a: any) => a.uid)).toEqual(['m02']);
     expect(r.skipped).toEqual([
       { uid: 'xr1', reason: 'NOT_MEMBER', detail: 'ACCOUNT_UNAVAILABLE' },
       { uid: 'xr2', reason: 'NOT_MEMBER', detail: 'ACCOUNT_UNAVAILABLE' },
-      { uid: 'nouser1', reason: 'NOT_MEMBER', detail: 'ACCOUNT_UNAVAILABLE' }
+      { uid: 'nouser1', reason: 'NOT_MEMBER', detail: 'NOT_CLUB_MEMBER' },
+      { uid: 'xr3', reason: 'NOT_MEMBER', detail: 'NOT_CLUB_MEMBER' },
+      { uid: 'xn4', reason: 'NOT_MEMBER', detail: 'NOT_CLUB_MEMBER' }
     ]);
   });
 
@@ -810,6 +814,43 @@ describe('批量加入後補資料（updateRosterPlayer realName／guardianConse
     await fails(fill(plId, { realName: '官方代表' }), 'BANNED_WORD');
   });
 
+  it('F8. 補真名與監護人同意只給代表或報隊教練：本人、該俱樂部其他教練、主辦、協辦、管理員都不得帶', async () => {
+    const plId = await addMinor();
+    await adminDb().doc('cpClubs/club_a').update({ coachUids: ['coachX'] });
+    const db = adminDb();
+    await db.doc(`competitions/${cid}/staff/hostP`).set({ roles: ['host'] });
+    await db.doc(`competitions/${cid}/staff/coHostP`).set({ roles: ['coHost'] });
+    for (const uid of ['coachX', 'hostP', 'coHostP']) {
+      await adminDb(MAIN).doc(`users/${uid}`).set({ displayName: uid, birthday: '1990/01/01' }, { merge: true });
+      await db.doc(`cpConfig/launch/testers/${uid}`).set({ addedAt: new Date() });
+    }
+    for (const who of [{ uid: 'k01' }, { uid: 'coachX' }, { uid: 'hostP' }, { uid: 'coHostP' }, ADMIN] as Who[]) {
+      await fails(fill(plId, { realName: '王大明' }, who), 'NOT_CLUB_REP', 'permission-denied');
+      await fails(fill(plId, { guardianConsent: true }, who), 'NOT_CLUB_REP', 'permission-denied');
+      // 混在本人可改欄位裡也一樣
+      await fails(fill(plId, { number: 5, realName: '王大明' }, who), 'NOT_CLUB_REP', 'permission-denied');
+    }
+    expect((await privOf(plId)).realName ?? null).toBeNull();
+    // 這些人照樣能改背號（放寬的編輯權不受影響）
+    await ok(fill(plId, { number: 5 }, { uid: 'k01' }));
+    await ok(fill(plId, { number: 6 }, { uid: 'coachX' }));
+  });
+
+  it('F9. 未成年列補真名：已有暱稱維持暱稱；沒有暱稱才用真名遮字；同一次清空暱稱以新真名遮字', async () => {
+    const plId = await addMinor();
+    await ok(fill(plId, { nickname: '小飛' }));
+    await ok(fill(plId, { realName: '王大明' }));
+    expect((await pubOf(plId)).displayName).toBe('小飛');
+    await ok(fill(plId, { nickname: '', realName: '李小華' }));
+    const pub = await pubOf(plId);
+    expect(pub.nickname ?? null).toBeNull();
+    expect(pub.displayName.startsWith('李')).toBe(true);
+    expect(pub.displayName).not.toContain('小華');
+    const pl2 = await addMinor('k02');
+    await ok(fill(pl2, { realName: '陳一二' }));
+    expect((await pubOf(pl2)).displayName.startsWith('陳')).toBe(true);
+  });
+
   it('F7. 已勾同意的未成年列改真名而沒一起勾 → 監護人同意改回待補；一起勾則維持', async () => {
     const plId = await addMinor();
     await ok(fill(plId, { realName: '王大明', guardianConsent: true }));
@@ -863,5 +904,37 @@ describe('批量加入後補資料（updateRosterPlayer realName／guardianConse
     const r = await ok<any>(call(handleCpEntry, TESTER, { action: 'recheckRosterAge', cid, enId: youthEnId }));
     expect(r).toMatchObject({ updated: 1, needsProxy: [] });
     expect(await privOf(pl)).toMatchObject({ ageEligible: false, ageRuleVer: 5 });
+  });
+
+  it('R4. 年齡限制組別的生日待補列：版號更新後重新核對 → 只更新版號，保護與 ageUnknown 不動，不列入待代填', async () => {
+    const youthEnId = (await ok<{ enId: string }>(register(TESTER, youthDv))).enId;
+    await adminDb().doc(`competitions/${cid}/divisions/${youthDv}`).update({ requireRealName: false });
+    await adminDb(MAIN).doc('users/u03').set({ displayName: '成員u03', lineDisplayName: '暱稱u03', teamIds: ['club_a'] });
+    await adminDb().doc('cpConfig/launch/testers/u03').set({ addedAt: new Date() });
+    await ok(bulk(['u03'], { enId: youthEnId }));
+    const [pl] = await plIdsOfUid('u03');
+    await adminDb().doc(`competitions/${cid}/divisions/${youthDv}`).update({ ageRuleVer: 5 });
+    const r = await ok<any>(call(handleCpEntry, TESTER, { action: 'recheckRosterAge', cid, enId: youthEnId }));
+    expect(r).toMatchObject({ updated: 1, needsProxy: [] });
+    expect(await privOf(pl)).toMatchObject({ ageUnknown: true, isMinor: true, ageRuleVer: 5 });
+    expect((await pubOf(pl)).isMinor).toBe(true);
+  });
+
+  it('F10. 教練報的隊：報隊教練可補真名，該俱樂部另一位教練 NOT_ENTRY_MANAGER', async () => {
+    const COACH: Who = { uid: 'coach' };
+    await seedCoaches();
+    const fm = await firstMatchMs();
+    await seedMembers(['k05']);
+    await adminDb(MAIN).doc('users/k05').update({ birthday: birthdayForAge(12, fm) });
+    await seedTeamWithSubgroup(['coach', 'k05'], ['coach', 'coach2']);
+    const coachEnId = (await ok<{ enId: string }>(call(handleCpEntry, COACH, {
+      action: 'registerEntry', cid, dvId, teamId: 'club_a', subgroupId: 'sg01', subgroupGen: GEN
+    }))).enId;
+    await ok(bulk(['k05'], { who: COACH, enId: coachEnId }));
+    const [plId] = await plIdsOfUid('k05');
+    await fails(fill(plId, { realName: '王小五' }, { uid: 'coach2' }), 'NOT_ENTRY_MANAGER', 'permission-denied');
+    await fails(fill(plId, { guardianConsent: true }, { uid: 'coach2' }), 'NOT_ENTRY_MANAGER', 'permission-denied');
+    await ok(fill(plId, { realName: '王小五', guardianConsent: true }, COACH));
+    expect(await privOf(plId)).toMatchObject({ realName: '王小五', guardianConsent: true });
   });
 });
