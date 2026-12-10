@@ -216,7 +216,7 @@ describe("planMirrorAction（D4）", () => {
   });
   test("有代表、無鏡像 → 建立", () => {
     expect(planMirrorAction({ teamExists: true, teamData: team, mirrorExists: false, buckets: BOTH }))
-      .toEqual({ action: "set", doc: { repUids: ["U_cap"], name: "隊", image: null } });
+      .toEqual({ action: "set", doc: { repUids: ["U_cap"], captainUids: ["U_cap"], name: "隊", image: null } });
   });
   test("刪隊：鏡像存在 → delete；不存在 → none", () => {
     expect(planMirrorAction({ teamExists: false, mirrorExists: true, mirrorData: {} }).action).toBe("delete");
@@ -314,7 +314,7 @@ describe("onTeamWrittenForCompetitions handler", () => {
     await expect(makeHandler(world)(makeEvent(undefined, team))).resolves.toEqual({ status: "set" });
     expect(world.counters.sets).toHaveLength(1);
     expect(world.counters.sets[0].argCount).toBe(2);
-    expect(world.counters.sets[0].data).toEqual({ repUids: ["U_cap", "U_l"], name: "隊", image: ASIA_URL("c"), srcUpdatedAt: SERVER_TS });
+    expect(world.counters.sets[0].data).toEqual({ repUids: ["U_cap", "U_l"], captainUids: ["U_cap"], leaderUids: ["U_l"], name: "隊", image: ASIA_URL("c"), srcUpdatedAt: SERVER_TS });
   });
 
   test("不信事件 payload：事件說有代表，但主站現況已無 → 依現況", async () => {
@@ -341,18 +341,18 @@ describe("onTeamWrittenForCompetitions handler", () => {
 
   test("相同內容不寫", async () => {
     const team = { captainUid: "U_cap", name: "隊" };
-    const world = createWorld({ teams: { [TEAM_ID]: team }, clubs: { [TEAM_ID]: { repUids: ["U_cap"], name: "隊", image: null, srcUpdatedAt: 1 } } });
+    const world = createWorld({ teams: { [TEAM_ID]: team }, clubs: { [TEAM_ID]: { repUids: ["U_cap"], captainUids: ["U_cap"], name: "隊", image: null, srcUpdatedAt: 1 } } });
     await expect(makeHandler(world)(makeEvent({ ...team, name: "舊" }, team))).resolves.toEqual({ status: "none" });
     expect(world.counters.sets).toHaveLength(0);
   });
 
-  test("seed 文件（seededBy）會被整份重寫、欄位剩四個", async () => {
+  test("seed 文件（seededBy）會被整份重寫、欄位剩五個（多 captainUids）", async () => {
     const team = { captainUid: "U_cap", name: "隊" };
     const world = createWorld({ teams: { [TEAM_ID]: team }, clubs: { [TEAM_ID]: { repUids: ["U_cap"], name: "隊", image: null, srcUpdatedAt: 1, seededBy: "g4-seed" } } });
     await makeHandler(world)(makeEvent({ ...team, name: "舊" }, team));
     expect(world.counters.sets).toHaveLength(1);
     expect(world.counters.sets[0].argCount).toBe(2);
-    expect(Object.keys(world.store.cpClubs[TEAM_ID]).sort()).toEqual(["image", "name", "repUids", "srcUpdatedAt"]);
+    expect(Object.keys(world.store.cpClubs[TEAM_ID]).sort()).toEqual(["captainUids", "image", "name", "repUids", "srcUpdatedAt"]);
   });
 
   test("D4：有代表 → 無代表，既有鏡像改成空名單", async () => {
@@ -528,10 +528,12 @@ describe("coachUids 鏡像", () => {
     expect(coachUidsFromTeam(null)).toEqual([]);
   });
 
-  test("教練不混進 repUids；沒有教練時鏡像內容與加教練前完全相同（不帶 coachUids 鍵）", () => {
+  test("教練不混進 repUids；沒有教練時不帶 coachUids 鍵（本意：加教練前後僅差 coachUids；captainUids／leaderUids 依 team 資料出現）", () => {
     expect(clubMirrorFromTeam({ captainUid: "U_cap", coachUids: ["U_co"], name: "隊" }))
-      .toEqual({ repUids: ["U_cap"], coachUids: ["U_co"], name: "隊", image: null });
-    expect(clubMirrorFromTeam({ captainUid: "U_cap", coachUids: [], name: "隊" })).toEqual({ repUids: ["U_cap"], name: "隊", image: null });
+      .toEqual({ repUids: ["U_cap"], coachUids: ["U_co"], captainUids: ["U_cap"], name: "隊", image: null });
+    const noCoach = clubMirrorFromTeam({ captainUid: "U_cap", coachUids: [], name: "隊" });
+    expect(noCoach).toEqual({ repUids: ["U_cap"], captainUids: ["U_cap"], name: "隊", image: null });
+    expect(noCoach).not.toHaveProperty("coachUids");
     expect(mirrorWriteBody({ repUids: [], coachUids: [], name: null, image: null })).toEqual({ repUids: [], name: null, image: null });
   });
 
@@ -554,11 +556,11 @@ describe("coachUids 鏡像", () => {
     const after = { captainUid: "U_cap", name: "隊", coachUids: ["U_co"] };
     let world = createWorld({ teams: { [TEAM_ID]: after }, clubs: { [TEAM_ID]: { repUids: ["U_cap"], name: "隊", image: null, srcUpdatedAt: 1 } } });
     await expect(makeHandler(world)(makeEvent(before, after))).resolves.toEqual({ status: "set" });
-    expect(world.counters.sets[0].data).toEqual({ repUids: ["U_cap"], coachUids: ["U_co"], name: "隊", image: null, srcUpdatedAt: SERVER_TS });
+    expect(world.counters.sets[0].data).toEqual({ repUids: ["U_cap"], captainUids: ["U_cap"], coachUids: ["U_co"], name: "隊", image: null, srcUpdatedAt: SERVER_TS });
 
-    world = createWorld({ teams: { [TEAM_ID]: before }, clubs: { [TEAM_ID]: { repUids: ["U_cap"], coachUids: ["U_co"], name: "隊", image: null, srcUpdatedAt: 1 } } });
+    world = createWorld({ teams: { [TEAM_ID]: before }, clubs: { [TEAM_ID]: { repUids: ["U_cap"], captainUids: ["U_cap"], coachUids: ["U_co"], name: "隊", image: null, srcUpdatedAt: 1 } } });
     await expect(makeHandler(world)(makeEvent(after, before))).resolves.toEqual({ status: "set" });
-    expect(Object.keys(world.store.cpClubs[TEAM_ID]).sort()).toEqual(["image", "name", "repUids", "srcUpdatedAt"]);
+    expect(Object.keys(world.store.cpClubs[TEAM_ID]).sort()).toEqual(["captainUids", "image", "name", "repUids", "srcUpdatedAt"]);
 
     const onlyCoach = { name: "隊", coachUids: ["U_co"] };
     world = createWorld({ teams: { [TEAM_ID]: onlyCoach } });

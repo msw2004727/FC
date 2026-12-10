@@ -73,7 +73,8 @@ describe("觸發器 handler × 真 Emulator（跨庫）", () => {
     const event = await writeTeamAndEvent(id, { captainUid: "U_cap", name: "隊", imageVariants: { card: "https://example.com/c.png", cover: ASIA_URL("cover.webp") } });
     await expect(handler()(event)).resolves.toEqual({ status: "set" });
     const snap = await mirrorOf(id);
-    expect(Object.keys(snap.data()).sort()).toEqual(["image", "name", "repUids", "srcUpdatedAt"]);
+    // 俱樂部職位（顧問 §3.1582）：有主席時鏡像另帶 captainUids
+    expect(Object.keys(snap.data()).sort()).toEqual(["captainUids", "image", "name", "repUids", "srcUpdatedAt"]);
     expect(snap.get("image")).toBe(ASIA_URL("cover.webp"));
     expect(snap.get("srcUpdatedAt")).toBeInstanceOf(Timestamp);
     expect(snap.get("srcUpdatedAt").toMillis()).toBeGreaterThan(1);
@@ -144,7 +145,7 @@ describe("回填 × 真 Emulator", () => {
     const res = await runExecute({ db, cpDb: racingCpDb, FieldValue, args, buckets: BUCKETS, log: () => {} });
     expect(res).toMatchObject({ applied: 2, skipped: 2, readbackMismatch: 0, seedLeft: 0 });
     expect((await mirrorOf("tm_emu_bf_a")).get("image")).toBe(ASIA_URL("a.webp"));
-    expect(Object.keys((await mirrorOf("tm_emu_bf_seed")).data()).sort()).toEqual(["image", "name", "repUids", "srcUpdatedAt"]);
+    expect(Object.keys((await mirrorOf("tm_emu_bf_seed")).data()).sort()).toEqual(["captainUids", "image", "name", "repUids", "srcUpdatedAt"]);
     expect((await mirrorOf("tm_emu_bf_orphan")).get("repUids")).toEqual(["U_o2"]);
     expect((await mirrorOf("tm_emu_bf_none")).exists).toBe(false);
 
@@ -228,14 +229,14 @@ describe("coachUids × 真 Emulator（俱樂部小組第二段）", () => {
     expect(snap.get("coachUids")).toEqual(["U_co1", "U_co2"]);
     expect(snap.get("repUids")).toEqual(["U_cap"]);
     await expect(h(await writeTeamAndEvent(id, { captainUid: "U_cap", name: "隊", coachUids: [] }))).resolves.toEqual({ status: "set" });
-    expect(Object.keys((await mirrorOf(id)).data()).sort()).toEqual(["image", "name", "repUids", "srcUpdatedAt"]);
+    expect(Object.keys((await mirrorOf(id)).data()).sort()).toEqual(["captainUids", "image", "name", "repUids", "srcUpdatedAt"]);
   });
 
   test("回填 coachUids：dry-run 計畫 → execute → 重跑 0 筆（冪等）→ rollback 還原", async () => {
     await db.collection("teams").doc("tm_emu_bf_c1").set({ captainUid: "U_cap", coachUids: ["U_co"], name: "有教練" });
     await db.collection("teams").doc("tm_emu_bf_c2").set({ captainUid: "U_cap2", name: "沒教練" });
     await cpDb.collection("cpClubs").doc("tm_emu_bf_c1").set({ repUids: ["U_cap"], name: "有教練", image: null, srcUpdatedAt: Timestamp.fromMillis(1) });
-    await cpDb.collection("cpClubs").doc("tm_emu_bf_c2").set({ repUids: ["U_cap2"], name: "沒教練", image: null, srcUpdatedAt: Timestamp.fromMillis(1) });
+    await cpDb.collection("cpClubs").doc("tm_emu_bf_c2").set({ repUids: ["U_cap2"], captainUids: ["U_cap2"], name: "沒教練", image: null, srcUpdatedAt: Timestamp.fromMillis(1) });
     const state = await loadState({ db, cpDb, teamIds: null });
     const plan = buildPlan({ ...state, buckets: BUCKETS });
     expect(plan.entries.map((e) => e.id)).toEqual(["tm_emu_bf_c1"]);

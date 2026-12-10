@@ -114,7 +114,7 @@ function baseWorld() {
     },
     clubs: {
       tm_cleared: { repUids: ["U_gone"], name: "代表被移除", image: null, srcUpdatedAt: 1 },
-      tm_same: { repUids: ["U_own"], name: "同隊", image: null, srcUpdatedAt: 1 },
+      tm_same: { repUids: ["U_own"], captainUids: ["U_own"], name: "同隊", image: null, srcUpdatedAt: 1 },
       [SEED_A]: { repUids: ["U_seed"], name: "種子甲", image: null, srcUpdatedAt: 1, seededBy: "g4-seed" },
       [SEED_B]: { repUids: ["U_seed2"], name: "種子乙", image: null, srcUpdatedAt: 1, seededBy: "g4-seed" },
       tm_orphan: { repUids: ["U_o"], name: "孤兒", image: null, srcUpdatedAt: 1 },
@@ -252,15 +252,16 @@ describe("execute", () => {
     expect(world.counters.writes).toBe(0);
   });
 
-  test("寫入、收編 seed（欄位剩四個）、刪孤兒、讀回、seededBy 計數 0、備份檔", async () => {
+  test("寫入、收編 seed（欄位依來源而定）、刪孤兒、讀回、seededBy 計數 0、備份檔", async () => {
     const world = baseWorld();
     const { plan } = await dryRunPlan(world);
     const lines = [];
     const res = await runExecute({ db: world.db, cpDb: world.cpDb, FieldValue, args: execArgs(plan), buckets: BUCKETS, log: (l) => lines.push(l) });
     expect(res).toMatchObject({ applied: 7, skipped: 0, readbackMismatch: 0, seedLeft: 0 });
-    for (const id of [SEED_A, SEED_B, "tm_a", "tm_cleared"]) {
-      expect(Object.keys(world.store.cpClubs[id].data).sort()).toEqual(["image", "name", "repUids", "srcUpdatedAt"]);
+    for (const id of [SEED_A, SEED_B, "tm_a"]) {
+      expect(Object.keys(world.store.cpClubs[id].data).sort()).toEqual(["captainUids", "image", "name", "repUids", "srcUpdatedAt"]);
     }
+    expect(Object.keys(world.store.cpClubs.tm_cleared.data).sort()).toEqual(["image", "name", "repUids", "srcUpdatedAt"]);
     expect(world.store.cpClubs[SEED_A].data.image).toBe(ASIA_URL("s.webp"));
     expect(world.store.cpClubs.tm_cleared.data.repUids).toEqual([]);
     expect(world.store.cpClubs.tm_orphan).toBeUndefined();
@@ -443,8 +444,8 @@ describe("coachUids 回填（俱樂部小組第二段，計畫書 v4-2）", () =
       },
       clubs: {
         tm_c1: { repUids: ["U_cap"], name: "有教練", image: null, srcUpdatedAt: 1 },
-        tm_c2: { repUids: ["U_cap2"], name: "沒教練", image: null, srcUpdatedAt: 1 },
-        tm_c3: { repUids: ["U_cap3"], coachUids: ["U_co3"], name: "教練已同步", image: null, srcUpdatedAt: 1 },
+        tm_c2: { repUids: ["U_cap2"], captainUids: ["U_cap2"], name: "沒教練", image: null, srcUpdatedAt: 1 },
+        tm_c3: { repUids: ["U_cap3"], captainUids: ["U_cap3"], coachUids: ["U_co3"], name: "教練已同步", image: null, srcUpdatedAt: 1 },
         tm_c4: { repUids: ["U_cap4"], coachUids: ["U_old"], name: "教練全被移除", image: null, srcUpdatedAt: 1 },
       },
     });
@@ -454,8 +455,8 @@ describe("coachUids 回填（俱樂部小組第二段，計畫書 v4-2）", () =
     const world = coachWorld();
     const { plan } = await dryRunPlan(world);
     expect(plan.entries.map((e) => [e.id, e.op])).toEqual([["tm_c1", "update"], ["tm_c4", "update"]]);
-    expect(plan.entries[0].doc).toEqual({ repUids: ["U_cap"], coachUids: ["U_co1", "U_co2"], name: "有教練", image: null });
-    expect(plan.entries[1].doc).toEqual({ repUids: ["U_cap4"], name: "教練全被移除", image: null });
+    expect(plan.entries[0].doc).toEqual({ repUids: ["U_cap"], captainUids: ["U_cap"], coachUids: ["U_co1", "U_co2"], name: "有教練", image: null });
+    expect(plan.entries[1].doc).toEqual({ repUids: ["U_cap4"], captainUids: ["U_cap4"], name: "教練全被移除", image: null });
     expect(plan.stats).toMatchObject({ same: 2, skipNoReps: 1, withCoaches: 1, independentMismatch: 0 });
     expect(world.counters.writes).toBe(0);
   });
@@ -465,8 +466,8 @@ describe("coachUids 回填（俱樂部小組第二段，計畫書 v4-2）", () =
     const { plan } = await dryRunPlan(world);
     const res = await runExecute({ db: world.db, cpDb: world.cpDb, FieldValue, args: execArgs(plan), buckets: BUCKETS, log: () => {} });
     expect(res).toMatchObject({ applied: 2, skipped: 0, readbackMismatch: 0 });
-    expect(world.store.cpClubs.tm_c1.data).toEqual({ repUids: ["U_cap"], coachUids: ["U_co1", "U_co2"], name: "有教練", image: null, srcUpdatedAt: SERVER_TS });
-    expect(Object.keys(world.store.cpClubs.tm_c4.data).sort()).toEqual(["image", "name", "repUids", "srcUpdatedAt"]);
+    expect(world.store.cpClubs.tm_c1.data).toEqual({ repUids: ["U_cap"], captainUids: ["U_cap"], coachUids: ["U_co1", "U_co2"], name: "有教練", image: null, srcUpdatedAt: SERVER_TS });
+    expect(Object.keys(world.store.cpClubs.tm_c4.data).sort()).toEqual(["captainUids", "image", "name", "repUids", "srcUpdatedAt"]);
     expect(world.store.cpClubs.tm_c5).toBeUndefined();
     const again = await dryRunPlan(world);
     expect(again.plan.entries).toEqual([]);
@@ -526,6 +527,48 @@ describe("coachUids 回填（俱樂部小組第二段，計畫書 v4-2）", () =
     const { coachUidsFromTeam } = require("../../functions/cp-club-mirror");
     for (const team of [{ coachUids: ["b", "a", "a", "", 3, null] }, { coachUids: "a" }, {}, { coachUid: "x" }]) {
       expect(independentCoachUids(team)).toEqual(coachUidsFromTeam(team));
+    }
+  });
+});
+
+// ── 賽事名單俱樂部職位（顧問 §3.1582）：captainUids／leaderUids 回填 ─────────────
+describe("captainUids／leaderUids 回填（賽事名單俱樂部職位，顧問 §3.1582）", () => {
+  const { independentCaptainUids, independentLeaderUids } = require("../../scripts/cp-club-mirror-backfill");
+
+  test("dry-run：有主席／經理但鏡像沒有對應欄位 → 列為要寫；報告含新兩行、不含 uid 原文", async () => {
+    const world = createWorld({
+      teams: {
+        tm_cap: { captainUid: "U_cap_secret", name: "有主席" },
+        tm_lead: { leaderUid: "U_lead_secret", name: "有經理" },
+      },
+      clubs: {
+        tm_cap: { repUids: ["U_cap_secret"], name: "有主席", image: null, srcUpdatedAt: 1 },
+        tm_lead: { repUids: ["U_lead_secret"], name: "有經理", image: null, srcUpdatedAt: 1 },
+      },
+    });
+    const { state, plan } = await dryRunPlan(world);
+    expect(plan.entries.map((e) => [e.id, e.op]).sort()).toEqual([["tm_cap", "update"], ["tm_lead", "update"]].sort());
+    expect(plan.entries.find((e) => e.id === "tm_cap").doc.captainUids).toEqual(["U_cap_secret"]);
+    expect(plan.entries.find((e) => e.id === "tm_lead").doc.leaderUids).toEqual(["U_lead_secret"]);
+    expect(plan.stats).toMatchObject({ withCaptains: 1, withLeaders: 1, independentMismatch: 0 });
+    const text = formatPlanReport({ plan, ...state, buckets: BUCKETS }).lines.join("\n");
+    expect(text).toContain("計畫寫入中帶主席 captainUids 1 筆");
+    expect(text).toContain("計畫寫入中帶經理 leaderUids 1 筆");
+    expect(text).not.toMatch(/U_cap_secret|U_lead_secret/);
+  });
+
+  test("獨立重寫版主席與經理清單與對應函式一致（含邊界）", () => {
+    const { captainUidsFromTeam, leaderUidsFromTeam } = require("../../functions/cp-club-mirror");
+    for (const team of [
+      { captainUid: "cap" },
+      { captainUid: "  " },
+      { captainUid: "" },
+      { creatorUid: "c", ownerUid: "o" },
+      { leaderUid: "l", leaderUids: ["l2", "l2", "", 5] },
+      {},
+    ]) {
+      expect(independentCaptainUids(team)).toEqual(captainUidsFromTeam(team));
+      expect(independentLeaderUids(team)).toEqual(leaderUidsFromTeam(team));
     }
   });
 });

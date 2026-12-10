@@ -1,0 +1,112 @@
+{
+  "cases": [
+    {
+      "name": "captainUid 有值：本人 captain",
+      "team": { "captainUid": "u1" },
+      "uid": "u1",
+      "expected": "captain"
+    },
+    {
+      "name": "captainUid 有值時 creatorUid 本人不是 captain",
+      "team": { "captainUid": "cap", "creatorUid": "u2" },
+      "uid": "u2",
+      "expected": null
+    },
+    {
+      "name": "captainUid 空白：creatorUid 算 captain",
+      "team": { "captainUid": "  ", "creatorUid": "c1", "ownerUid": "o1" },
+      "uid": "c1",
+      "expected": "captain"
+    },
+    {
+      "name": "captainUid 空白：ownerUid 算 captain",
+      "team": { "captainUid": "  ", "creatorUid": "c1", "ownerUid": "o1" },
+      "uid": "o1",
+      "expected": "captain"
+    },
+    {
+      "name": "captainUid 缺：ownerUid 本人 captain",
+      "team": { "ownerUid": "o2" },
+      "uid": "o2",
+      "expected": "captain"
+    },
+    {
+      "name": "leaderUid 字串本人 leader",
+      "team": { "leaderUid": "l1" },
+      "uid": "l1",
+      "expected": "leader"
+    },
+    {
+      "name": "leaderUids 陣列含本人 leader",
+      "team": { "leaderUids": ["l2"] },
+      "uid": "l2",
+      "expected": "leader"
+    },
+    {
+      "name": "leaderUid 與 leaderUids 同時存在：leaderUid 本人",
+      "team": { "leaderUid": "l3", "leaderUids": ["l4"] },
+      "uid": "l3",
+      "expected": "leader"
+    },
+    {
+      "name": "leaderUid 與 leaderUids 同時存在：leaderUids 本人",
+      "team": { "leaderUid": "l3", "leaderUids": ["l4"] },
+      "uid": "l4",
+      "expected": "leader"
+    },
+    {
+      "name": "coachUids 含本人 coach",
+      "team": { "coachUids": ["co1"] },
+      "uid": "co1",
+      "expected": "coach"
+    },
+    {
+      "name": "同時 leader 與 coach：leader 優先",
+      "team": { "leaderUid": "l5", "coachUids": ["l5"] },
+      "uid": "l5",
+      "expected": "leader"
+    },
+    {
+      "name": "同時 captain 與 coach：captain 優先",
+      "team": { "captainUid": "cap2", "coachUids": ["cap2"] },
+      "uid": "cap2",
+      "expected": "captain"
+    },
+    {
+      "name": "空字串 uid 欄位不匹配",
+      "team": { "captainUid": "", "creatorUid": "", "ownerUid": "", "leaderUid": "", "leaderUids": [""], "coachUids": [""] },
+      "uid": "",
+      "expected": null
+    },
+    {
+      "name": "非字串值忽略（captainUid 空白才退回 creatorUid）",
+      "team": { "captainUid": "  ", "creatorUid": 123, "ownerUid": null },
+      "uid": "123",
+      "expected": null
+    },
+    {
+      "name": "leaderUids 不是陣列則忽略",
+      "team": { "leaderUid": "l6", "leaderUids": "l7" },
+      "uid": "l7",
+      "expected": null
+    },
+    {
+      "name": "都沒有：null",
+      "team": { "name": "no role" },
+      "uid": "u-none",
+      "expected": null
+    },
+    {
+      "name": "captainUid 帶前後空白：原值本人算 captain",
+      "team": { "captainUid": " u1 " },
+      "uid": " u1 ",
+      "expected": "captain"
+    },
+    {
+      "name": "captainUid 帶前後空白：trim 後值不算",
+      "team": { "captainUid": " u1 " },
+      "uid": "u1",
+      "expected": null
+    }
+  ]
+}

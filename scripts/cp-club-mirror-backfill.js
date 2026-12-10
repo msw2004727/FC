@@ -2,6 +2,7 @@
 
 // G4 賽事俱樂部鏡像全量回填（顧問 §3.372 方案 a）：主站 (default) teams → asia-main cpClubs（代表＋教練 coachUids，不做 members）。
 // 俱樂部小組第二段（計畫書 v4-2）：coachUids 只在非空時寫；計畫寫入筆數超過 PLAN_MAX（1,000）時 dry-run 標紅、--execute 拒絕。
+// 賽事名單俱樂部職位（顧問 §3.1582）：主席 captainUids、經理 leaderUids 也只在非空時寫，與 coachUids 同一規則。
 // 與觸發器 onTeamWrittenForCompetitions 共用 functions/cp-club-mirror.js 的純函式（planMirrorAction 等）。
 //
 // 用法（不加旗標＝dry-run，只讀不寫）。隊徽白名單只讀環境變數 CP_LOGO_BUCKETS（與觸發器同一份），白名單空就停：
@@ -24,9 +25,11 @@ const path = require("path");
 const { isDeepStrictEqual } = require("util");
 
 const {
+  CAPTAIN_LIST_FIELD,
   COACH_LIST_FIELD,
   CP_CLUBS_COLLECTION,
   CP_DATABASE_ID,
+  LEADER_LIST_FIELD,
   MIRROR_FIELDS,
   MIRROR_OPTIONAL_FIELDS,
   REP_LIST_FIELD,
@@ -35,12 +38,16 @@ const {
   TEAMS_COLLECTION,
   TEAM_ID_RE,
   allowedLogoBuckets,
+  captainUidsFromTeam,
   coachUidsFromTeam,
+  leaderUidsFromTeam,
   maskTeamId,
   mirrorWriteBody,
   pickTeamImage,
   planMirrorAction,
+  plannedCaptainUids,
   plannedCoachUids,
+  plannedLeaderUids,
   repUidsFromTeam,
 } = require("../functions/cp-club-mirror");
 
@@ -167,6 +174,30 @@ function independentCoachUids(team) {
   return Array.from(s).sort();
 }
 
+/** 獨立重寫版主席清單（抽樣比對用，不呼叫 captainUidsFromTeam）：captainUid trim 非空只認原值，否則 creatorUid／ownerUid。 */
+function independentCaptainUids(team) {
+  const data = team && typeof team === "object" ? team : {};
+  const cap = data.captainUid;
+  if (String(cap ?? "").trim().length > 0) {
+    return typeof cap === "string" && cap.length > 0 ? [cap] : [];
+  }
+  const s = new Set();
+  if (typeof data.creatorUid === "string" && data.creatorUid !== "") s.add(data.creatorUid);
+  if (typeof data.ownerUid === "string" && data.ownerUid !== "") s.add(data.ownerUid);
+  return Array.from(s).sort();
+}
+
+/** 獨立重寫版經理清單（抽樣比對用，不呼叫 leaderUidsFromTeam）：leaderUid（非空字串）＋ leaderUids 清單內非空字串。 */
+function independentLeaderUids(team) {
+  const data = team && typeof team === "object" ? team : {};
+  const s = new Set();
+  if (typeof data.leaderUid === "string" && data.leaderUid !== "") s.add(data.leaderUid);
+  if (Array.isArray(data.leaderUids)) {
+    data.leaderUids.forEach((u) => { if (typeof u === "string" && u !== "") s.add(u); });
+  }
+  return Array.from(s).sort();
+}
+
 function sameList(a, b) {
   return a.length === b.length && a.every((v, i) => v === b[i]);
 }
@@ -174,6 +205,18 @@ function sameList(a, b) {
 /** 鏡像現有 coachUids（缺值＝[]）排序後是否等於計畫。 */
 function sameCoaches(data, planned) {
   const cur = data && Array.isArray(data.coachUids) ? [...data.coachUids].sort() : [];
+  return sameList(cur, planned || []);
+}
+
+/** 鏡像現有 captainUids（缺值＝[]）排序後是否等於計畫。 */
+function sameCaptains(data, planned) {
+  const cur = data && Array.isArray(data.captainUids) ? [...data.captainUids].sort() : [];
+  return sameList(cur, planned || []);
+}
+
+/** 鏡像現有 leaderUids（缺值＝[]）排序後是否等於計畫。 */
+function sameLeaders(data, planned) {
+  const cur = data && Array.isArray(data.leaderUids) ? [...data.leaderUids].sort() : [];
   return sameList(cur, planned || []);
 }
 
@@ -204,7 +247,7 @@ function buildPlan({ mirrors, teams, buckets }) {
   const stats = {
     teamsRead: teams.size, mirrorsRead: mirrors.size,
     skipBadId: 0, skipNoReps: 0, dataIdMismatch: 0,
-    create: 0, update: 0, same: 0, adopt: 0, clearReps: 0, orphan: 0, withCoaches: 0,
+    create: 0, update: 0, same: 0, adopt: 0, clearReps: 0, orphan: 0, withCoaches: 0, withCaptains: 0, withLeaders: 0,
     image: { ok: 0, none: 0, "not-allowed": 0, format: 0 },
     independentMismatch: 0,
   };
@@ -219,13 +262,18 @@ function buildPlan({ mirrors, teams, buckets }) {
     const plan = planMirrorAction({ teamExists: true, teamData: team, mirrorExists: !!mirror, mirrorData: mirror ? mirror.data : null, buckets });
     const independent = independentRepUids(team);
     const reps = repUidsFromTeam(team);
-    if (!sameList(independent, reps) || !sameList(independentCoachUids(team), coachUidsFromTeam(team))) stats.independentMismatch += 1;
+    if (!sameList(independent, reps)
+      || !sameList(independentCoachUids(team), coachUidsFromTeam(team))
+      || !sameList(independentCaptainUids(team), captainUidsFromTeam(team))
+      || !sameList(independentLeaderUids(team), leaderUidsFromTeam(team))) stats.independentMismatch += 1;
     samplesPool.push(id);
     if (plan.action === "skip-no-reps") { stats.skipNoReps += 1; continue; }
     stats.image[pickTeamImage(team, buckets).reason] += 1;
     if (plan.action === "none") { stats.same += 1; continue; }
     const extraKeys = mirror ? Object.keys(mirror.data).filter((k) => !KNOWN_MIRROR_FIELDS.includes(k)) : [];
     if (plannedCoachUids(plan.doc).length > 0) stats.withCoaches += 1;
+    if (plannedCaptainUids(plan.doc).length > 0) stats.withCaptains += 1;
+    if (plannedLeaderUids(plan.doc).length > 0) stats.withLeaders += 1;
     if (!mirror) stats.create += 1;
     else {
       stats.update += 1;
@@ -270,6 +318,8 @@ function formatPlanReport({ plan, mirrors, teams, buckets }) {
   lines.push(`  data.id≠doc id ${s.dataIdMismatch}（只計數，鏡像一律用文件路徑 id）`);
   lines.push(`  create ${s.create}｜update ${s.update}（其中收編非四欄文件 ${s.adopt}、代表清空改空名單 ${s.clearReps}）｜相同不寫 ${s.same}｜孤兒（鏡像有、主站無，將刪）${s.orphan}`);
   lines.push(`  計畫寫入中帶教練 coachUids ${s.withCoaches} 筆`);
+  lines.push(`  計畫寫入中帶主席 captainUids ${s.withCaptains} 筆`);
+  lines.push(`  計畫寫入中帶經理 leaderUids ${s.withLeaders} 筆`);
   lines.push(`  image：通過 ${s.image.ok}、無圖 ${s.image.none}、非白名單 bucket／網域 ${s.image["not-allowed"]}、過長或格式錯 ${s.image.format}`);
   lines.push(`  獨立重寫版與 repUidsFromTeam 不一致 ${s.independentMismatch}（全部 ${s.teamsRead - s.skipBadId} 隊逐一比對）`);
   lines.push("收編文件逐欄差異（現有 → 計畫）：");
@@ -283,6 +333,16 @@ function formatPlanReport({ plan, mirrors, teams, buckets }) {
       if (k === COACH_LIST_FIELD) {
         const before = Array.isArray(a.before[k]) ? a.before[k].length : 0;
         lines.push(`    coachUids：${sameCoaches(a.before, plannedCoachUids(a.after)) ? "相同" : "不同"}（${before} 人 → ${plannedCoachUids(a.after).length} 人）`);
+        continue;
+      }
+      if (k === CAPTAIN_LIST_FIELD) {
+        const before = Array.isArray(a.before[k]) ? a.before[k].length : 0;
+        lines.push(`    captainUids：${sameCaptains(a.before, plannedCaptainUids(a.after)) ? "相同" : "不同"}（${before} 人 → ${plannedCaptainUids(a.after).length} 人）`);
+        continue;
+      }
+      if (k === LEADER_LIST_FIELD) {
+        const before = Array.isArray(a.before[k]) ? a.before[k].length : 0;
+        lines.push(`    leaderUids：${sameLeaders(a.before, plannedLeaderUids(a.after)) ? "相同" : "不同"}（${before} 人 → ${plannedLeaderUids(a.after).length} 人）`);
         continue;
       }
       if (!MIRROR_FIELDS.includes(k)) { lines.push(`    ${k}：有 → 移除`); continue; }
@@ -415,7 +475,10 @@ async function runExecute({ db, cpDb, FieldValue, args, buckets, now = () => new
     if (a.op === "delete") { if (snap.exists) readbackMismatch += 1; continue; }
     const data = snap.exists ? snap.data() : null;
     const ok = data && isDeepStrictEqual(Object.keys(data).sort(), expectedMirrorKeys(a.doc))
-      && sameList(data.repUids, a.doc.repUids) && sameCoaches(data, plannedCoachUids(a.doc))
+      && sameList(data.repUids, a.doc.repUids)
+      && sameCoaches(data, plannedCoachUids(a.doc))
+      && sameCaptains(data, plannedCaptainUids(a.doc))
+      && sameLeaders(data, plannedLeaderUids(a.doc))
       && data.name === a.doc.name && data.image === a.doc.image;
     if (!ok) readbackMismatch += 1;
   }
@@ -426,9 +489,13 @@ async function runExecute({ db, cpDb, FieldValue, args, buckets, now = () => new
 }
 
 // ── 回退 ───────────────────────────────────────────────────────────────
-/** 寫入後鏡像應有的鍵集合（排序）：必有四欄，計畫有教練時再加 coachUids。讀回與回退檢查共用。 */
+/** 寫入後鏡像應有的鍵集合（排序）：必有四欄；計畫有教練／主席／經理時再各加對應欄位。讀回與回退檢查共用。 */
 function expectedMirrorKeys(doc) {
-  return (plannedCoachUids(doc).length > 0 ? [...MIRROR_FIELDS, COACH_LIST_FIELD] : [...MIRROR_FIELDS]).sort();
+  const keys = [...MIRROR_FIELDS];
+  if (plannedCoachUids(doc).length > 0) keys.push(COACH_LIST_FIELD);
+  if (plannedCaptainUids(doc).length > 0) keys.push(CAPTAIN_LIST_FIELD);
+  if (plannedLeaderUids(doc).length > 0) keys.push(LEADER_LIST_FIELD);
+  return keys.sort();
 }
 
 /** 鏡像現況是否仍是回填當時寫入的內容（delete 則要求仍不存在）。鍵集合也要相同（退修 Flash P3-2，比照讀回）。 */
@@ -438,6 +505,8 @@ function isStillAsApplied(applied, snap) {
   return !!data && isDeepStrictEqual(Object.keys(data).sort(), expectedMirrorKeys(applied.doc))
     && Array.isArray(data.repUids) && sameList(data.repUids, applied.doc.repUids)
     && sameCoaches(data, plannedCoachUids(applied.doc))
+    && sameCaptains(data, plannedCaptainUids(applied.doc))
+    && sameLeaders(data, plannedLeaderUids(applied.doc))
     && data.name === applied.doc.name && data.image === applied.doc.image;
 }
 
@@ -516,7 +585,9 @@ module.exports = {
   buildPlan,
   deserialize,
   formatPlanReport,
+  independentCaptainUids,
   independentCoachUids,
+  independentLeaderUids,
   independentRepUids,
   loadState,
   parseArgs,
