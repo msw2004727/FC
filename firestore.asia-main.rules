@@ -534,6 +534,8 @@ service cloud.firestore {
     // 新格式寫入：at＝request.time、t＝這次加入或收回的 id；+1 新增、−1 收回且不小於 0；鍵減到 0 保留、ids 收到空保留。
     // 收回不檢查隊伍是否仍核准（被拒、退出的隊也能收回）；賽事狀態（cheerCompOk）新增、收回都檢查。
     // 冷卻：同帳號同場兩次新格式寫入要隔 2 秒以上；舊文件沒有 at，第一次升級那次不受冷卻。
+    // ids 不可有重複，且新的 ids 必須「恰好」是原本加上或拿掉 k（集合相等＋長度；原本若有重複也會因長度對不上而拒）。
+    // 取代原本的 hasAll 寫法（Opus 逐行審 F1：hasAll 不管次數，收回時可用明確清單夾帶重複值，讓 ids 與計數脫鉤、單帳號灌票或扣別隊票）。
     function cheerCountOk(cid) {
       let after = getAfter(cheerersPath(cid)).data;
       let beforeDoc = exists(cheerersPath(cid)) ? get(cheerersPath(cid)).data : {};
@@ -557,14 +559,14 @@ service cloud.firestore {
       let cBefore = exists(cheerCountPath(cid)) ? get(cheerCountPath(cid)).data.n.get(k, 0) : 0;
       return b.keys().hasOnly(['u', 'ids', 't', 'at']) && b.u == uid()
         && (resource == null || resource.data.u == uid())
-        && b.ids is list && k is string && cheerCompOk(cid)
+        && b.ids is list && b.ids.toSet().size() == b.ids.size() && k is string && cheerCompOk(cid)
         && (legacy
           ? (resource == null ? b.keys().hasOnly(['u', 'ids']) : b.diff(resource.data).affectedKeys().hasOnly(['ids']))
           : (b.t is string && b.t.size() <= 64 && b.at is timestamp && b.at == request.time
               && (atBefore == null || request.time > atBefore + duration.value(2, 's'))))
-        && ((b.ids.size() == a.size() + 1 && b.ids.size() <= 128 && b.ids.hasAll(a) && !(k in a) && k in b.ids
+        && ((b.ids.size() == a.size() + 1 && b.ids.size() <= 128 && !(k in a) && b.ids.toSet() == a.toSet().union([k].toSet())
               && cheerEntryOk(cid, k) && cAfter == cBefore + 1)
-          || (!legacy && resource != null && b.ids.size() == a.size() - 1 && a.hasAll(b.ids) && k in a && !(k in b.ids)
+          || (!legacy && resource != null && b.ids.size() == a.size() - 1 && k in a && b.ids.toSet() == a.toSet().difference([k].toSet())
               && cAfter == cBefore - 1));
     }
 

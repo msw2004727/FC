@@ -4,7 +4,7 @@
  * 新格式＝cheerers 帶 t（這次動到的 id）與 at（＝request.time）；舊格式＝0.20261210l 前端只寫 u、ids。全部代號。
  */
 import { afterAll, beforeAll, describe, it } from 'vitest';
-import { doc, writeBatch, increment, arrayUnion, arrayRemove, serverTimestamp, type Firestore } from 'firebase/firestore';
+import { deleteField, doc, writeBatch, increment, arrayUnion, arrayRemove, serverTimestamp, type Firestore } from 'firebase/firestore';
 import { loadRules, clearDb, adminDb, clientDb, closeClients, assertSucceeds, assertFails, ago } from './_harness.js';
 import { compDoc } from './_fixtures.js';
 
@@ -168,6 +168,36 @@ describe('顧問 §3.1604 補充清單', () => {
   it('退出的隊仍可收回', async () => {
     const a = adminDb(); await a.doc(`competitions/${MAIN}/entries/en_wd`).set({ status: 'withdrawn', dvId: 'dv_1', teamId: 'c', name: '隊' });
     await state(MAIN, 'q11', ['en_wd'], { en_wd: 2 }); await assertSucceeds(remove(clientDb({ uid: 'q11' }), MAIN, 'q11', 'en_wd'));
+  });
+});
+
+describe('Opus 逐行審 F1、F3 補案', () => {
+  it('F1 收回時用明確清單夾帶重複 id（[a,b,c]→[a,a]、t=c）要拒', async () => {
+    await state(MAIN, 'r1', ['en_a', 'en_b', 'en_c'], { en_a: 1, en_b: 1, en_c: 1 });
+    const db = clientDb({ uid: 'r1' }); const { c, n } = r(db, MAIN, 'r1'); const wb = writeBatch(db);
+    wb.update(c, { ids: ['en_a', 'en_a'], t: 'en_c', ...at() }); wb.set(n, { n: { en_c: increment(-1) } }, { merge: true });
+    await assertFails(wb.commit());
+  });
+  it('F1 既有重複時新增夾帶別隊（[a,a]→[a,b,c]、t=b）要拒', async () => {
+    const a = adminDb();
+    await a.doc(`competitions/${MAIN}/cheerers/r2`).set({ u: 'r2', ids: ['en_a', 'en_a'], t: 'en_a', at: OLD });
+    await a.doc(`competitions/${MAIN}/cheer/count`).set({ n: { en_a: 1, en_b: 1, en_c: 1 } });
+    const db = clientDb({ uid: 'r2' }); const { c, n } = r(db, MAIN, 'r2'); const wb = writeBatch(db);
+    wb.update(c, { ids: ['en_a', 'en_b', 'en_c'], t: 'en_b', ...at() }); wb.set(n, { n: { en_b: increment(1) } }, { merge: true });
+    await assertFails(wb.commit());
+  });
+  it('F3 新格式建立時 t 和加入的 id 不同要拒', async () => {
+    const db = clientDb({ uid: 'r3' }); const { c, n } = r(db, MAIN, 'r3'); const wb = writeBatch(db);
+    wb.set(c, { u: 'r3', ids: ['en_a'], t: 'en_b', ...at() }); wb.set(n, { n: { en_b: increment(1) } }, { merge: true });
+    await assertFails(wb.commit());
+  });
+  it('F3 新格式新增被拒的隊要拒', async () => { await state(MAIN, 'r4', [], { en_a: 0 }); await assertFails(add(clientDb({ uid: 'r4' }), MAIN, 'r4', 'en_rej', false)); });
+  it('F3 下架的賽事新格式新增要拒', async () => { await assertFails(add(clientDb({ uid: 'r5' }), HIDDEN, 'r5', 'en_a', true)); });
+  it('F3 刪除中的賽事新格式新增要拒', async () => { await assertFails(add(clientDb({ uid: 'r6' }), DELETING, 'r6', 'en_a', true)); });
+  it('F3 已升級文件把 at 刪掉要拒', async () => {
+    await state(MAIN, 'r7', ['en_a'], { en_a: 1, en_b: 0 }); const db = clientDb({ uid: 'r7' }); const { c, n } = r(db, MAIN, 'r7'); const wb = writeBatch(db);
+    wb.update(c, { ids: arrayUnion('en_b'), t: 'en_b', at: deleteField() }); wb.set(n, { n: { en_b: increment(1) } }, { merge: true });
+    await assertFails(wb.commit());
   });
 });
 
