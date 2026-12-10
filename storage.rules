@@ -38,5 +38,22 @@ service firebase.storage {
       allow update: if false;
       allow delete: if false;
     }
+
+    // 補充規則 PDF 暫存：只限本人新建、PDF、< 10 MB、檔名 20 碼英數＋.pdf、不可覆寫；其餘全關（伺服器 addRulesFile 檢查後搬正並刪除）。
+    match /uploads/pdf/{uid}/{fileName} {
+      allow create: if request.auth != null
+        && request.auth.uid == uid
+        && resource == null
+        && fileName.matches('[A-Za-z0-9]{20}[.]pdf')
+        && request.resource.size < 10 * 1024 * 1024
+        && request.resource.contentType == 'application/pdf';
+      allow get, list, update, delete: if false;
+    }
+
+    // 補充規則 PDF 正式檔：伺服器寫入；公開可讀單檔，不開列舉、用戶端不可寫。
+    match /files/competitions/{cid}/{fileName} {
+      allow get: if true;
+      allow list, create, update, delete: if false;
+    }
   }
 }

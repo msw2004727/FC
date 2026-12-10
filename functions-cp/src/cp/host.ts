@@ -2,7 +2,7 @@
  * cpHost 第 2 步動作：create、update、publish、setStatus、delete（§6.1）。
  * 第 3 步動作（排賽程、改期、登錄比分、確認、棄權、重置、積分重算、同分裁定與查詢）在 match-host.ts，於 HOST_ACTIONS 合併。
  * 組別規則 setDivisionRules 在 rules-host.ts，直接掛在 HOST_ACTIONS（不放進 MATCH_HOST_ACTIONS，避免循環引用）。
- * 補充規則 setRulesText 在 rules-text-host.ts。
+ * 補充規則 setRulesText 在 rules-text-host.ts；PDF 附件 addRulesFile、removeRulesFile 在 rules-file-host.ts。
  * 第 4 步最小指派 assignStaff、removeStaff 與邀請記分員 createInvite、revokeInvite 在 staff-host.ts（接受邀請 acceptInvite 在 participant.ts）。
  */
 import type { DocumentReference, Transaction } from 'firebase-admin/firestore';
@@ -65,6 +65,7 @@ import { collectMineHolders, patchMineHolders, patchMineUids, prepareMine } from
 import { MATCH_HOST_ACTIONS } from './match-host.js';
 import { setDivisionRules } from './rules-host.js';
 import { setRulesText } from './rules-text-host.js';
+import { addRulesFile, removeRulesFile } from './rules-file-host.js';
 import { COHOST_MAX, HOST_MEMBER_NO, INVITE_MAX, STAFF_ACTIONS, coHostCapacity, coHostCountOf, staffDisplayName, stringList } from './staff-host.js';
 import { MODERATE_ACTIONS } from './moderate.js';
 import { standingRef } from './match-trigger.js';
@@ -764,6 +765,16 @@ export async function deleteCompetition(deps: CpDeps, caller: Caller, gate: Gate
   await syncDeleteHidden(deps, cid, list);
   // 3. 先連同子集合分批刪；成功後才清 cpMine 與 cpLineThrottle（失敗就往外拋，讓主辦還看得到、可重跑）
   await deps.db.recursiveDelete(deps.db.doc(`competitions/${cid}`));
+  // 補充規則 PDF：兩個 bucket 都刪前綴；失敗只記錄，不擋刪賽回應。
+  if (deps.storage) {
+    for (const b of deps.storage.buckets) {
+      try {
+        await deps.storage.removePrefix(b, `files/competitions/${cid}/`);
+      } catch (err) {
+        logger.warn('deleteCompetition storage', { error: (err as Error)?.name ?? 'Error' });
+      }
+    }
+  }
   await finishDeleteCleanup(deps, cid);
   return { cid, deleted: true };
 }
@@ -1046,6 +1057,8 @@ export const HOST_ACTIONS = {
   ...MATCH_HOST_ACTIONS,
   setDivisionRules,
   setRulesText,
+  addRulesFile,
+  removeRulesFile,
   ...STAFF_ACTIONS,
   // 管理員下架／恢復、檢舉處理（moderate.ts；只認 claims role，2026-11-20 顧問同意放賽事 codebase；搬回 cpAdminOps 列待辦）
   ...MODERATE_ACTIONS,

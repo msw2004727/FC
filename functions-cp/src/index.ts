@@ -17,6 +17,7 @@ import { runCallable, type Handler } from './cp/callable.js';
 import type { CpDeps } from './cp/context.js';
 import { handleCpEntry } from './cp/entry.js';
 import { handleCpHost } from './cp/host.js';
+import { adminStorage } from './cp/storage-admin.js';
 import { handleCpParticipant } from './cp/participant.js';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
 import { runDaily, dailyOptionsFromEnv } from './cp/daily.js';
@@ -31,10 +32,31 @@ import {
 export const CP_DATABASE_ID = 'asia-main';
 
 let deps: CpDeps | null = null;
+function storageBuckets(): string[] {
+  let projectId: string | undefined;
+  let storageBucket: string | undefined;
+  try {
+    const cfg = JSON.parse(process.env.FIREBASE_CONFIG ?? '{}') as { projectId?: unknown; storageBucket?: unknown };
+    if (typeof cfg.projectId === 'string') projectId = cfg.projectId;
+    if (typeof cfg.storageBucket === 'string') storageBucket = cfg.storageBucket;
+  } catch {
+    // 格式不對當空物件
+  }
+  const out = new Set<string>();
+  if (projectId) out.add(`${projectId}-asia-east1`);
+  if (storageBucket) out.add(storageBucket);
+  return [...out];
+}
+
 function getDeps(): CpDeps {
   if (!deps) {
     const app = getApps()[0] ?? initializeApp();
-    deps = { db: getFirestore(app, CP_DATABASE_ID), mainDb: getFirestore(app), now: () => new Date() };
+    deps = {
+      db: getFirestore(app, CP_DATABASE_ID),
+      mainDb: getFirestore(app),
+      now: () => new Date(),
+      storage: adminStorage(app, storageBuckets())
+    };
   }
   return deps;
 }

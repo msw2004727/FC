@@ -28,6 +28,8 @@ export interface CpDeps {
   /** 主站 (default) 庫（只讀 users 的顯示名、生日與隊伍清單，以及建賽時角色文件的 disabledCodes，見 host-permission.ts） */
   mainDb: Firestore;
   now: () => Date;
+  /** Cloud Storage（補充規則 PDF）。模擬器測試注入假的；未設定時附件動作回 STORAGE_UNAVAILABLE、刪賽略過清檔。 */
+  storage?: CpStorage;
   /** 讀取計數（e2e 讀取預算斷言用；正式環境也照算，只放記憶體） */
   meter?: ReadMeter;
   /**
@@ -46,6 +48,23 @@ export interface CpDeps {
     /** withdraw-job 每批交易開始前呼叫；丟錯＝模擬該批失敗 */
     withdrawBatch?: (batchNo: number) => Promise<void>;
   };
+}
+
+export interface CpStorage {
+  /** 允許的 bucket（不含 gs://）。空陣列＝一律拒絕。 */
+  buckets: readonly string[];
+  /** 物件不存在回 null */
+  stat(bucket: string, path: string): Promise<{ size: number; contentType: string | null } | null>;
+  /** 讀 [start, end]（含頭尾，位元組） */
+  readRange(bucket: string, path: string, start: number, end: number): Promise<Buffer>;
+  /** 依序讀出整份內容（一次一塊，不整份放進記憶體） */
+  stream(bucket: string, path: string): AsyncIterable<Buffer>;
+  /** 伺服器端複製並設定 metadata */
+  copy(bucket: string, from: string, to: string, meta: { contentType: string; contentDisposition: string; cacheControl: string }): Promise<void>;
+  /** 刪除；不存在不算錯 */
+  remove(bucket: string, path: string): Promise<void>;
+  /** 刪掉某前綴底下全部物件 */
+  removePrefix(bucket: string, prefix: string): Promise<void>;
 }
 
 export class ReadMeter {
@@ -188,8 +207,8 @@ export function requireId(value: unknown, re: RegExp, field: string): string {
 }
 
 const ALNUM = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
-/** 前綴＋20 碼英數（R-ID：cp_／dv_／en_／pl_／mt_／iv_；公告 id 用 nt_，不是文件路徑）。 */
-export function newId(prefix: 'cp' | 'dv' | 'en' | 'pl' | 'mt' | 'nt' | 'iv'): string {
+/** 前綴＋20 碼英數（R-ID：cp_／dv_／en_／pl_／mt_／iv_／pf_；公告 id 用 nt_，不是文件路徑）。 */
+export function newId(prefix: 'cp' | 'dv' | 'en' | 'pl' | 'mt' | 'nt' | 'iv' | 'pf'): string {
   const bytes = randomBytes(20);
   let s = '';
   // 248 = 62*4，丟棄 ≥248 的位元組以免取模偏差；不足再補
