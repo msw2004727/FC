@@ -629,6 +629,7 @@ function loadPrivateMessageCallables(db, consoleImpl = console) {
     crypto: require('crypto'),
     HttpsError: TestHttpsError,
     onCall: (options, handler) => ({ options, handler }),
+    FieldValue: { delete: () => ({ __pmFieldDelete: true }) },
     Timestamp: {
       fromDate: date => ({
         millis: date.getTime(),
@@ -693,6 +694,14 @@ function pmTestSetField(target, fieldPath, value) {
 function pmTestMergeData(existing, patch, merge) {
   const next = merge ? pmTestClone(existing || {}) : {};
   Object.entries(patch || {}).forEach(([key, value]) => {
+    if (value && value.__pmFieldDelete === true) {
+      delete next[key];
+      return;
+    }
+    if (value && typeof value.__pmIncrement === 'number') {
+      const current = Number(pmTestReadField(next, key) || 0);
+      value = current + value.__pmIncrement;
+    }
     if (key.includes('.')) pmTestSetField(next, key, value);
     else next[key] = pmTestClone(value);
   });
@@ -2746,6 +2755,100 @@ describe('private message callable transaction behavior', () => {
   });
 });
 
+describe('sendPrivateMessage clientMsgId idempotency (2026-12-11)', () => {
+  const { pmClientMessageId } = require('../../functions/pm-group');
+
+  function loadSendPrivateMessage(db) {
+    const helperSource = readSourceBetween('const PM_UID_RE', 'async function pmGetUserByUid');
+    const sendSource = readSourceBetween('async function pmGetUserByUid', 'const PM_GROUP_DEPS');
+    const sandbox = {
+      db,
+      crypto: require('crypto'),
+      HttpsError: TestHttpsError,
+      onCall: (options, handler) => ({ options, handler }),
+      FieldValue: {
+        increment: n => ({ __pmIncrement: n }),
+        serverTimestamp: () => 'SERVER_TS',
+        delete: () => ({ __pmFieldDelete: true }),
+      },
+      Timestamp: {
+        fromDate: date => ({ millis: date.getTime(), toDate: () => new Date(date.getTime()), toMillis: () => date.getTime() }),
+        fromMillis: millis => ({ millis, toDate: () => new Date(millis), toMillis: () => millis }),
+      },
+      pmClientMessageId,
+      getCallerAccessContext: async () => ({}),
+      exports: {},
+      console,
+    };
+    vm.runInNewContext(`
+      const PM_DEFAULT_SETTINGS = Object.freeze({ allowUserToUserPm: false });
+      const PM_SETTINGS_DOC_ID = 'privateMessage';
+      const PM_MAX_BODY_LENGTH = 300;
+      const PM_MESSAGE_LIMIT = 50;
+      const PM_AUDIT_RETENTION_DAYS = 180;
+      const PM_DAILY_LIMIT_PER_UID = 100;
+      const PM_DAILY_LIMIT_PER_PEER = 30;
+      const PM_CLIENT_MSG_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
+      ${helperSource}
+      ${sendSource}
+      globalThis.__send = exports.sendPrivateMessage;
+    `, sandbox, { filename: 'send-private-message.vm.js' });
+    return sandbox.__send.handler;
+  }
+
+  function seedUsers(db) {
+    db.seed(`users/${PM_TEST_UID_A}`, { uid: PM_TEST_UID_A, displayName: 'A', role: 'admin' });
+    db.seed(`users/${PM_TEST_UID_B}`, { uid: PM_TEST_UID_B, displayName: 'B', role: 'user' });
+  }
+
+  function sendRequest(data) {
+    return { auth: { uid: PM_TEST_UID_A }, data: { toUid: PM_TEST_UID_B, body: 'hi', ...data } };
+  }
+
+  function writtenPaths(db) {
+    return [...db._docs.keys()].sort();
+  }
+
+  test('without clientMsgId keeps the legacy random messageId and writes no clientMsgId field', async () => {
+    const db = createPmMemoryFirestore();
+    seedUsers(db);
+    const send = loadSendPrivateMessage(db);
+    const res = await send(sendRequest({}));
+    expect(res.ok).toBe(true);
+    expect(res.deduped).toBeUndefined();
+    expect(res.messageId).toMatch(/^pmmsg_\d+_[a-z0-9]+$/);
+    const own = db.get(pmTestMessagePath(PM_TEST_UID_A, res.messageId));
+    expect(own).toMatchObject({ body: 'hi', direction: 'out' });
+    expect(own).not.toHaveProperty('clientMsgId');
+    expect(db.get(pmTestMessagePath(PM_TEST_UID_B, res.messageId))).not.toHaveProperty('clientMsgId');
+  });
+
+  test('same clientMsgId twice: second call is deduped with zero writes and no extra rate usage', async () => {
+    const db = createPmMemoryFirestore();
+    seedUsers(db);
+    const send = loadSendPrivateMessage(db);
+    const first = await send(sendRequest({ clientMsgId: 'abcDEF12_-' }));
+    expect(first.deduped).toBeUndefined();
+    expect(db.get(pmTestMessagePath(PM_TEST_UID_A, first.messageId)).clientMsgId).toBe('abcDEF12_-');
+    expect(db.get(pmTestMessagePath(PM_TEST_UID_B, first.messageId))).not.toHaveProperty('clientMsgId');
+    const before = writtenPaths(db).map(path => [path, JSON.stringify(db.get(path))]);
+    const second = await send(sendRequest({ clientMsgId: 'abcDEF12_-' }));
+    expect(second).toEqual({ ok: true, conversationId: first.conversationId, messageId: first.messageId, deduped: true });
+    expect(writtenPaths(db).map(path => [path, JSON.stringify(db.get(path))])).toEqual(before);
+  });
+
+  test('reusing clientMsgId with a different body is rejected; malformed clientMsgId is invalid-argument', async () => {
+    const db = createPmMemoryFirestore();
+    seedUsers(db);
+    const send = loadSendPrivateMessage(db);
+    await send(sendRequest({ clientMsgId: 'abcDEF12_-' }));
+    await expect(send(sendRequest({ clientMsgId: 'abcDEF12_-', body: 'other' })))
+      .rejects.toMatchObject({ code: 'failed-precondition' });
+    await expect(send(sendRequest({ clientMsgId: 'short' }))).rejects.toMatchObject({ code: 'invalid-argument' });
+    await expect(send(sendRequest({ clientMsgId: 'has/slash_123' }))).rejects.toMatchObject({ code: 'invalid-argument' });
+  });
+});
+
 describe('private message edit and recall transaction behavior', () => {
   function updateRequest(messageId, body = 'updated body') {
     return {
@@ -2857,6 +2960,19 @@ describe('private message edit and recall transaction behavior', () => {
     expect(db.get(pmTestAuditMessagePath(messageId)).editHistory[0].action).toBe('recall');
     expect(db.get(pmTestThreadPath(PM_TEST_UID_A)).lastMessageStatus).toBe('recalled');
     expectPmReadsBeforeWrites(db);
+  });
+
+  test('recall clears reactions on both message mirrors (2026-12-11)', async () => {
+    const db = createPmMemoryFirestore();
+    const messageId = pmSeedEditableScenario(db);
+    [PM_TEST_UID_A, PM_TEST_UID_B].forEach(uid => {
+      const path = pmTestMessagePath(uid, messageId);
+      db.seed(path, { ...db.get(path), reactions: { [PM_TEST_UID_B]: 'like' } });
+    });
+    const handler = loadPrivateMessageCallables(db).recallPrivateMessage.handler;
+    await handler(updateRequest(messageId));
+    expect(db.get(pmTestMessagePath(PM_TEST_UID_A, messageId))).not.toHaveProperty('reactions');
+    expect(db.get(pmTestMessagePath(PM_TEST_UID_B, messageId))).not.toHaveProperty('reactions');
   });
 
   test('recalling an older message keeps both newer previews while updating every message mirror', async () => {

@@ -16,6 +16,13 @@ const { getStorage } = require("firebase-admin/storage");
 const { createListUserDirectoryCallable } = require("./user-directory");
 const { createIncrementEventViewCountCallable } = require("./event-view-count");
 const { createSocialActionCallable } = require("./social-graph");
+const {
+  createPmGroupActionCallable,
+  createReactPrivateMessageCallable,
+  purgeDeletedPmGroups,
+  pmClientMessageId,
+} = require("./pm-group");
+const PM_CLIENT_MSG_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 const { createRecordProfileViewCallable } = require("./profile-view-count");
 const { createIssueQaTestTokenCallable } = require("./qa-test-mode");
 const { createAutoPromoteTeamRoleCallable } = require("./team-role-promotion");
@@ -19783,7 +19790,15 @@ exports.sendPrivateMessage = onCall(
 
     const cId = pmBuildConversationId(fromUid, toUid);
     const now = new Date();
-    const messageId = `pmmsg_${now.getTime()}_${Math.random().toString(36).slice(2, 10)}`;
+    // 2026-12-11 私訊改版：選填 clientMsgId 冪等（FC-B 樂觀送出重試用）；舊站 A 不帶，維持隨機 messageId。
+    const rawClientMsgId = request.data?.clientMsgId;
+    const clientMsgId = rawClientMsgId === undefined || rawClientMsgId === null ? "" : String(rawClientMsgId);
+    if (clientMsgId && !PM_CLIENT_MSG_ID_RE.test(clientMsgId)) {
+      throw new HttpsError("invalid-argument", "invalid clientMsgId");
+    }
+    const messageId = clientMsgId
+      ? pmClientMessageId(fromUid, cId, clientMsgId)
+      : `pmmsg_${now.getTime()}_${Math.random().toString(36).slice(2, 10)}`;
     const dateKey = pmTaipeiDateKey(now);
     const result = await db.runTransaction(async (tx) => {
       const sender = await pmGetUserByUid(tx, fromUid);
@@ -19803,6 +19818,18 @@ exports.sendPrivateMessage = onCall(
       const senderThreadSnap = await tx.get(senderThreadRef);
       const recipientThreadSnap = await tx.get(recipientThreadRef);
       const rateSnap = await tx.get(rateRef);
+      const senderMsgRef = senderThreadRef.collection("messages").doc(messageId);
+      if (clientMsgId) {
+        // 冪等：同一 clientMsgId 已送過 → 不寫入、不扣額度（必須在權限與額度檢查前，否則剛好用完額度的重送會被誤擋）。
+        const existingSnap = await tx.get(senderMsgRef);
+        if (existingSnap.exists) {
+          const existing = existingSnap.data() || {};
+          if (existing.fromUid === fromUid && existing.body === body) {
+            return { conversationId: cId, messageId, deduped: true };
+          }
+          throw new HttpsError("failed-precondition", "clientMsgId reused");
+        }
+      }
       const hasExistingConversation = senderThreadSnap.exists || recipientThreadSnap.exists;
       if (!pmCanSendTo(senderInfo.role, recipientInfo.role, hasExistingConversation, pmSettings)) {
         throw new HttpsError("permission-denied", "pm permission denied");
@@ -19815,7 +19842,6 @@ exports.sendPrivateMessage = onCall(
         throw new HttpsError("resource-exhausted", "pm rate limit exceeded");
       }
 
-      const senderMsgRef = senderThreadRef.collection("messages").doc(messageId);
       const recipientMsgRef = recipientThreadRef.collection("messages").doc(messageId);
       const auditThreadRef = db.collection("pmAuditConversations").doc(cId);
       const auditMsgRef = auditThreadRef.collection("messages").doc(messageId);
@@ -19845,7 +19871,13 @@ exports.sendPrivateMessage = onCall(
         updatedAt: nowTs,
       };
 
-      tx.set(senderMsgRef, { ...baseMessage, direction: "out", read: true, readAt: nowTs });
+      tx.set(senderMsgRef, {
+        ...baseMessage,
+        direction: "out",
+        read: true,
+        readAt: nowTs,
+        ...(clientMsgId ? { clientMsgId } : {}),
+      });
       tx.set(recipientMsgRef, { ...baseMessage, direction: "in", read: false, readAt: null });
       tx.set(senderThreadRef, {
         conversationId: cId,
@@ -19926,6 +19958,27 @@ exports.sendPrivateMessage = onCall(
     return { ok: true, ...result };
   },
 );
+
+// 2026-12-11 私訊改版：群組私訊與表情回應（functions/pm-group.js；計畫書 pm-notes/dm-redesign/backend-plan.md）。不設 minInstances。
+const PM_GROUP_DEPS = {
+  onCall,
+  HttpsError,
+  db,
+  FieldValue,
+  Timestamp,
+  logger,
+  pmNormalizeRole,
+  pmParseConversationId,
+  pmAssertConversationParticipant,
+  pmTaipeiDateKey,
+  pmDisplayName,
+  pmPictureUrl,
+  pmMessagePreview,
+  pmWriteAuditLog,
+  pmRetentionTimestamp,
+};
+exports.pmGroupAction = createPmGroupActionCallable(PM_GROUP_DEPS);
+exports.reactPrivateMessage = createReactPrivateMessageCallable(PM_GROUP_DEPS);
 
 exports.markPrivateConversationRead = onCall(
   { region: "asia-east1", timeoutSeconds: 20, memory: "256MiB" },
@@ -20062,6 +20115,8 @@ async function pmUpdateOwnMessage(request, mode) {
           status: "recalled",
           recalledAt: nowTs,
           recalledByUid: uid,
+          // 2026-12-11 私訊改版：撤回一併清掉表情回應（雙方副本一致）。
+          reactions: FieldValue.delete(),
           updatedAt: nowTs,
         };
     tx.set(ownMsgRef, commonUpdate, { merge: true });
@@ -20305,7 +20360,14 @@ exports.cleanupPmAuditRetention = onSchedule(
       });
       await batch.commit();
     }
-    console.log("[cleanupPmAuditRetention]", { conversations, messages, logs });
+    // 2026-12-11 群組私訊：刪除滿 180 天的群組一併清除（每次最多 20 個）。
+    let groups = { purged: 0, failed: 0, auditsPurged: 0 };
+    try {
+      groups = await purgeDeletedPmGroups({ db, now, limit: 20, logger });
+    } catch (err) {
+      logger.error("[cleanupPmAuditRetention] purge groups failed", { code: err?.code || "", message: err?.message || String(err) });
+    }
+    console.log("[cleanupPmAuditRetention]", { conversations, messages, logs, groupsPurged: groups.purged, groupsFailed: groups.failed, groupAuditsPurged: groups.auditsPurged });
   },
 );
 

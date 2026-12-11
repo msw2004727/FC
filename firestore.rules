@@ -2061,6 +2061,39 @@ service cloud.firestore {
         allow read: if isOwner(userId);
         allow create, update, delete: if false;
       }
+
+      // ── 群組私訊（2026-12 草稿）── 本人可讀自己的群組 thread，寫入只走 Cloud Functions
+      match /pmGroupThreads/{groupId} {
+        allow read: if isOwner(userId);
+        allow create, update, delete: if false;
+      }
+    }
+
+    // ── 群組私訊（2026-12 草稿）── 所有寫入只走 pmGroupAction／reactPrivateMessage
+    match /pmGroups/{groupId} {
+      function pmgMemberPath() {
+        return /databases/$(database)/documents/pmGroups/$(groupId)/members/$(request.auth.uid);
+      }
+      allow get, list: if request.auth != null
+        && request.auth.uid in resource.data.memberUids;
+      allow write: if false;
+
+      match /members/{memberUid} {
+        allow read: if request.auth != null && exists(pmgMemberPath());
+        allow write: if false;
+      }
+      match /messages/{messageId} {
+        // 只看得到加入之後的訊息；查詢端須帶 where('seq', '>', joinedSeq)
+        allow read: if request.auth != null
+          && exists(pmgMemberPath())
+          && resource.data.seq > get(pmgMemberPath()).data.joinedSeq;
+        allow write: if false;
+      }
+    }
+
+    match /pmGroupAudit/{groupId} {
+      allow read, write: if false;
+      match /messages/{messageId} { allow read, write: if false; }
     }
 
     // ═══════════════════════════════════════════
