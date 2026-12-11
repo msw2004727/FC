@@ -3,6 +3,7 @@
  * resyncMyClubs（G4 鏡像後）尚未實作；requestMyDataRemoval 在 removal-actions.ts，不過內部期閘門。
  * 下架（hidden）與處理檢舉在 cpHost 的 moderate／reviewReport（moderate.ts，只認 claims role；顧問 11-20 同意放賽事 codebase，搬回主 codebase cpAdminOps 列待辦）。
  */
+import { createHash } from 'node:crypto';
 import type { DocumentReference, DocumentSnapshot, Transaction } from 'firebase-admin/firestore';
 import { CpError, bad, notFound, pre } from './errors.js';
 import {
@@ -282,7 +283,45 @@ async function acceptCoHost(
   return { cid, roles: decision.roles, matchCount: prevMatchIds.length };
 }
 
-export const PARTICIPANT_ACTIONS = { reportCompetition, acceptInvite } as const;
+/** 瀏覽標記保留時間（TTL 欄位 expireAt；TTL 政策另送 GATED）。只需撐過台北同一天，多留一天緩衝。 */
+export const VIEW_MARK_TTL_MS = 2 * 86_400_000;
+
+/** 標記文件 id：sha256(view:cid:uid:台北日期) 前 40 碼。不存 uid、cid 原文。 */
+export function viewMarkId(cid: string, uid: string, nowMs: number): string {
+  return createHash('sha256').update(`view:${cid}:${uid}:${taipeiDay(nowMs)}`).digest('hex').slice(0, 40);
+}
+
+/**
+ * 賽事瀏覽次數（站長 12-11：比照活動 incrementEventViewCount）。必須登入（callerOf 已擋）。
+ * 同一人、同一賽事、台北同一天只算一次：標記 cpViewMarks/{viewMarkId}。
+ * 讀取：閘門 ≤2＋賽事 1＋標記 1；當天第一次再寫 2（標記 create＋competitions.viewCount increment，同一個 batch）。
+ * 草稿、下架、刪除中一律回 COMPETITION_NOT_FOUND，與不存在的賽事相同（同 reportCompetition，避免探測）；前端失敗安靜略過。
+ * 標記用 create：同一天兩個請求同時到，只有一個 commit 成功，另一個 ALREADY_EXISTS 視為不計。
+ * competitions 寫入會觸發 cpClubMarkComp；viewCount 不在 COMP_FIELDS，0 讀即返回。
+ */
+export async function recordView(deps: CpDeps, caller: Caller, gate: GateResult, input: Record<string, unknown>) {
+  onlyKeys(input, ['action', 'cid']);
+  const cid = requireId(input.cid, CID_RE, 'cid');
+  const nowMs = deps.now().getTime();
+  const comp = await loadComp(deps, null, cid);
+  assertCompVisible(comp, gate);
+  if (comp.hidden === true || comp.deletingAt || comp.status === 'draft') throw notFound('COMPETITION_NOT_FOUND');
+  const markRef = deps.db.doc(`cpViewMarks/${viewMarkId(cid, caller.uid, nowMs)}`);
+  if ((await readDoc(deps, null, markRef)).exists) return { cid, counted: false };
+  const batch = deps.db.batch();
+  batch.create(markRef, { expireAt: Timestamp.fromMillis(nowMs + VIEW_MARK_TTL_MS) });
+  batch.update(deps.db.doc(`competitions/${cid}`), { viewCount: FieldValue.increment(1) });
+  try {
+    await batch.commit();
+  } catch (err) {
+    // gRPC 6＝ALREADY_EXISTS：同一天另一個請求先寫了標記
+    if ((err as { code?: unknown })?.code === 6) return { cid, counted: false };
+    throw err;
+  }
+  return { cid, counted: true };
+}
+
+export const PARTICIPANT_ACTIONS = { reportCompetition, acceptInvite, recordView } as const;
 
 export async function handleCpParticipant(deps: CpDeps, caller: Caller, data: unknown) {
   const input = asRecord(data);

@@ -121,6 +121,13 @@ describe('頂層稽核與用戶端繞過 Callable', () => {
     await assertFails(get1(as('admin', 'admin'), 'cpLineThrottle/global'));
     await assertFails(setDoc(doc(as('admin', 'admin'), 'cpLineThrottle/global'), { day: 'x', count: 0 }));
   });
+  it('【拒】cpViewMarks 用戶端讀寫（含管理員；沒有 match，預設拒）、用戶端改 competitions.viewCount（站長 12-11 瀏覽次數）', async () => {
+    await assertFails(get1(as('admin', 'admin'), 'cpViewMarks/x'));
+    await assertFails(setDoc(doc(as('admin', 'admin'), 'cpViewMarks/x'), { expireAt: new Date() }));
+    await assertFails(getDocs(query(collection(as('admin', 'admin'), 'cpViewMarks'), limit(10))));
+    await assertFails(updateDoc(doc(as('host'), 'competitions/cp_pub'), { viewCount: 999 }));
+    await assertFails(updateDoc(doc(as('admin', 'admin'), 'competitions/cp_pub'), { viewCount: 999 }));
+  });
   it('【拒】cpAudits 用戶端寫', async () => {
     await assertFails(setDoc(doc(as('admin', 'admin'), 'cpAudits/x'), { action: 'x' }));
   });
