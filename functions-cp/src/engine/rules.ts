@@ -73,7 +73,7 @@ const CRITERIA: readonly Criterion[] = [
 const PRESETS: readonly TiePreset[] = ['h2hFirst', 'goalDiffFirst', 'feda2026', 'youth', 'fifa2026', 'custom'];
 const EQUIP: readonly EquipChoice[] = ['unset', 'required', 'notRequired'];
 const TIMEOUT_PER: readonly TimeoutPer[] = ['half', 'match', 'period'];
-const NOTE_MAX = 200;
+export const NOTE_MAX = 200;
 
 const H2H_CRITERIA = [...RANKING_RULES.RR_FEDA_DEFAULT.criteria] as Criterion[];
 const GOAL_DIFF_CRITERIA: Criterion[] = ['points', 'goalDiff', 'goalsFor', 'headToHeadPoints', 'manual'];
@@ -105,15 +105,25 @@ function isRecord(v: unknown): v is Record<string, unknown> {
   return !!v && typeof v === 'object' && !Array.isArray(v);
 }
 
-function cleanNote(value: unknown): { ok: true; value: string | null } | { ok: false; reason: 'FIELD_TYPE' | 'FIELD_LENGTH' } {
-  if (value == null) return { ok: true, value: null };
-  if (typeof value !== 'string') return { ok: false, reason: 'FIELD_TYPE' };
+/** 補充說明清理後的字（不查長度）；不是字串或清完是空的回 null。用來比對「原值沒改」。 */
+export function noteTextOf(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
   const s = value.normalize('NFKC')
     .replace(/\r\n?/g, '\n')
     .replace(NOTE_INVISIBLE, '')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
-  if (s.length === 0) return { ok: true, value: null };
+  return s.length > 0 ? s : null;
+}
+
+/** 回 true 的補充說明不查長度（原值沒改時沿用舊字）。 */
+export type KeepNote = (field: string, text: string) => boolean;
+
+function cleanNote(value: unknown): { ok: true; value: string | null } | { ok: false; reason: 'FIELD_TYPE' | 'FIELD_LENGTH' } {
+  if (value == null) return { ok: true, value: null };
+  if (typeof value !== 'string') return { ok: false, reason: 'FIELD_TYPE' };
+  const s = noteTextOf(value);
+  if (s == null) return { ok: true, value: null };
   if ([...s].length > NOTE_MAX) return { ok: false, reason: 'FIELD_LENGTH' };
   return { ok: true, value: s };
 }
@@ -486,9 +496,13 @@ function pushUnknown(errors: RulesIssue[], obj: Record<string, unknown>, allowed
   }
 }
 
-function takeNote(errors: RulesIssue[], value: unknown, field: string): string | null {
+function takeNote(errors: RulesIssue[], keep: KeepNote | undefined, value: unknown, field: string): string | null {
   const n = cleanNote(value);
   if (!n.ok) {
+    if (n.reason === 'FIELD_LENGTH' && keep) {
+      const s = noteTextOf(value);
+      if (s != null && keep(field, s)) return s;
+    }
     errors.push({ field, reason: n.reason });
     return null;
   }
@@ -605,7 +619,7 @@ interface Inspected {
   rules: StoredRules | null;
 }
 
-function inspect(input: unknown): Inspected {
+function inspect(input: unknown, keepNote?: KeepNote): Inspected {
   const errors: RulesIssue[] = [];
   const warnings: string[] = [];
   if (!isRecord(input)) {
@@ -618,7 +632,7 @@ function inspect(input: unknown): Inspected {
 
   const squad = needRecord(errors, input.squad, 'squad');
   if (squad) pushUnknown(errors, squad, ['note'], 'squad');
-  const squadNote = squad ? takeNote(errors, squad.note, 'squad.note') : null;
+  const squadNote = squad ? takeNote(errors, keepNote, squad.note, 'squad.note') : null;
 
   const time = needRecord(errors, input.time, 'time');
   let periods: 1 | 2 | null = null;
@@ -638,7 +652,7 @@ function inspect(input: unknown): Inspected {
       else htEnabled = ht.enabled;
       htMinutes = needInt(errors, ht.minutes, 'time.halftime.minutes', 0, 30);
     }
-    timeNote = takeNote(errors, time.note, 'time.note');
+    timeNote = takeNote(errors, keepNote, time.note, 'time.note');
     if (periods === 1 && htEnabled === true) errors.push({ field: 'time.halftime.enabled', reason: 'FIELD_RANGE' });
     if (periods === 1 && htMinutes != null && htMinutes > 0) errors.push({ field: 'time.halftime.minutes', reason: 'FIELD_RANGE' });
     if (htEnabled === false && htMinutes != null && htMinutes > 0) errors.push({ field: 'time.halftime.minutes', reason: 'FIELD_RANGE' });
@@ -667,7 +681,7 @@ function inspect(input: unknown): Inspected {
     timeoutSeconds = closedInt(errors, timeout.seconds, 'timeout.seconds', 30, 180, timeoutOn, 60);
     timeoutStops = closedBool(errors, timeout.stopsClock, 'timeout.stopsClock', timeoutOn, true);
     timeoutExtra = closedInt(errors, timeout.extraTimeCount, 'timeout.extraTimeCount', 0, 3, timeoutOn, 0);
-    timeoutNote = takeNote(errors, timeout.note, 'timeout.note');
+    timeoutNote = takeNote(errors, keepNote, timeout.note, 'timeout.note');
   }
 
   const sub = needRecord(errors, input.substitution, 'substitution');
@@ -677,7 +691,7 @@ function inspect(input: unknown): Inspected {
   if (sub) {
     pushUnknown(errors, sub, ['mode', 'maxCount', 'note'], 'substitution');
     subMode = needEnum(errors, sub.mode, 'substitution.mode', ['unlimitedReturn', 'limitedCount'] as const);
-    subNote = takeNote(errors, sub.note, 'substitution.note');
+    subNote = takeNote(errors, keepNote, sub.note, 'substitution.note');
     if (subMode === 'unlimitedReturn') {
       if (sub.maxCount != null) errors.push({ field: 'substitution.maxCount', reason: 'FIELD_RANGE' });
     } else if (subMode === 'limitedCount') {
@@ -695,7 +709,7 @@ function inspect(input: unknown): Inspected {
     win = needInt(errors, points.win, 'points.win', 0, 20);
     drawPts = needInt(errors, points.draw, 'points.draw', 0, 20);
     loss = needInt(errors, points.loss, 'points.loss', -20, 20);
-    pointsNote = takeNote(errors, points.note, 'points.note');
+    pointsNote = takeNote(errors, keepNote, points.note, 'points.note');
     if (win != null && drawPts != null && loss != null && (win < drawPts || loss > drawPts)) warnings.push('POINTS_ORDER');
   }
 
@@ -712,7 +726,7 @@ function inspect(input: unknown): Inspected {
     if (tb.h2hScope !== 'miniLeagueThenRestart') {
       errors.push({ field: 'tieBreak.h2hScope', reason: tb.h2hScope == null ? 'FIELD_REQUIRED' : 'FIELD_ENUM' });
     }
-    tbNote = takeNote(errors, tb.note, 'tieBreak.note');
+    tbNote = takeNote(errors, keepNote, tb.note, 'tieBreak.note');
   }
 
   const draw = needRecord(errors, input.draw, 'draw');
@@ -721,7 +735,7 @@ function inspect(input: unknown): Inspected {
     pushUnknown(errors, draw, ['roundRobin', 'knockout', 'note'], 'draw');
     if (draw.roundRobin !== 'allowDraw') errors.push({ field: 'draw.roundRobin', reason: draw.roundRobin == null ? 'FIELD_REQUIRED' : 'FIELD_ENUM' });
     if (draw.knockout !== 'pendingStep5') errors.push({ field: 'draw.knockout', reason: draw.knockout == null ? 'FIELD_REQUIRED' : 'FIELD_ENUM' });
-    drawNote = takeNote(errors, draw.note, 'draw.note');
+    drawNote = takeNote(errors, keepNote, draw.note, 'draw.note');
   }
 
   const wo = needRecord(errors, input.walkover, 'walkover');
@@ -740,7 +754,7 @@ function inspect(input: unknown): Inspected {
     if (typeof wo.countInGoalStats !== 'boolean') {
       errors.push({ field: 'walkover.countInGoalStats', reason: wo.countInGoalStats == null ? 'FIELD_REQUIRED' : 'FIELD_TYPE' });
     } else countInGoalStats = wo.countInGoalStats;
-    woNote = takeNote(errors, wo.note, 'walkover.note');
+    woNote = takeNote(errors, keepNote, wo.note, 'walkover.note');
   }
 
   const late = needRecord(errors, input.late, 'late');
@@ -749,7 +763,7 @@ function inspect(input: unknown): Inspected {
   if (late) {
     pushUnknown(errors, late, ['graceMin', 'note'], 'late');
     graceMin = needNullInt(errors, late.graceMin, 'late.graceMin', 0, 60);
-    lateNote = takeNote(errors, late.note, 'late.note');
+    lateNote = takeNote(errors, keepNote, late.note, 'late.note');
   }
 
   const sus = needRecord(errors, input.suspension, 'suspension');
@@ -767,7 +781,7 @@ function inspect(input: unknown): Inspected {
     yellowThreshold = closedInt(errors, sus.yellowThreshold, 'suspension.yellowThreshold', 1, 10, susOn, 2);
     yellowBanMatches = closedInt(errors, sus.yellowBanMatches, 'suspension.yellowBanMatches', 1, 5, susOn, 1);
     directRedBanMatches = closedInt(errors, sus.directRedBanMatches, 'suspension.directRedBanMatches', 1, 5, susOn, 1);
-    susNote = takeNote(errors, sus.note, 'suspension.note');
+    susNote = takeNote(errors, keepNote, sus.note, 'suspension.note');
   }
 
   const fp = needRecord(errors, input.fairPlay, 'fairPlay');
@@ -782,7 +796,7 @@ function inspect(input: unknown): Inspected {
     secondYellow = needInt(errors, fp.secondYellow, 'fairPlay.secondYellow', -20, 0);
     directRed = needInt(errors, fp.directRed, 'fairPlay.directRed', -20, 0);
     yellowThenRed = needInt(errors, fp.yellowThenRed, 'fairPlay.yellowThenRed', -20, 0);
-    fpNote = takeNote(errors, fp.note, 'fairPlay.note');
+    fpNote = takeNote(errors, keepNote, fp.note, 'fairPlay.note');
   }
 
   const mercy = needRecord(errors, input.mercy, 'mercy');
@@ -795,7 +809,7 @@ function inspect(input: unknown): Inspected {
     else mercyEnabled = mercy.enabled;
     // 關閉時 cap 可省略或 null，存成 7。開啟時仍必填。有送的數字照範圍驗，不改成預設。
     cap = closedInt(errors, mercy.cap, 'mercy.cap', 1, 30, mercyEnabled === true, 7);
-    mercyNote = takeNote(errors, mercy.note, 'mercy.note');
+    mercyNote = takeNote(errors, keepNote, mercy.note, 'mercy.note');
   }
 
   const eq = needRecord(errors, input.equipment, 'equipment');
@@ -808,7 +822,7 @@ function inspect(input: unknown): Inspected {
     shinGuards = needEnum(errors, eq.shinGuards, 'equipment.shinGuards', EQUIP);
     sameColorKit = needEnum(errors, eq.sameColorKit, 'equipment.sameColorKit', EQUIP);
     jerseyNumber = needEnum(errors, eq.jerseyNumber, 'equipment.jerseyNumber', EQUIP);
-    eqNote = takeNote(errors, eq.note, 'equipment.note');
+    eqNote = takeNote(errors, keepNote, eq.note, 'equipment.note');
   }
 
   const appeal = needRecord(errors, input.appeal, 'appeal');
@@ -819,7 +833,7 @@ function inspect(input: unknown): Inspected {
     pushUnknown(errors, appeal, ['windowMin', 'depositTwd', 'note'], 'appeal');
     windowMin = needNullInt(errors, appeal.windowMin, 'appeal.windowMin', 0, 180);
     depositTwd = needNullInt(errors, appeal.depositTwd, 'appeal.depositTwd', 0, 100000);
-    appealNote = takeNote(errors, appeal.note, 'appeal.note');
+    appealNote = takeNote(errors, keepNote, appeal.note, 'appeal.note');
   }
 
   if (
@@ -870,14 +884,14 @@ function inspect(input: unknown): Inspected {
 }
 
 /** 型別與範圍。勝分小於和分、或負分大於和分只進 warnings（POINTS_ORDER），不擋。 */
-export function validateRulesInput(input: unknown): { errors: RulesIssue[]; warnings: string[] } {
-  const r = inspect(input);
+export function validateRulesInput(input: unknown, keepNote?: KeepNote): { errors: RulesIssue[]; warnings: string[] } {
+  const r = inspect(input, keepNote);
   return { errors: r.errors, warnings: r.warnings };
 }
 
 /** 驗證通過才回寫入用的鍵值（補充說明已清理）。playersOnField 不放進 rules。 */
-export function rulesDocumentOf(input: unknown): { playersOnField: PlayersOnField; rules: StoredRules } | null {
-  const r = inspect(input);
+export function rulesDocumentOf(input: unknown, keepNote?: KeepNote): { playersOnField: PlayersOnField; rules: StoredRules } | null {
+  const r = inspect(input, keepNote);
   if (r.errors.length || r.playersOnField == null || !r.rules) return null;
   return { playersOnField: r.playersOnField, rules: r.rules };
 }

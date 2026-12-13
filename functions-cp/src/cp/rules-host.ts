@@ -11,7 +11,7 @@
  */
 import type { Transaction } from 'firebase-admin/firestore';
 import {
-  resolveRules, rulesDocumentOf, sameScoringInputs, validateRulesInput,
+  NOTE_MAX, noteTextOf, resolveRules, rulesDocumentOf, sameScoringInputs, validateRulesInput,
   type MatchLike, type ResolvedRules, type StandingDoc
 } from '../engine/index.js';
 import { bad, notFound, pre } from './errors.js';
@@ -136,13 +136,36 @@ function optionalReason(v: unknown, banned: readonly string[]): string | null {
   return s;
 }
 
-function assertNotesClean(rules: object, banned: readonly string[]): void {
+/** 規則欄位第一個錯誤丟出去。補充說明太長時帶上下限，畫面才寫得出「0 與 200 之間」。 */
+function throwRulesIssue(errors: readonly { field: string; reason: string }[]): void {
+  if (errors.length === 0) return;
+  const issue = errors[0];
+  if (issue.reason === 'FIELD_LENGTH') throw bad('FIELD_LENGTH', { field: issue.field, min: 0, max: NOTE_MAX });
+  throw bad(issue.reason, { field: issue.field });
+}
+
+/** 已存的各段補充說明（清理後），鍵是 'time.note' 這種欄位名。 */
+function storedNotesOf(rules: unknown): Map<string, string> {
+  const out = new Map<string, string>();
+  if (!rules || typeof rules !== 'object' || Array.isArray(rules)) return out;
+  for (const [k, v] of Object.entries(rules as Record<string, unknown>)) {
+    if (!v || typeof v !== 'object' || Array.isArray(v)) continue;
+    const text = noteTextOf((v as { note?: unknown }).note);
+    if (text != null) out.set(`${k}.note`, text);
+  }
+  return out;
+}
+
+/** 補充說明和已存的一樣（沒改）就不再查禁用詞：之後才加的禁用詞不擋原值。 */
+function assertNotesClean(rules: object, banned: readonly string[], unchanged: ReadonlyMap<string, string>): void {
   const visit = (prefix: string, node: unknown) => {
     if (!node || typeof node !== 'object' || Array.isArray(node)) return;
     for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
       const path = prefix ? `${prefix}.${k}` : k;
       if (k === 'note') {
-        if (typeof v === 'string' && v.length > 0 && findBannedWord(v, banned)) throw bad('BANNED_WORD', { field: path });
+        if (typeof v === 'string' && v.length > 0 && unchanged.get(path) !== v && findBannedWord(v, banned)) {
+          throw bad('BANNED_WORD', { field: path });
+        }
       } else if (v && typeof v === 'object') visit(path, v);
     }
   };
@@ -221,14 +244,8 @@ export async function setDivisionRules(deps: CpDeps, caller: Caller, gate: GateR
   // 組別 allowDupJersey 與規則同交易寫入，不算計分改動；型別錯一律 FIELD_TYPE。
   const dupIn = input.allowDupJersey;
   if (dupIn !== undefined && typeof dupIn !== 'boolean') throw bad('FIELD_TYPE', { field: 'allowDupJersey' });
-  const checked = validateRulesInput(input.rules);
-  if (checked.errors.length > 0) {
-    const issue = checked.errors[0];
-    throw bad(issue.reason, { field: issue.field });
-  }
-  const stored = rulesDocumentOf(input.rules);
-  if (!stored) throw bad('FIELD_REQUIRED', { field: 'rules' });
-  assertNotesClean(stored.rules, gate.bannedWords);
+  // 讀組別前先驗其餘欄位；補充說明的長度要和已存的比過才知道，先放過，交易內再驗。
+  throwRulesIssue(validateRulesInput(input.rules, () => true).errors);
   const reason = optionalReason(input.reason, gate.bannedWords);
 
   return deps.db.runTransaction(async (tx: Transaction) => {
@@ -240,6 +257,14 @@ export async function setDivisionRules(deps: CpDeps, caller: Caller, gate: GateR
     const dv = await readDoc(deps, tx, dvRef);
     if (!dv.exists) throw notFound('DIVISION_NOT_FOUND');
     const raw = (dv.data() ?? {}) as Record<string, unknown>;
+    // 原值沒改（和已存的一樣）的補充說明不擋：舊的超過上限、或含之後才加的禁用詞，照原樣送回仍可存。
+    const unchangedNotes = storedNotesOf(raw.rules);
+    const keepNote = (field: string, text: string) => unchangedNotes.get(field) === text;
+    const checked = validateRulesInput(input.rules, keepNote);
+    throwRulesIssue(checked.errors);
+    const stored = rulesDocumentOf(input.rules, keepNote);
+    if (!stored) throw bad('FIELD_REQUIRED', { field: 'rules' });
+    assertNotesClean(stored.rules, gate.bannedWords, unchangedNotes);
     const old = resolveRules(raw);
     // 組別 allowDupJersey 與規則同交易寫入，不算計分改動。
     const oldDup = raw.allowDupJersey === true;

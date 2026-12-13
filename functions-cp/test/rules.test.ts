@@ -4,7 +4,7 @@
  */
 import { buildStanding, DEFAULT_WALKOVER, RANKING_RULES } from '../src/engine/index.js';
 import {
-  RULE_TEMPLATES, engineInputsOf, resolveRules, rulesDocumentOf, sameScoringInputs, validateRulesInput,
+  NOTE_MAX, RULE_TEMPLATES, engineInputsOf, noteTextOf, resolveRules, rulesDocumentOf, sameScoringInputs, validateRulesInput,
   type ResolvedRules
 } from '../src/engine/rules.js';
 import { rankingRuleOf } from '../src/cp/schedule-plan.js';
@@ -317,6 +317,19 @@ describe('validateRulesInput', () => {
     // 顧問 §3.799：再補 U+206A～U+206F、U+00AD、U+061C、U+180E
     const more = rulesDocumentOf(withRules({ squad: { note: '甲\u206a乙\u00ad丙\u061c丁\u180e' } }));
     expect(more?.rules.squad.note).toBe('甲乙丙丁');
+  });
+
+  test('keepNote 回 true 的補充說明不查長度，其餘照擋', () => {
+    const long = '備'.repeat(230);
+    const input = withRules({ squad: { note: `  ${long}\n` }, late: { graceMin: null, note: long } });
+    const keep = (field: string, text: string) => field === 'squad.note' && text === long;
+    expect(validateRulesInput(input, keep).errors).toEqual([{ field: 'late.note', reason: 'FIELD_LENGTH' }]);
+    const both = (_field: string, text: string) => text === long;
+    expect(validateRulesInput(input, both).errors).toEqual([]);
+    expect(rulesDocumentOf(input, both)?.rules.squad.note).toBe(long);
+    expect(noteTextOf('  甲\n\n\n乙 ')).toBe('甲\n\n乙');
+    expect(noteTextOf('   ')).toBeNull();
+    expect(NOTE_MAX).toBe(200);
   });
 
   test('criteria 第一項不是 points 被拒、重複被拒', () => {

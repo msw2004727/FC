@@ -533,6 +533,43 @@ describe('組別比賽規則', () => {
     expect(dv.get('rules')).toBeUndefined();
   });
 
+  it('已存的補充說明原樣送回不擋（超過 200 字、之後才加的禁用詞）；改過才擋，太長帶上下限', async () => {
+    const c = await setupComp(['甲', '乙']);
+    const dvRef = adminDb().doc(`competitions/${c.cid}/divisions/${c.dvId}`);
+    const long = '長'.repeat(230);
+    // 已存的舊值直接寫進文件：一段超過 200 字、一段含之後才加的禁用詞。
+    await ok(call(handleCpHost, ADMIN, rulesCall(c, legacyPayload())));
+    await dvRef.update({ 'rules.squad.note': long, 'rules.late.note': '依官方公告' });
+    await setBannedWords(['官方']);
+
+    const same = legacyPayload(r => { r.squad.note = long; r.late.note = '依官方公告'; r.points.win = 2; });
+    await ok(call(handleCpHost, ADMIN, rulesCall(c, same)));
+    const saved = (await dvRef.get()).data()!;
+    expect(saved.rules.squad.note).toBe(long);
+    expect(saved.rules.late.note).toBe('依官方公告');
+    expect(saved.rules.points.win).toBe(2);
+
+    const longer = await call(handleCpHost, ADMIN, rulesCall(c, legacyPayload(r => {
+      r.squad.note = `${long}多`; r.late.note = '依官方公告';
+    })));
+    expect(longer.ok).toBe(false);
+    if (!longer.ok) {
+      expect(longer.error.reason).toBe('FIELD_LENGTH');
+      expect(longer.error.params).toMatchObject({ field: 'squad.note', min: 0, max: 200 });
+    }
+    const edited = await call(handleCpHost, ADMIN, rulesCall(c, legacyPayload(r => {
+      r.squad.note = long; r.late.note = '依官方公告更新';
+    })));
+    expect(edited.ok).toBe(false);
+    if (!edited.ok) {
+      expect(edited.error.reason).toBe('BANNED_WORD');
+      expect(edited.error.params).toMatchObject({ field: 'late.note' });
+    }
+    // 新的組別沒有已存值：超過 200 字照擋。
+    const fresh = await setupComp(['丙', '丁']);
+    await fails(call(handleCpHost, ADMIN, rulesCall(fresh, legacyPayload(r => { r.squad.note = long; }))), 'FIELD_LENGTH');
+  });
+
   it('沒有 rules 時，產生賽程的全 0 積分榜與 goalDiffFirst 捷徑相同', async () => {
     const c = await setupComp(['甲', '乙']);
     // 不跑場次觸發器。觸發器會整份重算，蓋掉這張全 0 表上的 rankingRuleId／criteria。
