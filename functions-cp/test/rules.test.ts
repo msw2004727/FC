@@ -332,6 +332,33 @@ describe('validateRulesInput', () => {
     expect(NOTE_MAX).toBe(200);
   });
 
+  // 顧問 §3.1667 條件 1：比照 rules-host 的 keepNote（已存值經 noteTextOf 清理後，以欄位名對應比對）。
+  const keepFrom = (stored: Record<string, string>) => {
+    const map = new Map(Object.entries(stored).map(([k, v]) => [k, noteTextOf(v)]));
+    return (field: string, text: string) => map.get(field) === text;
+  };
+
+  test('已存的長說明搬到別段仍被擋（keepNote 綁欄位名）', () => {
+    const long = '備'.repeat(230);
+    const keep = keepFrom({ 'squad.note': long });
+    const moved = withRules({ late: { graceMin: null, note: long } });
+    expect(validateRulesInput(moved, keep).errors).toEqual([{ field: 'late.note', reason: 'FIELD_LENGTH' }]);
+    const copied = withRules({ squad: { note: long }, late: { graceMin: null, note: long } });
+    expect(validateRulesInput(copied, keep).errors).toEqual([{ field: 'late.note', reason: 'FIELD_LENGTH' }]);
+  });
+
+  test('原值夾 CRLF、零寬字元、全形空白送回仍放行，存清理後的值', () => {
+    const long = `${'備'.repeat(120)}\n${'註'.repeat(110)}`;
+    const keep = keepFrom({ 'squad.note': long });
+    const messy = `　${'備'.repeat(60)}​${'備'.repeat(60)}\r\n${'註'.repeat(110)}﻿ \r\n`;
+    const input = withRules({ squad: { note: messy } });
+    expect(validateRulesInput(input, keep).errors).toEqual([]);
+    expect(rulesDocumentOf(input, keep)?.rules.squad.note).toBe(noteTextOf(long));
+    // 清理後多一個字就不是原值，照擋。
+    const changed = withRules({ squad: { note: `${messy}多` } });
+    expect(validateRulesInput(changed, keep).errors).toEqual([{ field: 'squad.note', reason: 'FIELD_LENGTH' }]);
+  });
+
   test('criteria 第一項不是 points 被拒、重複被拒', () => {
     const first = withRules({
       tieBreak: { ...RULE_TEMPLATES.five.tieBreak, criteria: ['goalDiff', 'points', 'manual'] }
