@@ -20427,6 +20427,16 @@ Object.assign(exports, createCpClubMirrorExports({
   logger,
 }));
 
+// 俱樂部最高職位鏡像（站長 12-11 選乙）：teams 職位 → users.clubRoleTop，只給前端以最高身分顯示；獨立新函式，不碰 onTeamUpdate。
+const { createClubRoleTopMirrorExports } = require("./club-role-top-mirror");
+Object.assign(exports, createClubRoleTopMirrorExports({
+  onDocumentWritten,
+  db,
+  FieldValue,
+  logger,
+  findUserDocId: async (uid) => (await findUserDocByUidOrLineUserId(uid))?.docId || null,
+}));
+
 // 俱樂部賽事數據（計畫書 v2.1 §3.8）：主站刪帳號 → asia-main 投影標記，公開投影立刻拿掉這個人（只聽刪除事件）。
 const { createClubCompStatsMarkExports } = require("./club-comp-stats-marks");
 Object.assign(exports, createClubCompStatsMarkExports({
