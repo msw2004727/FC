@@ -8,7 +8,7 @@
  */
 import { bad } from './errors.js';
 
-export type LivePlatformKey = 'youtube' | 'discord';
+export type LivePlatformKey = 'youtube' | 'discord' | 'xbotgo';
 export interface LiveLink { p: LivePlatformKey; id: string }
 
 interface LivePlatform {
@@ -20,6 +20,9 @@ interface LivePlatform {
 
 const YT_ID = /^[A-Za-z0-9_-]{11}$/;
 const DISCORD_CODE = /^[A-Za-z0-9-]{2,32}$/;
+// XbotGo 短網址 s.xbotgo.com/j/<code>（站長 12-13）：範例 6 碼英數、分大小寫；放寬 4～16 碼。
+// cloud.xbotgo.net 長網址帶 userId 等參數，不收。
+const XBOTGO_CODE = /^[A-Za-z0-9]{4,16}$/;
 
 function segs(u: URL): string[] {
   return u.pathname.split('/').filter(Boolean);
@@ -47,6 +50,15 @@ export const LIVE_PLATFORMS: readonly LivePlatform[] = Object.freeze([
       return seg.length === 2 && seg[0] === 'invite' ? seg[1]! : null;
     },
     idOk: (id: string) => DISCORD_CODE.test(id)
+  },
+  {
+    key: 'xbotgo',
+    hosts: ['s.xbotgo.com'],
+    parse: (u: URL) => {
+      const seg = segs(u);
+      return seg.length === 2 && seg[0] === 'j' ? seg[1]! : null;
+    },
+    idOk: (id: string) => XBOTGO_CODE.test(id)
   }
 ]);
 

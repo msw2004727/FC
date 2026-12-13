@@ -19,7 +19,10 @@ const ACCEPT: Array<[string, { p: string; id: string }]> = [
   ['  HTTPS://WWW.YOUTUBE.COM/watch?v=4t4AQ15yj1M  ', { p: 'youtube', id: '4t4AQ15yj1M' }],
   ['https://discord.gg/demo-cup', { p: 'discord', id: 'demo-cup' }],
   ['https://discord.com/invite/AbC123', { p: 'discord', id: 'AbC123' }],
-  ['https://www.discord.com/invite/AbC123', { p: 'discord', id: 'AbC123' }]
+  ['https://www.discord.com/invite/AbC123', { p: 'discord', id: 'AbC123' }],
+  ['https://s.xbotgo.com/j/t16k6j', { p: 'xbotgo', id: 't16k6j' }],
+  ['https://s.xbotgo.com/j/t16k6j/', { p: 'xbotgo', id: 't16k6j' }],
+  ['https://S.XBOTGO.COM/j/AbC9?from=share#x', { p: 'xbotgo', id: 'AbC9' }]
 ];
 
 const REJECT: string[] = [
@@ -50,6 +53,18 @@ const REJECT: string[] = [
   'https://discord.gg/abc%20def',
   'https://example.com/live/abc',
   'https://www.twitch.tv/somechannel',                    // 尚未登記的平台
+  'https://cloud.xbotgo.net/live?userId=abc&matchName=x', // 長網址帶 userId，不收
+  'https://xbotgo.com/j/t16k6j',
+  'https://www.xbotgo.com/j/t16k6j',
+  'https://evil.s.xbotgo.com/j/t16k6j',
+  'http://s.xbotgo.com/j/t16k6j',
+  'https://s.xbotgo.com/t16k6j',
+  'https://s.xbotgo.com/j/t16k6j/extra',
+  'https://s.xbotgo.com/j/abc',                           // 太短
+  `https://s.xbotgo.com/j/${'a'.repeat(17)}`,             // 太長
+  'https://s.xbotgo.com/j/t16-k6j',
+  'https://s.xbotgo.com/j/t16k6j%2F..',
+  'https://s.xbotgo.com/j/t16k6j"onload=x',
   'not a url',
   `https://www.youtube.com/watch?v=4t4AQ15yj1M&x=${'a'.repeat(300)}`
 ];
@@ -77,16 +92,23 @@ describe('setMatchLive 的 links 驗證', () => {
     expect(liveLinksInput(['https://discord.gg/demo-cup', 'https://youtu.be/aqz-KE-bpKQ'])).toEqual([
       { p: 'discord', id: 'demo-cup' }, { p: 'youtube', id: 'aqz-KE-bpKQ' }
     ]);
+    expect(liveLinksInput(['https://s.xbotgo.com/j/t16k6j', 'https://youtu.be/aqz-KE-bpKQ', 'https://discord.gg/demo-cup'])).toEqual([
+      { p: 'xbotgo', id: 't16k6j' }, { p: 'youtube', id: 'aqz-KE-bpKQ' }, { p: 'discord', id: 'demo-cup' }
+    ]);
   });
   it('不是陣列、超過上限回 FIELD_RANGE', () => {
     expect(reasonOf(() => liveLinksInput(null))).toBe('FIELD_RANGE');
     expect(reasonOf(() => liveLinksInput('https://youtu.be/aqz-KE-bpKQ'))).toBe('FIELD_RANGE');
-    expect(reasonOf(() => liveLinksInput(['https://youtu.be/aqz-KE-bpKQ', 'https://discord.gg/demo-cup', 'https://discord.gg/other']))).toBe('FIELD_RANGE');
+    expect(reasonOf(() => liveLinksInput([
+      'https://youtu.be/aqz-KE-bpKQ', 'https://discord.gg/demo-cup', 'https://s.xbotgo.com/j/t16k6j', 'https://discord.gg/other'
+    ]))).toBe('FIELD_RANGE');
   });
   it('不合格網址回 LIVE_LINK_NOT_ALLOWED；同平台兩筆回 LIVE_LINK_DUP', () => {
     expect(reasonOf(() => liveLinksInput(['https://example.com/x']))).toBe('LIVE_LINK_NOT_ALLOWED');
     expect(reasonOf(() => liveLinksInput([42]))).toBe('LIVE_LINK_NOT_ALLOWED');
     expect(reasonOf(() => liveLinksInput(['https://youtu.be/aqz-KE-bpKQ', 'https://www.youtube.com/live/4t4AQ15yj1M']))).toBe('LIVE_LINK_DUP');
+    expect(reasonOf(() => liveLinksInput(['https://s.xbotgo.com/j/t16k6j', 'https://s.xbotgo.com/j/AbC9']))).toBe('LIVE_LINK_DUP');
+    expect(reasonOf(() => liveLinksInput(['https://cloud.xbotgo.net/live?userId=abc']))).toBe('LIVE_LINK_NOT_ALLOWED');
   });
 });
 
