@@ -14731,6 +14731,10 @@ exports.manageCourseLinkedRegistrationStatus = onCall(
   }
 );
 
+// 3a 刪除帳號 W5：刪帳號造成的取消用專用原因碼；稽核與記錄的操作者寫系統代號，不寫被刪帳號的 uid
+const ACCOUNT_DELETION_CANCEL_REASON = "account_deleted";
+const ACCOUNT_DELETION_ACTOR = "system_account_deletion";
+
 // ═══════════════════════════════════════════════════════════════
 //  runCancelRegistrationCore — cancelRegistration 交易本體（3a 刪除帳號 W5 抽出）
 // ═══════════════════════════════════════════════════════════════
@@ -14742,6 +14746,7 @@ async function runCancelRegistrationCore({
   callerUid,
   callerAccess,
   dedupRef,
+  ownerUidForAccountDeletion = null,
 }) {
   return db.runTransaction(async (transaction) => {
       // T0（T-087）：交易第一個讀取＝去重文件；命中直接回存的結果，不寫任何東西
@@ -14799,8 +14804,13 @@ async function runCancelRegistrationCore({
       const targetRegs = [];
       const alreadyCancelledRegs = [];
       const idSet = new Set(registrationIds);
+      // W5：刪帳號路徑在交易內以「報名者＝被刪帳號、非課程報名」選取（本人與其同行者，設計書 5.6）；其他路徑照舊用 registrationIds
+      const isAccountDeletion = cancelReason === ACCOUNT_DELETION_CANCEL_REASON;
       for (const reg of allEventRegs) {
-        if (idSet.has(reg.id) || idSet.has(reg._docId)) {
+        const isTarget = isAccountDeletion
+          ? (sanitizeStr(reg.userId, 128) === ownerUidForAccountDeletion && !isCourseLinkedRegistrationData(reg))
+          : (idSet.has(reg.id) || idSet.has(reg._docId));
+        if (isTarget) {
           if (reg.status === "cancelled" || reg.status === "removed") {
             alreadyCancelledRegs.push(reg);
             continue;
@@ -14823,7 +14833,7 @@ async function runCancelRegistrationCore({
         if (unauthorized) {
           throw new HttpsError("permission-denied", "PERMISSION_DENIED");
         }
-      } else {
+      } else if (!isAccountDeletion) { // W5：刪帳號路徑的選取已限定本人報名，不走管理者權限判斷
         const hasSingleEventRosterAccess = canManageSingleEventRosterForAccess(
           callerAccess,
           ed,
@@ -14856,6 +14866,14 @@ async function runCancelRegistrationCore({
         });
         if (deadlineRejection) {
           throw new HttpsError("failed-precondition", deadlineRejection.message, deadlineRejection.code);
+        }
+      }
+
+      // W5：刪帳號只取消尚未開始的活動；已開始未結束的留待活動結束後去識別（設計書 5.6）。放在第一個寫入之前。
+      if (isAccountDeletion && targetRegs.length > 0) {
+        const eventStartMs = parseEventStartDateInTaipei(ed.date)?.getTime?.() ?? NaN;
+        if (!Number.isFinite(eventStartMs) || eventStartMs <= Date.now()) {
+          throw new HttpsError("failed-precondition", "EVENT_ALREADY_STARTED", "EVENT_ALREADY_STARTED");
         }
       }
 
@@ -15064,6 +15082,123 @@ async function runCancelRegistrationCore({
       }
       return txResult;
   });
+}
+
+// 3a 刪除帳號 W5：取消單一活動中被刪帳號「本人＋其同行者」尚未開始的報名（設計書 5.6）。
+// 走共用核心（遞補照常）；不扣 EXP、不記臨時取消點、不通知本人；遞補者照常收通知與 EXP。
+// 回傳只有筆數，不含 uid；重跑時已取消者落在 alreadyCancelled，不重寫後置操作。
+async function cancelEventRegistrationsForAccountDeletion({ uid, eventId } = {}) {
+  if (typeof uid !== "string" || !uid.trim() || uid.length > 128 || uid.includes("/")) {
+    throw new HttpsError("invalid-argument", "uid is required");
+  }
+  if (typeof eventId !== "string" || !eventId.trim()) {
+    throw new HttpsError("invalid-argument", "eventId is required");
+  }
+
+  let result;
+  try {
+    result = await runCancelRegistrationCore({
+      eventId,
+      registrationIds: [],
+      cancelReason: ACCOUNT_DELETION_CANCEL_REASON,
+      callerUid: uid,
+      callerAccess: null,
+      dedupRef: null,
+      ownerUidForAccountDeletion: uid,
+    });
+  } catch (error) {
+    if (error?.message === "REG_NOT_FOUND") {
+      return { cancelledCount: 0, alreadyCancelledCount: 0, promotedCount: 0, noRegistration: true };
+    }
+    throw error;
+  }
+
+  if (result.cancelled.length === 0) {
+    return {
+      cancelledCount: result.cancelled.length,
+      alreadyCancelledCount: (result.alreadyCancelled || []).length,
+      promotedCount: result.promoted.length,
+      noRegistration: false,
+    };
+  }
+
+  const postOps = [];
+
+  // P1: 只通知遞補者（取消者清單傳空，不通知被刪帳號本人）
+  postOps.push(registrationNotify.notifyRegistrationResult(
+    {
+      fn: "cancelRegistration",
+      result: { ...result, cancelled: [] },
+      callerUid: ACCOUNT_DELETION_ACTOR,
+      cancelReason: ACCOUNT_DELETION_CANCEL_REASON,
+      eventId,
+      requestId: null,
+    },
+    registrationNotifyDeps
+  ));
+
+  // P2: 遞補者補發 EXP
+  for (const candidate of result.promoted) {
+    if (!candidate.courseLinked) {
+      postOps.push(
+        adjustExpInternal({
+          targetUid: candidate.userId,
+          amount: 10,
+          reason: `候補遞補報名：${result.eventData.title}`,
+          ruleKey: "register_activity",
+          operatorUid: ACCOUNT_DELETION_ACTOR,
+          dedupKey: `regexp_${candidate.userId}_${eventId}`,
+        })
+      );
+    }
+  }
+
+  // P4: auditLog
+  postOps.push(
+    writeAuditEntryInternal({
+      action: "event_cancel_signup",
+      targetType: "event",
+      targetId: eventId,
+      targetLabel: result.eventData.title,
+      result: "success",
+      source: "cloud_function",
+      meta: {
+        eventId,
+        reason: ACCOUNT_DELETION_CANCEL_REASON,
+        cancelledCount: result.cancelled.length,
+        alreadyCancelledCount: result.alreadyCancelled?.length || 0,
+        promotedCount: result.promoted.length,
+      },
+      actorUid: ACCOUNT_DELETION_ACTOR,
+    })
+  );
+
+  // P5: 遞補者 operationLog
+  for (const promoted of result.promoted) {
+    const now = new Date();
+    const timeStr = `${String(now.getMonth() + 1).padStart(2, "0")}/${String(now.getDate()).padStart(2, "0")} ${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+    postOps.push(
+      db.collection("operationLogs").add({
+        type: "auto_promote",
+        typeName: "自動遞補",
+        content: `活動「${result.eventData.title}」候補 ${promoted.userName || "?"} 自動遞補為正取`,
+        operator: "系統",
+        actorUid: ACCOUNT_DELETION_ACTOR,
+        eventId: eventId,
+        time: timeStr,
+        createdAt: FieldValue.serverTimestamp(),
+      })
+    );
+  }
+
+  await settleBestEffortPostCommitOps("cancelEventRegistrationsForAccountDeletion", postOps);
+
+  return {
+    cancelledCount: result.cancelled.length,
+    alreadyCancelledCount: (result.alreadyCancelled || []).length,
+    promotedCount: result.promoted.length,
+    noRegistration: false,
+  };
 }
 
 // ═══════════════════════════════════════════════════════════════

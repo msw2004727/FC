@@ -158,7 +158,8 @@ describe('course-linked event registration sync contracts', () => {
     );
     const cancelSource = between(
       functionsSource,
-      'exports.cancelRegistration = onCall(',
+      // 3a W5：交易本體抽到 runCancelRegistrationCore，區段改從核心起算
+      'async function runCancelRegistrationCore(',
       'exports.watchRegistrationCallableHealth'
     );
 
@@ -516,7 +517,8 @@ this.getCourseLinkedRegistrationOwnerUids = getCourseLinkedRegistrationOwnerUids
     const rosterSource = between(
       functionsSource,
       'exports.manageCourseLinkedRegistrationStatus = onCall(',
-      'exports.cancelRegistration = onCall('
+      // 3a W5：結尾錨點改到取消核心常數之前，區段內容與搬移前相同
+      'const ACCOUNT_DELETION_CANCEL_REASON'
     );
     const lifecycleSource = read('js/modules/event/event-manage-lifecycle.js');
     const waitlistSource = read('js/modules/event/event-manage-waitlist.js');
@@ -556,7 +558,8 @@ this.getCourseLinkedRegistrationOwnerUids = getCourseLinkedRegistrationOwnerUids
     const rosterSource = between(
       functionsSource,
       'exports.manageCourseLinkedRegistrationStatus = onCall(',
-      'exports.cancelRegistration = onCall('
+      // 3a W5：結尾錨點改到取消核心常數之前，區段內容與搬移前相同
+      'const ACCOUNT_DELETION_CANCEL_REASON'
     );
 
     expect(rosterSource).toContain('courseRosterOverride: nextStatus');

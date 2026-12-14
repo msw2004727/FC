@@ -273,7 +273,8 @@ describe("呼叫點契約", () => {
         expect(`${file}: ${m[1]}`).toMatch(/dedupKey: `regexp_\$\{[^}]+\}_\$\{[^}]+\}`/);
       }
     }
-    expect(calls).toBe(7);
+    // 3a W5：刪帳號取消入口的遞補者 +10 多一處（7 → 8）
+    expect(calls).toBe(8);
   });
 
   test("本人取消扣分帶 regexpcancel_ 去重鍵（與加分鍵分開）", () => {
