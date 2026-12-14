@@ -110,10 +110,10 @@ function defaultDocs(configOverrides) {
   };
 }
 
-function setup({ docs = defaultDocs(), secretValue = `reviewer:${PW}`, secretThrows = false, auth = {}, audit = {} } = {}) {
+function setup({ docs = defaultDocs(), secretValue = `reviewer:${PW}`, secretThrows = false, auth = {}, audit = {}, logger: loggerOverride } = {}) {
   const db = createDb(docs);
   const logs = [];
-  const logger = {
+  const logger = loggerOverride || {
     warn: (...args) => logs.push(['warn', ...args]),
     error: (...args) => logs.push(['error', ...args]),
     info: (...args) => logs.push(['info', ...args]),
@@ -469,6 +469,49 @@ describe('issueReviewerToken：限流', () => {
     expect(right).toEqual(wrong);
     expect(right).toMatchObject({ ok: false, code: 'resource-exhausted', message: 'Please try again later' });
     expect(ctx.authAdmin.tokens).toHaveLength(0);
+  });
+
+  test('沒有 IP 的連續失敗達上限後鎖定：正確密碼也回 resource-exhausted', async () => {
+    const ctx = setup();
+    const noIp = (data) => ({ data, rawRequest: { headers: {} } });
+    for (let i = 0; i < 5; i += 1) {
+      await expectGeneric(ctx.handler(noIp({ agentId: 'reviewer', password: PW_WRONG })));
+    }
+    const ipNoneDoc = ctx.db.docs.get('reviewerLoginThrottle/ip_none');
+    expect(ipNoneDoc).toBeDefined();
+    expect(ipNoneDoc.count).toBe(5);
+    expect(ipNoneDoc.lockedUntilMs).toBeGreaterThan(NOW);
+
+    const right = await outcomeOf(ctx.handler(noIp({ agentId: 'reviewer', password: PW })));
+    const wrong = await outcomeOf(ctx.handler(noIp({ agentId: 'reviewer', password: PW_WRONG })));
+    expect(right).toEqual(wrong);
+    expect(right).toMatchObject({ ok: false, code: 'resource-exhausted', message: 'Please try again later' });
+    expect(ctx.authAdmin.tokens).toHaveLength(0);
+  });
+
+  test('每日上限已滿後連續嘗試 3 次，只告警 1 次', async () => {
+    const dayKey = '20261215';
+    const docs = { ...defaultDocs(), [`reviewerLoginThrottle/daily_reviewer_${dayKey}`]: { count: 30 } };
+    const ctx = setup({ docs });
+    for (let i = 0; i < 3; i += 1) {
+      await expectGeneric(ctx.handler(req({ agentId: 'reviewer', password: PW }, `203.0.113.${90 + i}`)));
+    }
+    const alerts = ctx.logs.filter((l) => l[0] === 'error' && l[1] === DAILY_LIMIT_ALERT_MARK);
+    expect(alerts).toHaveLength(1);
+  });
+});
+
+describe('issueReviewerToken：logger 故障不影響回應', () => {
+  test('每次呼叫都丟錯的 logger：密碼錯仍回 permission-denied，密碼對仍能簽發', async () => {
+    const throwingLogger = {
+      warn: () => { throw new Error('logger boom'); },
+      error: () => { throw new Error('logger boom'); },
+      info: () => { throw new Error('logger boom'); },
+    };
+    const ctx = setup({ logger: throwingLogger });
+    await expectGeneric(ctx.handler(req({ agentId: 'reviewer', password: PW_WRONG })));
+    await expect(ctx.handler(req({ agentId: 'reviewer', password: PW }, '203.0.113.200')))
+      .resolves.toMatchObject({ customToken: TOKEN });
   });
 });
 

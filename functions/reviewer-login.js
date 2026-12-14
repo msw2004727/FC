@@ -94,20 +94,21 @@ function createIssueReviewerTokenHandler({
     let ipRef = null;
     let settlementStarted = false;
 
-    function log(reasonCode) {
+    function safeLog(level, ...args) {
       try {
-        logger.warn("[issueReviewerToken] denied", { reasonCode, ipHash });
+        const fn = logger && logger[level];
+        if (typeof fn === "function") fn.apply(logger, args);
       } catch {
         // 記錄器故障不改變結果。
       }
     }
 
+    function log(reasonCode) {
+      safeLog("warn", "[issueReviewerToken] denied", { reasonCode, ipHash });
+    }
+
     function alert(mark, reasonCode) {
-      try {
-        logger.error(mark, { reasonCode, ipHash });
-      } catch {
-        // 記錄器故障不改變結果。
-      }
+      safeLog("error", mark, { reasonCode, ipHash });
     }
 
     // setCustomUserClaims 對尚未存在的 Auth 使用者會丟 auth/user-not-found；第一次登入時先建（只帶 uid），
@@ -128,8 +129,8 @@ function createIssueReviewerTokenHandler({
     }
 
     async function reserveAttempt() {
-      if (!ipHash) return { throttled: false };
-      const ref = db.collection(REVIEWER_THROTTLE_COLLECTION).doc(`ip_${ipHash}`);
+      const ipKey = ipHash || "none";
+      const ref = db.collection(REVIEWER_THROTTLE_COLLECTION).doc(`ip_${ipKey}`);
       const limits = config.throttle.perIp;
       const result = await db.runTransaction(async (transaction) => {
         const snapshot = await transaction.get(ref);
@@ -303,7 +304,26 @@ function createIssueReviewerTokenHandler({
           .doc(`daily_${data.agentId}_${reviewerDayKey(nowMs)}`).get();
         const preRaw = preSnap.exists ? preSnap.data() : null;
         if (isPlainObject(preRaw) && safeCount(preRaw) >= preLimit) {
-          alert(DAILY_LIMIT_ALERT_MARK, "reviewer_daily_limit");
+          // 同一天同一帳號只告警一次：讀到已告警就直接拒絕，不再進交易。
+          if (preRaw.alerted !== true) {
+            const preRef = db.collection(REVIEWER_THROTTLE_COLLECTION)
+              .doc(`daily_${data.agentId}_${reviewerDayKey(nowMs)}`);
+            // 告警旗標寫入失敗只略過告警，不改變對外回應（只能是兩種錯誤碼之一）。
+            const shouldAlert = await db.runTransaction(async (transaction) => {
+              const snap2 = await transaction.get(preRef);
+              const raw2 = snap2.exists ? snap2.data() : null;
+              if (isPlainObject(raw2) && raw2.alerted === true) return false;
+              const txNowMs = now();
+              transaction.set(preRef, {
+                alerted: true,
+                alertedAtMs: txNowMs,
+                updatedAtMs: txNowMs,
+                expiresAt: new Date(txNowMs + REVIEWER_DAILY_DOC_TTL_MS),
+              }, { merge: true });
+              return true;
+            }).catch(() => false);
+            if (shouldAlert) alert(DAILY_LIMIT_ALERT_MARK, "reviewer_daily_limit");
+          }
           return await deny("reviewer_daily_limit");
         }
       } catch (error) {
@@ -364,8 +384,19 @@ function createIssueReviewerTokenHandler({
           const snapshot = await transaction.get(dailyRef);
           const raw = snapshot.exists ? snapshot.data() : null;
           const count = isPlainObject(raw) ? safeCount(raw) : 0;
-          if (count >= account.dailySuccessLimit) return { limited: true };
           const txNowMs = now();
+          if (count >= account.dailySuccessLimit) {
+            if (isPlainObject(raw) && raw.alerted === true) {
+              return { limited: true, shouldAlert: false };
+            }
+            transaction.set(dailyRef, {
+              alerted: true,
+              alertedAtMs: txNowMs,
+              updatedAtMs: txNowMs,
+              expiresAt: new Date(txNowMs + REVIEWER_DAILY_DOC_TTL_MS),
+            }, { merge: true });
+            return { limited: true, shouldAlert: true };
+          }
           transaction.set(dailyRef, {
             count: count + 1,
             updatedAtMs: txNowMs,
@@ -377,7 +408,7 @@ function createIssueReviewerTokenHandler({
         return await deny("reviewer_daily_count_failed");
       }
       if (daily.limited) {
-        alert(DAILY_LIMIT_ALERT_MARK, "reviewer_daily_limit");
+        if (daily.shouldAlert) alert(DAILY_LIMIT_ALERT_MARK, "reviewer_daily_limit");
         return await deny("reviewer_daily_limit");
       }
 
