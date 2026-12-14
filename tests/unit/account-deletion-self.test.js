@@ -1,0 +1,1050 @@
+"use strict";
+
+const fs = require("fs");
+const path = require("path");
+const crypto = require("crypto");
+const {
+  ACCOUNT_DELETION_SELF_OPTIONS,
+  SELF_ACTIONS,
+  REAUTH_MAX_AGE_MS,
+  SUBMIT_LIMITS,
+  LINE_NOTICE_ENABLED,
+  NOTICE_VERSION_RE,
+  CASE_ID_CHARSET,
+  ERROR_CODES,
+  publicStatusOf,
+  generateCaseId,
+  evaluateSubmitRate,
+  createAccountDeletionSelfHandler,
+} = require("../../functions/account-deletion-self");
+const {
+  transition,
+  RECORD_KEYS,
+} = require("../../functions/account-deletion-state");
+const { computeSeedCommitment } = require("../../functions/account-deletion-plan");
+const { taipeiDayKey } = require("../../functions/notification-fields");
+const { WEB_PUSH_COLLECTIONS } = require("../../functions/web-push-config");
+const { loadLocationTable } = require("../../functions/account-deletion-locations");
+
+const UID = "U_TEST_alice001";
+const OTHER_UID = "U_TEST_other001";
+const NOW = 1700000000000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const HOUR_MS = 60 * 60 * 1000;
+const NOW_SEC = NOW / 1000;
+const DAY_KEY = taipeiDayKey(NOW);
+const SEED = Buffer.alloc(32, 0xab).toString("hex");
+
+const FIELD_VALUE = Symbol("fieldValue");
+const FieldValue = {
+  serverTimestamp() { return { [FIELD_VALUE]: "serverTimestamp" }; },
+  increment(n) { return { [FIELD_VALUE]: "increment", n }; },
+  delete() { return { [FIELD_VALUE]: "delete" }; },
+};
+
+class FakeHttpsError extends Error {
+  constructor(code, message, details) {
+    super(message);
+    this.code = code;
+    this.details = details;
+  }
+}
+
+function deepClone(value) {
+  if (Array.isArray(value)) return value.map(deepClone);
+  if (value && typeof value === "object" && !value[FIELD_VALUE]) {
+    const out = {};
+    for (const [key, val] of Object.entries(value)) out[key] = deepClone(val);
+    return out;
+  }
+  return value;
+}
+
+function getByPath(obj, field) {
+  if (obj === null || obj === undefined || field === undefined || field === null) return undefined;
+  const parts = String(field).split(".");
+  let cur = obj;
+  for (const part of parts) {
+    if (cur === null || cur === undefined || typeof cur !== "object") return undefined;
+    cur = cur[part];
+  }
+  return cur;
+}
+
+function applyFields(db, current, fields, merge) {
+  const next = merge ? { ...current } : {};
+  const source = fields || {};
+  for (const [key, raw] of Object.entries(source)) {
+    if (raw && typeof raw === "object" && raw[FIELD_VALUE]) {
+      const kind = raw[FIELD_VALUE];
+      if (kind === "delete") {
+        delete next[key];
+      } else if (kind === "increment") {
+        const base = Number(next[key] || 0);
+        next[key] = base + Number(raw.n);
+      } else if (kind === "serverTimestamp") {
+        next[key] = db.serverTimestampValue;
+      }
+      continue;
+    }
+    next[key] = deepClone(raw);
+  }
+  return next;
+}
+
+function matchesWhere(db, docPath, clause) {
+  const fields = db.store.get(docPath) || {};
+  const value = getByPath(fields, clause.field);
+  if (clause.op === "==") return value === clause.value;
+  if (clause.op === "in") return Array.isArray(clause.value) && clause.value.includes(value);
+  if (clause.op === "array-contains") return Array.isArray(value) && value.includes(clause.value);
+  return false;
+}
+
+class DocRef {
+  constructor(db, docPath) {
+    this.db = db;
+    this.path = docPath;
+    const segments = docPath.split("/");
+    this.id = segments[segments.length - 1];
+  }
+
+  collection(name) {
+    return new CollectionRef(this.db, `${this.path}/${name}`);
+  }
+
+  async get() {
+    return this.db._docGet(this.path);
+  }
+
+  async update(data) {
+    this.db._applyWrite({ type: "update", path: this.path, data });
+  }
+
+  async create(data) {
+    this.db._applyWrite({ type: "create", path: this.path, data });
+  }
+
+  async delete() {
+    this.db._applyWrite({ type: "delete", path: this.path });
+  }
+
+  async set(data, opts) {
+    this.db._applyWrite({ type: "set", path: this.path, data, opts: opts || {} });
+  }
+}
+
+class Query {
+  constructor(db, spec) {
+    this.db = db;
+    this.spec = spec;
+  }
+
+  where(field, op, value) {
+    return new Query(this.db, {
+      ...this.spec,
+      wheres: [...this.spec.wheres, { field, op, value }],
+    });
+  }
+
+  limit(n) {
+    return new Query(this.db, { ...this.spec, limit: n });
+  }
+
+  async get() {
+    return this.db._queryGet(this.spec);
+  }
+}
+
+class CollectionRef extends Query {
+  constructor(db, collectionPath) {
+    super(db, { kind: "collection", path: collectionPath, wheres: [], limit: null });
+    this.collectionPath = collectionPath;
+  }
+
+  doc(id) {
+    return new DocRef(this.db, `${this.collectionPath}/${id}`);
+  }
+}
+
+function makeDocSnapshot(db, docPath) {
+  const fields = db.store.get(docPath);
+  const exists = fields !== undefined;
+  const id = docPath.split("/").pop();
+  const ref = new DocRef(db, docPath);
+  return {
+    exists,
+    id,
+    ref,
+    data() {
+      return exists ? deepClone(fields) : undefined;
+    },
+  };
+}
+
+function createFakeFirestore(initialData) {
+  const store = new Map();
+  for (const [docPath, fields] of Object.entries(initialData || {})) {
+    store.set(docPath, deepClone(fields));
+  }
+
+  const db = {
+    store,
+    writes: [],
+    calls: [],
+    failures: [],
+    transactionCount: 0,
+    onTransactionStart: null,
+    serverTimestampValue: NOW,
+  };
+
+  db._checkFailure = (info) => {
+    for (const failure of db.failures) {
+      if (failure.match(info)) throw failure.error;
+    }
+  };
+
+  db._applyWrite = (op) => {
+    const { type, path: docPath, data, opts } = op;
+    if (type === "delete") {
+      db._checkFailure({ type: "doc_delete", path: docPath });
+      store.delete(docPath);
+      db.writes.push({ type: "delete", path: docPath });
+      return;
+    }
+    if (type === "update") {
+      db._checkFailure({ type: "doc_update", path: docPath });
+      if (!store.has(docPath)) {
+        throw { code: "not-found", message: `No document to update: ${docPath}` };
+      }
+      const next = applyFields(db, store.get(docPath), data, true);
+      store.set(docPath, next);
+      db.writes.push({ type: "update", path: docPath, data });
+      return;
+    }
+    if (type === "create") {
+      db._checkFailure({ type: "doc_create", path: docPath });
+      if (store.has(docPath)) throw { code: 6, message: "ALREADY_EXISTS" };
+      const next = applyFields(db, {}, data, false);
+      store.set(docPath, next);
+      db.writes.push({ type: "create", path: docPath, data });
+      return;
+    }
+    if (type === "set") {
+      db._checkFailure({ type: "doc_set", path: docPath });
+      const merge = Boolean(opts && opts.merge === true);
+      const base = merge ? (store.get(docPath) || {}) : {};
+      const next = applyFields(db, base, data, merge);
+      store.set(docPath, next);
+      db.writes.push({ type: "set", path: docPath, data, opts: opts || {} });
+    }
+  };
+
+  db._matchingPaths = (spec) => {
+    const all = [...store.keys()].sort();
+    let paths;
+    if (spec.kind === "collection") {
+      const prefix = `${spec.path}/`;
+      paths = all.filter((docPath) => {
+        if (!docPath.startsWith(prefix)) return false;
+        return !docPath.slice(prefix.length).includes("/");
+      });
+    } else {
+      paths = all.filter((docPath) => {
+        const segments = docPath.split("/");
+        return segments.length >= 2 && segments[segments.length - 2] === spec.collection;
+      });
+    }
+    return paths.filter((docPath) => spec.wheres.every((clause) => matchesWhere(db, docPath, clause)));
+  };
+
+  db._queryGet = async (spec) => {
+    const info = {
+      type: "query_get",
+      collection: spec.kind === "collection" ? spec.path.split("/").pop() : spec.collection,
+      path: spec.kind === "collection" ? spec.path : null,
+      wheres: spec.wheres,
+      limit: spec.limit,
+    };
+    db.calls.push(info);
+    db._checkFailure(info);
+    let paths = db._matchingPaths(spec);
+    if (spec.limit !== null && spec.limit !== undefined) paths = paths.slice(0, spec.limit);
+    const docs = paths.map((docPath) => makeDocSnapshot(db, docPath));
+    return { docs, size: docs.length };
+  };
+
+  db._docGet = async (docPath) => {
+    const info = { type: "doc_get", path: docPath };
+    db.calls.push(info);
+    db._checkFailure(info);
+    return makeDocSnapshot(db, docPath);
+  };
+
+  db.collection = (collectionPath) => new CollectionRef(db, collectionPath);
+  db.collectionGroup = (name) => new Query(db, {
+    kind: "group",
+    collection: name,
+    wheres: [],
+    limit: null,
+  });
+
+  db.batch = () => {
+    const ops = [];
+    return {
+      set(ref, data, opts) { ops.push({ type: "set", path: ref.path, data, opts: opts || {} }); },
+      delete(ref) { ops.push({ type: "delete", path: ref.path }); },
+      update(ref, data) { ops.push({ type: "update", path: ref.path, data }); },
+      async commit() {
+        for (const op of ops) db._applyWrite(op);
+      },
+    };
+  };
+
+  db.runTransaction = async (fn) => {
+    db.transactionCount += 1;
+    const pending = [];
+    const tx = {
+      get: async (ref) => makeDocSnapshot(db, ref.path),
+      set: (ref, data, opts) => {
+        pending.push({ type: "set", path: ref.path, data, opts: opts || {} });
+      },
+      update: (ref, data) => {
+        pending.push({ type: "update", path: ref.path, data });
+      },
+    };
+    if (typeof db.onTransactionStart === "function") db.onTransactionStart(db);
+    const result = await fn(tx);
+    for (const op of pending) db._applyWrite(op);
+    return result;
+  };
+
+  return db;
+}
+
+function makeRecord(overrides = {}) {
+  return {
+    state: "cooling_off",
+    requestedAt: NOW - 100000,
+    summaryHash: null,
+    summaryIssuedAt: null,
+    executionStartedAt: null,
+    manualFrom: null,
+    withdrawnBy: null,
+    completedAt: null,
+    ...overrides,
+  };
+}
+
+function createLogger() {
+  const logger = {
+    records: [],
+    info(message, meta) { logger.records.push({ level: "info", message, meta }); },
+    warn(message, meta) { logger.records.push({ level: "warn", message, meta }); },
+    error(message, meta) { logger.records.push({ level: "error", message, meta }); },
+  };
+  return logger;
+}
+
+function makeHarness(options = {}) {
+  const data = {
+    "accountDeletionConfig/runtime": { enabled: true },
+    ...(options.data || {}),
+  };
+  if (options.enabled === false) delete data["accountDeletionConfig/runtime"];
+  const db = createFakeFirestore(data);
+  const logger = createLogger();
+  const randomValues = options.randomIntValues || [0, 1, 2, 3];
+  let randomIndex = 0;
+  const randomInt = jest.fn((min, max) => {
+    const value = randomValues[randomIndex % randomValues.length];
+    randomIndex += 1;
+    return min + (value % (max - min));
+  });
+  const randomBytes = jest.fn(() => Buffer.alloc(32, 0xab));
+  const loadTable = options.loadTable || (() => loadLocationTable());
+  const handler = createAccountDeletionSelfHandler({
+    db,
+    FieldValue,
+    FieldPath: { documentId: () => "__name__" },
+    HttpsError: FakeHttpsError,
+    logger,
+    now: () => NOW,
+    randomBytes,
+    randomInt,
+    loadTable,
+    hashFn: (text) => crypto.createHash("sha256").update(text).digest("hex"),
+  });
+  return { db, logger, handler, randomInt, randomBytes };
+}
+
+async function call(harness, request) {
+  try {
+    const result = await harness.handler(request);
+    return { result, error: null };
+  } catch (error) {
+    return { result: null, error };
+  }
+}
+
+function requestWith(uid, data, authTime = NOW_SEC) {
+  return {
+    auth: { uid, token: { auth_time: authTime } },
+    data,
+  };
+}
+
+function sha256Hex(text) {
+  return crypto.createHash("sha256").update(text).digest("hex");
+}
+
+function expectNoUidOrSeed(value) {
+  const text = JSON.stringify(value);
+  expect(text).not.toContain(UID);
+  expect(text).not.toContain(SEED);
+}
+
+describe("刪除帳號本人 Callable", () => {
+  test("未登入、未知動作、保留與 QA 帳號、開關關閉", async () => {
+    const h1 = makeHarness();
+    let r = await call(h1, { data: { action: "status" } });
+    expect(r.error.code).toBe("unauthenticated");
+    expect(r.error.message).toBe(ERROR_CODES.UNAUTHENTICATED);
+    expect(r.error.details.code).toBe(ERROR_CODES.UNAUTHENTICATED);
+
+    r = await call(h1, requestWith(UID, { action: "nope" }));
+    expect(r.error.code).toBe("invalid-argument");
+    expect(r.error.message).toBe(ERROR_CODES.UNKNOWN_ACTION);
+
+    const reservedUid = `U${"0".repeat(28)}0091`;
+    const qaUid = `U${"0".repeat(28)}0007`;
+    for (const uid of [reservedUid, qaUid]) {
+      const h = makeHarness();
+      const res = await call(h, requestWith(uid, { action: "status" }));
+      expect(res.error.code).toBe("permission-denied");
+      expect(res.error.message).toBe(ERROR_CODES.ACCOUNT_NOT_ELIGIBLE);
+    }
+
+    const off = makeHarness({ enabled: false });
+    for (const action of ["submit", "listMyComments"]) {
+      const res = await call(off, requestWith(UID, { action }));
+      expect(res.error.code).toBe("unavailable");
+      expect(res.error.message).toBe(ERROR_CODES.DISABLED);
+    }
+    const statusRes = await call(off, requestWith(UID, { action: "status" }));
+    expect(statusRes.error).toBeNull();
+    // 總開關關閉時本人仍可撤回
+    const withdrawRes = await call(off, requestWith(UID, { action: "withdraw" }));
+    expect(withdrawRes.error).toBeNull();
+    expect(statusRes.result.status).toBe("none");
+  });
+
+  test("送出參數與重新登入檢查", async () => {
+    const data = { action: "submit", confirm: true, noticeVersion: "v1-20231115" };
+    const cases = [
+      { token: {}, expected: ERROR_CODES.REAUTH_REQUIRED },
+      { token: { auth_time: NOW_SEC - 301 }, expected: ERROR_CODES.REAUTH_REQUIRED },
+      { token: { auth_time: NOW_SEC + 61 }, expected: ERROR_CODES.REAUTH_REQUIRED },
+    ];
+    for (const item of cases) {
+      const h = makeHarness();
+      const r = await call(h, { auth: { uid: UID, token: item.token }, data });
+      expect(r.error.code).toBe("failed-precondition");
+      expect(r.error.message).toBe(item.expected);
+      expect(h.db.writes.length).toBe(0);
+    }
+
+    for (const bad of [{ ...data, confirm: "true" }, { ...data, confirm: undefined }]) {
+      const h = makeHarness();
+      const r = await call(h, requestWith(UID, bad));
+      expect(r.error.code).toBe("invalid-argument");
+      expect(r.error.message).toBe(ERROR_CODES.INVALID_ARGUMENT);
+    }
+    for (const version of ["1-20231115", "v1234-20231115", "v1-2023111"]) {
+      const h = makeHarness();
+      const r = await call(h, requestWith(UID, { ...data, noticeVersion: version }));
+      expect(r.error.code).toBe("invalid-argument");
+      expect(r.error.message).toBe(ERROR_CODES.INVALID_ARGUMENT);
+    }
+  });
+
+  test("送出成功：寫入申請、每日計數、旗標、刪訂閱與佇列、站內信", async () => {
+    const h = makeHarness({
+      data: {
+        [`users/${UID}`]: { displayName: "Alice" },
+        [`${WEB_PUSH_COLLECTIONS.subscriptions}/sub1`]: { uid: UID },
+        [`${WEB_PUSH_COLLECTIONS.subscriptions}/sub2`]: { uid: UID },
+        [`${WEB_PUSH_COLLECTIONS.subscriptions}/sub3`]: { uid: OTHER_UID },
+        "linePushQueue/q1": { uid: UID, status: "pending" },
+        "linePushQueue/q2": { uid: UID, status: "pending" },
+        "linePushQueue/q3": { uid: UID, status: "sent" },
+        "linePushQueue/q4": { uid: OTHER_UID, status: "pending" },
+      },
+    });
+    const r = await call(h, requestWith(UID, {
+      action: "submit",
+      confirm: true,
+      noticeVersion: "v1-20231115",
+    }));
+    expect(r.error).toBeNull();
+    expect(r.result.created).toBe(true);
+
+    const expectedRecord = transition({ record: null, event: { type: "submit" }, nowMs: NOW }).record;
+    const stored = h.db.store.get(`accountDeletionRequests/${UID}`);
+    for (const key of RECORD_KEYS) expect(stored[key]).toEqual(expectedRecord[key]);
+    expect(stored.state).toBe("cooling_off");
+    expect(stored.requestedAt).toBe(NOW);
+    expect(stored.caseId).toMatch(/^DR-[0-9]{4}-[2-9A-HJ-NP-Z]{4}$/);
+    expect(stored.caseId).toBe(`DR-${DAY_KEY.slice(4)}-2345`);
+    expect(stored.seed).toBe(SEED);
+    expect(stored.seedCommitment).toBe(computeSeedCommitment({ seed: SEED, hashFn: sha256Hex }));
+    expect(stored.submitStamps).toEqual([NOW]);
+    expect(stored.noticeVersion).toBe("v1-20231115");
+    expect(stored.source).toBe("fcb");
+    expect(stored.schemaVersion).toBe(1);
+
+    expect(h.db.store.get(`accountDeletionLimits/daily-${DAY_KEY}`).count).toBe(1);
+    expect(h.db.store.get(`users/${UID}`).accountDeletionPending).toBe(true);
+    expect(h.db.store.has(`${WEB_PUSH_COLLECTIONS.subscriptions}/sub1`)).toBe(false);
+    expect(h.db.store.has(`${WEB_PUSH_COLLECTIONS.subscriptions}/sub2`)).toBe(false);
+    expect(h.db.store.has(`${WEB_PUSH_COLLECTIONS.subscriptions}/sub3`)).toBe(true);
+    expect(h.db.store.has("linePushQueue/q1")).toBe(false);
+    expect(h.db.store.has("linePushQueue/q2")).toBe(false);
+    expect(h.db.store.has("linePushQueue/q3")).toBe(true);
+    expect(h.db.store.has("linePushQueue/q4")).toBe(true);
+
+    const inboxPath = `users/${UID}/inbox/acctdel_${stored.caseId}_submitted`;
+    const inbox = h.db.store.get(inboxPath);
+    expect(inbox).toBeDefined();
+    expect(inbox.title).toBe("已收到刪除帳號申請");
+    expect(inbox.meta).toEqual({ caseId: stored.caseId });
+
+    expect(r.result.case.caseId).toBe(stored.caseId);
+    expect(r.result.case.status).toBe("submitted");
+    expect(r.result.case.canWithdraw).toBe(true);
+    expect(r.result.case.submittedAt).toBe(NOW);
+    expect(r.result.case.withdrawableUntil).toBe(NOW + 7 * DAY_MS);
+    expect(r.result.case.dueAt).toBe(NOW + 30 * DAY_MS);
+    expect(r.result.case.holdReason).toBeNull();
+    expectNoUidOrSeed(r.result);
+    expect(JSON.stringify(r.result)).not.toContain(stored.seedCommitment);
+  });
+
+  test("送出冪等：已有進行中案件不寫入", async () => {
+    const existing = makeRecord({ state: "cooling_off", requestedAt: NOW - 100000 });
+    const caseId = "DR-1115-2222";
+    const h = makeHarness({
+      data: {
+        [`accountDeletionRequests/${UID}`]: {
+          ...existing,
+          caseId,
+          seed: SEED,
+          seedCommitment: computeSeedCommitment({ seed: SEED, hashFn: sha256Hex }),
+          submitStamps: [NOW - 100000],
+          noticeVersion: "v1-20231115",
+          source: "fcb",
+          schemaVersion: 1,
+        },
+        [`accountDeletionLimits/daily-${DAY_KEY}`]: { count: 1 },
+      },
+    });
+    const r = await call(h, requestWith(UID, {
+      action: "submit",
+      confirm: true,
+      noticeVersion: "v1-20231115",
+    }));
+    expect(r.error).toBeNull();
+    expect(r.result.created).toBe(false);
+    expect(r.result.case.caseId).toBe(caseId);
+    expect(h.db.writes.length).toBe(0);
+    expect(h.db.store.get(`accountDeletionLimits/daily-${DAY_KEY}`).count).toBe(1);
+  });
+
+  test("限流：60 秒、24 小時 3 次、過期戳記與每日上限", async () => {
+    const base = {
+      [`accountDeletionRequests/${UID}`]: {
+        ...makeRecord({ state: "withdrawn", withdrawnBy: "self", requestedAt: NOW - 200000 }),
+        caseId: "DR-1115-2222",
+        submitStamps: [NOW - 30000],
+      },
+    };
+    let h = makeHarness({ data: base });
+    let r = await call(h, requestWith(UID, {
+      action: "submit",
+      confirm: true,
+      noticeVersion: "v1-20231115",
+    }));
+    expect(r.error.code).toBe("resource-exhausted");
+    expect(r.error.message).toBe(ERROR_CODES.RATE_LIMITED);
+    expect(h.db.writes.length).toBe(0);
+
+    h = makeHarness({
+      data: {
+        [`accountDeletionRequests/${UID}`]: {
+          ...makeRecord({ state: "withdrawn", withdrawnBy: "self", requestedAt: NOW - 200000 }),
+          caseId: "DR-1115-2222",
+          submitStamps: [NOW - 3 * HOUR_MS, NOW - 2 * HOUR_MS, NOW - 1 * HOUR_MS],
+        },
+      },
+    });
+    r = await call(h, requestWith(UID, {
+      action: "submit",
+      confirm: true,
+      noticeVersion: "v1-20231115",
+    }));
+    expect(r.error.message).toBe(ERROR_CODES.RATE_LIMITED);
+    expect(h.db.writes.length).toBe(0);
+
+    const oldStamp = NOW - 25 * HOUR_MS;
+    const recentStamp = NOW - 2 * HOUR_MS;
+    h = makeHarness({
+      data: {
+        [`accountDeletionRequests/${UID}`]: {
+          ...makeRecord({ state: "withdrawn", withdrawnBy: "self", requestedAt: NOW - 3 * DAY_MS }),
+          caseId: "DR-1115-2222",
+          submitStamps: [oldStamp, recentStamp],
+        },
+      },
+    });
+    r = await call(h, requestWith(UID, {
+      action: "submit",
+      confirm: true,
+      noticeVersion: "v1-20231115",
+    }));
+    expect(r.error).toBeNull();
+    expect(r.result.created).toBe(true);
+    const stored = h.db.store.get(`accountDeletionRequests/${UID}`);
+    expect(stored.submitStamps).toEqual([recentStamp, NOW]);
+    expect(stored.submitStamps).not.toContain(oldStamp);
+
+    h = makeHarness({
+      data: {
+        [`accountDeletionLimits/daily-${DAY_KEY}`]: { count: SUBMIT_LIMITS.dailyCap },
+      },
+    });
+    r = await call(h, requestWith(UID, {
+      action: "submit",
+      confirm: true,
+      noticeVersion: "v1-20231115",
+    }));
+    expect(r.error.code).toBe("resource-exhausted");
+    expect(r.error.message).toBe(ERROR_CODES.DAILY_CAP);
+    expect(h.db.writes.length).toBe(0);
+  });
+
+  test("撤回後再送：新案號、整份覆寫、冷靜期重算", async () => {
+    const oldCaseId = "DR-1115-2222";
+    const h = makeHarness({
+      data: {
+        [`accountDeletionRequests/${UID}`]: {
+          ...makeRecord({ state: "withdrawn", withdrawnBy: "self", requestedAt: NOW - 20 * HOUR_MS }),
+          caseId: oldCaseId,
+          seed: "cd".repeat(32),
+          seedCommitment: computeSeedCommitment({ seed: "cd".repeat(32), hashFn: sha256Hex }),
+          submitStamps: [NOW - 10 * HOUR_MS],
+          summary: { old: true },
+          summaryTableVersion: "old",
+        },
+      },
+    });
+    const r = await call(h, requestWith(UID, {
+      action: "submit",
+      confirm: true,
+      noticeVersion: "v1-20231115",
+    }));
+    expect(r.error).toBeNull();
+    expect(r.result.created).toBe(true);
+    const stored = h.db.store.get(`accountDeletionRequests/${UID}`);
+    expect(stored.caseId).toBe(`DR-${DAY_KEY.slice(4)}-2345`);
+    expect(stored.caseId).not.toBe(oldCaseId);
+    expect(stored.requestedAt).toBe(NOW);
+    expect(stored.summary).toBeUndefined();
+    expect(stored.summaryTableVersion).toBeUndefined();
+    expect(stored.submitStamps).toEqual([NOW - 10 * HOUR_MS, NOW]);
+    expect(stored.seed).toBe(SEED);
+  });
+
+  test("撤回：可撤回狀態、執行中不可撤回、無文件與已撤回不寫", async () => {
+    const withdrawable = [
+      makeRecord({ state: "cooling_off", requestedAt: NOW - 100000 }),
+      makeRecord({ state: "pending_duties", requestedAt: NOW - 8 * DAY_MS }),
+      makeRecord({
+        state: "awaiting_confirmation",
+        requestedAt: NOW - 8 * DAY_MS,
+        summaryHash: "c".repeat(64),
+        summaryIssuedAt: NOW - 1 * DAY_MS,
+      }),
+      makeRecord({
+        state: "manual_review",
+        manualFrom: "pending_duties",
+        requestedAt: NOW - 25 * DAY_MS,
+      }),
+    ];
+    for (const record of withdrawable) {
+      const caseId = "DR-1115-ABCD";
+      const h = makeHarness({
+        data: {
+          [`accountDeletionRequests/${UID}`]: { ...record, caseId, submitStamps: [NOW - 3 * DAY_MS] },
+          [`users/${UID}`]: { accountDeletionPending: true },
+        },
+      });
+      const r = await call(h, requestWith(UID, { action: "withdraw" }));
+      expect(r.error).toBeNull();
+      expect(r.result.withdrawn).toBe(true);
+      expect(r.result.case.status).toBe("withdrawn");
+      expect(r.result.case.canWithdraw).toBe(false);
+      expect(r.result.case.caseId).toBe(caseId);
+      const stored = h.db.store.get(`accountDeletionRequests/${UID}`);
+      expect(stored.state).toBe("withdrawn");
+      expect(stored.withdrawnBy).toBe("self");
+      expect(stored.manualFrom).toBeNull();
+      expect(stored.summaryHash).toBeNull();
+      expect(stored.summaryIssuedAt).toBeNull();
+      expect(stored.requestedAt).toBe(record.requestedAt);
+      expect(stored.caseId).toBe(caseId);
+      expect(stored.submitStamps).toEqual([NOW - 3 * DAY_MS]);
+      expect(h.db.store.get(`users/${UID}`).accountDeletionPending).toBeUndefined();
+      expect(h.db.store.has(`users/${UID}/inbox/acctdel_${caseId}_withdrawn`)).toBe(true);
+    }
+
+    const processingRecords = [
+      makeRecord({
+        state: "executing",
+        requestedAt: NOW - 10 * DAY_MS,
+        summaryHash: "b".repeat(64),
+        summaryIssuedAt: NOW - 2 * DAY_MS,
+        executionStartedAt: NOW - 1 * DAY_MS,
+      }),
+      makeRecord({
+        state: "manual_review",
+        manualFrom: "executing",
+        requestedAt: NOW - 10 * DAY_MS,
+        summaryHash: "b".repeat(64),
+        summaryIssuedAt: NOW - 2 * DAY_MS,
+        executionStartedAt: NOW - 1 * DAY_MS,
+      }),
+    ];
+    for (const record of processingRecords) {
+      const h = makeHarness({
+        data: {
+          [`accountDeletionRequests/${UID}`]: { ...record, caseId: "DR-1115-ABCD" },
+        },
+      });
+      const r = await call(h, requestWith(UID, { action: "withdraw" }));
+      expect(r.error.code).toBe("failed-precondition");
+      expect(r.error.message).toBe(ERROR_CODES.ALREADY_PROCESSING);
+      expect(h.db.writes.length).toBe(0);
+    }
+
+    const empty = makeHarness();
+    let r = await call(empty, requestWith(UID, { action: "withdraw" }));
+    expect(r.error).toBeNull();
+    expect(r.result.withdrawn).toBe(false);
+    expect(r.result.case.status).toBe("none");
+    expect(empty.db.writes.length).toBe(0);
+
+    const already = makeHarness({
+      data: {
+        [`accountDeletionRequests/${UID}`]: {
+          ...makeRecord({ state: "withdrawn", withdrawnBy: "self" }),
+          caseId: "DR-1115-ABCD",
+        },
+      },
+    });
+    r = await call(already, requestWith(UID, { action: "withdraw" }));
+    expect(r.result.withdrawn).toBe(false);
+    expect(r.result.case.status).toBe("withdrawn");
+    expect(r.result.case.caseId).toBe("DR-1115-ABCD");
+    expect(already.db.writes.length).toBe(0);
+  });
+
+  test("副作用失敗不影響主結果，logger.warn 不含 UID 原文", async () => {
+    const h = makeHarness({
+      data: {
+        [`users/${UID}`]: { displayName: "Alice" },
+        [`${WEB_PUSH_COLLECTIONS.subscriptions}/sub1`]: { uid: UID },
+      },
+    });
+    h.db.failures.push({
+      match: (info) => info.type === "doc_update" && info.path === `users/${UID}`,
+      error: { code: "boom", message: `fail ${UID}` },
+    });
+    h.db.failures.push({
+      match: (info) => info.type === "query_get" && info.collection === WEB_PUSH_COLLECTIONS.subscriptions,
+      error: { code: "boom", message: `fail ${UID}` },
+    });
+    const r = await call(h, requestWith(UID, {
+      action: "submit",
+      confirm: true,
+      noticeVersion: "v1-20231115",
+    }));
+    expect(r.error).toBeNull();
+    expect(r.result.created).toBe(true);
+    expect(h.logger.records.some((rec) => rec.level === "warn")).toBe(true);
+    const logged = JSON.stringify(h.logger.records);
+    expect(logged).not.toContain(UID);
+    expect(logged).toContain("U_");
+  });
+
+  test("status：狀態對照、期限與不寫入", async () => {
+    let h = makeHarness();
+    let r = await call(h, requestWith(UID, { action: "status" }));
+    expect(r.result.status).toBe("none");
+    expect(r.result.caseId).toBeNull();
+    expect(r.result.canWithdraw).toBe(false);
+    expect(h.db.writes.length).toBe(0);
+
+    const cooling = makeRecord({ state: "cooling_off", requestedAt: NOW - 100000 });
+    h = makeHarness({
+      data: {
+        [`accountDeletionRequests/${UID}`]: { ...cooling, caseId: "DR-1115-ABCD" },
+      },
+    });
+    r = await call(h, requestWith(UID, { action: "status" }));
+    expect(r.result.status).toBe("submitted");
+    expect(r.result.canWithdraw).toBe(true);
+    expect(r.result.withdrawableUntil).toBe(cooling.requestedAt + 7 * DAY_MS);
+    expect(r.result.dueAt).toBe(cooling.requestedAt + 30 * DAY_MS);
+
+    const pendingDuties = makeRecord({ state: "pending_duties", requestedAt: NOW - 8 * DAY_MS });
+    h = makeHarness({
+      data: {
+        [`accountDeletionRequests/${UID}`]: { ...pendingDuties, caseId: "DR-1115-ABCD" },
+      },
+    });
+    r = await call(h, requestWith(UID, { action: "status" }));
+    expect(r.result.status).toBe("on_hold");
+    expect(r.result.holdReason).toBe("duties_outstanding");
+
+    const executing = makeRecord({
+      state: "executing",
+      requestedAt: NOW - 10 * DAY_MS,
+      summaryHash: "b".repeat(64),
+      summaryIssuedAt: NOW - 2 * DAY_MS,
+      executionStartedAt: NOW - 1 * DAY_MS,
+    });
+    h = makeHarness({
+      data: {
+        [`accountDeletionRequests/${UID}`]: { ...executing, caseId: "DR-1115-ABCD" },
+      },
+    });
+    r = await call(h, requestWith(UID, { action: "status" }));
+    expect(r.result.status).toBe("processing");
+    expect(r.result.canWithdraw).toBe(false);
+    expect(h.db.writes.length).toBe(0);
+  });
+
+  test("listMyComments：僅本人留言與回覆、截斷、排序", async () => {
+    const longBody = "字".repeat(100);
+    const h = makeHarness({
+      data: {
+        "events/e1/comments/c1": {
+          authorUid: UID,
+          body: "  hello  ",
+          createdAt: { toMillis: () => 1000 },
+          deleted: false,
+        },
+        "events/e1/comments/c2": {
+          authorUid: OTHER_UID,
+          body: "not mine",
+          createdAt: 2000,
+        },
+        "events/e1/comments/c1/replies/r1": {
+          authorUid: UID,
+          body: longBody,
+          createdAt: 3000,
+          deleted: true,
+        },
+        "events/e1/comments/c1/replies/r2": {
+          authorUid: OTHER_UID,
+          body: "not mine",
+          createdAt: 4000,
+        },
+        "comments/c9": {
+          authorUid: UID,
+          body: "bad path",
+          createdAt: 5000,
+        },
+        "events/e2/comments/c3": {
+          authorUid: UID,
+          body: "no time",
+        },
+      },
+    });
+    const r = await call(h, requestWith(UID, { action: "listMyComments" }));
+    expect(r.error).toBeNull();
+    expect(r.result.truncated).toBe(false);
+    expect(r.result.items.length).toBe(3);
+    const reply = r.result.items[0];
+    expect(reply.kind).toBe("reply");
+    expect(reply.eventId).toBe("e1");
+    expect(reply.commentId).toBe("c1");
+    expect(reply.replyId).toBe("r1");
+    expect(reply.snippet.length).toBe(80);
+    expect(reply.deleted).toBe(true);
+    expect(reply.createdAtMs).toBe(3000);
+    const comment = r.result.items[1];
+    expect(comment.kind).toBe("comment");
+    expect(comment.eventId).toBe("e1");
+    expect(comment.commentId).toBe("c1");
+    expect(comment.replyId).toBeNull();
+    expect(comment.snippet).toBe("hello");
+    expect(comment.createdAtMs).toBe(1000);
+    expect(r.result.items[2].createdAtMs).toBeNull();
+
+    const many = {};
+    for (let i = 0; i < 101; i += 1) {
+      many[`events/e${i}/comments/c${i}`] = {
+        authorUid: UID,
+        body: `body ${i}`,
+        createdAt: i,
+      };
+    }
+    const h2 = makeHarness({ data: many });
+    const r2 = await call(h2, requestWith(UID, { action: "listMyComments" }));
+    expect(r2.result.truncated).toBe(true);
+    expect(r2.result.items.length).toBe(100);
+    expect(r2.result.items[0].createdAtMs).toBe(100);
+  });
+
+  test("純函式：publicStatusOf、generateCaseId、evaluateSubmitRate", () => {
+    expect(publicStatusOf(null)).toBe("none");
+    expect(publicStatusOf({ state: "cooling_off" })).toBe("submitted");
+    expect(publicStatusOf({ state: "pending_duties" })).toBe("on_hold");
+    expect(publicStatusOf({ state: "awaiting_confirmation" })).toBe("reviewing");
+    expect(publicStatusOf({ state: "manual_review", manualFrom: "pending_duties" })).toBe("on_hold");
+    expect(publicStatusOf({ state: "manual_review", manualFrom: "executing" })).toBe("processing");
+    expect(publicStatusOf({ state: "executing" })).toBe("processing");
+    expect(publicStatusOf({ state: "withdrawn" })).toBe("withdrawn");
+    expect(publicStatusOf({ state: "completed" })).toBe("none");
+    expect(publicStatusOf({ state: "other" })).toBe("none");
+
+    const values = [0, 1, 2, 3];
+    let index = 0;
+    const id = generateCaseId({
+      nowMs: NOW,
+      randomInt: () => {
+        const v = values[index];
+        index += 1;
+        return v;
+      },
+    });
+    expect(id).toBe(`DR-${DAY_KEY.slice(4)}-2345`);
+    expect(id).toMatch(/^DR-[0-9]{4}-[2-9A-HJ-NP-Z]{4}$/);
+    expect(CASE_ID_CHARSET.length).toBe(32);
+
+    expect(evaluateSubmitRate({ stamps: [], nowMs: NOW })).toEqual({ ok: true, recent: [] });
+    expect(evaluateSubmitRate({ stamps: [NOW - 25 * HOUR_MS, NOW - HOUR_MS], nowMs: NOW }))
+      .toEqual({ ok: true, recent: [NOW - HOUR_MS] });
+    expect(evaluateSubmitRate({ stamps: [NOW - 30000], nowMs: NOW }))
+      .toEqual({ ok: false, code: "RATE_LIMITED" });
+    expect(evaluateSubmitRate({ stamps: [NOW - 60000], nowMs: NOW }).ok).toBe(true);
+    expect(evaluateSubmitRate({
+      stamps: [NOW - 3 * HOUR_MS, NOW - 2 * HOUR_MS, NOW - HOUR_MS],
+      nowMs: NOW,
+    })).toEqual({ ok: false, code: "RATE_LIMITED" });
+    expect(evaluateSubmitRate({ stamps: [NOW + 1000], nowMs: NOW }).recent).toEqual([]);
+    expect(evaluateSubmitRate({ stamps: [NOW - 1000.5], nowMs: NOW }).recent).toEqual([]);
+  });
+
+  test("不洩漏：回應、錯誤與 logger 不含 UID 與 seed", async () => {
+    const h = makeHarness();
+    const r = await call(h, requestWith(UID, {
+      action: "submit",
+      confirm: true,
+      noticeVersion: "v1-20231115",
+    }));
+    expectNoUidOrSeed(r.result);
+    expectNoUidOrSeed(h.logger.records);
+
+    const h2 = makeHarness();
+    const bad = await call(h2, requestWith(UID, { action: "submit", confirm: false }));
+    expectNoUidOrSeed({ code: bad.error.code, message: bad.error.message, details: bad.error.details });
+    expectNoUidOrSeed(h2.logger.records);
+  });
+
+  test("冷啟動：頂層只 require crypto、account-deletion-config、notification-fields", () => {
+    const source = fs.readFileSync(
+      path.join(__dirname, "../../functions/account-deletion-self.js"),
+      "utf8"
+    );
+    const stripped = source
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/^\s*\/\/.*$/gm, "");
+    const requireLines = stripped.split("\n").filter((line) => line.includes("require("));
+    const topLevel = requireLines.filter((line) => !/^\s/.test(line));
+    expect(topLevel.length).toBe(3);
+    for (const line of topLevel) {
+      const allowed = line.includes('require("crypto")')
+        || line.includes('require("./account-deletion-config")')
+        || line.includes('require("./notification-fields")');
+      expect(allowed).toBe(true);
+    }
+    const lazyModules = [
+      "./account-deletion-state",
+      "./account-deletion-plan",
+      "./account-deletion-locations",
+      "./inbox-message-doc",
+      "./web-push-config",
+    ];
+    for (const mod of lazyModules) {
+      const lines = requireLines.filter((line) => line.includes(`require("${mod}")`));
+      expect(lines.length).toBeGreaterThan(0);
+      for (const line of lines) expect(/^\s/.test(line)).toBe(true);
+    }
+  });
+
+  test("選項凍結、LINE 預設關、缺依賴建立時丟錯", () => {
+    expect(ACCOUNT_DELETION_SELF_OPTIONS).toEqual({
+      region: "asia-east1",
+      minInstances: 0,
+      maxInstances: 5,
+      timeoutSeconds: 30,
+      memory: "256MiB",
+    });
+    expect(Object.isFrozen(ACCOUNT_DELETION_SELF_OPTIONS)).toBe(true);
+    expect(SELF_ACTIONS).toEqual(["status", "submit", "withdraw", "listMyComments"]);
+    expect(Object.isFrozen(SELF_ACTIONS)).toBe(true);
+    expect(REAUTH_MAX_AGE_MS).toBe(5 * 60 * 1000);
+    expect(SUBMIT_LIMITS).toEqual({ minIntervalMs: 60000, maxPer24h: 3, dailyCap: 50 });
+    expect(Object.isFrozen(SUBMIT_LIMITS)).toBe(true);
+    expect(LINE_NOTICE_ENABLED).toBe(false);
+    expect(NOTICE_VERSION_RE.test("v1-20231115")).toBe(true);
+    expect(NOTICE_VERSION_RE.test("v1234-20231115")).toBe(false);
+
+    const full = {
+      db: {},
+      FieldValue,
+      FieldPath: { documentId: () => "__name__" },
+      HttpsError: FakeHttpsError,
+      logger: createLogger(),
+      now: () => NOW,
+      randomBytes: () => Buffer.alloc(32, 0xab),
+      randomInt: () => 0,
+    };
+    expect(() => createAccountDeletionSelfHandler(full)).not.toThrow();
+    for (const key of Object.keys(full)) {
+      const deps = { ...full };
+      delete deps[key];
+      expect(() => createAccountDeletionSelfHandler(deps)).toThrow(TypeError);
+    }
+  });
+
+  test("index.js 接線：accountDeletionSelf／accountDeletionTick 匯出；LINE 收件人遇申請中旗標略過", () => {
+    const fs = require("fs");
+    const path = require("path");
+    const { loadFunctionsIndex } = require("./registration-callable-harness");
+    const { ACCOUNT_DELETION_TICK_OPTIONS } = require("../../functions/account-deletion-tick");
+    const loaded = loadFunctionsIndex({
+      stubs: {
+        "firebase-functions/v2/scheduler": { onSchedule: (options, handler) => Object.assign(handler, { __options: options }) },
+      },
+    });
+    expect(loaded.exports.accountDeletionSelf.__options).toEqual(ACCOUNT_DELETION_SELF_OPTIONS);
+    expect(loaded.exports.accountDeletionTick.__options).toEqual(ACCOUNT_DELETION_TICK_OPTIONS);
+    const src = fs.readFileSync(path.join(__dirname, "..", "..", "functions", "index.js"), "utf8");
+    const fnStart = src.indexOf("async function resolveLineNotificationRecipient(");
+    const fnBody = src.slice(fnStart, src.indexOf("\n}\n", fnStart));
+    expect(fnBody).toMatch(/accountDeletionPending === true\) return \{ skipped: "account_deletion_pending" \}/);
+  });
+});

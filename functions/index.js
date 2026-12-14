@@ -4613,6 +4613,8 @@ exports.enqueuePrivilegedLineNotification = onCall(
 async function resolveLineNotificationRecipient({ uid, category, source }) {
   const found = await findUserDocByUidOrLineUserId(uid);
   if (!found) return { skipped: "target_not_found" };
+  // 刪除帳號申請中（3a W3：送出即停 LINE 通知；撤回時伺服器清掉此旗標即恢復，不動 lineNotify 綁定）
+  if (found.data?.accountDeletionPending === true) return { skipped: "account_deletion_pending" };
 
   const lineNotify = (found.data && typeof found.data.lineNotify === "object")
     ? found.data.lineNotify
@@ -19797,6 +19799,11 @@ exports.cleanupLogRetention = onSchedule({ ...LOG_RETENTION_OPTIONS }, createCle
 
 // 刪除帳號站長後台（3a W2，目前只有 dryRun 試算）：核心在 account-deletion-admin.js，這裡只接線；總開關 accountDeletionConfig/runtime 讀不到即關。
 const { ACCOUNT_DELETION_ADMIN_OPTIONS, createAccountDeletionAdminHandler } = require("./account-deletion-admin");
+// 刪除帳號本人 Callable 與每 15 分鐘排程推進（3a W3）：核心在 account-deletion-self.js／account-deletion-tick.js，這裡只接線。
+const { ACCOUNT_DELETION_SELF_OPTIONS, createAccountDeletionSelfHandler } = require("./account-deletion-self");
+exports.accountDeletionSelf = onCall({ ...ACCOUNT_DELETION_SELF_OPTIONS }, createAccountDeletionSelfHandler({ db, FieldValue, FieldPath, HttpsError, logger, now: () => Date.now(), randomBytes: crypto.randomBytes, randomInt: crypto.randomInt }));
+const { ACCOUNT_DELETION_TICK_OPTIONS, createAccountDeletionTickHandler } = require("./account-deletion-tick");
+exports.accountDeletionTick = onSchedule({ ...ACCOUNT_DELETION_TICK_OPTIONS }, createAccountDeletionTickHandler({ db, FieldPath, logger, now: () => Date.now() }));
 exports.accountDeletionAdmin = onCall({ ...ACCOUNT_DELETION_ADMIN_OPTIONS }, createAccountDeletionAdminHandler({ db, FieldPath, HttpsError, logger, getStorage: getStorageAdmin, getAuth: () => authAdmin, getCallerRole: getCallerRoleWithFallback, getUserRole: getUserRoleFromFirestore }));
 
 Object.assign(exports, createSportsApiProScoreboardExports({
