@@ -1,0 +1,723 @@
+"use strict";
+
+const { deriveEventScopedAnonymousId } = require("./account-deletion-plan");
+const { eventStartMillis } = require("./noshow-v2-core");
+
+const DELETED_USER_DISPLAY_NAME = "已刪除的使用者";
+const DELETE_FIELD = Object.freeze({ __accountDeletionDeleteField: true });
+const DEIDENTIFY_STATUS = Object.freeze({
+  READY: "ready",
+  WAIT: "wait",
+  MANUAL: "manual",
+  BLOCKED: "blocked",
+  NOOP: "noop",
+});
+const POST_END_GRACE_MS = 6 * 60 * 60 * 1000;
+const IN_PROGRESS_MANUAL_MS = 7 * 24 * 60 * 60 * 1000;
+const COURSE_RESIDUE_LOCATION_IDS = Object.freeze([
+  "main.registrations.active",
+  "main.registrations.closed",
+  "main.registrations.course-owner",
+  "main.attendance-records",
+  "main.activity-records",
+  "main.teams.enrollments.self",
+  "main.teams.enrollments.reviewer",
+  "main.teams.students",
+  "main.teams.roster-snapshots",
+  "main.teams.session-event-links",
+  "main.edu-attendance.self",
+  "main.edu-attendance.agent",
+  "main.events.management",
+  "main.edu-course-migration-runs",
+]);
+
+const ANON_ID_PREFIX = "anon_";
+const HASH_RE = /^[0-9a-f]{64}$/;
+const TAIPEI_OFFSET_HOURS = 8;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+function text(value) {
+  return String(value == null ? "" : value).trim();
+}
+
+function hasValue(value) {
+  return value !== null && value !== undefined && String(value).trim() !== "";
+}
+
+function isPlainObject(value) {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+function hasOwn(obj, key) {
+  return !!obj && Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+// 不拿 DELETED_USER_DISPLAY_NAME 做任何比較（顧問 §3.1762）；名字類欄位有值就覆寫。重跑時本人欄位已換成匿名值，不會再被選到。
+function setIfChanged(patch, key, newValue, oldValue) {
+  if (newValue !== oldValue) patch[key] = newValue;
+}
+
+function hashChecked(hashFn, input) {
+  if (typeof hashFn !== "function") throw new TypeError("hashFn required");
+  const digest = hashFn(input);
+  if (typeof digest !== "string" || !HASH_RE.test(digest)) {
+    throw new TypeError("hashFn must return 64 lowercase hex chars");
+  }
+  return digest;
+}
+
+function eventEndMillis(raw) {
+  const start = eventStartMillis(raw);
+  if (start == null) return null;
+  const value = String(raw == null ? "" : raw).trim();
+  const tildeIndex = value.indexOf("~");
+  if (tildeIndex === -1) return start;
+  const endTimeMatch = value.slice(tildeIndex + 1).trim().match(/^(\d{1,2}):(\d{2})/);
+  if (!endTimeMatch) return start;
+  const dateMatch = value.match(/^(\d{4})[\/-](\d{1,2})[\/-](\d{1,2})/);
+  if (!dateMatch) return start;
+  const year = Number(dateMatch[1]);
+  const month = Number(dateMatch[2]);
+  const day = Number(dateMatch[3]);
+  const hour = Number(endTimeMatch[1]);
+  const minute = Number(endTimeMatch[2]);
+  if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return start;
+  let end = Date.UTC(year, month - 1, day, hour - TAIPEI_OFFSET_HOURS, minute);
+  if (end < start) end += DAY_MS;
+  return end;
+}
+
+function isCompanionRecord(data) {
+  return !!data && (text(data.participantType) === "companion" || hasValue(data.companionId));
+}
+
+function companionOriginalKey(data) {
+  const companionId = text(data && data.companionId);
+  if (companionId) return companionId;
+  const base = text(data && data.userId) || text(data && data.uid);
+  const companionName = data && data.companionName != null ? String(data.companionName) : "";
+  return `${base}_${companionName}`.trim();
+}
+
+function hasCourseFields(data) {
+  if (!data) return false;
+  return (
+    hasValue(data.courseStudentId)
+    || hasValue(data.courseStudentDocId)
+    || hasValue(data.courseStudentName)
+    || hasValue(data.courseLinkId)
+    || hasValue(data.linkedAttendanceKey)
+    || (Array.isArray(data.courseOwnerUids) && data.courseOwnerUids.length > 0)
+  );
+}
+
+function isEmptyCounts() {
+  return { events: 0, registrations: 0, attendanceRecords: 0, activityRecords: 0 };
+}
+
+function makeResult({
+  status,
+  reason = null,
+  eventDocId,
+  publicEventId,
+  waitUntilMs = null,
+  manualAfterMs = null,
+  writes = [],
+  counts = isEmptyCounts(),
+}) {
+  return {
+    status,
+    reason,
+    eventDocId,
+    publicEventId,
+    waitUntilMs,
+    manualAfterMs,
+    writes,
+    counts,
+  };
+}
+
+function hasAnyRelated({ uid, eventData, registrations, attendanceRecords, activityRecords }) {
+  if (eventData) {
+    if (
+      eventData.creatorUid === uid
+      || eventData.captainUid === uid
+      || eventData.ownerUid === uid
+      || eventData.courseEventDetailsUpdatedByUid === uid
+    ) return true;
+    if (Array.isArray(eventData.delegateUids) && eventData.delegateUids.some((value) => value === uid)) return true;
+    if (Array.isArray(eventData.delegates) && eventData.delegates.some((item) => item && item.uid === uid)) return true;
+  }
+  for (const item of registrations) {
+    const data = item && item.data ? item.data : {};
+    if (data.userId === uid || data.uid === uid || data.ownerUid === uid) return true;
+    if (Array.isArray(data.courseOwnerUids) && data.courseOwnerUids.some((value) => value === uid)) return true;
+  }
+  for (const item of attendanceRecords) {
+    const data = item && item.data ? item.data : {};
+    if (data.uid === uid || data.removedByUid === uid) return true;
+  }
+  for (const item of activityRecords) {
+    const data = item && item.data ? item.data : {};
+    if (data.uid === uid) return true;
+  }
+  return false;
+}
+
+function collectCompanionKeys({ uid, registrations, attendanceRecords, activityRecords }) {
+  const keys = new Set();
+  const add = (data) => {
+    if (!isCompanionRecord(data)) return;
+    const key = companionOriginalKey(data);
+    if (key) keys.add(key);
+  };
+  for (const item of registrations) {
+    const data = item && item.data ? item.data : {};
+    if (data.userId === uid || data.uid === uid || data.ownerUid === uid) add(data);
+  }
+  for (const item of attendanceRecords) {
+    const data = item && item.data ? item.data : {};
+    if (data.uid === uid) add(data);
+  }
+  for (const item of activityRecords) {
+    const data = item && item.data ? item.data : {};
+    if (data.uid === uid) add(data);
+  }
+  return keys;
+}
+
+function processRegistrations({
+  uid,
+  eventDocId,
+  registrations,
+  E,
+  companionAnon,
+  courseAnon,
+  partialBeforeStart,
+  writes,
+  counts,
+}) {
+  for (const item of registrations) {
+    if (!item) continue;
+    const data = item.data || {};
+    const isOwn = data.userId === uid || data.uid === uid || data.ownerUid === uid;
+    const status = text(data.status);
+    const isCancelledOrRemoved = status === "cancelled" || status === "removed";
+    const courseOwnerContains = Array.isArray(data.courseOwnerUids) && data.courseOwnerUids.some((value) => value === uid);
+
+    if (partialBeforeStart) {
+      if (!(isOwn && isCancelledOrRemoved)) continue;
+    } else if (!isOwn && !courseOwnerContains) {
+      continue;
+    }
+
+    const patch = {};
+    if (isOwn) {
+      if (data.userId === uid) setIfChanged(patch, "userId", E, data.userId);
+      if (data.uid === uid) setIfChanged(patch, "uid", E, data.uid);
+      if (data.ownerUid === uid) setIfChanged(patch, "ownerUid", E, data.ownerUid);
+      if (hasValue(data.userName)) setIfChanged(patch, "userName", DELETED_USER_DISPLAY_NAME, data.userName);
+      if (hasValue(data.name)) setIfChanged(patch, "name", DELETED_USER_DISPLAY_NAME, data.name);
+
+      if (isPlainObject(data.identitySnapshot)) {
+        const snapshot = data.identitySnapshot;
+        const changed = hasOwn(snapshot, "avatarUrl") || hasValue(snapshot.displayName);
+        if (changed) {
+          const nextSnapshot = { ...snapshot };
+          delete nextSnapshot.avatarUrl;
+          if (hasValue(nextSnapshot.displayName)) nextSnapshot.displayName = DELETED_USER_DISPLAY_NAME;
+          patch.identitySnapshot = nextSnapshot;
+        }
+      }
+
+      if (isCompanionRecord(data)) {
+        const key = companionOriginalKey(data);
+        const cmp = companionAnon(key);
+        patch.companionId = cmp;
+        if (hasValue(data.companionName)) {
+          setIfChanged(patch, "companionName", DELETED_USER_DISPLAY_NAME, data.companionName);
+        }
+      }
+
+      if (hasOwn(data, "displayBadges")) patch.displayBadges = DELETE_FIELD;
+      if (hasValue(data.requestId)) setIfChanged(patch, "requestId", E, data.requestId);
+
+      if (hasValue(data.courseStudentName)) {
+        setIfChanged(patch, "courseStudentName", DELETED_USER_DISPLAY_NAME, data.courseStudentName);
+      }
+      if (hasValue(data.courseStudentId)) setIfChanged(patch, "courseStudentId", courseAnon(data.courseStudentId), data.courseStudentId);
+      if (hasValue(data.courseStudentDocId)) setIfChanged(patch, "courseStudentDocId", courseAnon(data.courseStudentDocId), data.courseStudentDocId);
+      if (hasValue(data.linkedAttendanceKey)) {
+        setIfChanged(patch, "linkedAttendanceKey", courseAnon(data.linkedAttendanceKey), data.linkedAttendanceKey);
+      }
+    }
+
+    if (!partialBeforeStart && courseOwnerContains) {
+      let changed = false;
+      const next = data.courseOwnerUids.map((value) => {
+        if (value === uid) {
+          changed = true;
+          return E;
+        }
+        return value;
+      });
+      if (changed) patch.courseOwnerUids = next;
+    }
+
+    if (Object.keys(patch).length > 0) {
+      writes.push({ path: `events/${eventDocId}/registrations/${item.id}`, data: patch });
+      counts.registrations += 1;
+    }
+  }
+}
+
+function processAttendanceRecords({
+  uid,
+  eventDocId,
+  attendanceRecords,
+  E,
+  companionAnon,
+  courseAnon,
+  partialBeforeStart,
+  writes,
+  counts,
+}) {
+  for (const item of attendanceRecords) {
+    if (!item) continue;
+    const data = item.data || {};
+    const isOwn = data.uid === uid;
+    const isRemover = data.removedByUid === uid;
+
+    if (partialBeforeStart) {
+      if (!isOwn) continue;
+    } else if (!isOwn && !isRemover) {
+      continue;
+    }
+
+    const patch = {};
+    if (isOwn) {
+      setIfChanged(patch, "uid", E, data.uid);
+      if (hasValue(data.userName)) setIfChanged(patch, "userName", DELETED_USER_DISPLAY_NAME, data.userName);
+
+      if (isCompanionRecord(data)) {
+        const key = companionOriginalKey(data);
+        patch.companionId = companionAnon(key);
+        if (hasValue(data.companionName)) {
+          setIfChanged(patch, "companionName", DELETED_USER_DISPLAY_NAME, data.companionName);
+        }
+      }
+
+      if (hasValue(data.note)) setIfChanged(patch, "note", "", data.note);
+      if (hasValue(data.courseStudentName)) {
+        setIfChanged(patch, "courseStudentName", DELETED_USER_DISPLAY_NAME, data.courseStudentName);
+      }
+      if (hasValue(data.courseStudentId)) setIfChanged(patch, "courseStudentId", courseAnon(data.courseStudentId), data.courseStudentId);
+      if (hasValue(data.courseStudentDocId)) setIfChanged(patch, "courseStudentDocId", courseAnon(data.courseStudentDocId), data.courseStudentDocId);
+      if (hasValue(data.linkedAttendanceKey)) {
+        setIfChanged(patch, "linkedAttendanceKey", courseAnon(data.linkedAttendanceKey), data.linkedAttendanceKey);
+      }
+    }
+
+    if (isRemover) setIfChanged(patch, "removedByUid", E, data.removedByUid);
+
+    if (Object.keys(patch).length > 0) {
+      writes.push({ path: `events/${eventDocId}/attendanceRecords/${item.id}`, data: patch });
+      counts.attendanceRecords += 1;
+    }
+  }
+}
+
+function processActivityRecords({
+  uid,
+  eventDocId,
+  activityRecords,
+  E,
+  companionAnon,
+  courseAnon,
+  partialBeforeStart,
+  writes,
+  counts,
+}) {
+  for (const item of activityRecords) {
+    if (!item) continue;
+    const data = item.data || {};
+    if (data.uid !== uid) continue;
+    if (partialBeforeStart && text(data.status) !== "cancelled") continue;
+
+    const patch = {};
+    setIfChanged(patch, "uid", E, data.uid);
+
+    if (isCompanionRecord(data)) {
+      const key = companionOriginalKey(data);
+      patch.companionId = companionAnon(key);
+      if (hasValue(data.companionName)) {
+        setIfChanged(patch, "companionName", DELETED_USER_DISPLAY_NAME, data.companionName);
+      }
+    }
+
+    if (hasValue(data.courseStudentName)) {
+      setIfChanged(patch, "courseStudentName", DELETED_USER_DISPLAY_NAME, data.courseStudentName);
+    }
+    if (hasValue(data.courseStudentId)) setIfChanged(patch, "courseStudentId", courseAnon(data.courseStudentId), data.courseStudentId);
+    if (hasValue(data.courseStudentDocId)) setIfChanged(patch, "courseStudentDocId", courseAnon(data.courseStudentDocId), data.courseStudentDocId);
+    if (hasValue(data.linkedAttendanceKey)) {
+      setIfChanged(patch, "linkedAttendanceKey", courseAnon(data.linkedAttendanceKey), data.linkedAttendanceKey);
+    }
+
+    if (Object.keys(patch).length > 0) {
+      writes.push({ path: `events/${eventDocId}/activityRecords/${item.id}`, data: patch });
+      counts.activityRecords += 1;
+    }
+  }
+}
+
+function processEventDoc({
+  uid,
+  eventData,
+  E,
+  companionKeys,
+  companionAnon,
+}) {
+  const patch = {};
+  let misaligned = false;
+
+  if (eventData.creatorUid === uid) {
+    setIfChanged(patch, "creatorUid", E, eventData.creatorUid);
+    if (hasValue(eventData.creator)) setIfChanged(patch, "creator", DELETED_USER_DISPLAY_NAME, eventData.creator);
+    if (hasValue(eventData.creatorName)) setIfChanged(patch, "creatorName", DELETED_USER_DISPLAY_NAME, eventData.creatorName);
+    if (hasValue(eventData.contact)) setIfChanged(patch, "contact", "", eventData.contact);
+  }
+
+  if (eventData.captainUid === uid) setIfChanged(patch, "captainUid", E, eventData.captainUid);
+  if (eventData.ownerUid === uid) setIfChanged(patch, "ownerUid", E, eventData.ownerUid);
+  if (eventData.courseEventDetailsUpdatedByUid === uid) {
+    setIfChanged(patch, "courseEventDetailsUpdatedByUid", E, eventData.courseEventDetailsUpdatedByUid);
+  }
+
+  if (Array.isArray(eventData.delegateUids)) {
+    let changed = false;
+    const next = eventData.delegateUids.map((value) => {
+      if (value === uid) {
+        changed = true;
+        return E;
+      }
+      return value;
+    });
+    if (changed) patch.delegateUids = next;
+  }
+
+  if (Array.isArray(eventData.delegates)) {
+    let changed = false;
+    const next = eventData.delegates.map((entry) => {
+      if (!entry || text(entry.uid) !== uid) return entry;
+      const updated = { ...entry };
+      if (updated.uid !== E) {
+        updated.uid = E;
+        changed = true;
+      }
+      if (hasValue(entry.name)) {
+        updated.name = DELETED_USER_DISPLAY_NAME;
+        changed = true;
+      }
+      return changed ? updated : entry;
+    });
+    if (changed) patch.delegates = next;
+  }
+
+  const processWithUidArray = (withUidField, namesField) => {
+    const withUid = eventData[withUidField];
+    if (!Array.isArray(withUid)) return;
+    let arrayChanged = false;
+    let hasSelfOrCompanion = false;
+    const matchedIndices = new Set();
+
+    const nextWithUid = withUid.map((entry, index) => {
+      if (!entry || typeof entry !== "object") return entry;
+      const entryUid = text(entry.uid);
+      let anonValue = null;
+
+      if (entryUid === uid) {
+        hasSelfOrCompanion = true;
+        matchedIndices.add(index);
+        anonValue = E;
+      } else if (entryUid && companionKeys.has(entryUid)) {
+        hasSelfOrCompanion = true;
+        matchedIndices.add(index);
+        anonValue = companionAnon(entryUid);
+      }
+
+      if (!anonValue) return entry;
+
+      const updated = { ...entry };
+      let entryChanged = false;
+      if (updated.uid !== anonValue) {
+        updated.uid = anonValue;
+        entryChanged = true;
+      }
+      if (hasValue(entry.name)) {
+        updated.name = DELETED_USER_DISPLAY_NAME;
+        entryChanged = true;
+      }
+      if (entryChanged) {
+        arrayChanged = true;
+        return updated;
+      }
+      return entry;
+    });
+
+    if (arrayChanged) patch[withUidField] = nextWithUid;
+
+    const names = eventData[namesField];
+    if (Array.isArray(names)) {
+      if (names.length !== withUid.length) {
+        if (hasSelfOrCompanion) misaligned = true;
+      } else if (matchedIndices.size > 0) {
+        let namesChanged = false;
+        const nextNames = names.map((value, index) => {
+          if (matchedIndices.has(index)) {
+            namesChanged = true;
+            return DELETED_USER_DISPLAY_NAME;
+          }
+          return value;
+        });
+        if (namesChanged) patch[namesField] = nextNames;
+      }
+    }
+  };
+
+  processWithUidArray("participantsWithUid", "participants");
+  processWithUidArray("waitlistWithUid", "waitlistNames");
+
+  return { patch, misaligned };
+}
+
+function canMarkDeletionCompleted({ residueCounts } = {}) {
+  const counts = residueCounts && typeof residueCounts === "object" ? residueCounts : {};
+  const remaining = [];
+  for (const locationId of COURSE_RESIDUE_LOCATION_IDS) {
+    const value = hasOwn(counts, locationId) ? counts[locationId] : undefined;
+    if (!(Number.isInteger(value) && value >= 0 && value === 0)) {
+      remaining.push(locationId);
+    }
+  }
+  return { ok: remaining.length === 0, remaining };
+}
+
+function buildEventDeidentifyWrites({
+  uid,
+  seed,
+  hashFn,
+  nowMs,
+  event,
+  registrations,
+  attendanceRecords,
+  activityRecords,
+} = {}) {
+  if (typeof uid !== "string" || uid.trim() === "") throw new TypeError("uid must be a non-empty string");
+  if (!Number.isFinite(nowMs)) throw new TypeError("nowMs must be a finite number");
+  if (!event || typeof event !== "object") throw new TypeError("event required");
+  if (typeof event.docId !== "string" || event.docId.trim() === "") {
+    throw new TypeError("event.docId must be a non-empty string");
+  }
+  if (!Array.isArray(registrations)) throw new TypeError("registrations must be an array");
+  if (!Array.isArray(attendanceRecords)) throw new TypeError("attendanceRecords must be an array");
+  if (!Array.isArray(activityRecords)) throw new TypeError("activityRecords must be an array");
+
+  const eventDocId = event.docId;
+  const eventData = event.data && typeof event.data === "object" ? event.data : {};
+  const publicEventId = String(eventData.id || event.docId).trim();
+
+  const E = deriveEventScopedAnonymousId({ seed, eventId: publicEventId, hashFn });
+
+  if (!hasAnyRelated({ uid, eventData, registrations, attendanceRecords, activityRecords })) {
+    return makeResult({
+      status: DEIDENTIFY_STATUS.NOOP,
+      eventDocId,
+      publicEventId,
+    });
+  }
+
+  const start = eventStartMillis(eventData.date);
+  const end = eventEndMillis(eventData.date);
+  const statusText = text(eventData.status);
+  const terminal = statusText === "ended" || statusText === "cancelled";
+
+  if (!terminal && start == null) {
+    return makeResult({
+      status: DEIDENTIFY_STATUS.MANUAL,
+      reason: "unparsable_date",
+      eventDocId,
+      publicEventId,
+    });
+  }
+
+  let partialBeforeStart = false;
+
+  if (!terminal && nowMs < start) {
+    let hasActiveOwnRegistration = false;
+    let activeHasCourse = false;
+    for (const item of registrations) {
+      const data = item && item.data ? item.data : {};
+      const isOwn = data.userId === uid || data.uid === uid || data.ownerUid === uid;
+      if (!isOwn) continue;
+      const status = text(data.status);
+      if (status === "cancelled" || status === "removed") continue;
+      hasActiveOwnRegistration = true;
+      if (hasCourseFields(data)) activeHasCourse = true;
+      break;
+    }
+    if (hasActiveOwnRegistration) {
+      return makeResult({
+        status: DEIDENTIFY_STATUS.BLOCKED,
+        reason: activeHasCourse ? "course_registration_active" : "active_registration_remaining",
+        eventDocId,
+        publicEventId,
+      });
+    }
+
+    const hasNonCancelledActivity = activityRecords.some((item) => {
+      const data = item && item.data ? item.data : {};
+      return data.uid === uid && text(data.status) !== "cancelled";
+    });
+    if (hasNonCancelledActivity) {
+      return makeResult({
+        status: DEIDENTIFY_STATUS.BLOCKED,
+        reason: "active_registration_remaining",
+        eventDocId,
+        publicEventId,
+      });
+    }
+
+    partialBeforeStart = true;
+  } else if (!terminal && nowMs >= start) {
+    const manualAfterMs = end + IN_PROGRESS_MANUAL_MS;
+    if (nowMs >= manualAfterMs) {
+      return makeResult({
+        status: DEIDENTIFY_STATUS.MANUAL,
+        reason: "in_progress_overdue",
+        eventDocId,
+        publicEventId,
+        manualAfterMs,
+      });
+    }
+    return makeResult({
+      status: DEIDENTIFY_STATUS.WAIT,
+      reason: "in_progress",
+      eventDocId,
+      publicEventId,
+      waitUntilMs: end + POST_END_GRACE_MS,
+      manualAfterMs,
+    });
+  } else if (terminal && start != null && end != null && start <= nowMs && nowMs < end + POST_END_GRACE_MS) {
+    return makeResult({
+      status: DEIDENTIFY_STATUS.WAIT,
+      reason: "post_end_grace",
+      eventDocId,
+      publicEventId,
+      waitUntilMs: end + POST_END_GRACE_MS,
+      manualAfterMs: end + IN_PROGRESS_MANUAL_MS,
+    });
+  }
+
+  const companionKeys = collectCompanionKeys({ uid, registrations, attendanceRecords, activityRecords });
+  const companionCache = new Map();
+  const companionAnon = (key) => {
+    const safeKey = String(key == null ? "" : key);
+    if (companionCache.has(safeKey)) return companionCache.get(safeKey);
+    const input = `fc-anon-cmp-v1|${seed.length}:${seed}|evt:${publicEventId.length}:${publicEventId}|cmp:${safeKey.length}:${safeKey}`;
+    const value = ANON_ID_PREFIX + hashChecked(hashFn, input).slice(0, 32);
+    companionCache.set(safeKey, value);
+    return value;
+  };
+
+  const courseCache = new Map();
+  const courseAnon = (value) => {
+    const original = String(value == null ? "" : value);
+    if (courseCache.has(original)) return courseCache.get(original);
+    const input = `fc-anon-crs-v1|${seed.length}:${seed}|evt:${publicEventId.length}:${publicEventId}|crs:${original.length}:${original}`;
+    const anon = ANON_ID_PREFIX + hashChecked(hashFn, input).slice(0, 32);
+    courseCache.set(original, anon);
+    return anon;
+  };
+
+  const writes = [];
+  const counts = isEmptyCounts();
+
+  if (!partialBeforeStart) {
+    const eventResult = processEventDoc({
+      uid,
+      eventData,
+      E,
+      companionKeys,
+      companionAnon,
+    });
+    if (eventResult.misaligned) {
+      return makeResult({
+        status: DEIDENTIFY_STATUS.MANUAL,
+        reason: "roster_snapshot_misaligned",
+        eventDocId,
+        publicEventId,
+      });
+    }
+    if (Object.keys(eventResult.patch).length > 0) {
+      writes.push({ path: `events/${eventDocId}`, data: eventResult.patch });
+      counts.events = 1;
+    }
+  }
+
+  processRegistrations({
+    uid,
+    eventDocId,
+    registrations,
+    E,
+    companionAnon,
+    courseAnon,
+    partialBeforeStart,
+    writes,
+    counts,
+  });
+
+  processAttendanceRecords({
+    uid,
+    eventDocId,
+    attendanceRecords,
+    E,
+    companionAnon,
+    courseAnon,
+    partialBeforeStart,
+    writes,
+    counts,
+  });
+
+  processActivityRecords({
+    uid,
+    eventDocId,
+    activityRecords,
+    E,
+    companionAnon,
+    courseAnon,
+    partialBeforeStart,
+    writes,
+    counts,
+  });
+
+  return makeResult({
+    status: DEIDENTIFY_STATUS.READY,
+    eventDocId,
+    publicEventId,
+    writes,
+    counts,
+  });
+}
+
+module.exports = {
+  DELETED_USER_DISPLAY_NAME,
+  DELETE_FIELD,
+  DEIDENTIFY_STATUS,
+  POST_END_GRACE_MS,
+  IN_PROGRESS_MANUAL_MS,
+  COURSE_RESIDUE_LOCATION_IDS,
+  buildEventDeidentifyWrites,
+  eventEndMillis,
+  canMarkDeletionCompleted,
+};
