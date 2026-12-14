@@ -19795,6 +19795,10 @@ exports.cleanupPmAuditRetention = onSchedule(
 const { LOG_RETENTION_OPTIONS, createCleanupLogRetentionHandler } = require("./log-retention");
 exports.cleanupLogRetention = onSchedule({ ...LOG_RETENTION_OPTIONS }, createCleanupLogRetentionHandler({ db, FieldPath, logger }));
 
+// 刪除帳號站長後台（3a W2，目前只有 dryRun 試算）：核心在 account-deletion-admin.js，這裡只接線；總開關 accountDeletionConfig/runtime 讀不到即關。
+const { ACCOUNT_DELETION_ADMIN_OPTIONS, createAccountDeletionAdminHandler } = require("./account-deletion-admin");
+exports.accountDeletionAdmin = onCall({ ...ACCOUNT_DELETION_ADMIN_OPTIONS }, createAccountDeletionAdminHandler({ db, FieldPath, HttpsError, logger, getStorage: getStorageAdmin, getAuth: () => authAdmin, getCallerRole: getCallerRoleWithFallback, getUserRole: getUserRoleFromFirestore }));
+
 Object.assign(exports, createSportsApiProScoreboardExports({
   db,
   FieldValue,

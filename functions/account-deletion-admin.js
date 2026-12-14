@@ -1,0 +1,331 @@
+"use strict";
+
+/**
+ * 站長後台 Callable 核心（W2）。本卡只做 dryRun。
+ * 冷啟動規則：模組頂層只 require crypto 與 account-deletion-config；其他模組在第一次呼叫時才載入。
+ */
+
+const crypto = require("crypto");
+const {
+  ACCOUNT_DELETION_REQUESTS,
+  CASE_ID_RE,
+  readAccountDeletionEnabled,
+} = require("./account-deletion-config");
+
+const ACCOUNT_DELETION_ADMIN_OPTIONS = Object.freeze({
+  region: "asia-east1",
+  minInstances: 0,
+  maxInstances: 2,
+  timeoutSeconds: 120,
+  memory: "256MiB",
+});
+
+const WRITE_LIMIT = 5000;
+const ADMIN_ACTIONS = Object.freeze(["dryRun"]);
+const READ_ROLES = Object.freeze(["admin", "super_admin"]);
+const PRIVILEGED_TARGET_ROLES = Object.freeze(["admin", "super_admin"]);
+
+const ERROR_CODES = Object.freeze({
+  UNAUTHENTICATED: "UNAUTHENTICATED",
+  ADMIN_ONLY: "ADMIN_ONLY",
+  UNKNOWN_ACTION: "UNKNOWN_ACTION",
+  ACCOUNT_DELETION_DISABLED: "ACCOUNT_DELETION_DISABLED",
+  INVALID_CASE_ID: "INVALID_CASE_ID",
+  CASE_NOT_FOUND: "CASE_NOT_FOUND",
+  CASE_AMBIGUOUS: "CASE_AMBIGUOUS",
+  RESERVED_ACCOUNT: "RESERVED_ACCOUNT",
+  REQUEST_RECORD_INVALID: "REQUEST_RECORD_INVALID",
+  DELETION_IN_PROGRESS: "DELETION_IN_PROGRESS",
+  REQUEST_CLOSED: "REQUEST_CLOSED",
+  TARGET_PRIVILEGED: "TARGET_PRIVILEGED",
+  AUTH_LOOKUP_FAILED: "AUTH_LOOKUP_FAILED",
+  SNAPSHOT_FAILED: "SNAPSHOT_FAILED",
+  PLAN_INVALID: "PLAN_INVALID",
+  ISSUE_FAILED: "ISSUE_FAILED",
+});
+
+const HASH_RE = /^[0-9a-f]{64}$/;
+
+function sha256Hex(text) {
+  return crypto.createHash("sha256").update(text).digest("hex");
+}
+
+let lazyModules = null;
+
+function loadModules() {
+  if (lazyModules !== null) return lazyModules;
+  const locations = require("./account-deletion-locations");
+  const snapshot = require("./account-deletion-snapshot");
+  const plan = require("./account-deletion-plan");
+  const state = require("./account-deletion-state");
+  lazyModules = {
+    isExcludedUid: locations.isExcludedUid,
+    loadLocationTable: locations.loadLocationTable,
+    collectDeletionSnapshot: snapshot.collectDeletionSnapshot,
+    buildDeletionPlan: plan.buildDeletionPlan,
+    computePlanDigest: plan.computePlanDigest,
+    STEP_TYPES: plan.STEP_TYPES,
+    RECORD_KEYS: state.RECORD_KEYS,
+    validateRecord: state.validateRecord,
+    transition: state.transition,
+  };
+  return lazyModules;
+}
+
+function createAccountDeletionAdminHandler(deps = {}) {
+  // 依賴一律由接線端注入，缺任何一項就在建立時丟錯（不提供假的預設值，避免少接 Storage／Auth 時靜默少算或略過管理員檢查）。
+  for (const key of ["db", "FieldPath", "HttpsError", "logger", "getStorage", "getAuth", "getCallerRole", "getUserRole"]) {
+    if (!deps[key]) throw new TypeError(`createAccountDeletionAdminHandler: missing ${key}`);
+  }
+  const { db, FieldPath, HttpsError, getStorage, getAuth, getCallerRole, getUserRole } = deps;
+  const log = deps.logger;
+  const now = typeof deps.now === "function" ? deps.now : () => Date.now();
+  const hashFn = typeof deps.hashFn === "function" ? deps.hashFn : sha256Hex;
+  const projectId = deps.projectId !== undefined
+    ? deps.projectId
+    : (process.env.GCLOUD_PROJECT || process.env.GCP_PROJECT || "");
+  const loadTable = typeof deps.loadTable === "function"
+    ? deps.loadTable
+    : () => loadModules().loadLocationTable();
+
+  return async function handle(request) {
+    if (!request || !request.auth) {
+      throw new HttpsError("unauthenticated", ERROR_CODES.UNAUTHENTICATED);
+    }
+
+    const callerRole = await getCallerRole(request);
+    if (!READ_ROLES.includes(callerRole)) {
+      throw new HttpsError("permission-denied", ERROR_CODES.ADMIN_ONLY);
+    }
+
+    const data = request.data;
+    if (data === null || typeof data !== "object" || Array.isArray(data)
+      || !ADMIN_ACTIONS.includes(data.action)) {
+      throw new HttpsError("invalid-argument", ERROR_CODES.UNKNOWN_ACTION);
+    }
+
+    const enabled = await readAccountDeletionEnabled(db);
+    if (enabled !== true) {
+      throw new HttpsError("failed-precondition", ERROR_CODES.ACCOUNT_DELETION_DISABLED);
+    }
+
+    const caseId = data.caseId;
+    if (typeof caseId !== "string" || !CASE_ID_RE.test(caseId)) {
+      throw new HttpsError("invalid-argument", ERROR_CODES.INVALID_CASE_ID);
+    }
+
+    const requestSnap = await db.collection(ACCOUNT_DELETION_REQUESTS)
+      .where("caseId", "==", caseId)
+      .limit(2)
+      .get();
+    const requestDocs = requestSnap && Array.isArray(requestSnap.docs) ? requestSnap.docs : [];
+    if (requestDocs.length === 0) {
+      throw new HttpsError("not-found", ERROR_CODES.CASE_NOT_FOUND);
+    }
+    if (requestDocs.length > 1) {
+      throw new HttpsError("failed-precondition", ERROR_CODES.CASE_AMBIGUOUS);
+    }
+
+    const reqDoc = requestDocs[0];
+    const uid = reqDoc.id;
+    const reqRef = reqDoc.ref;
+    const reqData = reqDoc.data() || {};
+    const mods = loadModules();
+    const table = loadTable();
+
+    if (mods.isExcludedUid(uid, table)) {
+      throw new HttpsError("failed-precondition", ERROR_CODES.RESERVED_ACCOUNT);
+    }
+
+    const record = {};
+    for (const key of mods.RECORD_KEYS) record[key] = reqData[key];
+
+    const seedCommitment = reqData.seedCommitment;
+    if (mods.validateRecord(record) !== null
+      || typeof seedCommitment !== "string"
+      || !HASH_RE.test(seedCommitment)) {
+      throw new HttpsError("failed-precondition", ERROR_CODES.REQUEST_RECORD_INVALID);
+    }
+
+    const state = record.state;
+    if (state === "executing" || (state === "manual_review" && record.manualFrom === "executing")) {
+      throw new HttpsError("failed-precondition", ERROR_CODES.DELETION_IN_PROGRESS);
+    }
+    if (state === "completed" || state === "withdrawn") {
+      throw new HttpsError("failed-precondition", ERROR_CODES.REQUEST_CLOSED);
+    }
+
+    const targetRole = await getUserRole(uid);
+    if (PRIVILEGED_TARGET_ROLES.includes(targetRole)) {
+      throw new HttpsError("failed-precondition", ERROR_CODES.TARGET_PRIVILEGED);
+    }
+
+    let authUser = null;
+    try {
+      const auth = getAuth();
+      authUser = await auth.getUser(uid);
+    } catch (err) {
+      if (err && err.code === "auth/user-not-found") {
+        authUser = null;
+      } else {
+        throw new HttpsError("internal", ERROR_CODES.AUTH_LOOKUP_FAILED);
+      }
+    }
+    if (authUser && authUser.customClaims
+      && PRIVILEGED_TARGET_ROLES.includes(authUser.customClaims.role)) {
+      throw new HttpsError("failed-precondition", ERROR_CODES.TARGET_PRIVILEGED);
+    }
+
+    let snapshot;
+    try {
+      snapshot = await mods.collectDeletionSnapshot({
+        db,
+        storage: getStorage(),
+        FieldPath,
+        uid,
+        table,
+        projectId,
+      });
+    } catch (err) {
+      const errCode = err && err.code !== undefined && err.code !== null ? err.code : null;
+      log.error("[accountDeletionAdmin] snapshot failed", {
+        caseId,
+        locationId: err && err.locationId ? err.locationId : null,
+        code: errCode,
+      });
+      throw new HttpsError("internal", ERROR_CODES.SNAPSHOT_FAILED);
+    }
+
+    const planResult = mods.buildDeletionPlan({
+      locationTable: table.planTable,
+      snapshot: {
+        caseId,
+        uid,
+        counts: snapshot.counts,
+        activePenaltyCount: snapshot.activePenaltyCount,
+      },
+      seedCommitment,
+    });
+
+    if (!planResult || planResult.ok !== true) {
+      const reason = planResult && planResult.reason ? planResult.reason : null;
+      const detail = planResult && planResult.detail !== undefined ? planResult.detail : null;
+      log.error("[accountDeletionAdmin] plan invalid", { caseId, reason, detail });
+      throw new HttpsError("internal", ERROR_CODES.PLAN_INVALID);
+    }
+
+    const plan = planResult.plan;
+    const planDigest = mods.computePlanDigest(plan, hashFn);
+    let estimatedWrites = 0;
+    for (const step of plan.steps) {
+      if (step.type === mods.STEP_TYPES.LOCATION_ACTION && Number.isSafeInteger(step.count)) {
+        estimatedWrites += step.count;
+      }
+    }
+    const writeLimitExceeded = estimatedWrites > WRITE_LIMIT;
+
+    let issued = false;
+    let notIssuedReason = null;
+    // 有位置筆數到達查詢上限（cappedLocationIds）時筆數只是下限，不簽發摘要，避免站長確認的數字偏低。
+    const countCapped = snapshot.cappedLocationIds.length > 0;
+    const shouldIssue = record.state === "awaiting_confirmation"
+      && plan.executable === true
+      && !writeLimitExceeded
+      && !countCapped;
+
+    if (!shouldIssue) {
+      if (record.state !== "awaiting_confirmation") {
+        notIssuedReason = "state_not_awaiting_confirmation";
+      } else if (plan.executable !== true) {
+        notIssuedReason = "plan_not_executable";
+      } else if (writeLimitExceeded) {
+        notIssuedReason = "write_limit_exceeded";
+      } else {
+        notIssuedReason = "count_capped";
+      }
+    } else {
+      try {
+        const result = await db.runTransaction(async (tx) => {
+          const freshSnap = await tx.get(reqRef);
+          if (!freshSnap || freshSnap.exists !== true) {
+            return { issued: false, reason: "request_changed" };
+          }
+          const fresh = freshSnap.data() || {};
+          if (fresh.caseId !== caseId || fresh.seedCommitment !== seedCommitment) {
+            return { issued: false, reason: "request_changed" };
+          }
+          const freshRecord = {};
+          for (const key of mods.RECORD_KEYS) freshRecord[key] = fresh[key];
+
+          const tr = mods.transition({
+            record: freshRecord,
+            event: { type: "summary_issued", summaryHash: planDigest },
+            nowMs: now(),
+          });
+          if (!tr.ok) {
+            return { issued: false, reason: tr.reason };
+          }
+          tx.update(reqRef, {
+            summaryHash: tr.record.summaryHash,
+            summaryIssuedAt: tr.record.summaryIssuedAt,
+            summary: plan.summary,
+            summaryTableVersion: plan.tableVersion,
+            summaryEstimatedWrites: estimatedWrites,
+          });
+          return { issued: true, reason: null };
+        });
+
+        if (result && result.issued === true) {
+          issued = true;
+        } else {
+          issued = false;
+          notIssuedReason = result && result.reason ? result.reason : "request_changed";
+        }
+      } catch (err) {
+        const errCode = err && err.code !== undefined && err.code !== null ? err.code : null;
+        log.error("[accountDeletionAdmin] issue failed", { caseId, code: errCode });
+        throw new HttpsError("internal", ERROR_CODES.ISSUE_FAILED);
+      }
+    }
+
+    log.info("[accountDeletionAdmin] dryRun", {
+      caseId,
+      executable: plan.executable,
+      issued,
+      estimatedWrites,
+      stepCount: plan.steps.length,
+      queryCount: snapshot.queryCount,
+    });
+
+    return {
+      caseId,
+      state: record.state,
+      tableVersion: plan.tableVersion,
+      executable: plan.executable,
+      blockingReasons: plan.blockingReasons,
+      issued,
+      summaryHash: issued ? planDigest : null,
+      planDigest,
+      notIssuedReason: issued ? null : notIssuedReason,
+      estimatedWrites,
+      writeLimit: WRITE_LIMIT,
+      writeLimitExceeded,
+      summary: plan.summary,
+      scanLocationIds: snapshot.scanLocationIds,
+      uncountedLocationIds: snapshot.uncountedLocationIds,
+      delegatedLocationIds: snapshot.delegatedLocationIds,
+      cappedLocationIds: snapshot.cappedLocationIds,
+    };
+  };
+}
+
+module.exports = {
+  ACCOUNT_DELETION_ADMIN_OPTIONS,
+  WRITE_LIMIT,
+  ADMIN_ACTIONS,
+  READ_ROLES,
+  PRIVILEGED_TARGET_ROLES,
+  ERROR_CODES,
+  sha256Hex,
+  createAccountDeletionAdminHandler,
+};
