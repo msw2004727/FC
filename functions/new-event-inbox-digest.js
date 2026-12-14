@@ -33,6 +33,9 @@ const WRITE_CHUNK = 100;
 const WRITE_TIME_BUDGET_MS = 240 * 1000;
 // 實際執行時刻比預定時刻晚這麼多，log 標 late（排程延遲或手動補跑）。
 const LATE_AFTER_MS = 30 * 60 * 1000;
+// 當天 23:00 前不寄（第二輪審查 P2-A）：新活動展開 23:00 才停，太早執行會先寄出不完整的 ned_{當天}，
+// 晚上正式排程撞號後下午新增的行就補不回來。
+const EARLIEST_RUN_OFFSET_MS = 23 * 60 * 60 * 1000;
 const MAX_ITEMS_PER_DIGEST = 10;
 const TAIPEI_OFFSET_MS = 8 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -100,6 +103,10 @@ function createNewEventInboxDigestHandler({
       truncated: false, late: nowMs - baseMs > LATE_AFTER_MS,
     };
     const logRun = (outcome, reason) => logger.info(LOG_RUN, { outcome, reason: reason || "", ...stats });
+    if (nowMs < startMs + EARLIEST_RUN_OFFSET_MS) {
+      logRun("skipped", "too_early");
+      return;
+    }
 
     const linesByUid = new Map();
     try {
@@ -117,7 +124,7 @@ function createNewEventInboxDigestHandler({
           const data = doc.data() || {};
           if (data.source !== settings.WEB_PUSH_NEW_EVENT_SOURCE || data.kind !== settings.WEB_PUSH_NEW_EVENT_KIND) continue;
           const uid = typeof data.recipientUid === "string" ? data.recipientUid : "";
-          if (!uid || uid.includes("/")) continue;
+          if (!uid || uid.includes("/") || uid === "." || uid === "..") continue;
           stats.matched += 1;
           const list = linesByUid.get(uid) || [];
           list.push({ line: digestLineOf(data.title, data.body), at: toMillis(data.createdAt) });
@@ -125,11 +132,19 @@ function createNewEventInboxDigestHandler({
         }
         stats.queueRead += docs.length;
         if (docs.length < PAGE_SIZE) break;
+        cursor = docs[docs.length - 1];
         if (stats.queueRead >= maxQueueReads) {
-          stats.truncated = true;
+          // 剛好讀滿上限時多看 1 筆，後面沒資料就不算截斷（多 1 次讀取）。
+          const peek = await db.collection(settings.WEB_PUSH_COLLECTIONS.queue)
+            .where("createdAt", ">=", new Date(startMs))
+            .where("createdAt", "<", new Date(endMs))
+            .orderBy("createdAt", "asc")
+            .limit(1)
+            .startAfter(cursor)
+            .get();
+          stats.truncated = Array.isArray(peek.docs) && peek.docs.length > 0;
           break;
         }
-        cursor = docs[docs.length - 1];
       }
     } catch (error) {
       // 審查 P2-2：讀到一半出錯就整批不寫。固定 id＋create() 下，先寄出不完整的信會讓之後重跑補不回缺的行；
@@ -146,8 +161,10 @@ function createNewEventInboxDigestHandler({
       return;
     }
 
-    const time = formatTaipeiDateTime(nowMs);
-    const writeDigest = (uid, items) => {
+    // 顯示時間用預定時刻（排程延遲跨日也顯示預定那天）。
+    const time = formatTaipeiDateTime(baseMs);
+    // async：buildInboxMessageDoc 等同步丟錯也變成 rejected，allSettled 接得到，不會讓整批中斷。
+    const writeDigest = async (uid, items) => {
       items.sort((a, b) => (a.at || 0) - (b.at || 0));
       const doc = buildInboxMessageDoc({
         id: `ned_${dayKey}`,

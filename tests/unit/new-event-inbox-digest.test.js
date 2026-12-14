@@ -263,7 +263,7 @@ describe("new-event-inbox-digest", () => {
     for (let i = 0; i < digest.PAGE_SIZE * 2 + 3; i += 1) queue.push(newEventQ(uidOf(i), "football", DAY_START + 9 * HOUR + i));
     const world = fakeDb({ queue });
     const log = await run(world, T_2305, { maxQueueReads: digest.PAGE_SIZE });
-    expect(world.reads.pages).toBe(1);
+    expect(world.reads.pages).toBe(2); // 1 頁＋多看 1 筆確認後面還有
     expect(world.inbox.size).toBe(digest.PAGE_SIZE);
     expect(log.info).toHaveBeenCalledWith("[newEventInboxDigest] run", expect.objectContaining({
       outcome: "partial", reason: "truncated", truncated: true, queueRead: digest.PAGE_SIZE,
@@ -282,7 +282,69 @@ describe("new-event-inbox-digest", () => {
     const log = await run(world, late, { event: { scheduleTime: new Date(T_2305).toISOString() } });
     expect([...world.inbox.keys()]).toEqual([`${U1}/ned_${DAY_KEY}`]);
     expect(world.inbox.get(`${U1}/ned_${DAY_KEY}`).body).not.toContain("羽球");
+    expect(world.inbox.get(`${U1}/ned_${DAY_KEY}`).time).toBe("2026/12/14 23:05"); // 顯示預定時刻，不是隔天
     expect(log.info).toHaveBeenCalledWith("[newEventInboxDigest] run", expect.objectContaining({ late: true, written: 1 }));
+  });
+
+  test("剛好讀滿上限、後面沒資料：不算截斷", async () => {
+    const queue = [];
+    for (let i = 0; i < digest.PAGE_SIZE; i += 1) queue.push(newEventQ(uidOf(i), "football", DAY_START + 9 * HOUR + i));
+    const world = fakeDb({ queue });
+    const log = await run(world, T_2305, { maxQueueReads: digest.PAGE_SIZE });
+    expect(world.inbox.size).toBe(digest.PAGE_SIZE);
+    expect(log.info).toHaveBeenCalledWith("[newEventInboxDigest] run", expect.objectContaining({
+      outcome: "ok", reason: "", truncated: false,
+    }));
+  });
+
+  test("當天 23:00 前手動執行（帶 scheduleTime）：不寫、記 skipped/too_early；晚上正式排程仍完整寄出（第二輪 P2-A）", async () => {
+    const U1 = "U" + "1".repeat(32);
+    const world = fakeDb({
+      queue: [newEventQ(U1, "football", DAY_START + 9 * HOUR), newEventQ(U1, "badminton", DAY_START + 18 * HOUR)],
+    });
+    const noon = DAY_START + 15 * HOUR;
+    const early = await run(world, noon, { event: { scheduleTime: new Date(noon).toISOString() } });
+    expect(world.inbox.size).toBe(0);
+    expect(world.reads.pages).toBe(0);
+    expect(early.info).toHaveBeenCalledWith("[newEventInboxDigest] run", expect.objectContaining({ outcome: "skipped", reason: "too_early" }));
+    const log = await run(world, T_2305, { event: { scheduleTime: new Date(T_2305).toISOString() } });
+    const body = world.inbox.get(`${U1}/ned_${DAY_KEY}`).body;
+    expect(body).toContain("足球");
+    expect(body).toContain("羽球");
+    expect(log.info).toHaveBeenCalledWith("[newEventInboxDigest] run", expect.objectContaining({ outcome: "ok", written: 1 }));
+  });
+
+  test("沒有 scheduleTime 且在 23:00 前：同樣不寫；23:00 起才寫", async () => {
+    const U1 = "U" + "1".repeat(32);
+    const world = fakeDb({ queue: [newEventQ(U1, "football", DAY_START + 9 * HOUR)] });
+    const log = await run(world, DAY_START + 23 * HOUR - 1);
+    expect(world.inbox.size).toBe(0);
+    expect(log.info).toHaveBeenCalledWith("[newEventInboxDigest] run", expect.objectContaining({ outcome: "skipped", reason: "too_early" }));
+    await run(world, DAY_START + 23 * HOUR);
+    expect(world.inbox.size).toBe(1);
+  });
+
+  test("寫入失敗的人重跑可補齊；已寄的人只撞號", async () => {
+    const U1 = "U" + "1".repeat(32);
+    const U2 = "U" + "2".repeat(32);
+    const failCreateFor = new Set([U2]);
+    const world = fakeDb({
+      queue: [newEventQ(U1, "football", DAY_START + 9 * HOUR), newEventQ(U2, "football", DAY_START + 9 * HOUR)],
+      failCreateFor,
+    });
+    await run(world);
+    expect(world.inbox.size).toBe(1);
+    failCreateFor.clear();
+    const log = await run(world);
+    expect([...world.inbox.keys()].sort()).toEqual([`${U1}/ned_${DAY_KEY}`, `${U2}/ned_${DAY_KEY}`]);
+    expect(log.info).toHaveBeenCalledWith("[newEventInboxDigest] run", expect.objectContaining({ outcome: "ok", written: 1, deduped: 1 }));
+  });
+
+  test("收件人 uid 是 . 或 .. 直接略過", async () => {
+    const world = fakeDb({ queue: [newEventQ(".", "football", DAY_START + 9 * HOUR), newEventQ("..", "football", DAY_START + 9 * HOUR)] });
+    const log = await run(world);
+    expect(world.inbox.size).toBe(0);
+    expect(log.info).toHaveBeenCalledWith("[newEventInboxDigest] run", expect.objectContaining({ matched: 0, reason: "empty" }));
   });
 
   test("index.js 接線（比照 T-NE-81）", () => {
