@@ -4156,8 +4156,10 @@ service cloud.firestore {
       allow read, write: if false;
     }
     // collectionGroup wildcard rules（僅 read，供 Phase 3 collectionGroup 查詢使用）
+    // 3b 示範活動（顧問 §3.1760）：未過期的審查帳號只可讀 userId 等於自己的報名（FC-B 以 where userId == uid 查本場與全歷史）。
+    // 這條遞迴比對也涵蓋 events/{eventId}/registrations 的單筆與單場查詢；全歷史是 collectionGroup，路徑條件證明不了，所以不加活動 id 限制。
     match /{path=**}/registrations/{regId} {
-      allow read: if reviewOk() && (request.auth != null);
+      allow read: if (reviewOk() && (request.auth != null)) || (reviewerLive() && resource.data.userId == request.auth.uid);
     }
     match /{path=**}/attendanceRecords/{recId} {
       allow read: if reviewOk() && (request.auth != null);

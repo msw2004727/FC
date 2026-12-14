@@ -5,6 +5,7 @@
 //   gated      reviewOk() && (...)：審查帳號一律拒
 //   whitelist  (reviewOk() || reviewerLive()) && (...)：未過期的審查帳號可以
 //   r1self     (reviewOk() && (...)) || (reviewerLive() && isOwner(x))：讀取只留本人
+//   r1selfdoc  (reviewOk() && (...)) || (reviewerLive() && resource.data.userId == request.auth.uid)：讀取只留 userId 是本人的文件
 //   open       其他（沒有審查條件）
 const READ_OPS = ['read', 'get', 'list'];
 const WRITE_OPS = ['write', 'create', 'update', 'delete'];
@@ -40,6 +41,7 @@ function classify(cond) {
   if (bare === 'true') return 'public';
   if (bare.startsWith('(reviewOk() || reviewerLive()) && (')) return 'whitelist';
   if (bare.startsWith('(reviewOk() && (') && /\) \|\| \(reviewerLive\(\) && isOwner\([A-Za-z]+\)\)$/.test(bare)) return 'r1self';
+  if (bare.startsWith('(reviewOk() && (') && /\) \|\| \(reviewerLive\(\) && resource\.data\.userId == request\.auth\.uid\)$/.test(bare)) return 'r1selfdoc';
   if (bare.startsWith('reviewOk() && (')) return 'gated';
   return 'open';
 }
