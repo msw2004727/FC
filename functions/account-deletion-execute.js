@@ -29,9 +29,13 @@ let lazyModules = null;
 function loadModules() {
   if (lazyModules !== null) return lazyModules;
   const state = require("./account-deletion-state");
+  const stats = require("./user-attendance-stats");
   lazyModules = {
     RECORD_KEYS: state.RECORD_KEYS,
     transition: state.transition,
+    STATS_QUEUE_COLLECTION: stats.QUEUE_COLLECTION,
+    STATS_SUMMARY_COLLECTION: stats.SUMMARY_COLLECTION,
+    STATS_HOLD_FIELD: stats.ACCOUNT_DELETION_HOLD_FIELD,
   };
   return lazyModules;
 }
@@ -143,6 +147,15 @@ function createAccountDeletionExecutor(deps = {}) {
       if (snap && snap.exists === true) {
         await userRef.update({ accountDeletionExecuting: true });
       }
+    } catch (error) {
+      return { ok: false, step: "step1_lockout", code: getErrorCode(error) };
+    }
+
+    // 卡 C（顧問 §3.1764）：統計佇列封鎖標記在步驟 ① 設上（步驟 ③ 才開始改資料，中間至少 65 分鐘）；merge 寫入，重跑冪等。
+    try {
+      const mods = loadModules();
+      await db.collection(mods.STATS_QUEUE_COLLECTION).doc(uid)
+        .set({ [mods.STATS_HOLD_FIELD]: true }, { merge: true });
     } catch (error) {
       return { ok: false, step: "step1_lockout", code: getErrorCode(error) };
     }
@@ -343,7 +356,23 @@ function createAccountDeletionExecutor(deps = {}) {
   };
 }
 
+/**
+ * 卡 C：刪除完成時清統計（供 W7 接線）。兩筆刪除要放在同一個 batch，且排在殘留掃描確認去識別完成之後：
+ * 先刪統計文件、再刪帶封鎖標記的佇列文件；兩者同批提交，中間不會有「標記已消失、統計又被重算寫回」的空檔。
+ */
+function buildStatsCleanupBatch(uid) {
+  if (typeof uid !== "string" || uid.length === 0 || uid.includes("/")) {
+    throw new TypeError("buildStatsCleanupBatch: invalid uid");
+  }
+  const mods = loadModules();
+  return [
+    { op: "delete", path: `${mods.STATS_SUMMARY_COLLECTION}/${uid}` },
+    { op: "delete", path: `${mods.STATS_QUEUE_COLLECTION}/${uid}` },
+  ];
+}
+
 module.exports = {
+  buildStatsCleanupBatch,
   EXEC_CURSORS,
   TOKEN_DRAIN_MS,
   EXEC_LEASE_MS,

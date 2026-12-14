@@ -92,6 +92,7 @@ function loadModules() {
   const execute = require("./account-deletion-execute");
   const inbox = require("./inbox-message-doc");
   const notificationFields = require("./notification-fields");
+  const stats = require("./user-attendance-stats");
   lazyModules = {
     isExcludedUid: locations.isExcludedUid,
     loadLocationTable: locations.loadLocationTable,
@@ -107,6 +108,9 @@ function loadModules() {
     OWNER_CANCEL_LEASE_HOLDER: execute.OWNER_CANCEL_LEASE_HOLDER,
     buildInboxMessageDoc: inbox.buildInboxMessageDoc,
     formatTaipeiDateTime: notificationFields.formatTaipeiDateTime,
+    STATS_QUEUE_COLLECTION: stats.QUEUE_COLLECTION,
+    STATS_HOLD_FIELD: stats.ACCOUNT_DELETION_HOLD_FIELD,
+    enqueueUserAttendanceStats: stats.enqueueUserAttendanceStats,
   };
   return lazyModules;
 }
@@ -187,7 +191,26 @@ function createAccountDeletionAdminHandler(deps = {}) {
       }
     }
 
-    async function finishSuccess() {
+    async function finishSuccess({ releaseStatsHold = false } = {}) {
+      // 卡 C（顧問 §3.1764）：執行中取消時移除統計佇列封鎖標記，並補排一次重算；執行前取消不曾設標記，不多寫。
+      if (releaseStatsHold) {
+        try {
+          await db.collection(mods.STATS_QUEUE_COLLECTION).doc(uid)
+            .set({ [mods.STATS_HOLD_FIELD]: FieldValue.delete() }, { merge: true });
+          await mods.enqueueUserAttendanceStats({
+            db,
+            FieldValue,
+            uids: [uid],
+            reason: "account_deletion_cancelled",
+          });
+        } catch (error) {
+          log.error("[accountDeletionAdmin] cancel stats hold release failed", {
+            caseId,
+            code: error && error.code !== undefined ? error.code : null,
+          });
+        }
+      }
+
       try {
         const userRef = db.collection("users").doc(uid);
         const snap = await userRef.get();
@@ -517,7 +540,7 @@ function createAccountDeletionAdminHandler(deps = {}) {
         };
       }
 
-      await finishSuccess();
+      await finishSuccess({ releaseStatsHold: true });
       return {
         caseId,
         action: "cancel",

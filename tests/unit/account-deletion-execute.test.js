@@ -16,6 +16,7 @@ const CASE_ID = "DR-1210-ABCD";
 const REQUEST_PATH = `accountDeletionRequests/${UID}`;
 const GRANTS_PATH = `userPermissionGrants/${UID}`;
 const USER_PATH = `users/${UID}`;
+const QUEUE_PATH = `userAttendanceStatsQueue/${UID}`;
 const DELETE_SENTINEL = Symbol("fieldDelete");
 
 const RECORD_KEYS = [
@@ -46,6 +47,19 @@ class FakeDocRef {
     return Promise.resolve(this.db.snapshot(this.path));
   }
 
+  set(data, options) {
+    this.db.beforeOperation("set", this.path);
+    const merge = !!(options && options.merge);
+    const current = this.db.store.get(this.path);
+    const base = merge && current !== undefined ? clone(current) : {};
+    for (const [key, value] of Object.entries(data || {})) {
+      if (value === DELETE_SENTINEL) delete base[key];
+      else base[key] = value;
+    }
+    this.db.store.set(this.path, base);
+    return Promise.resolve();
+  }
+
   update(data) {
     this.db.beforeOperation("update", this.path);
     this.db.applyUpdate(this.path, data);
@@ -66,6 +80,7 @@ class FakeFirestore {
       get: new Map(),
       update: new Map(),
       delete: new Map(),
+      set: new Map(),
     };
     this.onTransactionCommit = null;
     this.transactionCount = 0;
@@ -210,6 +225,7 @@ describe("account-deletion-execute", () => {
 
     expect(db.getDoc(GRANTS_PATH)).toBeUndefined();
     expect(db.getDoc(USER_PATH)).toMatchObject({ accountDeletionExecuting: true });
+    expect(db.getDoc(QUEUE_PATH)).toEqual({ accountDeletionHold: true });
 
     const data = db.getDoc(REQUEST_PATH);
     expect(data.execCursor).toBe(EXEC_CURSORS.STEP2_WAIT);

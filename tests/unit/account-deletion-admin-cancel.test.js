@@ -31,6 +31,7 @@ const SERVER_TS = "SERVER_TS";
 const FieldValue = {
   delete: () => DELETE_SENTINEL,
   serverTimestamp: () => SERVER_TS,
+  increment: (n) => ({ increment: n }),
 };
 
 class FakeHttpsError extends Error {
@@ -52,8 +53,20 @@ class FakeDocRef {
     return Promise.resolve(this.db.snapshot(this.path));
   }
 
-  set(data) {
-    this.db.setByPath(this.path, data);
+  set(data, options) {
+    const merge = !!(options && options.merge);
+    const current = this.db.store.get(this.path);
+    const next = merge && current !== undefined ? structuredClone(current) : {};
+    for (const [key, value] of Object.entries(data || {})) {
+      if (value === DELETE_SENTINEL) delete next[key];
+      else if (value && typeof value === "object" && "increment" in value) {
+        const prev = typeof next[key] === "number" ? next[key] : 0;
+        next[key] = prev + value.increment;
+      } else {
+        next[key] = structuredClone(value);
+      }
+    }
+    this.db.setByPath(this.path, next);
     return Promise.resolve();
   }
 
@@ -186,6 +199,20 @@ class FakeFirestore {
       },
       limit(value) {
         return new FakeQuery(db, name).limit(value);
+      },
+    };
+  }
+
+  batch() {
+    const ops = [];
+    return {
+      set: (ref, data, options) => {
+        ops.push({ ref, data, options });
+      },
+      commit: async () => {
+        for (const op of ops) {
+          await op.ref.set(op.data, op.options);
+        }
       },
     };
   }
