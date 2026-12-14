@@ -406,7 +406,7 @@ describe("站長後台 Callable：dryRun", () => {
 
   test("action 缺、非 dryRun、data 為 null 都回 UNKNOWN_ACTION", async () => {
     const h = makeHarness();
-    for (const data of [{}, { action: "confirm" }, null]) {
+    for (const data of [{}, { action: "execute" }, null]) {
       const r = await call(h, makeRequest(data));
       expect(r.error.code).toBe("invalid-argument");
       expect(r.error.message).toBe(ERROR_CODES.UNKNOWN_ACTION);

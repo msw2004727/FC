@@ -1,7 +1,7 @@
 "use strict";
 
 /**
- * 站長後台 Callable 核心（W2）。本卡只做 dryRun。
+ * 站長後台 Callable 核心（W2）。提供 dryRun 與 confirm。
  * 冷啟動規則：模組頂層只 require crypto 與 account-deletion-config；其他模組在第一次呼叫時才載入。
  */
 
@@ -21,8 +21,9 @@ const ACCOUNT_DELETION_ADMIN_OPTIONS = Object.freeze({
 });
 
 const WRITE_LIMIT = 5000;
-const ADMIN_ACTIONS = Object.freeze(["dryRun"]);
+const ADMIN_ACTIONS = Object.freeze(["dryRun", "confirm"]);
 const READ_ROLES = Object.freeze(["admin", "super_admin"]);
+const CONFIRM_ROLES = Object.freeze(["super_admin"]);
 const PRIVILEGED_TARGET_ROLES = Object.freeze(["admin", "super_admin"]);
 
 const ERROR_CODES = Object.freeze({
@@ -42,6 +43,9 @@ const ERROR_CODES = Object.freeze({
   SNAPSHOT_FAILED: "SNAPSHOT_FAILED",
   PLAN_INVALID: "PLAN_INVALID",
   ISSUE_FAILED: "ISSUE_FAILED",
+  OWNER_ONLY: "OWNER_ONLY",
+  SUMMARY_HASH_INVALID: "SUMMARY_HASH_INVALID",
+  CONFIRM_FAILED: "CONFIRM_FAILED",
 });
 
 const HASH_RE = /^[0-9a-f]{64}$/;
@@ -102,6 +106,13 @@ function createAccountDeletionAdminHandler(deps = {}) {
     if (data === null || typeof data !== "object" || Array.isArray(data)
       || !ADMIN_ACTIONS.includes(data.action)) {
       throw new HttpsError("invalid-argument", ERROR_CODES.UNKNOWN_ACTION);
+    }
+
+    if (data.action === "confirm" && !CONFIRM_ROLES.includes(callerRole)) {
+      throw new HttpsError("permission-denied", ERROR_CODES.OWNER_ONLY);
+    }
+    if (data.action === "confirm" && (typeof data.summaryHash !== "string" || !HASH_RE.test(data.summaryHash))) {
+      throw new HttpsError("invalid-argument", ERROR_CODES.SUMMARY_HASH_INVALID);
     }
 
     const enabled = await readAccountDeletionEnabled(db);
@@ -228,6 +239,87 @@ function createAccountDeletionAdminHandler(deps = {}) {
     let notIssuedReason = null;
     // 有位置筆數到達查詢上限（cappedLocationIds）時筆數只是下限，不簽發摘要，避免站長確認的數字偏低。
     const countCapped = snapshot.cappedLocationIds.length > 0;
+
+    if (data.action === "confirm") {
+      const planExecutable = plan.executable === true && !writeLimitExceeded && !countCapped;
+      const nowMs = now();
+      let confirmed = false;
+      let reason = null;
+      try {
+        const txResult = await db.runTransaction(async (tx) => {
+          const freshSnap = await tx.get(reqRef);
+          if (!freshSnap || freshSnap.exists !== true) {
+            return { confirmed: false, reason: "request_changed" };
+          }
+          const fresh = freshSnap.data() || {};
+          if (fresh.caseId !== caseId || fresh.seedCommitment !== seedCommitment) {
+            return { confirmed: false, reason: "request_changed" };
+          }
+          const freshRecord = {};
+          for (const key of mods.RECORD_KEYS) freshRecord[key] = fresh[key];
+
+          const tr = mods.transition({
+            record: freshRecord,
+            event: {
+              type: "owner_confirm",
+              confirmedHash: data.summaryHash,
+              currentPlanHash: planDigest,
+              planExecutable,
+            },
+            nowMs,
+          });
+          if (tr.ok !== true) {
+            return { confirmed: false, reason: tr.reason };
+          }
+          if (tr.outcome === "summary_voided_expired" || tr.outcome === "summary_voided_hash_mismatch") {
+            tx.update(reqRef, { summaryHash: null, summaryIssuedAt: null });
+            return { confirmed: false, reason: tr.outcome };
+          }
+          if (tr.outcome === "execution_started") {
+            const recordUpdate = {};
+            for (const key of mods.RECORD_KEYS) recordUpdate[key] = tr.record[key];
+            tx.update(reqRef, {
+              ...recordUpdate,
+              execCursor: "step1_lockout",
+              confirmedBy: request.auth.uid,
+              confirmedPlanDigest: planDigest,
+              confirmedTableVersion: plan.tableVersion,
+              confirmedEstimatedWrites: estimatedWrites,
+            });
+            return { confirmed: true, reason: null };
+          }
+          return { confirmed: false, reason: tr.outcome };
+        });
+        confirmed = !!(txResult && txResult.confirmed === true);
+        reason = txResult && txResult.reason !== undefined ? txResult.reason : null;
+      } catch (err) {
+        const errCode = err && err.code !== undefined && err.code !== null ? err.code : null;
+        log.error("[accountDeletionAdmin] confirm failed", { caseId, code: errCode });
+        throw new HttpsError("internal", ERROR_CODES.CONFIRM_FAILED);
+      }
+
+      log.info("[accountDeletionAdmin] confirm", {
+        caseId,
+        confirmed,
+        reason,
+        planExecutable,
+        estimatedWrites,
+      });
+
+      return {
+        caseId,
+        action: "confirm",
+        confirmed,
+        reason,
+        state: confirmed ? "executing" : record.state,
+        planDigest,
+        executable: plan.executable,
+        writeLimitExceeded,
+        countCapped,
+        estimatedWrites,
+      };
+    }
+
     const shouldIssue = record.state === "awaiting_confirmation"
       && plan.executable === true
       && !writeLimitExceeded
@@ -324,6 +416,7 @@ module.exports = {
   WRITE_LIMIT,
   ADMIN_ACTIONS,
   READ_ROLES,
+  CONFIRM_ROLES,
   PRIVILEGED_TARGET_ROLES,
   ERROR_CODES,
   sha256Hex,
