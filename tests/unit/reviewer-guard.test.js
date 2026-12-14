@@ -26,6 +26,7 @@ function guard(overrides) {
 const NA = { decision: DECISIONS.NOT_APPLICABLE, reason: REASONS.NOT_REVIEWER };
 const deny = (reason) => ({ decision: DECISIONS.DENY, reason });
 const allow = (reason) => ({ decision: DECISIONS.ALLOW, reason });
+const demo = (reason) => ({ decision: DECISIONS.DEMO, reason });
 
 describe("常數形狀", () => {
   test("claim 名稱與白名單明列內容固定", () => {
@@ -66,11 +67,7 @@ describe("第一層 fail-closed：判斷不出是審查帳號 → not_applicable
     ["claims 為陣列", [true]],
     ["claims 為空物件", {}],
     ["缺審查旗標，只有到期", { [REVIEWER_EXPIRES_CLAIM]: LATER }],
-    ["旗標為字串 'true'", { reviewer: "true", [REVIEWER_EXPIRES_CLAIM]: LATER }],
-    ["旗標為 1", { reviewer: 1, [REVIEWER_EXPIRES_CLAIM]: LATER }],
     ["旗標為 false", { reviewer: false, [REVIEWER_EXPIRES_CLAIM]: LATER }],
-    ["旗標為 null", { reviewer: null }],
-    ["旗標為物件", { reviewer: { value: true } }],
     ["旗標名大小寫不同", { Reviewer: true, [REVIEWER_EXPIRES_CLAIM]: LATER }],
     ["旗標名帶空白", { " reviewer": true, [REVIEWER_EXPIRES_CLAIM]: LATER }],
     ["旗標只在原型鏈上", Object.assign(Object.create({ reviewer: true }), { [REVIEWER_EXPIRES_CLAIM]: LATER })],
@@ -91,6 +88,40 @@ describe("第一層 fail-closed：判斷不出是審查帳號 → not_applicable
     ["input 為字串", "x"],
   ])("%s → not_applicable", (_label, input) => {
     expect(evaluateReviewerGuard(input)).toEqual(NA);
+  });
+});
+
+describe("旗標 key 存在但不是布林 → 拒絕（簽發寫錯不得變成不受約束）", () => {
+  test.each([
+    ["字串 'true'", "true"],
+    ["字串 'false'", "false"],
+    ["數字 1", 1],
+    ["數字 0", 0],
+    ["null", null],
+    ["undefined（key 存在）", undefined],
+    ["物件", { value: true }],
+    ["陣列", [true]],
+    ["空字串", ""],
+  ])("旗標為 %s", (_label, flag) => {
+    const claims = { reviewer: flag, [REVIEWER_EXPIRES_CLAIM]: LATER };
+    for (const operation of ["registerForEvent", "deleteEvent", "requestAccountDeletion", "socialAction.block"]) {
+      expect(evaluateReviewerGuard({ claims, nowMs: NOW, operation, targetIsDemo: true, targetIsSelf: true }))
+        .toEqual(deny(REASONS.DENY_FLAG_INVALID));
+    }
+  });
+
+  test("示範回應用獨立的 decision 值，永遠不是 allow", () => {
+    expect(DECISIONS.DEMO).toBe("demo");
+    for (const operation of ["requestAccountDeletion", "socialAction.block", "socialAction.unblock", "submitReport"]) {
+      const out = guard({ operation, targetIsDemo: true, targetIsSelf: true });
+      expect(out.decision).toBe(DECISIONS.DEMO);
+      expect(out.decision).not.toBe(DECISIONS.ALLOW);
+    }
+  });
+
+  test("allow 只會出現在真的可寫入的三種情況", () => {
+    const allowReasons = Object.values(REASONS).filter((r) => r.startsWith("allow_")).sort();
+    expect(allowReasons).toEqual(["allow_demo_target", "allow_self_target", "allow_within_quota"]);
   });
 });
 
@@ -174,7 +205,7 @@ describe("審查帳號：動作名嚴格比對、預設拒絕", () => {
   test.each([
     "socialAction.block", "socialAction.unblock", "submitReport",
   ])("3c 封鎖／檢舉 %s → 只給示範回應", (operation) => {
-    expect(guard({ operation })).toEqual(allow(REASONS.ALLOW_DEMO_RESPONSE_ONLY));
+    expect(guard({ operation })).toEqual(demo(REASONS.DEMO_RESPONSE_ONLY));
   });
 
   test.each([
@@ -199,7 +230,7 @@ describe("審查帳號：白名單內的附帶條件", () => {
     ["別人的站內信標已讀", "markInboxRead", { targetIsSelf: false }, deny(REASONS.DENY_TARGET_NOT_SELF)],
     ["站內信缺本人標記", "markInboxRead", {}, deny(REASONS.DENY_TARGET_NOT_SELF)],
     ["站內信只給示範標記不算", "markInboxRead", { targetIsDemo: true }, deny(REASONS.DENY_TARGET_NOT_SELF)],
-    ["刪除帳號申請 → 只給示範回應", "requestAccountDeletion", {}, allow(REASONS.ALLOW_DEMO_RESPONSE_ONLY)],
+    ["刪除帳號申請 → 只給示範回應", "requestAccountDeletion", {}, demo(REASONS.DEMO_RESPONSE_ONLY)],
   ])("%s", (_label, operation, extra, expected) => {
     expect(guard({ operation, ...extra })).toEqual(expected);
   });
