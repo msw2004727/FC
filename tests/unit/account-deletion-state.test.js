@@ -386,11 +386,37 @@ describe("執行中與完成", () => {
       expect(run(EXECUTING, { type: EVENTS.OWNER_CANCEL, ...event }, EXEC_T))
         .toEqual(rejected(REASONS.DELETION_IN_PROGRESS, STATES.EXECUTING));
     }
-    const m = run(EXECUTING, { type: EVENTS.STEP_FAILED }, EXEC_T).record;
-    expect(run(m, { type: EVENTS.OWNER_CANCEL, execCursor: "step2_wait", restored: true }, EXEC_T))
-      .toEqual(rejected(REASONS.DELETION_IN_PROGRESS, STATES.MANUAL_REVIEW));
     expect(run(EXECUTING, { type: EVENTS.WITHDRAW, execCursor: "step2_wait", restored: true }, EXEC_T))
       .toEqual(rejected(REASONS.DELETION_IN_PROGRESS, STATES.EXECUTING));
+  });
+
+  test("需人工（從執行中進入）站長取消（卡 F §3.1765）：游標 step1／step2 且已還原 → withdrawn（owner）；其他拒絕", () => {
+    const m = run(EXECUTING, { type: EVENTS.STEP_FAILED }, EXEC_T).record;
+    for (const execCursor of ["step1_lockout", "step2_wait"]) {
+      const r = run(m, { type: EVENTS.OWNER_CANCEL, execCursor, restored: true }, EXEC_T);
+      expect(r.ok).toBe(true);
+      expect(r.outcome).toBe(OUTCOMES.CANCELLED_BY_OWNER);
+      expect(r.record).toEqual({
+        ...m,
+        state: STATES.WITHDRAWN,
+        withdrawnBy: "owner",
+        manualFrom: null,
+        summaryHash: null,
+        summaryIssuedAt: null,
+        executionStartedAt: null,
+      });
+    }
+    for (const event of [
+      { execCursor: "step3_ready", restored: true },
+      { execCursor: "step2_wait", restored: false },
+      { execCursor: "step1_lockout" },
+      { restored: true },
+    ]) {
+      expect(run(m, { type: EVENTS.OWNER_CANCEL, ...event }, EXEC_T))
+        .toEqual(rejected(REASONS.DELETION_IN_PROGRESS, STATES.MANUAL_REVIEW));
+    }
+    expect(run(m, { type: EVENTS.WITHDRAW, execCursor: "step2_wait", restored: true }, EXEC_T))
+      .toEqual(rejected(REASONS.DELETION_IN_PROGRESS, STATES.MANUAL_REVIEW));
   });
 
   test("步驟失敗 → 需人工；需人工期間登入仍是進行中、不能撤回；續跑回執行中", () => {

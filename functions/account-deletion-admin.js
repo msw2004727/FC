@@ -51,34 +51,24 @@ const ERROR_CODES = Object.freeze({
   CANCEL_LEASED: "CANCEL_LEASED",
   CANCEL_UNAVAILABLE: "CANCEL_UNAVAILABLE",
   CANCEL_FAILED: "CANCEL_FAILED",
+  CANCEL_REASON_INVALID: "CANCEL_REASON_INVALID",
 });
+
+const CANCEL_REASON_LABELS = Object.freeze({
+  user_request_via_support: "本人透過客服要求撤回",
+  duplicate_case: "重複申請",
+  identity_unverified: "無法確認本人",
+  legal_obligation: "依法須保留",
+  system_error: "系統異常",
+  other: "其他",
+});
+
+const CANCEL_LEASE_GRACE_MS = 10 * 60 * 1000;
 
 const HASH_RE = /^[0-9a-f]{64}$/;
 
 function sha256Hex(text) {
   return crypto.createHash("sha256").update(text).digest("hex");
-}
-
-function isPlainObject(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-function isValidRestoreSnapshot(snapshot) {
-  if (!isPlainObject(snapshot) || snapshot.version !== 1) return false;
-  if (typeof snapshot.authExists !== "boolean") return false;
-  if (snapshot.authExists) {
-    if (typeof snapshot.disabled !== "boolean") return false;
-    if (snapshot.customClaims !== null && !isPlainObject(snapshot.customClaims)) return false;
-  } else if (snapshot.disabled !== null || snapshot.customClaims !== null) {
-    return false;
-  }
-  if (typeof snapshot.grantsExists !== "boolean") return false;
-  if (snapshot.grantsExists) {
-    if (!isPlainObject(snapshot.grantsData)) return false;
-  } else if (snapshot.grantsData !== null) {
-    return false;
-  }
-  return true;
 }
 
 let lazyModules = null;
@@ -103,6 +93,7 @@ function loadModules() {
     RECORD_KEYS: state.RECORD_KEYS,
     validateRecord: state.validateRecord,
     transition: state.transition,
+    isValidRestoreSnapshot: execute.isValidRestoreSnapshot,
     EXEC_CURSORS: execute.EXEC_CURSORS,
     EXEC_LEASE_MS: execute.EXEC_LEASE_MS,
     OWNER_CANCEL_LEASE_HOLDER: execute.OWNER_CANCEL_LEASE_HOLDER,
@@ -166,22 +157,33 @@ function createAccountDeletionAdminHandler(deps = {}) {
           const snap = await tx.get(reqRef);
           if (!snap || snap.exists !== true) return;
           const fresh = snap.data() || {};
-          if (fresh.state !== "executing") return;
-          if (fresh.leaseUntil !== myLease) return;
-          const freshRecord = {};
-          for (const key of mods.RECORD_KEYS) freshRecord[key] = fresh[key];
-          const tr = mods.transition({
-            record: freshRecord,
-            event: { type: "step_failed" },
-            nowMs,
-          });
-          if (tr.ok !== true) return;
-          const updates = {};
-          for (const key of mods.RECORD_KEYS) updates[key] = tr.record[key];
-          updates.cancelBlockedReason = reasonCode;
-          updates.leaseUntil = FieldValue.delete();
-          updates.leaseHolder = FieldValue.delete();
-          tx.update(reqRef, updates);
+          if (fresh.state === "executing") {
+            if (fresh.leaseUntil !== myLease) return;
+            const freshRecord = {};
+            for (const key of mods.RECORD_KEYS) freshRecord[key] = fresh[key];
+            const tr = mods.transition({
+              record: freshRecord,
+              event: { type: "step_failed" },
+              nowMs,
+            });
+            if (tr.ok !== true) return;
+            const updates = {};
+            for (const key of mods.RECORD_KEYS) updates[key] = tr.record[key];
+            updates.cancelBlockedReason = reasonCode;
+            updates.leaseUntil = FieldValue.delete();
+            updates.leaseHolder = FieldValue.delete();
+            tx.update(reqRef, updates);
+            return;
+          }
+          if (fresh.state === "manual_review"
+            && fresh.manualFrom === "executing"
+            && fresh.leaseUntil === myLease) {
+            tx.update(reqRef, {
+              cancelBlockedReason: reasonCode,
+              leaseUntil: FieldValue.delete(),
+              leaseHolder: FieldValue.delete(),
+            });
+          }
         });
       } catch (error) {
         log.warn("[accountDeletionAdmin] cancel manual transition failed", {
@@ -191,7 +193,7 @@ function createAccountDeletionAdminHandler(deps = {}) {
       }
     }
 
-    async function finishSuccess({ releaseStatsHold = false } = {}) {
+    async function finishSuccess({ releaseStatsHold = false, preExecReasonCode = null } = {}) {
       // 卡 C（顧問 §3.1764）：執行中取消時移除統計佇列封鎖標記，並補排一次重算；執行前取消不曾設標記，不多寫。
       if (releaseStatsHold) {
         try {
@@ -227,17 +229,27 @@ function createAccountDeletionAdminHandler(deps = {}) {
         });
       }
 
+      const hasPreExecReason = preExecReasonCode !== null && preExecReasonCode !== undefined;
+
       try {
         await writeAudit({
           action: "admin_user_edit",
           targetType: "system",
           targetId: caseId,
           result: "success",
-          meta: {
-            reasonCode: "account_deletion_cancelled",
-            statusFrom,
-            statusTo: "withdrawn",
-          },
+          meta: hasPreExecReason
+            ? {
+              reasonCode: preExecReasonCode,
+              statusFrom,
+              statusTo: "withdrawn",
+              actorUid,
+              cancelledAt: nowMs,
+            }
+            : {
+              reasonCode: "account_deletion_cancelled",
+              statusFrom,
+              statusTo: "withdrawn",
+            },
           actorUid,
         });
       } catch (error) {
@@ -250,10 +262,16 @@ function createAccountDeletionAdminHandler(deps = {}) {
       try {
         const inboxId = `acctdel_${caseId}_cancelled`;
         const inboxRef = db.collection("users").doc(uid).collection("inbox").doc(inboxId);
+        const title = hasPreExecReason
+          ? "申請已由站方取消"
+          : "刪除帳號申請已取消";
+        const body = hasPreExecReason
+          ? `案號 ${caseId} 的刪除帳號申請已由站方取消（原因：${CANCEL_REASON_LABELS[preExecReasonCode]}）。帳號照常使用；如仍要刪除，可以重新申請。網頁推播需要在裝置上重新開啟。`
+          : `案號 ${caseId} 的刪除帳號申請已由站方取消，帳號已恢復，可以照常使用。網頁推播需要在裝置上重新開啟。`;
         const message = mods.buildInboxMessageDoc({
           id: inboxId,
-          title: "刪除帳號申請已取消",
-          body: `案號 ${caseId} 的刪除帳號申請已由站方取消，帳號已恢復，可以照常使用。網頁推播需要在裝置上重新開啟。`,
+          title,
+          body,
           type: "system",
           typeName: "系統",
           time: mods.formatTaipeiDateTime(nowMs),
@@ -274,6 +292,7 @@ function createAccountDeletionAdminHandler(deps = {}) {
         caseId,
         cancelled: true,
         reason: null,
+        reasonCode: preExecReasonCode || null,
         statusFrom,
       });
     }
@@ -284,6 +303,12 @@ function createAccountDeletionAdminHandler(deps = {}) {
       || (record.state === "manual_review" && record.manualFrom === "pending_duties");
 
     if (withdrawable) {
+      const reasonCode = request.data.reasonCode;
+      if (typeof reasonCode !== "string"
+        || !Object.prototype.hasOwnProperty.call(CANCEL_REASON_LABELS, reasonCode)) {
+        throw new HttpsError("invalid-argument", ERROR_CODES.CANCEL_REASON_INVALID);
+      }
+
       let txResult;
       try {
         txResult = await db.runTransaction(async (tx) => {
@@ -309,6 +334,9 @@ function createAccountDeletionAdminHandler(deps = {}) {
           for (const key of mods.RECORD_KEYS) updates[key] = tr.record[key];
           updates.cancelledBy = actorUid;
           updates.cancelledAt = nowMs;
+          updates.cancelReasonCode = reasonCode;
+          updates.submitStamps = (Array.isArray(fresh.submitStamps) ? fresh.submitStamps : [])
+            .filter((stamp) => stamp !== fresh.requestedAt);
           tx.update(reqRef, updates);
           return { ok: true };
         });
@@ -333,7 +361,7 @@ function createAccountDeletionAdminHandler(deps = {}) {
         throw new HttpsError("failed-precondition", ERROR_CODES.CANCEL_NOT_ALLOWED);
       }
 
-      await finishSuccess();
+      await finishSuccess({ preExecReasonCode: reasonCode });
       return {
         caseId,
         action: "cancel",
@@ -343,7 +371,8 @@ function createAccountDeletionAdminHandler(deps = {}) {
       };
     }
 
-    if (record.state === "executing") {
+    if (record.state === "executing"
+      || (record.state === "manual_review" && record.manualFrom === "executing")) {
       let txResult;
       try {
         txResult = await db.runTransaction(async (tx) => {
@@ -352,7 +381,10 @@ function createAccountDeletionAdminHandler(deps = {}) {
             return { error: ERROR_CODES.CANCEL_NOT_ALLOWED };
           }
           const fresh = snap.data() || {};
-          if (fresh.caseId !== caseId || fresh.state !== "executing") {
+          const isExecuting = fresh.state === "executing";
+          const isManualFromExecuting = fresh.state === "manual_review"
+            && fresh.manualFrom === "executing";
+          if (fresh.caseId !== caseId || (!isExecuting && !isManualFromExecuting)) {
             return { error: ERROR_CODES.CANCEL_NOT_ALLOWED };
           }
 
@@ -362,33 +394,40 @@ function createAccountDeletionAdminHandler(deps = {}) {
             return { error: ERROR_CODES.CANCEL_TOO_LATE };
           }
 
-          if (Number.isSafeInteger(fresh.leaseUntil) && fresh.leaseUntil > nowMs) {
+          if (Number.isSafeInteger(fresh.leaseUntil)
+            && fresh.leaseUntil > nowMs - CANCEL_LEASE_GRACE_MS) {
             return { error: ERROR_CODES.CANCEL_LEASED };
           }
 
           const restore = fresh.lockoutRestore;
-          const validRestore = isValidRestoreSnapshot(restore);
-          const invalidSnapshot = (cursor === mods.EXEC_CURSORS.STEP2_WAIT
-            && (restore === undefined || !validRestore))
-            || (cursor === mods.EXEC_CURSORS.STEP1_LOCKOUT
-              && restore !== undefined && !validRestore);
-          if (invalidSnapshot) {
-            const freshRecord = {};
-            for (const key of mods.RECORD_KEYS) freshRecord[key] = fresh[key];
-            const tr = mods.transition({
-              record: freshRecord,
-              event: { type: "step_failed" },
-              nowMs,
-            });
-            if (tr.ok !== true) {
-              return { error: ERROR_CODES.CANCEL_NOT_ALLOWED };
+          const validRestore = mods.isValidRestoreSnapshot(restore);
+          if (isManualFromExecuting) {
+            if (restore === undefined || !validRestore) {
+              return { manualInvalid: true };
             }
-            const updates = {};
-            for (const key of mods.RECORD_KEYS) updates[key] = tr.record[key];
-            updates.cancelBlockedReason = "restore_snapshot_invalid";
-            updates.leaseUntil = FieldValue.delete();
-            tx.update(reqRef, updates);
-            return { manual: true };
+          } else {
+            const invalidSnapshot = (cursor === mods.EXEC_CURSORS.STEP2_WAIT
+              && (restore === undefined || !validRestore))
+              || (cursor === mods.EXEC_CURSORS.STEP1_LOCKOUT
+                && restore !== undefined && !validRestore);
+            if (invalidSnapshot) {
+              const freshRecord = {};
+              for (const key of mods.RECORD_KEYS) freshRecord[key] = fresh[key];
+              const tr = mods.transition({
+                record: freshRecord,
+                event: { type: "step_failed" },
+                nowMs,
+              });
+              if (tr.ok !== true) {
+                return { error: ERROR_CODES.CANCEL_NOT_ALLOWED };
+              }
+              const updates = {};
+              for (const key of mods.RECORD_KEYS) updates[key] = tr.record[key];
+              updates.cancelBlockedReason = "restore_snapshot_invalid";
+              updates.leaseUntil = FieldValue.delete();
+              tx.update(reqRef, updates);
+              return { manual: true };
+            }
           }
 
           const myLease = nowMs + mods.EXEC_LEASE_MS;
@@ -411,7 +450,22 @@ function createAccountDeletionAdminHandler(deps = {}) {
       }
 
       if (txResult && txResult.error) {
+        if (txResult.error === ERROR_CODES.CANCEL_LEASED) {
+          throw new HttpsError("failed-precondition", ERROR_CODES.CANCEL_LEASED, { message: "處理中，請稍後再試" });
+        }
         throw new HttpsError("failed-precondition", txResult.error);
+      }
+
+      if (txResult && txResult.manualInvalid === true) {
+        log.error("[accountDeletionAdmin] cancel blocked: restore snapshot invalid", { caseId });
+        await auditFailure("restore_snapshot_invalid");
+        return {
+          caseId,
+          action: "cancel",
+          cancelled: false,
+          reason: "restore_snapshot_invalid",
+          state: "manual_review",
+        };
       }
 
       if (txResult && txResult.manual === true) {
@@ -485,7 +539,10 @@ function createAccountDeletionAdminHandler(deps = {}) {
           const snap = await tx.get(reqRef);
           if (!snap || snap.exists !== true) return { ok: false };
           const fresh = snap.data() || {};
-          if (fresh.state !== "executing" || fresh.leaseUntil !== myLease) {
+          const isExecuting = fresh.state === "executing";
+          const isManualFromExecuting = fresh.state === "manual_review"
+            && fresh.manualFrom === "executing";
+          if ((!isExecuting && !isManualFromExecuting) || fresh.leaseUntil !== myLease) {
             return { ok: false };
           }
           const freshCursor = fresh.execCursor || mods.EXEC_CURSORS.STEP1_LOCKOUT;
@@ -515,6 +572,7 @@ function createAccountDeletionAdminHandler(deps = {}) {
           updates.lockoutDoneAt = FieldValue.delete();
           updates.drainedAt = FieldValue.delete();
           updates.lockoutRestore = FieldValue.delete();
+          updates.cancelBlockedReason = FieldValue.delete();
           tx.update(reqRef, updates);
           return { ok: true };
         });
@@ -577,9 +635,11 @@ function createAccountDeletionAdminHandler(deps = {}) {
       throw new HttpsError("invalid-argument", ERROR_CODES.SUMMARY_HASH_INVALID);
     }
 
-    const enabled = await readAccountDeletionEnabled(db);
-    if (enabled !== true) {
-      throw new HttpsError("failed-precondition", ERROR_CODES.ACCOUNT_DELETION_DISABLED);
+    if (data.action !== "cancel") {
+      const enabled = await readAccountDeletionEnabled(db);
+      if (enabled !== true) {
+        throw new HttpsError("failed-precondition", ERROR_CODES.ACCOUNT_DELETION_DISABLED);
+      }
     }
 
     const caseId = data.caseId;
@@ -885,6 +945,8 @@ module.exports = {
   CONFIRM_ROLES,
   PRIVILEGED_TARGET_ROLES,
   ERROR_CODES,
+  CANCEL_REASON_LABELS,
+  CANCEL_LEASE_GRACE_MS,
   sha256Hex,
   createAccountDeletionAdminHandler,
 };

@@ -887,10 +887,10 @@ function makeAdminEnv(options = {}) {
   return { db, auth, logger, clock, writeAudit, executor, handler };
 }
 
-function callAdminCancel(handler, role = "super_admin") {
+function callAdminCancel(handler, role = "super_admin", extra = {}) {
   return handler({
     auth: { uid: CALLER_UID, token: { role } },
-    data: { action: "cancel", caseId: CASE_ID },
+    data: { action: "cancel", caseId: CASE_ID, ...extra },
   });
 }
 
@@ -934,7 +934,9 @@ describe("D. admin cancel releases hold", () => {
       hasGrants: false,
       user: { displayName: "Alice" },
     });
-    await callAdminCancel(env.handler);
+    // 卡 F（§3.1765）：執行前取消必帶原因代碼
+    const result = await callAdminCancel(env.handler, "super_admin", { reasonCode: "other" });
+    expect(result.cancelled).toBe(true);
     expect(env.db.store.has(QUEUE_PATH)).toBe(false);
   });
 

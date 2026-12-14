@@ -40,7 +40,9 @@
  *      的快照還原完畢（event.restored === true、event.execCursor）時可取消 → withdrawn（owner），清掉 executionStartedAt。
  *      游標到 step3_ready 以後一律拒絕。本人撤回不適用（執行開始後仍不能自助撤回）。
  *      需人工之後能做什麼：
- *        - 從執行中進入（步驟失敗、殘留不為零）：**只能續跑**（MANUAL_RESUME 回 executing），不能撤回或取消。
+ *        - 從執行中進入（步驟失敗、殘留不為零）：可續跑（MANUAL_RESUME 回 executing）；本人不能撤回。
+ *          游標仍在 step1_lockout／step2_wait 且已照快照還原（event.restored、event.execCursor）時，站長可取消
+ *          → withdrawn（owner），條件與執行中相同（卡 F，顧問 §3.1765；取代「從執行中進入只能續跑」）。
  *        - 從待處理職務進入（14 天寬限逾期）：職務清零後可續跑回 awaiting_confirmation；可由站長取消；可由本人撤回。
  *   B8 執行中（或從執行中進入的需人工）本人登入回 login_deletion_in_progress、再次申請回 deletion_in_progress 拒絕，
  *      都不建立新紀錄（13.1 重建競態）。真正擋登入簽發的是封鎖標記，本函式只給判斷。
@@ -336,7 +338,8 @@ function handleWithdraw(record) {
 }
 
 function handleOwnerCancel(record, event) {
-  if (record.state === STATES.EXECUTING && event.restored === true
+  // 卡 F（顧問 §3.1765）：從執行中進入的需人工，游標仍在 step1／step2 且已照快照還原，同樣可取消（取代「只能續跑」）。
+  if (isExecutionStarted(record) && event.restored === true
     && OWNER_CANCELLABLE_EXEC_CURSORS.includes(event.execCursor)) {
     return toWithdrawn(record, WITHDRAWN_BY.OWNER, OUTCOMES.CANCELLED_BY_OWNER);
   }

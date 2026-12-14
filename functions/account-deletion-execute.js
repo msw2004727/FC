@@ -14,6 +14,41 @@ const TOKEN_DRAIN_MS = 65 * 60 * 1000;
 const EXEC_LEASE_MS = 5 * 60 * 1000;
 const OWNER_CANCEL_LEASE_HOLDER = "owner_cancel";
 
+function isPlainObject(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function isValidRestoreSnapshot(snapshot) {
+  if (!isPlainObject(snapshot) || snapshot.version !== 1) return false;
+  if (typeof snapshot.authExists !== "boolean") return false;
+  if (snapshot.authExists) {
+    if (typeof snapshot.disabled !== "boolean") return false;
+    if (snapshot.customClaims !== null && !isPlainObject(snapshot.customClaims)) return false;
+  } else if (snapshot.disabled !== null || snapshot.customClaims !== null) {
+    return false;
+  }
+  if (typeof snapshot.grantsExists !== "boolean") return false;
+  if (snapshot.grantsExists) {
+    if (!isPlainObject(snapshot.grantsData)) return false;
+  } else if (snapshot.grantsData !== null) {
+    return false;
+  }
+  return true;
+}
+
+const LATE_RESTORE_STATES = Object.freeze([
+  "withdrawn",
+  "cooling_off",
+  "pending_duties",
+  "awaiting_confirmation",
+]);
+
+function isLateRestoreState(data) {
+  if (!data || typeof data !== "object") return false;
+  if (LATE_RESTORE_STATES.includes(data.state)) return true;
+  return data.state === "manual_review" && data.manualFrom === "pending_duties";
+}
+
 const EXEC_OUTCOMES = Object.freeze({
   LOCKOUT_DONE: "lockout_done",
   WAITING: "waiting",
@@ -36,6 +71,7 @@ function loadModules() {
     STATS_QUEUE_COLLECTION: stats.QUEUE_COLLECTION,
     STATS_SUMMARY_COLLECTION: stats.SUMMARY_COLLECTION,
     STATS_HOLD_FIELD: stats.ACCOUNT_DELETION_HOLD_FIELD,
+    enqueueUserAttendanceStats: stats.enqueueUserAttendanceStats,
   };
   return lazyModules;
 }
@@ -163,13 +199,72 @@ function createAccountDeletionExecutor(deps = {}) {
     return { ok: true };
   }
 
-  async function markFailed(ref, nowMs, step, code, caseId) {
+  async function restoreAfterCancel(uid, snapshot, caseId, nowMs) {
+    if (snapshot === null || snapshot === undefined) {
+      logger.error("[accountDeletionExecute] late lockout restore failed", {
+        caseId,
+        code: "snapshot_invalid",
+      });
+      return;
+    }
+    try {
+      const grantsRef = db.collection("userPermissionGrants").doc(uid);
+      if (snapshot.grantsExists) {
+        await grantsRef.set(snapshot.grantsData);
+      } else {
+        await grantsRef.delete();
+      }
+
+      if (snapshot.authExists) {
+        try {
+          await authAdmin.setCustomUserClaims(uid, snapshot.customClaims);
+        } catch (error) {
+          if (!isUserNotFound(error)) throw error;
+        }
+        try {
+          await authAdmin.updateUser(uid, { disabled: snapshot.disabled });
+        } catch (error) {
+          if (!isUserNotFound(error)) throw error;
+        }
+      }
+
+      const userRef = db.collection("users").doc(uid);
+      const userSnap = await userRef.get();
+      if (userSnap && userSnap.exists === true) {
+        await userRef.update({ accountDeletionExecuting: FieldValue.delete() });
+      }
+
+      const mods = loadModules();
+      await db.collection(mods.STATS_QUEUE_COLLECTION).doc(uid)
+        .set({ [mods.STATS_HOLD_FIELD]: FieldValue.delete() }, { merge: true });
+      await mods.enqueueUserAttendanceStats({
+        db,
+        FieldValue,
+        uids: [uid],
+        reason: "account_deletion_cancelled",
+      });
+    } catch (error) {
+      logger.error("[accountDeletionExecute] late lockout restore failed", {
+        caseId,
+        code: getErrorCode(error),
+      });
+      return;
+    }
+    logger.warn("[accountDeletionExecute] late lockout restored", { caseId });
+  }
+
+  async function markFailed(ref, nowMs, step, code, caseId, lateRestoreSnapshot) {
     logger.error("[accountDeletionExecute] step failed", { caseId, step, code });
+    let shouldRestore = false;
     try {
       await db.runTransaction(async (tx) => {
         const snap = await tx.get(ref);
         if (!snap || snap.exists !== true) return;
         const data = snap.data() || {};
+        if (isLateRestoreState(data)) {
+          shouldRestore = true;
+          return;
+        }
         if (data.state !== "executing") return;
         const mods = loadModules();
         const record = {};
@@ -191,12 +286,16 @@ function createAccountDeletionExecutor(deps = {}) {
         code: getErrorCode(error),
       });
     }
+    if (shouldRestore && lateRestoreSnapshot !== undefined) {
+      await restoreAfterCancel(ref.id, lateRestoreSnapshot, caseId, nowMs);
+    }
     return EXEC_OUTCOMES.FAILED;
   }
 
   return async function executeOne(ref) {
     let nowMs = 0;
     let caseId = null;
+    let effectiveRestore;
 
     try {
       nowMs = Number(now());
@@ -301,10 +400,16 @@ function createAccountDeletionExecutor(deps = {}) {
           if (freshCursor !== EXEC_CURSORS.STEP1_LOCKOUT || fresh.leaseUntil !== myLease) {
             return { outcome: EXEC_OUTCOMES.RACED };
           }
+          let snapshotEffectiveRestore;
           if (fresh.lockoutRestore === undefined) {
             tx.update(ref, { lockoutRestore: captured.snapshot });
+            snapshotEffectiveRestore = captured.snapshot;
+          } else {
+            snapshotEffectiveRestore = isValidRestoreSnapshot(fresh.lockoutRestore)
+              ? fresh.lockoutRestore
+              : null;
           }
-          return { ok: true };
+          return { ok: true, effectiveRestore: snapshotEffectiveRestore };
         });
       } catch (error) {
         return await markFailed(ref, nowMs, "step1_lockout", getErrorCode(error), caseId);
@@ -312,10 +417,11 @@ function createAccountDeletionExecutor(deps = {}) {
       if (!snapshotResult || snapshotResult.outcome === EXEC_OUTCOMES.RACED) {
         return EXEC_OUTCOMES.RACED;
       }
+      effectiveRestore = snapshotResult.effectiveRestore;
 
       const lockout = await performLockout(ref.id);
       if (lockout.ok !== true) {
-        return await markFailed(ref, nowMs, lockout.step, lockout.code, caseId);
+        return await markFailed(ref, nowMs, lockout.step, lockout.code, caseId, effectiveRestore);
       }
 
       let txBResult;
@@ -325,9 +431,12 @@ function createAccountDeletionExecutor(deps = {}) {
           if (!snap || snap.exists !== true) return { outcome: EXEC_OUTCOMES.RACED };
 
           const fresh = snap.data() || {};
+          const freshCaseId = fresh.caseId !== undefined ? fresh.caseId : caseId;
+          if (isLateRestoreState(fresh)) {
+            return { outcome: EXEC_OUTCOMES.RACED, caseId: freshCaseId, lateRestore: true };
+          }
           if (fresh.state !== "executing") return { outcome: EXEC_OUTCOMES.RACED };
 
-          const freshCaseId = fresh.caseId !== undefined ? fresh.caseId : caseId;
           const freshCursor = fresh.execCursor || EXEC_CURSORS.STEP1_LOCKOUT;
           if (freshCursor !== EXEC_CURSORS.STEP1_LOCKOUT || fresh.leaseUntil !== myLease) {
             return { outcome: EXEC_OUTCOMES.RACED, caseId: freshCaseId };
@@ -341,17 +450,21 @@ function createAccountDeletionExecutor(deps = {}) {
           return { outcome: EXEC_OUTCOMES.LOCKOUT_DONE, caseId: freshCaseId };
         });
       } catch (error) {
-        return await markFailed(ref, nowMs, "step1_lockout", getErrorCode(error), caseId);
+        return await markFailed(ref, nowMs, "step1_lockout", getErrorCode(error), caseId, effectiveRestore);
       }
 
       if (txBResult && txBResult.caseId !== undefined) caseId = txBResult.caseId;
+      if (txBResult && txBResult.lateRestore === true) {
+        await restoreAfterCancel(ref.id, effectiveRestore, caseId, nowMs);
+        return EXEC_OUTCOMES.RACED;
+      }
       if (txBResult && txBResult.outcome === EXEC_OUTCOMES.LOCKOUT_DONE) {
         logger.info("[accountDeletionExecute] lockout done", { caseId });
         return EXEC_OUTCOMES.LOCKOUT_DONE;
       }
       return EXEC_OUTCOMES.RACED;
     } catch (error) {
-      return await markFailed(ref, nowMs, "step1_lockout", getErrorCode(error), caseId);
+      return await markFailed(ref, nowMs, "step1_lockout", getErrorCode(error), caseId, effectiveRestore);
     }
   };
 }
@@ -373,6 +486,7 @@ function buildStatsCleanupBatch(uid) {
 
 module.exports = {
   buildStatsCleanupBatch,
+  isValidRestoreSnapshot,
   EXEC_CURSORS,
   TOKEN_DRAIN_MS,
   EXEC_LEASE_MS,

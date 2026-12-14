@@ -398,10 +398,10 @@ function makeEnv(options = {}) {
   return { db, auth, logger, clock, writeAudit, executor, handler };
 }
 
-function callCancel(handler, role = "super_admin") {
+function callCancel(handler, role = "super_admin", extra = {}) {
   return handler({
     auth: { uid: CALLER_UID, token: { role } },
-    data: { action: "cancel", caseId: CASE_ID },
+    data: { action: "cancel", caseId: CASE_ID, ...extra },
   });
 }
 
@@ -627,7 +627,7 @@ describe("account-deletion-admin cancel", () => {
       user: { displayName: "Alice", accountDeletionPending: true },
     });
 
-    const result = await callCancel(env.handler);
+    const result = await callCancel(env.handler, "super_admin", { reasonCode: "duplicate_case" });
 
     expect(result).toMatchObject({
       cancelled: true,
@@ -637,10 +637,22 @@ describe("account-deletion-admin cancel", () => {
     const data = env.db.snapshot(REQUEST_PATH).data();
     expect(data.state).toBe("withdrawn");
     expect(data.withdrawnBy).toBe("owner");
+    expect(data.cancelReasonCode).toBe("duplicate_case");
     expect(data.summaryHash).toBeNull();
     expect(data.summaryIssuedAt).toBeNull();
     expect(env.db.snapshot(USER_PATH).data()).toEqual({ displayName: "Alice" });
-    expect(env.db.snapshot(INBOX_PATH).exists).toBe(true);
+    const inbox = env.db.snapshot(INBOX_PATH);
+    expect(inbox.exists).toBe(true);
+    expect(inbox.data().title).toBe("申請已由站方取消");
+    expect(inbox.data().body).toContain("重複申請");
+    expect(env.writeAudit).toHaveBeenCalledTimes(1);
+    expect(env.writeAudit.mock.calls[0][0].meta).toEqual({
+      reasonCode: "duplicate_case",
+      statusFrom: "awaiting_confirmation",
+      statusTo: "withdrawn",
+      actorUid: CALLER_UID,
+      cancelledAt: NOW,
+    });
   });
 
   test.each([
@@ -655,10 +667,6 @@ describe("account-deletion-admin cancel", () => {
       summaryHash: null,
       summaryIssuedAt: null,
       withdrawnBy: "self",
-    }],
-    ["manual_review(executing)", {
-      state: "manual_review",
-      manualFrom: "executing",
     }],
   ])("狀態 %s 呼叫 cancel 回 CANCEL_NOT_ALLOWED", async (_name, overrides) => {
     const env = makeEnv({
@@ -776,6 +784,333 @@ describe("account-deletion-admin cancel", () => {
     expect(execResult).toBe(EXEC_OUTCOMES.LEASED);
     expect(cursorDuring).toBe("step2_wait");
     expect(result.cancelled).toBe(true);
+  });
+
+  test.each([
+    ["缺少", {}],
+    ["bogus", { reasonCode: "bogus" }],
+    ["toString", { reasonCode: "toString" }],
+  ])("執行前取消 reasonCode %s 回 CANCEL_REASON_INVALID 且文件不變", async (_label, extra) => {
+    const env = makeEnv({
+      request: makeRecord({
+        state: "awaiting_confirmation",
+        executionStartedAt: null,
+        summaryHash: "c".repeat(64),
+        summaryIssuedAt: NOW - MINUTE_MS,
+      }),
+      user: { displayName: "Alice" },
+    });
+    const before = env.db.snapshot(REQUEST_PATH).data();
+
+    await expect(callCancel(env.handler, "super_admin", extra)).rejects.toMatchObject({
+      code: "invalid-argument",
+      message: ERROR_CODES.CANCEL_REASON_INVALID,
+    });
+    expect(env.db.snapshot(REQUEST_PATH).data()).toEqual(before);
+  });
+
+  test("執行前取消移除本案 submitStamp 且不動每日計數", async () => {
+    const requestedAt = NOW - 2 * DAY_MS;
+    const env = makeEnv({
+      request: makeRecord({
+        state: "cooling_off",
+        requestedAt,
+        executionStartedAt: null,
+        summaryHash: null,
+        summaryIssuedAt: null,
+        submitStamps: [NOW - DAY_MS, requestedAt],
+      }),
+      user: { displayName: "Alice" },
+    });
+    env.db.setByPath("accountDeletionLimits/daily-20261220", { count: 5 });
+
+    const result = await callCancel(env.handler, "super_admin", { reasonCode: "system_error" });
+
+    expect(result.cancelled).toBe(true);
+    const data = env.db.snapshot(REQUEST_PATH).data();
+    expect(data.submitStamps).toEqual([NOW - DAY_MS]);
+    expect(env.db.snapshot("accountDeletionLimits/daily-20261220").data()).toEqual({ count: 5 });
+  });
+
+  test("總開關關閉時 cancel 仍成功，dryRun 回 ACCOUNT_DELETION_DISABLED", async () => {
+    const env = makeEnv({
+      request: makeRecord({
+        state: "awaiting_confirmation",
+        executionStartedAt: null,
+        summaryHash: "c".repeat(64),
+        summaryIssuedAt: NOW - MINUTE_MS,
+      }),
+      user: { displayName: "Alice" },
+    });
+    env.db.setByPath(CONFIG_PATH, { enabled: false });
+
+    const result = await callCancel(env.handler, "super_admin", { reasonCode: "duplicate_case" });
+    expect(result.cancelled).toBe(true);
+
+    await expect(env.handler({
+      auth: { uid: CALLER_UID, token: { role: "super_admin" } },
+      data: { action: "dryRun", caseId: CASE_ID },
+    })).rejects.toMatchObject({
+      code: "failed-precondition",
+      message: ERROR_CODES.ACCOUNT_DELETION_DISABLED,
+    });
+  });
+
+  test("租約寬限：過期 5 分鐘仍視為租約中，過期 11 分鐘可取消", async () => {
+    const requestBase = makeRecord({
+      execCursor: "step2_wait",
+      lockoutDoneAt: NOW - HOUR_MS,
+      lockoutRestore: makeRestoreSnapshot({
+        grantsExists: false,
+        grantsData: null,
+      }),
+    });
+    const blockedEnv = makeEnv({
+      request: { ...requestBase, leaseUntil: NOW - 5 * MINUTE_MS },
+      authUser: { disabled: true, customClaims: null },
+      hasGrants: false,
+      user: { displayName: "Alice" },
+    });
+    const before = blockedEnv.db.snapshot(REQUEST_PATH).data();
+    await expect(callCancel(blockedEnv.handler)).rejects.toMatchObject({
+      code: "failed-precondition",
+      message: ERROR_CODES.CANCEL_LEASED,
+    });
+    expect(blockedEnv.db.snapshot(REQUEST_PATH).data()).toEqual(before);
+
+    const allowedEnv = makeEnv({
+      request: { ...requestBase, leaseUntil: NOW - 11 * MINUTE_MS },
+      authUser: { disabled: true, customClaims: null },
+      hasGrants: false,
+      user: { displayName: "Alice" },
+    });
+    const result = await callCancel(allowedEnv.handler);
+    expect(result.cancelled).toBe(true);
+    expect(allowedEnv.auth.users.get(UID)).toEqual({ disabled: false, customClaims: { role: "coach" } });
+  });
+
+  test("需人工（manualFrom executing）可取消並還原", async () => {
+    const env = makeEnv({
+      request: makeRecord({
+        state: "manual_review",
+        manualFrom: "executing",
+        execCursor: "step2_wait",
+        lockoutDoneAt: NOW - HOUR_MS,
+        lockoutRestore: makeRestoreSnapshot({
+          disabled: false,
+          customClaims: { role: "coach" },
+          grantsExists: false,
+          grantsData: null,
+        }),
+      }),
+      authUser: { disabled: true, customClaims: null },
+      hasGrants: false,
+      user: { displayName: "Alice", accountDeletionExecuting: true },
+    });
+
+    const result = await callCancel(env.handler);
+
+    expect(result).toMatchObject({
+      cancelled: true,
+      state: "withdrawn",
+      restored: true,
+    });
+    const data = env.db.snapshot(REQUEST_PATH).data();
+    expect(data.state).toBe("withdrawn");
+    expect(data.withdrawnBy).toBe("owner");
+    expect(data.manualFrom).toBeNull();
+    expect(Object.prototype.hasOwnProperty.call(data, "cancelBlockedReason")).toBe(false);
+    expect(env.auth.users.get(UID)).toEqual({ disabled: false, customClaims: { role: "coach" } });
+    expect(env.db.store.has(GRANTS_PATH)).toBe(false);
+    const userData = env.db.snapshot(USER_PATH).data();
+    expect(Object.prototype.hasOwnProperty.call(userData, "accountDeletionExecuting")).toBe(false);
+  });
+
+  test.each([
+    ["step1_lockout 無快照", { execCursor: "step1_lockout", lockoutRestore: undefined }],
+    ["step2_wait 無快照", { execCursor: "step2_wait", lockoutDoneAt: NOW - HOUR_MS, lockoutRestore: undefined }],
+    ["version 2 快照", { execCursor: "step2_wait", lockoutDoneAt: NOW - HOUR_MS, lockoutRestore: { ...makeRestoreSnapshot(), version: 2 } }],
+  ])("需人工取消快照無效（%s）時不改文件並回 restore_snapshot_invalid", async (_label, overrides) => {
+    const env = makeEnv({
+      request: makeRecord({
+        state: "manual_review",
+        manualFrom: "executing",
+        ...overrides,
+      }),
+      authUser: { disabled: true, customClaims: null },
+      hasGrants: false,
+      user: { displayName: "Alice" },
+    });
+    const before = env.db.snapshot(REQUEST_PATH).data();
+
+    const result = await callCancel(env.handler);
+
+    expect(result).toMatchObject({
+      cancelled: false,
+      reason: "restore_snapshot_invalid",
+      state: "manual_review",
+    });
+    expect(env.db.snapshot(REQUEST_PATH).data()).toEqual(before);
+    expect(env.logger.error).toHaveBeenCalledWith(
+      "[accountDeletionAdmin] cancel blocked: restore snapshot invalid",
+      { caseId: CASE_ID },
+    );
+    expect(env.auth.updateUser).not.toHaveBeenCalled();
+  });
+
+  test("需人工但 execCursor step3_ready 回 CANCEL_TOO_LATE", async () => {
+    const env = makeEnv({
+      request: makeRecord({
+        state: "manual_review",
+        manualFrom: "executing",
+        execCursor: "step3_ready",
+        lockoutRestore: makeRestoreSnapshot(),
+      }),
+      authUser: { disabled: true, customClaims: null },
+      hasGrants: false,
+      user: { displayName: "Alice" },
+    });
+
+    await expect(callCancel(env.handler)).rejects.toMatchObject({
+      code: "failed-precondition",
+      message: ERROR_CODES.CANCEL_TOO_LATE,
+    });
+  });
+
+  test("需人工取消還原失敗時維持 manual_review 並記 restore_failed", async () => {
+    const env = makeEnv({
+      request: makeRecord({
+        state: "manual_review",
+        manualFrom: "executing",
+        execCursor: "step2_wait",
+        lockoutDoneAt: NOW - HOUR_MS,
+        lockoutRestore: makeRestoreSnapshot({
+          grantsExists: false,
+          grantsData: null,
+        }),
+      }),
+      authUser: { disabled: true, customClaims: null },
+      hasGrants: false,
+      user: { displayName: "Alice" },
+    });
+    env.auth.injectError("setCustomUserClaims", { code: "auth/internal-error" });
+
+    const result = await callCancel(env.handler);
+
+    expect(result).toMatchObject({
+      cancelled: false,
+      reason: "restore_failed",
+      state: "manual_review",
+    });
+    const data = env.db.snapshot(REQUEST_PATH).data();
+    expect(data.state).toBe("manual_review");
+    expect(data.manualFrom).toBe("executing");
+    expect(data.cancelBlockedReason).toBe("restore_failed");
+    expect(Object.prototype.hasOwnProperty.call(data, "leaseUntil")).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(data, "leaseHolder")).toBe(false);
+    expect(env.auth.users.get(UID)).toEqual({ disabled: true, customClaims: null });
+  });
+
+  test.each([0, 1, 2, 3, 4, 5, 6, 7, 8, 9])(
+    "乙層遲到停用（種子 %i）：取消後執行器還原帳號",
+    async (seed) => {
+      const env = makeEnv({
+        request: makeRecord({ execCursor: "step1_lockout" }),
+        authUser: { disabled: false, customClaims: { role: "coach" } },
+        hasGrants: true,
+        grants: { permissions: ["event.create"], enabled: true },
+        user: { displayName: "Alice", accountDeletionPending: true },
+      });
+      const ref = env.db.collection("accountDeletionRequests").doc(UID);
+      let cancelResult = null;
+
+      env.auth.updateUser.mockImplementationOnce(async () => {
+        env.clock.now += 16 * MINUTE_MS;
+        await waitSetImmediates(seed % 3);
+        cancelResult = await callCancel(env.handler);
+        await waitSetImmediates(seed % 3);
+        env.auth.users.get(UID).disabled = true;
+      });
+
+      const execResult = await env.executor(ref);
+
+      expect(execResult).toBe(EXEC_OUTCOMES.RACED);
+      expect(cancelResult && cancelResult.cancelled).toBe(true);
+      expect(env.db.snapshot(REQUEST_PATH).data().state).toBe("withdrawn");
+      expect(env.auth.users.get(UID)).toEqual({ disabled: false, customClaims: { role: "coach" } });
+      expect(env.db.snapshot(GRANTS_PATH).data()).toEqual({
+        permissions: ["event.create"],
+        enabled: true,
+      });
+      const userData = env.db.snapshot(USER_PATH).data();
+      expect(Object.prototype.hasOwnProperty.call(userData, "accountDeletionExecuting")).toBe(false);
+      const statsSnap = env.db.snapshot(`userAttendanceStatsQueue/${UID}`);
+      const statsData = statsSnap.exists ? statsSnap.data() : {};
+      expect(Object.prototype.hasOwnProperty.call(statsData, "accountDeletionHold")).toBe(false);
+      const lateWarnCalls = env.logger.warn.mock.calls
+        .filter((call) => call[0] === "[accountDeletionExecute] late lockout restored");
+      expect(lateWarnCalls).toEqual([["[accountDeletionExecute] late lockout restored", { caseId: CASE_ID }]]);
+    }
+  );
+
+  test("乙層 performLockout 失敗但申請已取消時仍還原", async () => {
+    const env = makeEnv({
+      request: makeRecord({ execCursor: "step1_lockout" }),
+      authUser: { disabled: false, customClaims: { role: "coach" } },
+      hasGrants: true,
+      grants: { permissions: ["event.create"], enabled: true },
+      user: { displayName: "Alice", accountDeletionPending: true },
+    });
+    const ref = env.db.collection("accountDeletionRequests").doc(UID);
+    let cancelResult = null;
+
+    env.auth.updateUser.mockImplementationOnce(async () => {
+      env.clock.now += 16 * MINUTE_MS;
+      await waitSetImmediates(1);
+      cancelResult = await callCancel(env.handler);
+      throw { code: "auth/internal-error" };
+    });
+
+    const execResult = await env.executor(ref);
+
+    expect(execResult).toBe(EXEC_OUTCOMES.FAILED);
+    expect(cancelResult && cancelResult.cancelled).toBe(true);
+    expect(env.db.snapshot(REQUEST_PATH).data().state).toBe("withdrawn");
+    expect(env.auth.users.get(UID)).toEqual({ disabled: false, customClaims: { role: "coach" } });
+    expect(env.db.snapshot(GRANTS_PATH).data()).toEqual({
+      permissions: ["event.create"],
+      enabled: true,
+    });
+  });
+
+  test("乙層遲到停用情境的 logger 呼叫不含 uid", async () => {
+    const env = makeEnv({
+      request: makeRecord({ execCursor: "step1_lockout" }),
+      authUser: { disabled: false, customClaims: { role: "coach" } },
+      hasGrants: true,
+      grants: { permissions: ["event.create"], enabled: true },
+      user: { displayName: "Alice", accountDeletionPending: true },
+    });
+    const ref = env.db.collection("accountDeletionRequests").doc(UID);
+    let cancelResult = null;
+
+    env.auth.updateUser.mockImplementationOnce(async () => {
+      env.clock.now += 16 * MINUTE_MS;
+      await waitSetImmediates(1);
+      cancelResult = await callCancel(env.handler);
+      env.auth.users.get(UID).disabled = true;
+    });
+
+    const execResult = await env.executor(ref);
+    expect(execResult).toBe(EXEC_OUTCOMES.RACED);
+    expect(cancelResult && cancelResult.cancelled).toBe(true);
+
+    const calls = [
+      ...env.logger.info.mock.calls,
+      ...env.logger.warn.mock.calls,
+      ...env.logger.error.mock.calls,
+    ];
+    expect(JSON.stringify(calls)).not.toContain(UID);
   });
 
   test("logger 所有呼叫參數不含 uid", async () => {

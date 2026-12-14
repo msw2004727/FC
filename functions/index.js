@@ -377,6 +377,9 @@ const ALLOWED_AUDIT_META_KEYS = new Set([
   "qaAgentId",
   "qaPersona",
   "ipHash",
+  // 刪除帳號站長取消（卡 F，顧問 §3.1765）：稽核 meta 記操作者與取消時間
+  "actorUid",
+  "cancelledAt",
 ]);
 const AUDIT_RETENTION_DAYS = 180;
 const LOGIN_FAILURE_AUDIT_DEDUPE_WINDOW_MS = 60 * 1000;
