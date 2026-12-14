@@ -51,8 +51,10 @@ const ENTRIES = Object.freeze([
   loc("main.club_comp_members", "main", "clubCompMembers.members", ACTIONS.RECOMPUTE_DERIVED, BASES.AUTO),
   loc("main.line_push_dedupe", "main", "linePushDedupe", ACTIONS.AUTO_EXPIRE, BASES.AUTO),
   loc("main.announcements", "main", "announcements", ACTIONS.NONE, BASES.AUTO),
-  loc("main.operation_logs", "main", "operationLogs.actorUid", ACTIONS.PENDING_DECISION, BASES.PENDING_OWNER, "D1"),
-  loc("main.pm_groups.owner", "main", "pmGroups.ownerUid", ACTIONS.PENDING_DECISION, BASES.PENDING_OWNER, "D8"),
+  loc("main.test_pending_a", "main", "test/pendingA.uid", ACTIONS.PENDING_DECISION, BASES.PENDING_OWNER, "D98"),
+  loc("main.test_pending_b", "main", "test/pendingB.uid", ACTIONS.PENDING_DECISION, BASES.PENDING_OWNER, "D99"),
+  loc("main.pm_groups.owner", "main", "pmGroups.ownerUid", ACTIONS.TRANSFER_GROUP_OWNER, BASES.OWNER_DECISION),
+  loc("main.inv_transactions", "main", "inv_transactions.uid", ACTIONS.MANUAL_OUT_OF_SCOPE, BASES.OWNER_DECISION),
   loc("cp.competitions", "cp", "competitions/*（adminRemoveUserData）", ACTIONS.CP_REMOVAL, BASES.EXISTING_CP_REMOVAL),
   loc("storage.event_template_images", "storage", "images/eventTemplates/{uid}_*", ACTIONS.DELETE_STORAGE, BASES.OWN_DATA),
 ]);
@@ -77,7 +79,9 @@ const CLEAN_COUNTS = Object.freeze({
   "main.club_comp_members": 1,
   "main.line_push_dedupe": 5,
   "main.announcements": 0,
-  "main.operation_logs": 0,
+  "main.test_pending_a": 0,
+  "main.test_pending_b": 0,
+  "main.inv_transactions": 0,
   "main.pm_groups.owner": 0,
   "cp.competitions": 2,
   "storage.event_template_images": 0,
@@ -94,13 +98,18 @@ const SEED = "seed_TEST_fixed_000000000001";
 const SEED2 = "seed_TEST_fixed_000000000002";
 const COMMIT = computeSeedCommitment({ seed: SEED, hashFn: sha256 });
 
+// 測試專用的假待定題號（正式清單已空），用來驗證「待定會擋執行」的機制不退步
+const TEST_OPEN = Object.freeze(["D98", "D99"]);
+
 function build(overrides = {}) {
-  return buildDeletionPlan({ locationTable: TABLE, snapshot: snap(), seedCommitment: COMMIT, ...overrides });
+  return buildDeletionPlan({
+    locationTable: TABLE, snapshot: snap(), seedCommitment: COMMIT, openDecisions: TEST_OPEN, ...overrides,
+  });
 }
 
 describe("常數", () => {
-  test("待定題號只含 card-2 第六節（D9 已撤回）", () => {
-    expect(OPEN_DECISIONS).toEqual(["D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "D10", "D11"]);
+  test("站長 2026-12-14 已決定全部題目：正式待定題號清單為空", () => {
+    expect(OPEN_DECISIONS).toEqual([]);
   });
 
   test("可執行依據不含待定與未查到", () => {
@@ -113,6 +122,10 @@ describe("常數", () => {
     expect(PHASE_ORDER[0]).toBe(PHASES.BLOCK_MARKER);
     expect(PHASE_ORDER.slice(-3)).toEqual([PHASES.AUTH, PHASES.RESIDUAL_SCAN, PHASES.UNBLOCK]);
     const idx = (p) => PHASE_ORDER.indexOf(p);
+    expect(idx(PHASES.CANCEL_FUTURE)).toBeLessThan(idx(PHASES.TRANSFER_OWNERSHIP));
+    // 群組擁有者移交（D8）在移除成員與任何刪除之前
+    expect(idx(PHASES.TRANSFER_OWNERSHIP)).toBeLessThan(idx(PHASES.CP_REMOVAL));
+    expect(idx(PHASES.TRANSFER_OWNERSHIP)).toBeLessThan(idx(PHASES.DELETE_IN_SHARED));
     expect(idx(PHASES.CANCEL_FUTURE)).toBeLessThan(idx(PHASES.CP_REMOVAL));
     expect(idx(PHASES.CP_REMOVAL)).toBeLessThan(idx(PHASES.DEIDENTIFY));
     expect(idx(PHASES.DEIDENTIFY)).toBeLessThan(idx(PHASES.DELETE_IN_SHARED));
@@ -167,10 +180,12 @@ describe("可執行的計畫", () => {
     const ids = scan.targets.map((t) => t.locationId);
     expect(ids).toEqual([...ids].sort());
     expect(ids).toContain("main.event_templates");
-    expect(ids).toContain("main.operation_logs");
+    expect(ids).toContain("main.test_pending_a");
     expect(ids).toContain("storage.event_template_images");
     expect(ids).not.toContain("main.announcements");
     expect(ids).not.toContain("main.line_push_dedupe");
+    expect(ids).not.toContain("main.inv_transactions");
+    expect(ids).toContain("main.pm_groups.owner");
     expect(scan.targets.filter((t) => t.allowDeferred).map((t) => t.locationId)).toEqual(["cp.competitions"]);
   });
 
@@ -219,6 +234,7 @@ describe("可執行的計畫", () => {
       totalsByDb: { cp: 2, main: 18 },
       pendingDecisions: [],
       autoExpire: [{ locationId: "main.line_push_dedupe", count: 5 }],
+      manualOutOfScope: [{ locationId: "main.inv_transactions", count: 0 }],
       activePenaltyCount: 0,
     });
   });
@@ -237,25 +253,25 @@ describe("可執行的計畫", () => {
 
 describe("待定類別與職務：計畫照產但不可執行", () => {
   test("D1 有資料 → pending_decision 步驟、不可執行、摘要列出", () => {
-    const r = build({ snapshot: snap({ "main.operation_logs": 6 }) });
+    const r = build({ snapshot: snap({ "main.test_pending_a": 6 }) });
     expect(r.ok).toBe(true);
     expect(r.plan.executable).toBe(false);
     expect(r.plan.blockingReasons).toEqual([BLOCKING_REASONS.PENDING_DECISION]);
     expect(isPlanExecutable(r.plan)).toBe(false);
     const pending = r.plan.steps.filter((s) => s.type === STEP_TYPES.PENDING_DECISION);
     expect(pending.map((s) => [s.locationId, s.decisionRef, s.count, s.phase])).toEqual([
-      ["main.operation_logs", "D1", 6, PHASES.PENDING],
+      ["main.test_pending_a", "D98", 6, PHASES.PENDING],
     ]);
     expect(r.plan.summary.pendingDecisions).toEqual([
-      { locationId: "main.operation_logs", basis: BASES.PENDING_OWNER, decisionRef: "D1", count: 6 },
+      { locationId: "main.test_pending_a", basis: BASES.PENDING_OWNER, decisionRef: "D98", count: 6 },
     ]);
     // 待定項不計入處理統計
     expect(r.plan.summary.totalsByBasis.pending_owner).toBeUndefined();
   });
 
   test("多個待定題號依位置 id 排序", () => {
-    const r = build({ snapshot: snap({ "main.operation_logs": 1, "main.pm_groups.owner": 1 }) });
-    expect(r.plan.summary.pendingDecisions.map((d) => d.decisionRef)).toEqual(["D1", "D8"]);
+    const r = build({ snapshot: snap({ "main.test_pending_a": 1, "main.test_pending_b": 1 }) });
+    expect(r.plan.summary.pendingDecisions.map((d) => d.decisionRef)).toEqual(["D98", "D99"]);
   });
 
   test("待定位置 0 筆 → 不擋（這個人不需要那一題的決定）", () => {
@@ -281,12 +297,12 @@ describe("待定類別與職務：計畫照產但不可執行", () => {
   });
 
   test("兩種原因並存時依字典序", () => {
-    const r = build({ snapshot: snap({ "main.teams.chair": 1, "main.operation_logs": 1 }) });
+    const r = build({ snapshot: snap({ "main.teams.chair": 1, "main.test_pending_a": 1 }) });
     expect(r.plan.blockingReasons).toEqual(["duty_unresolved", "pending_decision"]);
   });
 
   test("isPlanExecutable 對竄改或不完整的計畫回 false", () => {
-    const plan = build({ snapshot: snap({ "main.operation_logs": 1 }) }).plan;
+    const plan = build({ snapshot: snap({ "main.test_pending_a": 1 }) }).plan;
     expect(isPlanExecutable({ ...plan, executable: true, blockingReasons: [] })).toBe(false);
     for (const bad of [null, undefined, {}, { executable: true }, { executable: "true", blockingReasons: [], steps: [] }]) {
       expect(isPlanExecutable(bad)).toBe(false);
@@ -425,6 +441,103 @@ describe("匿名值逐筆導出與種子承諾", () => {
   });
 });
 
+describe("待定題號清單（openDecisions，C8）", () => {
+  test("正式路徑（不傳 openDecisions）：表內 pending_owner 的題號不在空清單 → location_invalid", () => {
+    expect(buildDeletionPlan({ locationTable: TABLE, snapshot: snap(), seedCommitment: COMMIT }))
+      .toEqual({ ok: false, reason: REASONS.LOCATION_INVALID, detail: "main.test_pending_a" });
+  });
+
+  test("正式路徑：表內沒有 pending_owner 時正常產出且可執行", () => {
+    const entries = ENTRIES.filter((e) => e.basis !== BASES.PENDING_OWNER);
+    const counts = { ...CLEAN_COUNTS };
+    delete counts["main.test_pending_a"];
+    delete counts["main.test_pending_b"];
+    const r = buildDeletionPlan({
+      locationTable: { version: "card2-test-1", entries }, snapshot: snap({}, { counts }), seedCommitment: COMMIT,
+    });
+    expect(r.ok).toBe(true);
+    expect(r.plan.executable).toBe(true);
+  });
+
+  test("傳入的題號不在清單內 → location_invalid", () => {
+    expect(build({ openDecisions: ["D98"] }))
+      .toEqual({ ok: false, reason: REASONS.LOCATION_INVALID, detail: "main.test_pending_b" });
+  });
+
+  test("openDecisions 格式錯或重複 → open_decisions_invalid", () => {
+    for (const openDecisions of [null, "D98", {}, ["D98", "D98"], ["d98"], ["D"], ["D1000"], [" D98"], [98], ["D98", null]]) {
+      expect(build({ openDecisions })).toEqual({ ok: false, reason: REASONS.OPEN_DECISIONS_INVALID, detail: null });
+    }
+  });
+
+  test("openDecisions 不進計畫與雜湊（多列一個無關題號結果相同）", () => {
+    const a = build().plan;
+    const b = build({ openDecisions: ["D97", "D98", "D99"] }).plan;
+    expect(b).toEqual(a);
+    expect(computePlanDigest(b, sha256)).toBe(computePlanDigest(a, sha256));
+  });
+});
+
+describe("站長決定不自動處理（manual_out_of_scope，C9）", () => {
+  test("筆數 > 0 仍可執行、不產生步驟、不進殘留掃描、摘要有列", () => {
+    const r = build({ snapshot: snap({ "main.inv_transactions": 4 }) });
+    expect(r.ok).toBe(true);
+    expect(r.plan.executable).toBe(true);
+    expect(isPlanExecutable(r.plan)).toBe(true);
+    expect(r.plan.steps.some((s) => s.locationId === "main.inv_transactions")).toBe(false);
+    const scan = r.plan.steps.find((s) => s.type === STEP_TYPES.RESIDUAL_SCAN);
+    expect(scan.targets.map((t) => t.locationId)).not.toContain("main.inv_transactions");
+    expect(r.plan.summary.manualOutOfScope).toEqual([{ locationId: "main.inv_transactions", count: 4 }]);
+    expect(r.plan.summary.totalsByAction.manual_out_of_scope).toBeUndefined();
+    expect(r.plan.steps).toEqual(build().plan.steps);
+  });
+
+  test("序列化穩定；筆數改變雜湊就變", () => {
+    const a = build({ snapshot: snap({ "main.inv_transactions": 4 }) }).plan;
+    const b = build({ snapshot: snap({ "main.inv_transactions": 4 }) }).plan;
+    expect(stableSerialize(a)).toBe(stableSerialize(b));
+    expect(computePlanDigest(a, sha256)).not.toBe(computePlanDigest(build().plan, sha256));
+    const c = build({ snapshot: snap({ "main.inv_transactions": 5 }) }).plan;
+    expect(computePlanDigest(c, sha256)).not.toBe(computePlanDigest(a, sha256));
+  });
+
+  test("多個人工處理位置依 id 排序", () => {
+    const extra = loc("main.inv_logs", "main", "inv_logs.uid", ACTIONS.MANUAL_OUT_OF_SCOPE, BASES.OWNER_DECISION);
+    const r = build({
+      locationTable: { version: "card2-test-1", entries: [...ENTRIES, extra] },
+      snapshot: snap({ "main.inv_logs": 2, "main.inv_transactions": 1 }),
+    });
+    expect(r.plan.summary.manualOutOfScope).toEqual([
+      { locationId: "main.inv_logs", count: 2 },
+      { locationId: "main.inv_transactions", count: 1 },
+    ]);
+  });
+});
+
+describe("私訊群組擁有者移交（transfer_group_owner，D8）", () => {
+  test("有擁有中的群組 → 移交步驟排在取消未來報名之後、賽事庫與所有刪除之前", () => {
+    const r = build({ snapshot: snap({ "main.pm_groups.owner": 2 }) });
+    expect(r.plan.executable).toBe(true);
+    const order = r.plan.steps.map((s) => s.locationId);
+    const at = order.indexOf("main.pm_groups.owner");
+    const step = r.plan.steps[at];
+    expect(step).toMatchObject({
+      type: STEP_TYPES.LOCATION_ACTION, phase: PHASES.TRANSFER_OWNERSHIP,
+      action: ACTIONS.TRANSFER_GROUP_OWNER, basis: BASES.OWNER_DECISION, count: 2,
+    });
+    expect(at).toBeGreaterThan(order.indexOf("main.registrations.future"));
+    expect(at).toBeLessThan(order.indexOf("cp.competitions"));
+    expect(at).toBeLessThan(order.indexOf("main.events.blocked_uids"));
+    expect(at).toBeLessThan(order.indexOf("main.users"));
+    expect(r.plan.summary.totalsByAction.transfer_group_owner).toBe(2);
+  });
+
+  test("0 筆不產生步驟，但仍進殘留掃描", () => {
+    const plan = build().plan;
+    expect(plan.steps.some((s) => s.action === ACTIONS.TRANSFER_GROUP_OWNER)).toBe(false);
+  });
+});
+
 describe("fail-closed：表", () => {
   const withEntry = (entry) => ({ version: "card2-test-1", entries: [...ENTRIES, entry] });
   const tableFail = (table, reason, detail = null) => {
@@ -442,12 +555,12 @@ describe("fail-closed：表", () => {
 
   test("位置列不合法", () => {
     const bad = [
-      loc("x.pending_with_action", "main", "p", ACTIONS.DELETE_OWNED_DOCS, BASES.PENDING_OWNER, "D1"),
+      loc("x.pending_with_action", "main", "p", ACTIONS.DELETE_OWNED_DOCS, BASES.PENDING_OWNER, "D98"),
       loc("x.exec_basis_pending_action", "main", "p", ACTIONS.PENDING_DECISION, BASES.OWN_DATA),
       loc("x.d9", "main", "p", ACTIONS.PENDING_DECISION, BASES.PENDING_OWNER, "D9"),
       loc("x.d12", "main", "p", ACTIONS.PENDING_DECISION, BASES.PENDING_OWNER, "D12"),
-      loc("x.ref_on_exec", "main", "p", ACTIONS.DELETE_OWNED_DOCS, BASES.OWN_DATA, "D1"),
-      loc("x.ref_on_unverified", "main", "p", ACTIONS.PENDING_DECISION, BASES.UNVERIFIED, "D1"),
+      loc("x.ref_on_exec", "main", "p", ACTIONS.DELETE_OWNED_DOCS, BASES.OWN_DATA, "D98"),
+      loc("x.ref_on_unverified", "main", "p", ACTIONS.PENDING_DECISION, BASES.UNVERIFIED, "D98"),
       loc("x.unknown_action", "main", "p", "delete_everything", BASES.OWN_DATA),
       loc("x.unknown_basis", "main", "p", ACTIONS.DELETE_OWNED_DOCS, "guess"),
       loc("x.unknown_db", "other", "p", ACTIONS.DELETE_OWNED_DOCS, BASES.OWN_DATA),
@@ -455,6 +568,9 @@ describe("fail-closed：表", () => {
       loc("x.doc_on_storage", "storage", "p", ACTIONS.DELETE_OWNED_DOCS, BASES.OWN_DATA),
       loc("x.cp_on_main", "main", "p", ACTIONS.CP_REMOVAL, BASES.EXISTING_CP_REMOVAL),
       loc("x.user_doc_on_cp", "cp", "p", ACTIONS.DELETE_USER_DOC, BASES.OWN_DATA),
+      loc("x.manual_not_owner", "main", "p", ACTIONS.MANUAL_OUT_OF_SCOPE, BASES.OWN_DATA),
+      loc("x.manual_on_storage", "storage", "p", ACTIONS.MANUAL_OUT_OF_SCOPE, BASES.OWNER_DECISION),
+      loc("x.manual_with_ref", "main", "p", ACTIONS.MANUAL_OUT_OF_SCOPE, BASES.OWNER_DECISION, "D98"),
       loc("x.empty_path", "main", "  ", ACTIONS.DELETE_OWNED_DOCS, BASES.OWN_DATA),
       { ...loc("x.extra_key", "main", "p", ACTIONS.DELETE_OWNED_DOCS, BASES.OWN_DATA), handler: "x" },
     ];

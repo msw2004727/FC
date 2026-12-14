@@ -24,6 +24,20 @@
  *   action 必須是 pending_decision（不得同時寫處理方式）。快照中該位置筆數 > 0（unverified 不論筆數）
  *   → 產生 type = pending_decision 的步驟，plan.executable = false，blockingReasons 含 pending_decision。
  *   選這種而不是「缺決定就拒絕」，是為了讓站長在試算摘要看得到「這個人卡在哪幾個待決定類別、各幾筆」。
+ *   站長 2026-12-14 已決定全部十題，OPEN_DECISIONS 目前為空（C8）；機制保留給日後新增的待決定題目。
+ *
+ * 站長 2026-12-14 十題決定摘要（出處：card-2-result.md 第十節；接線卡建正式表時照此填 action）：
+ *   D1：operationLogs／errorLogs／expLogs 設 180 天到期（TTL 設定屬另案）；本人自己的紀錄（錯誤、經驗值等）刪除；
+ *       管理操作稽核（auditEntries、權限授予稽核、私訊稽核、賽事稽核等）保留到自動到期（auto_expire）。
+ *   D2：本人當操作者留下的戳記換匿名值（anonymize_author）。
+ *   D3：舊友誼賽比照活動（action 選擇見待確認假設 C10）。
+ *   D4：刊登中的商品刪除（delete_owned_docs）；已成立交易匿名保留（anonymize_author）。
+ *   D5：客服與管理訊息刪除（delete_owned_docs）。
+ *   D6：庫存系統 inv_* 不自動處理、屆時人工（manual_out_of_scope，C9）。
+ *   D7：營運快照逐日掃描換匿名值（deidentify_placeholder）。
+ *   D8：私訊群組擁有者移交給最早加入的成員（transfer_group_owner，在移除成員與刪除之前）。
+ *   D10：賽事庫檢舉人換匿名值、內容保留到到期（anonymize_author）。
+ *   D11：名單分享移除名字（remove_reference）。
  *
  * 待確認假設（設計書未寫清楚，由本檔先定，送顧問裁定）：
  *   C1 card-2 標【設計】（設計書第五節建議、站長選「照第五節」但未逐項表態）的位置視為可執行（basis = design_section5），
@@ -33,7 +47,7 @@
  *      unverified 位置因為「未查到」代表筆數本身不可信，**不論筆數一律擋**。
  *   C3 「主席未移交」以 action = blocking_duty 表示：筆數 > 0 即不可執行（card-2 teams 列「不移交不能完成」）。
  *   C4 步驟順序依 5.9 與 13.1：寫封鎖標記（含撤銷登入憑證）→ 待處理職務檢查 → 未來報名取消／主辦活動轉委託人或取消
- *      → 賽事庫移除 → 主庫去識別 → 主庫刪除（別人文件裡的本人 → 以 uid 為 ID 的集合 → users 子集合 → users 本體）
+ *      → 私訊群組擁有者移交（D8，須在移除成員之前）→ 賽事庫移除 → 主庫去識別 → 主庫刪除（別人文件裡的本人 → 以 uid 為 ID 的集合 → users 子集合 → users 本體）
  *      → Storage → 重算衍生值 → Auth 帳號（最後）→ 殘留掃描 → 移除封鎖標記。同一階段內依位置 id 字典序，
  *      與表的列順序無關。待定與職務步驟只為讓摘要看得到，計畫不可執行時不會被執行。
  *   C5 筆數為 0 的可執行位置不產生步驟，但**所有**非 none 位置（含 0 筆、含 auto_expire、含待定）都進殘留掃描清單；
@@ -48,11 +62,23 @@
  *        輸出固定為 "anon_" + 雜湊前 32 位十六進位。不同位置或序號必為不同輸入字串。
  *      - 承諾值 = hashFn("fc-anon-seed-v1|" + 種子)，以 verifySeedCommitment() 核對（前綴與導出輸入不同，互不混用）。
  *      - **種子本身不進計畫、不進雜湊；種子只存在伺服器端申請紀錄、完成後刪除（留給接線卡）。**
+ *      - **種子必須由伺服器以密碼學亂數產生（至少 32 位元組）**；長度下限 16 字只是格式檢查，不代表夠亂（留給接線卡）。
  *      - deriveAnonymousId／verifySeedCommitment 參數型別錯一律丟 TypeError（同 computePlanDigest）；
  *        verifySeedCommitment 只有「參數合法但不相符」時回 false。
  *      計畫本身不含 uid 原文，以申請案號 caseId 綁定這一筆申請（13.2）。
  *   C7 摘要列出 activePenaltyCount（16.1：站長確認時要看得到該帳號是否有進行中處分），由快照提供，不影響可執行與否。
  *      待辦：「進行中處分」的定義留給接線卡，現在只顯示呼叫端給的筆數。
+ *   C8 待定題號清單改為可注入：buildDeletionPlan 的選用參數 openDecisions（省略時用模組常數 OPEN_DECISIONS，目前為空）。
+ *      正式路徑不傳此參數，所以表內若還有 pending_owner 列，題號必不在清單內 → location_invalid（整份拒絕）。
+ *      測試以假題號（例如 D98、D99）傳入，驗證「待定會擋執行」的機制不退步。openDecisions 本身不進計畫與雜湊
+ *      （它只影響驗證與待定步驟，而待定步驟本身已在計畫內）。
+ *   C9 manual_out_of_scope（站長決定不自動處理、屆時人工，D6 庫存 inv_*）：basis 只能是 owner_decision、不能放 Storage；
+ *      不產生寫入步驟、不擋執行、不進殘留掃描，但不論筆數都列進 summary.manualOutOfScope（含 0 筆），
+ *      讓站長確認時看得到；筆數進入雜湊。
+ *   C10（待確認）D3 舊友誼賽「比照活動」：目前以 transfer_host_or_cancel 表示主辦中的舊友誼賽（有委託人轉委託人、
+ *      沒有才取消），**不**當成會卡住完成的職務（blocking_duty）。理由：活動的同一決定（第十四節）是到期自動處理、
+ *      不擋執行；只有俱樂部主席是「不移交不能完成」。已結束賽事的名單與裁判紀錄則用 deidentify_placeholder／
+ *      anonymize_author。若顧問認為進行中的舊友誼賽要卡住，改用 blocking_duty 即可，不需改本檔。
  */
 
 const DBS = Object.freeze({ MAIN: "main", CP: "cp", STORAGE: "storage" });
@@ -77,14 +103,17 @@ const EXECUTABLE_BASES = Object.freeze([
 ]);
 const PENDING_BASES = Object.freeze([BASES.PENDING_OWNER, BASES.UNVERIFIED]);
 
-// card-2 第六節尚未決定的題號（D9 已撤回不列）
-const OPEN_DECISIONS = Object.freeze(["D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "D10", "D11"]);
+// 尚未決定的題號。站長 2026-12-14 已決定 D1～D8、D10、D11（card-2-result.md 第十節），目前清單為空（C8）。
+// 「pending_owner 會擋執行」的機制保留；buildDeletionPlan 可用選用參數 openDecisions 覆寫（測試用假題號）。
+const OPEN_DECISIONS = Object.freeze([]);
+const DECISION_REF_RE = /^D[0-9]{1,3}$/;
 
 // 執行階段（順序即執行順序，C4）
 const PHASES = Object.freeze({
   BLOCK_MARKER: "block_marker",
   DUTIES: "duties",
   CANCEL_FUTURE: "cancel_future",
+  TRANSFER_OWNERSHIP: "transfer_ownership",
   CP_REMOVAL: "cp_removal",
   DEIDENTIFY: "deidentify",
   DELETE_IN_SHARED: "delete_in_shared",
@@ -105,6 +134,7 @@ const ACTIONS = Object.freeze({
   BLOCKING_DUTY: "blocking_duty", // 主席未移交等：有就不可執行（C3）
   CANCEL_VIA_CORE: "cancel_via_core", // 未來報名走共用取消核心（5.6）
   TRANSFER_HOST_OR_CANCEL: "transfer_host_or_cancel", // 主辦中的未來活動：有委託人轉委託人，沒有才取消（第十四節）
+  TRANSFER_GROUP_OWNER: "transfer_group_owner", // 私訊群組擁有者移交給最早加入的成員（D8）；在刪除與移除成員之前
   CP_REMOVAL: "cp_removal", // 賽事庫 adminRemoveUserData（reasonCode account_deleted）
   DEIDENTIFY_PLACEHOLDER: "deidentify_placeholder", // 已結束紀錄留匿名佔位（5.5；子女學員第十四節）
   ANONYMIZE_AUTHOR: "anonymize_author", // 內容保留、作者／寄件者換匿名值、名字頭像拿掉（第十四、十六節）
@@ -116,6 +146,7 @@ const ACTIONS = Object.freeze({
   DELETE_STORAGE: "delete_storage",
   RECOMPUTE_DERIVED: "recompute_derived", // 俱樂部人數等衍生值重算
   AUTO_EXPIRE: "auto_expire", // TTL 自然到期，不寫入（C5）
+  MANUAL_OUT_OF_SCOPE: "manual_out_of_scope", // 站長決定不自動處理、屆時人工（D6 庫存 inv_*）；不寫入、不擋、列摘要（C9）
   NONE: "none", // 沒有 uid／個資
   PENDING_DECISION: "pending_decision", // 待定，不得寫處理方式
 });
@@ -124,6 +155,7 @@ const ACTION_PHASE = Object.freeze({
   [ACTIONS.BLOCKING_DUTY]: PHASES.DUTIES,
   [ACTIONS.CANCEL_VIA_CORE]: PHASES.CANCEL_FUTURE,
   [ACTIONS.TRANSFER_HOST_OR_CANCEL]: PHASES.CANCEL_FUTURE,
+  [ACTIONS.TRANSFER_GROUP_OWNER]: PHASES.TRANSFER_OWNERSHIP,
   [ACTIONS.CP_REMOVAL]: PHASES.CP_REMOVAL,
   [ACTIONS.DEIDENTIFY_PLACEHOLDER]: PHASES.DEIDENTIFY,
   [ACTIONS.ANONYMIZE_AUTHOR]: PHASES.DEIDENTIFY,
@@ -166,6 +198,7 @@ const REASONS = Object.freeze({
   SNAPSHOT_UNKNOWN_LOCATION: "snapshot_unknown_location",
   COUNT_INVALID: "count_invalid",
   SEED_COMMITMENT_INVALID: "seed_commitment_invalid",
+  OPEN_DECISIONS_INVALID: "open_decisions_invalid",
 });
 
 // 步驟固定欄位（不適用者為 null）
@@ -210,7 +243,7 @@ function makeStep(fields) {
 }
 
 /** 驗證單一位置列；合法回 null，否則回拒絕原因 */
-function validateLocation(loc) {
+function validateLocation(loc, openDecisions) {
   if (!isPlainObject(loc)) return REASONS.LOCATION_INVALID;
   const keys = ["id", "db", "path", "action", "basis", "decisionRef"];
   for (const key of keys) if (!hasOwn(loc, key)) return REASONS.LOCATION_INVALID;
@@ -225,10 +258,12 @@ function validateLocation(loc) {
   if (pendingBasis !== (loc.action === ACTIONS.PENDING_DECISION)) return REASONS.LOCATION_INVALID;
   // 題號只有 pending_owner 有，且必須是尚未決定的題號
   if (loc.basis === BASES.PENDING_OWNER) {
-    if (!OPEN_DECISIONS.includes(loc.decisionRef)) return REASONS.LOCATION_INVALID;
+    if (!openDecisions.includes(loc.decisionRef)) return REASONS.LOCATION_INVALID;
   } else if (loc.decisionRef !== null) {
     return REASONS.LOCATION_INVALID;
   }
+  // 人工處理（C9）只能是站長決定，且不能放在 Storage
+  if (loc.action === ACTIONS.MANUAL_OUT_OF_SCOPE && loc.basis !== BASES.OWNER_DECISION) return REASONS.LOCATION_INVALID;
   // 資料庫與處理方式的對應
   if (loc.action === ACTIONS.DELETE_STORAGE && loc.db !== DBS.STORAGE) return REASONS.LOCATION_INVALID;
   if (loc.db === DBS.STORAGE && ![ACTIONS.DELETE_STORAGE, ACTIONS.NONE, ACTIONS.PENDING_DECISION,
@@ -255,10 +290,18 @@ function compareIds(a, b) {
  * @param {{caseId: string, uid: string, counts: Object<string, number>, activePenaltyCount: number}} input.snapshot
  *        使用者資料快照：counts 必須涵蓋表內每一個位置 id（含 0 筆），不得多也不得少
  * @param {string} input.seedCommitment 匿名種子的承諾雜湊（64 位小寫十六進位；種子本身不傳入，C6）
+ * @param {string[]} [input.openDecisions] 尚未決定的題號；省略時用 OPEN_DECISIONS（目前為空，C8）。
+ *        傳入時須為不重複、格式 D + 1～3 位數字的字串陣列，否則拒絕
  */
 function buildDeletionPlan(input) {
   if (!isPlainObject(input)) return fail(REASONS.INPUT_INVALID, null);
   const { locationTable, snapshot, seedCommitment } = input;
+  const openDecisions = input.openDecisions === undefined ? OPEN_DECISIONS : input.openDecisions;
+  if (!Array.isArray(openDecisions) || openDecisions.length > 1000
+    || !openDecisions.every((d) => typeof d === "string" && DECISION_REF_RE.test(d))
+    || new Set(openDecisions).size !== openDecisions.length) {
+    return fail(REASONS.OPEN_DECISIONS_INVALID, null);
+  }
 
   // ── 表 ──
   if (!isPlainObject(locationTable) || !Array.isArray(locationTable.entries)
@@ -270,7 +313,7 @@ function buildDeletionPlan(input) {
   }
   const byId = new Map();
   for (const loc of locationTable.entries) {
-    const invalid = validateLocation(loc);
+    const invalid = validateLocation(loc, openDecisions);
     if (invalid !== null) return fail(invalid, isPlainObject(loc) && typeof loc.id === "string" ? loc.id : null);
     if (byId.has(loc.id)) return fail(REASONS.LOCATION_DUPLICATE, loc.id);
     byId.set(loc.id, loc);
@@ -306,6 +349,7 @@ function buildDeletionPlan(input) {
   const buckets = new Map(PHASE_ORDER.map((phase) => [phase, []]));
   const pendingDecisions = [];
   const autoExpire = [];
+  const manualOutOfScope = [];
   const blocking = new Set();
   const byAction = {};
   const byBasis = {};
@@ -320,6 +364,11 @@ function buildDeletionPlan(input) {
     if (loc.action === ACTIONS.NONE) continue;
     if (loc.action === ACTIONS.AUTO_EXPIRE) {
       autoExpire.push({ locationId: id, count });
+      continue;
+    }
+    if (loc.action === ACTIONS.MANUAL_OUT_OF_SCOPE) {
+      // 不寫入、不擋、不進殘留掃描；不論筆數都列在摘要（C9）
+      manualOutOfScope.push({ locationId: id, count });
       continue;
     }
     // 待定：action 為 pending_decision，或依據不在 EXECUTABLE_BASES（C1 的開關）
@@ -355,10 +404,10 @@ function buildDeletionPlan(input) {
     }));
   }
 
-  // 殘留掃描：所有非 none、非 auto_expire 的位置（含 0 筆與待定，C5）
+  // 殘留掃描：所有非 none、非 auto_expire、非 manual_out_of_scope 的位置（含 0 筆與待定，C5、C9）
   const targets = sortedIds
     .map((id) => byId.get(id))
-    .filter((loc) => loc.action !== ACTIONS.NONE && loc.action !== ACTIONS.AUTO_EXPIRE)
+    .filter((loc) => ![ACTIONS.NONE, ACTIONS.AUTO_EXPIRE, ACTIONS.MANUAL_OUT_OF_SCOPE].includes(loc.action))
     .map((loc) => ({ locationId: loc.id, db: loc.db, path: loc.path, allowDeferred: loc.db === DBS.CP }));
 
   buckets.get(PHASES.BLOCK_MARKER).push(makeStep({ type: STEP_TYPES.WRITE_BLOCK_MARKER, phase: PHASES.BLOCK_MARKER }));
@@ -397,6 +446,7 @@ function buildDeletionPlan(input) {
         totalsByDb: byDb,
         pendingDecisions,
         autoExpire,
+        manualOutOfScope,
         activePenaltyCount: snapshot.activePenaltyCount,
       },
     },
