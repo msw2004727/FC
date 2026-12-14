@@ -36,6 +36,7 @@ const PRIVATE_REPO_FILES = new Set([
   "/firestore.rules",
   "/firestore.asia-main.rules",
   "/firestore.indexes.json",
+  "/firestore.asia-main.indexes.json",
   "/storage.rules",
   "/firebase.json",
   "/.firebaserc",
