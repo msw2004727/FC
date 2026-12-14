@@ -1,0 +1,5282 @@
+// Jest Snapshot v1, https://goo.gl/fbAQLP
+
+exports[`cancelRegistration 一般使用者行為快照 取消他人報名被拒 1`] = `
+{
+  "diff": [],
+  "logs": [
+    [
+      "log",
+      {
+        "fn": "cancelRegistration",
+        "outcome": "permission-denied",
+      },
+    ],
+  ],
+  "reads": [
+    {
+      "attempt": 1,
+      "path": "_regDedupe/cancel_U11111111111111111111111111111111_cancel-parity-12",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "path": "events/ce_1800000000000_abc",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "filters": [],
+      "limit": null,
+      "query": "events/ce_1800000000000_abc/registrations",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "filters": [],
+      "limit": null,
+      "query": "events/ce_1800000000000_abc/activityRecords",
+      "via": "tx",
+    },
+  ],
+  "response": {
+    "error": {
+      "code": "permission-denied",
+      "details": undefined,
+      "message": "PERMISSION_DENIED",
+    },
+  },
+  "writes": [],
+}
+`;
+
+exports[`cancelRegistration 一般使用者行為快照 取消候補 1`] = `
+{
+  "diff": [
+    {
+      "data": {
+        "action": "event_cancel_signup",
+        "actorName": "系統",
+        "actorRole": "system",
+        "actorUid": "U11111111111111111111111111111111",
+        "createdAt": "<ts>",
+        "dayKey": "<day>",
+        "expiresAt": "<date>",
+        "meta": {
+          "cancelledCount": 1,
+          "eventId": "ce_1800000000000_abc",
+          "promotedCount": 0,
+          "reason": "user_cancel",
+        },
+        "result": "success",
+        "source": "cloud_function",
+        "targetId": "ce_1800000000000_abc",
+        "targetLabel": "W5 取消快照活動",
+        "targetType": "event",
+        "timeKey": "<timeKey>",
+      },
+      "path": "auditLogsByDay/<day>/auditEntries/auto00002",
+    },
+    {
+      "data": {
+        "body": "活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "category": "activity",
+        "categoryLabel": "活動",
+        "createdAt": "<ts>",
+        "read": false,
+        "recipientUid": "U11111111111111111111111111111111",
+        "senderName": "系統",
+        "title": "取消報名通知",
+      },
+      "path": "messages/auto00001",
+    },
+    {
+      "data": {
+        "body": "活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "expireAt": "<date>",
+        "kind": "cancelled",
+        "recipientUid": "U11111111111111111111111111111111",
+        "schema": 1,
+        "source": "registration",
+        "status": "pending",
+        "title": "取消報名通知",
+        "url": "/inbox",
+      },
+      "path": "webPushQueue/<hex32>",
+    },
+    {
+      "data": {
+        "body": "活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "fromUid": "system",
+        "id": "<msgId>",
+        "preview": "活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:...",
+        "read": false,
+        "readAt": null,
+        "senderName": "系統",
+        "title": "取消報名通知",
+        "type": "activity",
+        "typeName": "活動",
+      },
+      "path": "users/U11111111111111111111111111111111/inbox/<msgId>",
+    },
+    {
+      "data": {
+        "callerUid": "U11111111111111111111111111111111",
+        "createdAt": "<ts>",
+        "eventId": "ce_1800000000000_abc",
+        "expiresAt": "<ts>",
+        "fn": "cancel",
+        "result": {
+          "alreadyCancelled": [],
+          "cancelled": [
+            {
+              "courseLinked": false,
+              "docId": "r2",
+              "id": "reg_r2",
+              "userId": "U11111111111111111111111111111111",
+            },
+          ],
+          "promoted": [],
+        },
+        "schema": "registration_dedupe_v2",
+      },
+      "path": "_regDedupe/cancel_U11111111111111111111111111111111_cancel-parity-02",
+    },
+    {
+      "data": {
+        "cancelledAt": "<ts>",
+        "companionId": null,
+        "companionName": null,
+        "eventId": "ce_1800000000000_abc",
+        "id": "reg_r2",
+        "participantType": "self",
+        "promotionOrder": 0,
+        "registeredAt": "<ts>",
+        "status": "cancelled",
+        "updatedAt": "<ts>",
+        "userId": "U11111111111111111111111111111111",
+        "userName": "self",
+      },
+      "path": "events/ce_1800000000000_abc/registrations/r2",
+    },
+    {
+      "data": {
+        "current": 1,
+        "date": "2099/06/15 10:00~12:00",
+        "id": "ce_1800000000000_abc",
+        "location": "河濱球場",
+        "max": 1,
+        "participants": [
+          "other",
+        ],
+        "participantsWithUid": [
+          {
+            "name": "other",
+            "teamKey": null,
+            "teamReservationTeamId": null,
+            "teamReservationTeamName": null,
+            "teamSeatSource": null,
+            "uid": "U22222222222222222222222222222222",
+          },
+        ],
+        "realCurrent": 1,
+        "schemaVersion": 2,
+        "status": "full",
+        "teamReservationSummaries": [],
+        "title": "W5 取消快照活動",
+        "type": "play",
+        "waitlist": 0,
+        "waitlistNames": [],
+        "waitlistWithUid": [],
+      },
+      "path": "events/ce_1800000000000_abc",
+    },
+    {
+      "data": {
+        "eventId": "ce_1800000000000_abc",
+        "status": "cancelled",
+        "uid": "U11111111111111111111111111111111",
+      },
+      "path": "events/ce_1800000000000_abc/activityRecords/ar2",
+    },
+  ],
+  "logs": [
+    [
+      "info",
+      "[registrationNotify] dispatched",
+      {
+        "cancelled": 1,
+        "cancelledRegs": 1,
+        "channels": "inbox+push",
+        "fn": "cancelRegistration",
+        "inboxFailed": 0,
+        "promoted": 0,
+        "promotedRegs": 0,
+        "pushDeduped": 0,
+        "pushFailed": 0,
+        "pushQueued": 1,
+        "removed": 0,
+        "signup": 0,
+      },
+    ],
+    [
+      "log",
+      {
+        "fn": "cancelRegistration",
+        "outcome": "ok",
+      },
+    ],
+  ],
+  "reads": [
+    {
+      "attempt": 1,
+      "path": "_regDedupe/cancel_U11111111111111111111111111111111_cancel-parity-02",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "path": "events/ce_1800000000000_abc",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "filters": [],
+      "limit": null,
+      "query": "events/ce_1800000000000_abc/registrations",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "filters": [],
+      "limit": null,
+      "query": "events/ce_1800000000000_abc/activityRecords",
+      "via": "tx",
+    },
+  ],
+  "response": {
+    "alreadyCancelled": [],
+    "cancelled": [
+      {
+        "courseLinked": false,
+        "docId": "r2",
+        "id": "reg_r2",
+        "userId": "U11111111111111111111111111111111",
+      },
+    ],
+    "event": {
+      "current": 1,
+      "participants": [
+        "other",
+      ],
+      "participantsWithUid": [
+        {
+          "name": "other",
+          "teamKey": null,
+          "teamReservationTeamId": null,
+          "teamReservationTeamName": null,
+          "teamSeatSource": null,
+          "uid": "U22222222222222222222222222222222",
+        },
+      ],
+      "realCurrent": 1,
+      "status": "full",
+      "teamReservationSummaries": [],
+      "waitlist": 0,
+      "waitlistNames": [],
+      "waitlistWithUid": [],
+    },
+    "lateCancelMarked": false,
+    "promoted": [],
+    "success": true,
+  },
+  "writes": [
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc/registrations/r2",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "delete",
+      "path": "events/ce_1800000000000_abc/registrationLocks/self_U11111111111111111111111111111111",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc/activityRecords/ar2",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "create",
+      "path": "_regDedupe/cancel_U11111111111111111111111111111111_cancel-parity-02",
+      "via": "tx",
+    },
+    {
+      "commit": 2,
+      "op": "create",
+      "path": "webPushQueue/<hex32>",
+      "via": "direct",
+    },
+    {
+      "commit": 3,
+      "op": "set",
+      "path": "messages/auto00001",
+      "via": "batch",
+    },
+    {
+      "commit": 3,
+      "op": "set",
+      "path": "users/U11111111111111111111111111111111/inbox/<msgId>",
+      "via": "batch",
+    },
+    {
+      "commit": 4,
+      "op": "create",
+      "path": "auditLogsByDay/<day>/auditEntries/auto00002",
+      "via": "direct",
+    },
+  ],
+}
+`;
+
+exports[`cancelRegistration 一般使用者行為快照 取消正取帶遞補 1`] = `
+{
+  "diff": [
+    {
+      "data": {
+        "action": "event_cancel_signup",
+        "actorName": "系統",
+        "actorRole": "system",
+        "actorUid": "U11111111111111111111111111111111",
+        "createdAt": "<ts>",
+        "dayKey": "<day>",
+        "expiresAt": "<date>",
+        "meta": {
+          "cancelledCount": 1,
+          "eventId": "ce_1800000000000_abc",
+          "promotedCount": 1,
+          "reason": "user_cancel",
+        },
+        "result": "success",
+        "source": "cloud_function",
+        "targetId": "ce_1800000000000_abc",
+        "targetLabel": "W5 取消快照活動",
+        "targetType": "event",
+        "timeKey": "<timeKey>",
+      },
+      "path": "auditLogsByDay/<day>/auditEntries/auto00003",
+    },
+    {
+      "data": {
+        "actorUid": "U11111111111111111111111111111111",
+        "content": "活動「W5 取消快照活動」候補 other 自動遞補為正取",
+        "createdAt": "<ts>",
+        "eventId": "ce_1800000000000_abc",
+        "operator": "系統",
+        "time": "<time>",
+        "type": "auto_promote",
+        "typeName": "自動遞補",
+      },
+      "path": "operationLogs/auto00004",
+    },
+    {
+      "data": {
+        "amount": "+10",
+        "createdAt": "<ts>",
+        "operator": "系統",
+        "operatorUid": "U11111111111111111111111111111111",
+        "reason": "候補遞補報名：W5 取消快照活動",
+        "ruleKey": "register_activity",
+        "target": "user-22",
+        "time": "<time>",
+        "uid": "U22222222222222222222222222222222",
+      },
+      "path": "expLogs/auto00005",
+    },
+    {
+      "data": {
+        "amount": "-10",
+        "createdAt": "<ts>",
+        "operator": "系統",
+        "operatorUid": "U11111111111111111111111111111111",
+        "reason": "取消報名：W5 取消快照活動",
+        "ruleKey": "cancel_registration",
+        "target": "user-11",
+        "time": "<time>",
+        "uid": "U11111111111111111111111111111111",
+      },
+      "path": "expLogs/auto00006",
+    },
+    {
+      "data": {
+        "birthday": "<ymd>",
+        "displayName": "user-11",
+        "exp": 90,
+        "gender": "male",
+        "lineUserId": "U11111111111111111111111111111111",
+        "name": "name-U111",
+        "region": "taipei",
+        "role": "user",
+        "uid": "U11111111111111111111111111111111",
+        "updatedAt": "<ts>",
+      },
+      "path": "users/U11111111111111111111111111111111",
+    },
+    {
+      "data": {
+        "birthday": "<ymd>",
+        "displayName": "user-22",
+        "exp": 110,
+        "gender": "male",
+        "lineUserId": "U22222222222222222222222222222222",
+        "name": "name-U222",
+        "region": "taipei",
+        "role": "user",
+        "uid": "U22222222222222222222222222222222",
+        "updatedAt": "<ts>",
+      },
+      "path": "users/U22222222222222222222222222222222",
+    },
+    {
+      "data": {
+        "body": "恭喜！您已從候補升為正取：
+
+活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "category": "activity",
+        "categoryLabel": "活動",
+        "createdAt": "<ts>",
+        "read": false,
+        "recipientUid": "U22222222222222222222222222222222",
+        "senderName": "系統",
+        "title": "候補遞補通知",
+      },
+      "path": "messages/auto00002",
+    },
+    {
+      "data": {
+        "body": "恭喜！您已從候補升為正取：
+
+活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "expireAt": "<date>",
+        "kind": "promoted",
+        "recipientUid": "U22222222222222222222222222222222",
+        "schema": 1,
+        "source": "registration",
+        "status": "pending",
+        "title": "候補遞補通知",
+        "url": "/inbox",
+      },
+      "path": "webPushQueue/<hex32>",
+    },
+    {
+      "data": {
+        "body": "恭喜！您已從候補升為正取：
+
+活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "fromUid": "system",
+        "id": "<msgId>",
+        "preview": "恭喜！您已從候補升為正取：
+
+活動名稱：W5 取消快照活動
+活動時間：2099/...",
+        "read": false,
+        "readAt": null,
+        "senderName": "系統",
+        "title": "候補遞補通知",
+        "type": "activity",
+        "typeName": "活動",
+      },
+      "path": "users/U22222222222222222222222222222222/inbox/<msgId>",
+    },
+    {
+      "data": {
+        "body": "活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "category": "activity",
+        "categoryLabel": "活動",
+        "createdAt": "<ts>",
+        "read": false,
+        "recipientUid": "U11111111111111111111111111111111",
+        "senderName": "系統",
+        "title": "取消報名通知",
+      },
+      "path": "messages/auto00001",
+    },
+    {
+      "data": {
+        "body": "活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "expireAt": "<date>",
+        "kind": "cancelled",
+        "recipientUid": "U11111111111111111111111111111111",
+        "schema": 1,
+        "source": "registration",
+        "status": "pending",
+        "title": "取消報名通知",
+        "url": "/inbox",
+      },
+      "path": "webPushQueue/<hex32>",
+    },
+    {
+      "data": {
+        "body": "活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "fromUid": "system",
+        "id": "<msgId>",
+        "preview": "活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:...",
+        "read": false,
+        "readAt": null,
+        "senderName": "系統",
+        "title": "取消報名通知",
+        "type": "activity",
+        "typeName": "活動",
+      },
+      "path": "users/U11111111111111111111111111111111/inbox/<msgId>",
+    },
+    {
+      "data": {
+        "callerUid": "U11111111111111111111111111111111",
+        "createdAt": "<ts>",
+        "eventId": "ce_1800000000000_abc",
+        "expiresAt": "<ts>",
+        "fn": "cancel",
+        "result": {
+          "alreadyCancelled": [],
+          "cancelled": [
+            {
+              "courseLinked": false,
+              "docId": "r1",
+              "id": "reg_r1",
+              "userId": "U11111111111111111111111111111111",
+            },
+          ],
+          "promoted": [
+            {
+              "courseLinked": false,
+              "docId": "r2",
+              "id": "reg_r2",
+              "userId": "U22222222222222222222222222222222",
+              "userName": "other",
+            },
+          ],
+        },
+        "schema": "registration_dedupe_v2",
+      },
+      "path": "_regDedupe/cancel_U11111111111111111111111111111111_cancel-parity-01",
+    },
+    {
+      "data": {
+        "cancelledAt": "<ts>",
+        "companionId": null,
+        "companionName": null,
+        "eventId": "ce_1800000000000_abc",
+        "id": "reg_r1",
+        "participantType": "self",
+        "promotionOrder": 0,
+        "registeredAt": "<ts>",
+        "status": "cancelled",
+        "updatedAt": "<ts>",
+        "userId": "U11111111111111111111111111111111",
+        "userName": "self",
+      },
+      "path": "events/ce_1800000000000_abc/registrations/r1",
+    },
+    {
+      "data": {
+        "companionId": null,
+        "companionName": null,
+        "eventId": "ce_1800000000000_abc",
+        "id": "reg_r2",
+        "participantType": "self",
+        "promotedAt": "<ts>",
+        "promotionOrder": 0,
+        "registeredAt": "<ts>",
+        "status": "confirmed",
+        "updatedAt": "<ts>",
+        "userId": "U22222222222222222222222222222222",
+        "userName": "other",
+      },
+      "path": "events/ce_1800000000000_abc/registrations/r2",
+    },
+    {
+      "data": {
+        "createdAt": "<ts>",
+        "ruleKey": "cancel_registration",
+      },
+      "path": "_expDedupe/regexpcancel_U11111111111111111111111111111111_ce_1800000000000_abc",
+    },
+    {
+      "data": {
+        "createdAt": "<ts>",
+        "ruleKey": "register_activity",
+      },
+      "path": "_expDedupe/regexp_U22222222222222222222222222222222_ce_1800000000000_abc",
+    },
+    {
+      "data": {
+        "current": 1,
+        "date": "2099/06/15 10:00~12:00",
+        "id": "ce_1800000000000_abc",
+        "location": "河濱球場",
+        "max": 1,
+        "participants": [
+          "other",
+        ],
+        "participantsWithUid": [
+          {
+            "name": "other",
+            "teamKey": null,
+            "teamReservationTeamId": null,
+            "teamReservationTeamName": null,
+            "teamSeatSource": null,
+            "uid": "U22222222222222222222222222222222",
+          },
+        ],
+        "realCurrent": 1,
+        "schemaVersion": 2,
+        "status": "full",
+        "teamReservationSummaries": [],
+        "title": "W5 取消快照活動",
+        "type": "play",
+        "waitlist": 0,
+        "waitlistNames": [],
+        "waitlistWithUid": [],
+      },
+      "path": "events/ce_1800000000000_abc",
+    },
+    {
+      "data": {
+        "eventId": "ce_1800000000000_abc",
+        "status": "cancelled",
+        "uid": "U11111111111111111111111111111111",
+      },
+      "path": "events/ce_1800000000000_abc/activityRecords/ar1",
+    },
+    {
+      "data": {
+        "eventId": "ce_1800000000000_abc",
+        "status": "registered",
+        "uid": "U22222222222222222222222222222222",
+      },
+      "path": "events/ce_1800000000000_abc/activityRecords/ar2",
+    },
+  ],
+  "logs": [
+    [
+      "info",
+      "[registrationNotify] dispatched",
+      {
+        "cancelled": 1,
+        "cancelledRegs": 1,
+        "channels": "inbox+push",
+        "fn": "cancelRegistration",
+        "inboxFailed": 0,
+        "promoted": 1,
+        "promotedRegs": 1,
+        "pushDeduped": 0,
+        "pushFailed": 0,
+        "pushQueued": 2,
+        "removed": 0,
+        "signup": 0,
+      },
+    ],
+    [
+      "log",
+      {
+        "fn": "cancelRegistration",
+        "outcome": "ok",
+      },
+    ],
+  ],
+  "reads": [
+    {
+      "attempt": 1,
+      "path": "_regDedupe/cancel_U11111111111111111111111111111111_cancel-parity-01",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "path": "events/ce_1800000000000_abc",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "filters": [],
+      "limit": null,
+      "query": "events/ce_1800000000000_abc/registrations",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "filters": [],
+      "limit": null,
+      "query": "events/ce_1800000000000_abc/activityRecords",
+      "via": "tx",
+    },
+    {
+      "path": "users/U22222222222222222222222222222222",
+      "via": "direct",
+    },
+    {
+      "path": "users/U11111111111111111111111111111111",
+      "via": "direct",
+    },
+  ],
+  "response": {
+    "alreadyCancelled": [],
+    "cancelled": [
+      {
+        "courseLinked": false,
+        "docId": "r1",
+        "id": "reg_r1",
+        "userId": "U11111111111111111111111111111111",
+      },
+    ],
+    "event": {
+      "current": 1,
+      "participants": [
+        "other",
+      ],
+      "participantsWithUid": [
+        {
+          "name": "other",
+          "teamKey": null,
+          "teamReservationTeamId": null,
+          "teamReservationTeamName": null,
+          "teamSeatSource": null,
+          "uid": "U22222222222222222222222222222222",
+        },
+      ],
+      "realCurrent": 1,
+      "status": "full",
+      "teamReservationSummaries": [],
+      "waitlist": 0,
+      "waitlistNames": [],
+      "waitlistWithUid": [],
+    },
+    "lateCancelMarked": false,
+    "promoted": [
+      {
+        "courseLinked": false,
+        "docId": "r2",
+        "id": "reg_r2",
+        "userId": "U22222222222222222222222222222222",
+        "userName": "other",
+      },
+    ],
+    "success": true,
+  },
+  "writes": [
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc/registrations/r1",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "delete",
+      "path": "events/ce_1800000000000_abc/registrationLocks/self_U11111111111111111111111111111111",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc/registrations/r2",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc/activityRecords/ar1",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc/activityRecords/ar2",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "create",
+      "path": "_regDedupe/cancel_U11111111111111111111111111111111_cancel-parity-01",
+      "via": "tx",
+    },
+    {
+      "commit": 2,
+      "op": "create",
+      "path": "webPushQueue/<hex32>",
+      "via": "direct",
+    },
+    {
+      "commit": 3,
+      "op": "create",
+      "path": "webPushQueue/<hex32>",
+      "via": "direct",
+    },
+    {
+      "commit": 4,
+      "op": "set",
+      "path": "messages/auto00001",
+      "via": "batch",
+    },
+    {
+      "commit": 4,
+      "op": "set",
+      "path": "users/U11111111111111111111111111111111/inbox/<msgId>",
+      "via": "batch",
+    },
+    {
+      "commit": 5,
+      "op": "set",
+      "path": "messages/auto00002",
+      "via": "batch",
+    },
+    {
+      "commit": 5,
+      "op": "set",
+      "path": "users/U22222222222222222222222222222222/inbox/<msgId>",
+      "via": "batch",
+    },
+    {
+      "commit": 6,
+      "op": "create",
+      "path": "auditLogsByDay/<day>/auditEntries/auto00003",
+      "via": "direct",
+    },
+    {
+      "commit": 7,
+      "op": "create",
+      "path": "operationLogs/auto00004",
+      "via": "direct",
+    },
+    {
+      "commit": 8,
+      "op": "update",
+      "path": "users/U22222222222222222222222222222222",
+      "via": "batch",
+    },
+    {
+      "commit": 8,
+      "op": "create",
+      "path": "expLogs/auto00005",
+      "via": "batch",
+    },
+    {
+      "commit": 8,
+      "op": "create",
+      "path": "_expDedupe/regexp_U22222222222222222222222222222222_ce_1800000000000_abc",
+      "via": "batch",
+    },
+    {
+      "commit": 9,
+      "op": "update",
+      "path": "users/U11111111111111111111111111111111",
+      "via": "batch",
+    },
+    {
+      "commit": 9,
+      "op": "create",
+      "path": "expLogs/auto00006",
+      "via": "batch",
+    },
+    {
+      "commit": 9,
+      "op": "create",
+      "path": "_expDedupe/regexpcancel_U11111111111111111111111111111111_ce_1800000000000_abc",
+      "via": "batch",
+    },
+  ],
+}
+`;
+
+exports[`cancelRegistration 一般使用者行為快照 取消臨時取消記點 1`] = `
+{
+  "diff": [
+    {
+      "data": {
+        "action": "event_cancel_signup",
+        "actorName": "系統",
+        "actorRole": "system",
+        "actorUid": "U11111111111111111111111111111111",
+        "createdAt": "<ts>",
+        "dayKey": "<day>",
+        "expiresAt": "<date>",
+        "meta": {
+          "cancelledCount": 1,
+          "eventId": "ce_1800000000000_abc",
+          "promotedCount": 0,
+          "reason": "user_cancel",
+        },
+        "result": "success",
+        "source": "cloud_function",
+        "targetId": "ce_1800000000000_abc",
+        "targetLabel": "W5 取消快照活動",
+        "targetType": "event",
+        "timeKey": "<timeKey>",
+      },
+      "path": "auditLogsByDay/<day>/auditEntries/auto00002",
+    },
+    {
+      "data": {
+        "amount": "-10",
+        "createdAt": "<ts>",
+        "operator": "系統",
+        "operatorUid": "U11111111111111111111111111111111",
+        "reason": "取消報名：W5 取消快照活動",
+        "ruleKey": "cancel_registration",
+        "target": "user-11",
+        "time": "<time>",
+        "uid": "U11111111111111111111111111111111",
+      },
+      "path": "expLogs/auto00003",
+    },
+    {
+      "data": {
+        "birthday": "<ymd>",
+        "displayName": "user-11",
+        "exp": 90,
+        "gender": "male",
+        "lateCancelLevel": "black",
+        "lateCancelRecent": [
+          "<ts>",
+        ],
+        "lateCancelReleaseAt": 3,
+        "lateCancelTotal": 1,
+        "lateCancelUntil": "<ts>",
+        "lineUserId": "U11111111111111111111111111111111",
+        "name": "name-U111",
+        "region": "taipei",
+        "role": "user",
+        "uid": "U11111111111111111111111111111111",
+        "updatedAt": "<ts>",
+      },
+      "path": "users/U11111111111111111111111111111111",
+    },
+    {
+      "data": {
+        "body": "活動名稱：W5 取消快照活動
+活動時間：<eventDate>
+活動地點：河濱球場",
+        "category": "activity",
+        "categoryLabel": "活動",
+        "createdAt": "<ts>",
+        "read": false,
+        "recipientUid": "U11111111111111111111111111111111",
+        "senderName": "系統",
+        "title": "取消報名通知",
+      },
+      "path": "messages/auto00001",
+    },
+    {
+      "data": {
+        "body": "活動名稱：W5 取消快照活動
+活動時間：<eventDate>
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "expireAt": "<date>",
+        "kind": "cancelled",
+        "recipientUid": "U11111111111111111111111111111111",
+        "schema": 1,
+        "source": "registration",
+        "status": "pending",
+        "title": "取消報名通知",
+        "url": "/inbox",
+      },
+      "path": "webPushQueue/<hex32>",
+    },
+    {
+      "data": {
+        "body": "活動名稱：W5 取消快照活動
+活動時間：<eventDate>
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "fromUid": "system",
+        "id": "<msgId>",
+        "preview": "活動名稱：W5 取消快照活動
+活動時間：<eventStart>~23:...",
+        "read": false,
+        "readAt": null,
+        "senderName": "系統",
+        "title": "取消報名通知",
+        "type": "activity",
+        "typeName": "活動",
+      },
+      "path": "users/U11111111111111111111111111111111/inbox/<msgId>",
+    },
+    {
+      "data": {
+        "callerUid": "U11111111111111111111111111111111",
+        "createdAt": "<ts>",
+        "eventId": "ce_1800000000000_abc",
+        "expiresAt": "<ts>",
+        "fn": "cancel",
+        "result": {
+          "alreadyCancelled": [],
+          "cancelled": [
+            {
+              "courseLinked": false,
+              "docId": "r1",
+              "id": "reg_r1",
+              "userId": "U11111111111111111111111111111111",
+            },
+          ],
+          "lateCancelMarked": true,
+          "promoted": [],
+        },
+        "schema": "registration_dedupe_v2",
+      },
+      "path": "_regDedupe/cancel_U11111111111111111111111111111111_cancel-parity-05",
+    },
+    {
+      "data": {
+        "cancelledAt": "<ts>",
+        "companionId": null,
+        "companionName": null,
+        "eventId": "ce_1800000000000_abc",
+        "id": "reg_r1",
+        "lateCancel": true,
+        "participantType": "self",
+        "promotionOrder": 0,
+        "registeredAt": "<ts>",
+        "status": "cancelled",
+        "updatedAt": "<ts>",
+        "userId": "U11111111111111111111111111111111",
+        "userName": "self",
+      },
+      "path": "events/ce_1800000000000_abc/registrations/r1",
+    },
+    {
+      "data": {
+        "createdAt": "<ts>",
+        "eventDocId": "ce_1800000000000_abc",
+        "eventId": "ce_1800000000000_abc",
+        "level": "black",
+        "regDocIds": [
+          "r1",
+        ],
+        "uid": "U11111111111111111111111111111111",
+      },
+      "path": "lateCancelMarks/ce_1800000000000_abc_U11111111111111111111111111111111",
+    },
+    {
+      "data": {
+        "createdAt": "<ts>",
+        "ruleKey": "cancel_registration",
+      },
+      "path": "_expDedupe/regexpcancel_U11111111111111111111111111111111_ce_1800000000000_abc",
+    },
+    {
+      "data": {
+        "current": 0,
+        "date": "<eventDate>",
+        "id": "ce_1800000000000_abc",
+        "location": "河濱球場",
+        "max": 10,
+        "participants": [],
+        "participantsWithUid": [],
+        "realCurrent": 0,
+        "schemaVersion": 2,
+        "status": "open",
+        "teamReservationSummaries": [],
+        "title": "W5 取消快照活動",
+        "type": "play",
+        "waitlist": 0,
+        "waitlistNames": [],
+        "waitlistWithUid": [],
+      },
+      "path": "events/ce_1800000000000_abc",
+    },
+    {
+      "data": {
+        "eventId": "ce_1800000000000_abc",
+        "status": "cancelled",
+        "uid": "U11111111111111111111111111111111",
+      },
+      "path": "events/ce_1800000000000_abc/activityRecords/ar1",
+    },
+  ],
+  "logs": [
+    [
+      "info",
+      "[registrationNotify] dispatched",
+      {
+        "cancelled": 1,
+        "cancelledRegs": 1,
+        "channels": "inbox+push",
+        "fn": "cancelRegistration",
+        "inboxFailed": 0,
+        "promoted": 0,
+        "promotedRegs": 0,
+        "pushDeduped": 0,
+        "pushFailed": 0,
+        "pushQueued": 1,
+        "removed": 0,
+        "signup": 0,
+      },
+    ],
+    [
+      "log",
+      {
+        "fn": "cancelRegistration",
+        "outcome": "ok",
+      },
+    ],
+  ],
+  "reads": [
+    {
+      "attempt": 1,
+      "path": "_regDedupe/cancel_U11111111111111111111111111111111_cancel-parity-05",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "path": "events/ce_1800000000000_abc",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "filters": [],
+      "limit": null,
+      "query": "events/ce_1800000000000_abc/registrations",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "filters": [],
+      "limit": null,
+      "query": "events/ce_1800000000000_abc/activityRecords",
+      "via": "tx",
+    },
+    {
+      "path": "users/U11111111111111111111111111111111",
+      "via": "direct",
+    },
+    {
+      "attempt": 1,
+      "path": "lateCancelMarks/ce_1800000000000_abc_U11111111111111111111111111111111",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "path": "users/U11111111111111111111111111111111",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "path": "userAttendanceStats/U11111111111111111111111111111111",
+      "via": "tx",
+    },
+  ],
+  "response": {
+    "alreadyCancelled": [],
+    "cancelled": [
+      {
+        "courseLinked": false,
+        "docId": "r1",
+        "id": "reg_r1",
+        "userId": "U11111111111111111111111111111111",
+      },
+    ],
+    "event": {
+      "current": 0,
+      "participants": [],
+      "participantsWithUid": [],
+      "realCurrent": 0,
+      "status": "open",
+      "teamReservationSummaries": [],
+      "waitlist": 0,
+      "waitlistNames": [],
+      "waitlistWithUid": [],
+    },
+    "lateCancelMarked": true,
+    "promoted": [],
+    "success": true,
+  },
+  "writes": [
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc/registrations/r1",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "delete",
+      "path": "events/ce_1800000000000_abc/registrationLocks/self_U11111111111111111111111111111111",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc/activityRecords/ar1",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "create",
+      "path": "_regDedupe/cancel_U11111111111111111111111111111111_cancel-parity-05",
+      "via": "tx",
+    },
+    {
+      "commit": 2,
+      "op": "create",
+      "path": "webPushQueue/<hex32>",
+      "via": "direct",
+    },
+    {
+      "commit": 3,
+      "op": "set",
+      "path": "messages/auto00001",
+      "via": "batch",
+    },
+    {
+      "commit": 3,
+      "op": "set",
+      "path": "users/U11111111111111111111111111111111/inbox/<msgId>",
+      "via": "batch",
+    },
+    {
+      "commit": 4,
+      "op": "create",
+      "path": "auditLogsByDay/<day>/auditEntries/auto00002",
+      "via": "direct",
+    },
+    {
+      "commit": 5,
+      "op": "update",
+      "path": "users/U11111111111111111111111111111111",
+      "via": "batch",
+    },
+    {
+      "commit": 5,
+      "op": "create",
+      "path": "expLogs/auto00003",
+      "via": "batch",
+    },
+    {
+      "commit": 5,
+      "op": "create",
+      "path": "_expDedupe/regexpcancel_U11111111111111111111111111111111_ce_1800000000000_abc",
+      "via": "batch",
+    },
+    {
+      "commit": 6,
+      "op": "create",
+      "path": "lateCancelMarks/ce_1800000000000_abc_U11111111111111111111111111111111",
+      "via": "tx",
+    },
+    {
+      "commit": 6,
+      "op": "update",
+      "path": "users/U11111111111111111111111111111111",
+      "via": "tx",
+    },
+  ],
+}
+`;
+
+exports[`cancelRegistration 一般使用者行為快照 只取消同行者 1`] = `
+{
+  "diff": [
+    {
+      "data": {
+        "action": "event_cancel_signup",
+        "actorName": "系統",
+        "actorRole": "system",
+        "actorUid": "U11111111111111111111111111111111",
+        "createdAt": "<ts>",
+        "dayKey": "<day>",
+        "expiresAt": "<date>",
+        "meta": {
+          "cancelledCount": 1,
+          "eventId": "ce_1800000000000_abc",
+          "promotedCount": 1,
+          "reason": "user_cancel",
+        },
+        "result": "success",
+        "source": "cloud_function",
+        "targetId": "ce_1800000000000_abc",
+        "targetLabel": "W5 取消快照活動",
+        "targetType": "event",
+        "timeKey": "<timeKey>",
+      },
+      "path": "auditLogsByDay/<day>/auditEntries/auto00003",
+    },
+    {
+      "data": {
+        "actorUid": "U11111111111111111111111111111111",
+        "content": "活動「W5 取消快照活動」候補 other 自動遞補為正取",
+        "createdAt": "<ts>",
+        "eventId": "ce_1800000000000_abc",
+        "operator": "系統",
+        "time": "<time>",
+        "type": "auto_promote",
+        "typeName": "自動遞補",
+      },
+      "path": "operationLogs/auto00004",
+    },
+    {
+      "data": {
+        "amount": "+10",
+        "createdAt": "<ts>",
+        "operator": "系統",
+        "operatorUid": "U11111111111111111111111111111111",
+        "reason": "候補遞補報名：W5 取消快照活動",
+        "ruleKey": "register_activity",
+        "target": "user-22",
+        "time": "<time>",
+        "uid": "U22222222222222222222222222222222",
+      },
+      "path": "expLogs/auto00005",
+    },
+    {
+      "data": {
+        "birthday": "<ymd>",
+        "displayName": "user-22",
+        "exp": 110,
+        "gender": "male",
+        "lineUserId": "U22222222222222222222222222222222",
+        "name": "name-U222",
+        "region": "taipei",
+        "role": "user",
+        "uid": "U22222222222222222222222222222222",
+        "updatedAt": "<ts>",
+      },
+      "path": "users/U22222222222222222222222222222222",
+    },
+    {
+      "data": {
+        "body": "恭喜！您已從候補升為正取：
+
+活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "category": "activity",
+        "categoryLabel": "活動",
+        "createdAt": "<ts>",
+        "read": false,
+        "recipientUid": "U22222222222222222222222222222222",
+        "senderName": "系統",
+        "title": "候補遞補通知",
+      },
+      "path": "messages/auto00002",
+    },
+    {
+      "data": {
+        "body": "恭喜！您已從候補升為正取：
+
+活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "expireAt": "<date>",
+        "kind": "promoted",
+        "recipientUid": "U22222222222222222222222222222222",
+        "schema": 1,
+        "source": "registration",
+        "status": "pending",
+        "title": "候補遞補通知",
+        "url": "/inbox",
+      },
+      "path": "webPushQueue/<hex32>",
+    },
+    {
+      "data": {
+        "body": "恭喜！您已從候補升為正取：
+
+活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "fromUid": "system",
+        "id": "<msgId>",
+        "preview": "恭喜！您已從候補升為正取：
+
+活動名稱：W5 取消快照活動
+活動時間：2099/...",
+        "read": false,
+        "readAt": null,
+        "senderName": "系統",
+        "title": "候補遞補通知",
+        "type": "activity",
+        "typeName": "活動",
+      },
+      "path": "users/U22222222222222222222222222222222/inbox/<msgId>",
+    },
+    {
+      "data": {
+        "body": "活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "category": "activity",
+        "categoryLabel": "活動",
+        "createdAt": "<ts>",
+        "read": false,
+        "recipientUid": "U11111111111111111111111111111111",
+        "senderName": "系統",
+        "title": "取消報名通知",
+      },
+      "path": "messages/auto00001",
+    },
+    {
+      "data": {
+        "body": "活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "expireAt": "<date>",
+        "kind": "cancelled",
+        "recipientUid": "U11111111111111111111111111111111",
+        "schema": 1,
+        "source": "registration",
+        "status": "pending",
+        "title": "取消報名通知",
+        "url": "/inbox",
+      },
+      "path": "webPushQueue/<hex32>",
+    },
+    {
+      "data": {
+        "body": "活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "fromUid": "system",
+        "id": "<msgId>",
+        "preview": "活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:...",
+        "read": false,
+        "readAt": null,
+        "senderName": "系統",
+        "title": "取消報名通知",
+        "type": "activity",
+        "typeName": "活動",
+      },
+      "path": "users/U11111111111111111111111111111111/inbox/<msgId>",
+    },
+    {
+      "data": {
+        "callerUid": "U11111111111111111111111111111111",
+        "createdAt": "<ts>",
+        "eventId": "ce_1800000000000_abc",
+        "expiresAt": "<ts>",
+        "fn": "cancel",
+        "result": {
+          "alreadyCancelled": [],
+          "cancelled": [
+            {
+              "courseLinked": false,
+              "docId": "r2",
+              "id": "reg_r2",
+              "userId": "U11111111111111111111111111111111",
+            },
+          ],
+          "promoted": [
+            {
+              "courseLinked": false,
+              "docId": "r3",
+              "id": "reg_r3",
+              "userId": "U22222222222222222222222222222222",
+              "userName": "other",
+            },
+          ],
+        },
+        "schema": "registration_dedupe_v2",
+      },
+      "path": "_regDedupe/cancel_U11111111111111111111111111111111_cancel-parity-04",
+    },
+    {
+      "data": {
+        "cancelledAt": "<ts>",
+        "companionId": "cmp1",
+        "companionName": "kid",
+        "eventId": "ce_1800000000000_abc",
+        "id": "reg_r2",
+        "participantType": "companion",
+        "promotionOrder": 0,
+        "registeredAt": "<ts>",
+        "status": "cancelled",
+        "updatedAt": "<ts>",
+        "userId": "U11111111111111111111111111111111",
+        "userName": "kid",
+      },
+      "path": "events/ce_1800000000000_abc/registrations/r2",
+    },
+    {
+      "data": {
+        "companionId": null,
+        "companionName": null,
+        "eventId": "ce_1800000000000_abc",
+        "id": "reg_r3",
+        "participantType": "self",
+        "promotedAt": "<ts>",
+        "promotionOrder": 0,
+        "registeredAt": "<ts>",
+        "status": "confirmed",
+        "updatedAt": "<ts>",
+        "userId": "U22222222222222222222222222222222",
+        "userName": "other",
+      },
+      "path": "events/ce_1800000000000_abc/registrations/r3",
+    },
+    {
+      "data": {
+        "createdAt": "<ts>",
+        "ruleKey": "register_activity",
+      },
+      "path": "_expDedupe/regexp_U22222222222222222222222222222222_ce_1800000000000_abc",
+    },
+    {
+      "data": {
+        "current": 2,
+        "date": "2099/06/15 10:00~12:00",
+        "id": "ce_1800000000000_abc",
+        "location": "河濱球場",
+        "max": 2,
+        "participants": [
+          "self",
+          "other",
+        ],
+        "participantsWithUid": [
+          {
+            "name": "self",
+            "teamKey": null,
+            "teamReservationTeamId": null,
+            "teamReservationTeamName": null,
+            "teamSeatSource": null,
+            "uid": "U11111111111111111111111111111111",
+          },
+          {
+            "name": "other",
+            "teamKey": null,
+            "teamReservationTeamId": null,
+            "teamReservationTeamName": null,
+            "teamSeatSource": null,
+            "uid": "U22222222222222222222222222222222",
+          },
+        ],
+        "realCurrent": 2,
+        "schemaVersion": 2,
+        "status": "full",
+        "teamReservationSummaries": [],
+        "title": "W5 取消快照活動",
+        "type": "play",
+        "waitlist": 0,
+        "waitlistNames": [],
+        "waitlistWithUid": [],
+      },
+      "path": "events/ce_1800000000000_abc",
+    },
+    {
+      "data": {
+        "eventId": "ce_1800000000000_abc",
+        "status": "registered",
+        "uid": "U22222222222222222222222222222222",
+      },
+      "path": "events/ce_1800000000000_abc/activityRecords/ar3",
+    },
+  ],
+  "logs": [
+    [
+      "info",
+      "[registrationNotify] dispatched",
+      {
+        "cancelled": 1,
+        "cancelledRegs": 1,
+        "channels": "inbox+push",
+        "fn": "cancelRegistration",
+        "inboxFailed": 0,
+        "promoted": 1,
+        "promotedRegs": 1,
+        "pushDeduped": 0,
+        "pushFailed": 0,
+        "pushQueued": 2,
+        "removed": 0,
+        "signup": 0,
+      },
+    ],
+    [
+      "log",
+      {
+        "fn": "cancelRegistration",
+        "outcome": "ok",
+      },
+    ],
+  ],
+  "reads": [
+    {
+      "attempt": 1,
+      "path": "_regDedupe/cancel_U11111111111111111111111111111111_cancel-parity-04",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "path": "events/ce_1800000000000_abc",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "filters": [],
+      "limit": null,
+      "query": "events/ce_1800000000000_abc/registrations",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "filters": [],
+      "limit": null,
+      "query": "events/ce_1800000000000_abc/activityRecords",
+      "via": "tx",
+    },
+    {
+      "path": "users/U22222222222222222222222222222222",
+      "via": "direct",
+    },
+  ],
+  "response": {
+    "alreadyCancelled": [],
+    "cancelled": [
+      {
+        "courseLinked": false,
+        "docId": "r2",
+        "id": "reg_r2",
+        "userId": "U11111111111111111111111111111111",
+      },
+    ],
+    "event": {
+      "current": 2,
+      "participants": [
+        "self",
+        "other",
+      ],
+      "participantsWithUid": [
+        {
+          "name": "self",
+          "teamKey": null,
+          "teamReservationTeamId": null,
+          "teamReservationTeamName": null,
+          "teamSeatSource": null,
+          "uid": "U11111111111111111111111111111111",
+        },
+        {
+          "name": "other",
+          "teamKey": null,
+          "teamReservationTeamId": null,
+          "teamReservationTeamName": null,
+          "teamSeatSource": null,
+          "uid": "U22222222222222222222222222222222",
+        },
+      ],
+      "realCurrent": 2,
+      "status": "full",
+      "teamReservationSummaries": [],
+      "waitlist": 0,
+      "waitlistNames": [],
+      "waitlistWithUid": [],
+    },
+    "lateCancelMarked": false,
+    "promoted": [
+      {
+        "courseLinked": false,
+        "docId": "r3",
+        "id": "reg_r3",
+        "userId": "U22222222222222222222222222222222",
+        "userName": "other",
+      },
+    ],
+    "success": true,
+  },
+  "writes": [
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc/registrations/r2",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "delete",
+      "path": "events/ce_1800000000000_abc/registrationLocks/companion_U11111111111111111111111111111111_cmp1",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc/registrations/r3",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc/activityRecords/ar3",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "create",
+      "path": "_regDedupe/cancel_U11111111111111111111111111111111_cancel-parity-04",
+      "via": "tx",
+    },
+    {
+      "commit": 2,
+      "op": "create",
+      "path": "webPushQueue/<hex32>",
+      "via": "direct",
+    },
+    {
+      "commit": 3,
+      "op": "create",
+      "path": "webPushQueue/<hex32>",
+      "via": "direct",
+    },
+    {
+      "commit": 4,
+      "op": "set",
+      "path": "messages/auto00001",
+      "via": "batch",
+    },
+    {
+      "commit": 4,
+      "op": "set",
+      "path": "users/U11111111111111111111111111111111/inbox/<msgId>",
+      "via": "batch",
+    },
+    {
+      "commit": 5,
+      "op": "set",
+      "path": "messages/auto00002",
+      "via": "batch",
+    },
+    {
+      "commit": 5,
+      "op": "set",
+      "path": "users/U22222222222222222222222222222222/inbox/<msgId>",
+      "via": "batch",
+    },
+    {
+      "commit": 6,
+      "op": "create",
+      "path": "auditLogsByDay/<day>/auditEntries/auto00003",
+      "via": "direct",
+    },
+    {
+      "commit": 7,
+      "op": "create",
+      "path": "operationLogs/auto00004",
+      "via": "direct",
+    },
+    {
+      "commit": 8,
+      "op": "update",
+      "path": "users/U22222222222222222222222222222222",
+      "via": "batch",
+    },
+    {
+      "commit": 8,
+      "op": "create",
+      "path": "expLogs/auto00005",
+      "via": "batch",
+    },
+    {
+      "commit": 8,
+      "op": "create",
+      "path": "_expDedupe/regexp_U22222222222222222222222222222222_ce_1800000000000_abc",
+      "via": "batch",
+    },
+  ],
+}
+`;
+
+exports[`cancelRegistration 一般使用者行為快照 同 requestId 重送命中去重 1`] = `
+{
+  "diff": [
+    {
+      "data": {
+        "action": "event_cancel_signup",
+        "actorName": "系統",
+        "actorRole": "system",
+        "actorUid": "U11111111111111111111111111111111",
+        "createdAt": "<ts>",
+        "dayKey": "<day>",
+        "expiresAt": "<date>",
+        "meta": {
+          "cancelledCount": 1,
+          "eventId": "ce_1800000000000_abc",
+          "promotedCount": 1,
+          "reason": "user_cancel",
+        },
+        "result": "success",
+        "source": "cloud_function",
+        "targetId": "ce_1800000000000_abc",
+        "targetLabel": "W5 取消快照活動",
+        "targetType": "event",
+        "timeKey": "<timeKey>",
+      },
+      "path": "auditLogsByDay/<day>/auditEntries/auto00003",
+    },
+    {
+      "data": {
+        "actorUid": "U11111111111111111111111111111111",
+        "content": "活動「W5 取消快照活動」候補 other 自動遞補為正取",
+        "createdAt": "<ts>",
+        "eventId": "ce_1800000000000_abc",
+        "operator": "系統",
+        "time": "<time>",
+        "type": "auto_promote",
+        "typeName": "自動遞補",
+      },
+      "path": "operationLogs/auto00004",
+    },
+    {
+      "data": {
+        "amount": "+10",
+        "createdAt": "<ts>",
+        "operator": "系統",
+        "operatorUid": "U11111111111111111111111111111111",
+        "reason": "候補遞補報名：W5 取消快照活動",
+        "ruleKey": "register_activity",
+        "target": "user-22",
+        "time": "<time>",
+        "uid": "U22222222222222222222222222222222",
+      },
+      "path": "expLogs/auto00005",
+    },
+    {
+      "data": {
+        "amount": "-10",
+        "createdAt": "<ts>",
+        "operator": "系統",
+        "operatorUid": "U11111111111111111111111111111111",
+        "reason": "取消報名：W5 取消快照活動",
+        "ruleKey": "cancel_registration",
+        "target": "user-11",
+        "time": "<time>",
+        "uid": "U11111111111111111111111111111111",
+      },
+      "path": "expLogs/auto00006",
+    },
+    {
+      "data": {
+        "birthday": "<ymd>",
+        "displayName": "user-11",
+        "exp": 90,
+        "gender": "male",
+        "lineUserId": "U11111111111111111111111111111111",
+        "name": "name-U111",
+        "region": "taipei",
+        "role": "user",
+        "uid": "U11111111111111111111111111111111",
+        "updatedAt": "<ts>",
+      },
+      "path": "users/U11111111111111111111111111111111",
+    },
+    {
+      "data": {
+        "birthday": "<ymd>",
+        "displayName": "user-22",
+        "exp": 110,
+        "gender": "male",
+        "lineUserId": "U22222222222222222222222222222222",
+        "name": "name-U222",
+        "region": "taipei",
+        "role": "user",
+        "uid": "U22222222222222222222222222222222",
+        "updatedAt": "<ts>",
+      },
+      "path": "users/U22222222222222222222222222222222",
+    },
+    {
+      "data": {
+        "body": "恭喜！您已從候補升為正取：
+
+活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "category": "activity",
+        "categoryLabel": "活動",
+        "createdAt": "<ts>",
+        "read": false,
+        "recipientUid": "U22222222222222222222222222222222",
+        "senderName": "系統",
+        "title": "候補遞補通知",
+      },
+      "path": "messages/auto00002",
+    },
+    {
+      "data": {
+        "body": "恭喜！您已從候補升為正取：
+
+活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "expireAt": "<date>",
+        "kind": "promoted",
+        "recipientUid": "U22222222222222222222222222222222",
+        "schema": 1,
+        "source": "registration",
+        "status": "pending",
+        "title": "候補遞補通知",
+        "url": "/inbox",
+      },
+      "path": "webPushQueue/<hex32>",
+    },
+    {
+      "data": {
+        "body": "恭喜！您已從候補升為正取：
+
+活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "fromUid": "system",
+        "id": "<msgId>",
+        "preview": "恭喜！您已從候補升為正取：
+
+活動名稱：W5 取消快照活動
+活動時間：2099/...",
+        "read": false,
+        "readAt": null,
+        "senderName": "系統",
+        "title": "候補遞補通知",
+        "type": "activity",
+        "typeName": "活動",
+      },
+      "path": "users/U22222222222222222222222222222222/inbox/<msgId>",
+    },
+    {
+      "data": {
+        "body": "活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "category": "activity",
+        "categoryLabel": "活動",
+        "createdAt": "<ts>",
+        "read": false,
+        "recipientUid": "U11111111111111111111111111111111",
+        "senderName": "系統",
+        "title": "取消報名通知",
+      },
+      "path": "messages/auto00001",
+    },
+    {
+      "data": {
+        "body": "活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "expireAt": "<date>",
+        "kind": "cancelled",
+        "recipientUid": "U11111111111111111111111111111111",
+        "schema": 1,
+        "source": "registration",
+        "status": "pending",
+        "title": "取消報名通知",
+        "url": "/inbox",
+      },
+      "path": "webPushQueue/<hex32>",
+    },
+    {
+      "data": {
+        "body": "活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "fromUid": "system",
+        "id": "<msgId>",
+        "preview": "活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:...",
+        "read": false,
+        "readAt": null,
+        "senderName": "系統",
+        "title": "取消報名通知",
+        "type": "activity",
+        "typeName": "活動",
+      },
+      "path": "users/U11111111111111111111111111111111/inbox/<msgId>",
+    },
+    {
+      "data": {
+        "callerUid": "U11111111111111111111111111111111",
+        "createdAt": "<ts>",
+        "eventId": "ce_1800000000000_abc",
+        "expiresAt": "<ts>",
+        "fn": "cancel",
+        "result": {
+          "alreadyCancelled": [],
+          "cancelled": [
+            {
+              "courseLinked": false,
+              "docId": "r1",
+              "id": "reg_r1",
+              "userId": "U11111111111111111111111111111111",
+            },
+          ],
+          "promoted": [
+            {
+              "courseLinked": false,
+              "docId": "r2",
+              "id": "reg_r2",
+              "userId": "U22222222222222222222222222222222",
+              "userName": "other",
+            },
+          ],
+        },
+        "schema": "registration_dedupe_v2",
+      },
+      "path": "_regDedupe/cancel_U11111111111111111111111111111111_cancel-parity-11",
+    },
+    {
+      "data": {
+        "cancelledAt": "<ts>",
+        "companionId": null,
+        "companionName": null,
+        "eventId": "ce_1800000000000_abc",
+        "id": "reg_r1",
+        "participantType": "self",
+        "promotionOrder": 0,
+        "registeredAt": "<ts>",
+        "status": "cancelled",
+        "updatedAt": "<ts>",
+        "userId": "U11111111111111111111111111111111",
+        "userName": "self",
+      },
+      "path": "events/ce_1800000000000_abc/registrations/r1",
+    },
+    {
+      "data": {
+        "companionId": null,
+        "companionName": null,
+        "eventId": "ce_1800000000000_abc",
+        "id": "reg_r2",
+        "participantType": "self",
+        "promotedAt": "<ts>",
+        "promotionOrder": 0,
+        "registeredAt": "<ts>",
+        "status": "confirmed",
+        "updatedAt": "<ts>",
+        "userId": "U22222222222222222222222222222222",
+        "userName": "other",
+      },
+      "path": "events/ce_1800000000000_abc/registrations/r2",
+    },
+    {
+      "data": {
+        "createdAt": "<ts>",
+        "ruleKey": "cancel_registration",
+      },
+      "path": "_expDedupe/regexpcancel_U11111111111111111111111111111111_ce_1800000000000_abc",
+    },
+    {
+      "data": {
+        "createdAt": "<ts>",
+        "ruleKey": "register_activity",
+      },
+      "path": "_expDedupe/regexp_U22222222222222222222222222222222_ce_1800000000000_abc",
+    },
+    {
+      "data": {
+        "current": 1,
+        "date": "2099/06/15 10:00~12:00",
+        "id": "ce_1800000000000_abc",
+        "location": "河濱球場",
+        "max": 1,
+        "participants": [
+          "other",
+        ],
+        "participantsWithUid": [
+          {
+            "name": "other",
+            "teamKey": null,
+            "teamReservationTeamId": null,
+            "teamReservationTeamName": null,
+            "teamSeatSource": null,
+            "uid": "U22222222222222222222222222222222",
+          },
+        ],
+        "realCurrent": 1,
+        "schemaVersion": 2,
+        "status": "full",
+        "teamReservationSummaries": [],
+        "title": "W5 取消快照活動",
+        "type": "play",
+        "waitlist": 0,
+        "waitlistNames": [],
+        "waitlistWithUid": [],
+      },
+      "path": "events/ce_1800000000000_abc",
+    },
+    {
+      "data": {
+        "eventId": "ce_1800000000000_abc",
+        "status": "cancelled",
+        "uid": "U11111111111111111111111111111111",
+      },
+      "path": "events/ce_1800000000000_abc/activityRecords/ar1",
+    },
+    {
+      "data": {
+        "eventId": "ce_1800000000000_abc",
+        "status": "registered",
+        "uid": "U22222222222222222222222222222222",
+      },
+      "path": "events/ce_1800000000000_abc/activityRecords/ar2",
+    },
+  ],
+  "logs": [
+    [
+      "info",
+      "[registrationNotify] dispatched",
+      {
+        "cancelled": 1,
+        "cancelledRegs": 1,
+        "channels": "inbox+push",
+        "fn": "cancelRegistration",
+        "inboxFailed": 0,
+        "promoted": 1,
+        "promotedRegs": 1,
+        "pushDeduped": 0,
+        "pushFailed": 0,
+        "pushQueued": 2,
+        "removed": 0,
+        "signup": 0,
+      },
+    ],
+    [
+      "log",
+      {
+        "fn": "cancelRegistration",
+        "outcome": "ok",
+      },
+    ],
+    [
+      "log",
+      {
+        "fn": "cancelRegistration",
+        "outcome": "ok",
+      },
+    ],
+  ],
+  "reads": [
+    {
+      "attempt": 1,
+      "path": "_regDedupe/cancel_U11111111111111111111111111111111_cancel-parity-11",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "path": "events/ce_1800000000000_abc",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "filters": [],
+      "limit": null,
+      "query": "events/ce_1800000000000_abc/registrations",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "filters": [],
+      "limit": null,
+      "query": "events/ce_1800000000000_abc/activityRecords",
+      "via": "tx",
+    },
+    {
+      "path": "users/U22222222222222222222222222222222",
+      "via": "direct",
+    },
+    {
+      "path": "users/U11111111111111111111111111111111",
+      "via": "direct",
+    },
+    {
+      "attempt": 1,
+      "path": "_regDedupe/cancel_U11111111111111111111111111111111_cancel-parity-11",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "path": "events/ce_1800000000000_abc",
+      "via": "tx",
+    },
+  ],
+  "response": {
+    "alreadyCancelled": [],
+    "cancelled": [
+      {
+        "courseLinked": false,
+        "docId": "r1",
+        "id": "reg_r1",
+        "userId": "U11111111111111111111111111111111",
+      },
+    ],
+    "deduplicated": true,
+    "promoted": [
+      {
+        "courseLinked": false,
+        "docId": "r2",
+        "id": "reg_r2",
+        "userId": "U22222222222222222222222222222222",
+        "userName": "other",
+      },
+    ],
+    "success": true,
+  },
+  "writes": [
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc/registrations/r1",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "delete",
+      "path": "events/ce_1800000000000_abc/registrationLocks/self_U11111111111111111111111111111111",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc/registrations/r2",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc/activityRecords/ar1",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc/activityRecords/ar2",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "create",
+      "path": "_regDedupe/cancel_U11111111111111111111111111111111_cancel-parity-11",
+      "via": "tx",
+    },
+    {
+      "commit": 2,
+      "op": "create",
+      "path": "webPushQueue/<hex32>",
+      "via": "direct",
+    },
+    {
+      "commit": 3,
+      "op": "create",
+      "path": "webPushQueue/<hex32>",
+      "via": "direct",
+    },
+    {
+      "commit": 4,
+      "op": "set",
+      "path": "messages/auto00001",
+      "via": "batch",
+    },
+    {
+      "commit": 4,
+      "op": "set",
+      "path": "users/U11111111111111111111111111111111/inbox/<msgId>",
+      "via": "batch",
+    },
+    {
+      "commit": 5,
+      "op": "set",
+      "path": "messages/auto00002",
+      "via": "batch",
+    },
+    {
+      "commit": 5,
+      "op": "set",
+      "path": "users/U22222222222222222222222222222222/inbox/<msgId>",
+      "via": "batch",
+    },
+    {
+      "commit": 6,
+      "op": "create",
+      "path": "auditLogsByDay/<day>/auditEntries/auto00003",
+      "via": "direct",
+    },
+    {
+      "commit": 7,
+      "op": "create",
+      "path": "operationLogs/auto00004",
+      "via": "direct",
+    },
+    {
+      "commit": 8,
+      "op": "update",
+      "path": "users/U22222222222222222222222222222222",
+      "via": "batch",
+    },
+    {
+      "commit": 8,
+      "op": "create",
+      "path": "expLogs/auto00005",
+      "via": "batch",
+    },
+    {
+      "commit": 8,
+      "op": "create",
+      "path": "_expDedupe/regexp_U22222222222222222222222222222222_ce_1800000000000_abc",
+      "via": "batch",
+    },
+    {
+      "commit": 9,
+      "op": "update",
+      "path": "users/U11111111111111111111111111111111",
+      "via": "batch",
+    },
+    {
+      "commit": 9,
+      "op": "create",
+      "path": "expLogs/auto00006",
+      "via": "batch",
+    },
+    {
+      "commit": 9,
+      "op": "create",
+      "path": "_expDedupe/regexpcancel_U11111111111111111111111111111111_ce_1800000000000_abc",
+      "via": "batch",
+    },
+  ],
+}
+`;
+
+exports[`cancelRegistration 一般使用者行為快照 容量調整取消 1`] = `
+{
+  "diff": [
+    {
+      "data": {
+        "action": "event_cancel_signup",
+        "actorName": "系統",
+        "actorRole": "system",
+        "actorUid": "U33333333333333333333333333333333",
+        "createdAt": "<ts>",
+        "dayKey": "<day>",
+        "expiresAt": "<date>",
+        "meta": {
+          "cancelledCount": 1,
+          "eventId": "ce_1800000000000_abc",
+          "promotedCount": 1,
+          "reason": "capacity_change",
+        },
+        "result": "success",
+        "source": "cloud_function",
+        "targetId": "ce_1800000000000_abc",
+        "targetLabel": "W5 取消快照活動",
+        "targetType": "event",
+        "timeKey": "<timeKey>",
+      },
+      "path": "auditLogsByDay/<day>/auditEntries/auto00003",
+    },
+    {
+      "data": {
+        "actorUid": "U33333333333333333333333333333333",
+        "content": "活動「W5 取消快照活動」候補 other 自動遞補為正取",
+        "createdAt": "<ts>",
+        "eventId": "ce_1800000000000_abc",
+        "operator": "系統",
+        "time": "<time>",
+        "type": "auto_promote",
+        "typeName": "自動遞補",
+      },
+      "path": "operationLogs/auto00004",
+    },
+    {
+      "data": {
+        "amount": "+10",
+        "createdAt": "<ts>",
+        "operator": "系統",
+        "operatorUid": "U33333333333333333333333333333333",
+        "reason": "候補遞補報名：W5 取消快照活動",
+        "ruleKey": "register_activity",
+        "target": "user-22",
+        "time": "<time>",
+        "uid": "U22222222222222222222222222222222",
+      },
+      "path": "expLogs/auto00005",
+    },
+    {
+      "data": {
+        "birthday": "<ymd>",
+        "displayName": "user-22",
+        "exp": 110,
+        "gender": "male",
+        "lineUserId": "U22222222222222222222222222222222",
+        "name": "name-U222",
+        "region": "taipei",
+        "role": "user",
+        "uid": "U22222222222222222222222222222222",
+        "updatedAt": "<ts>",
+      },
+      "path": "users/U22222222222222222222222222222222",
+    },
+    {
+      "data": {
+        "body": "恭喜！您已從候補升為正取：
+
+活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "category": "activity",
+        "categoryLabel": "活動",
+        "createdAt": "<ts>",
+        "read": false,
+        "recipientUid": "U22222222222222222222222222222222",
+        "senderName": "系統",
+        "title": "候補遞補通知",
+      },
+      "path": "messages/auto00002",
+    },
+    {
+      "data": {
+        "body": "恭喜！您已從候補升為正取：
+
+活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "expireAt": "<date>",
+        "kind": "promoted",
+        "recipientUid": "U22222222222222222222222222222222",
+        "schema": 1,
+        "source": "registration",
+        "status": "pending",
+        "title": "候補遞補通知",
+        "url": "/inbox",
+      },
+      "path": "webPushQueue/<hex32>",
+    },
+    {
+      "data": {
+        "body": "恭喜！您已從候補升為正取：
+
+活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "fromUid": "system",
+        "id": "<msgId>",
+        "preview": "恭喜！您已從候補升為正取：
+
+活動名稱：W5 取消快照活動
+活動時間：2099/...",
+        "read": false,
+        "readAt": null,
+        "senderName": "系統",
+        "title": "候補遞補通知",
+        "type": "activity",
+        "typeName": "活動",
+      },
+      "path": "users/U22222222222222222222222222222222/inbox/<msgId>",
+    },
+    {
+      "data": {
+        "body": "活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "category": "activity",
+        "categoryLabel": "活動",
+        "createdAt": "<ts>",
+        "read": false,
+        "recipientUid": "U11111111111111111111111111111111",
+        "senderName": "系統",
+        "title": "取消報名通知",
+      },
+      "path": "messages/auto00001",
+    },
+    {
+      "data": {
+        "body": "活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "expireAt": "<date>",
+        "kind": "cancelled",
+        "recipientUid": "U11111111111111111111111111111111",
+        "schema": 1,
+        "source": "registration",
+        "status": "pending",
+        "title": "取消報名通知",
+        "url": "/inbox",
+      },
+      "path": "webPushQueue/<hex32>",
+    },
+    {
+      "data": {
+        "body": "活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "fromUid": "system",
+        "id": "<msgId>",
+        "preview": "活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:...",
+        "read": false,
+        "readAt": null,
+        "senderName": "系統",
+        "title": "取消報名通知",
+        "type": "activity",
+        "typeName": "活動",
+      },
+      "path": "users/U11111111111111111111111111111111/inbox/<msgId>",
+    },
+    {
+      "data": {
+        "callerUid": "U33333333333333333333333333333333",
+        "createdAt": "<ts>",
+        "eventId": "ce_1800000000000_abc",
+        "expiresAt": "<ts>",
+        "fn": "cancel",
+        "result": {
+          "alreadyCancelled": [],
+          "cancelled": [
+            {
+              "courseLinked": false,
+              "docId": "r1",
+              "id": "reg_r1",
+              "userId": "U11111111111111111111111111111111",
+            },
+          ],
+          "promoted": [
+            {
+              "courseLinked": false,
+              "docId": "r2",
+              "id": "reg_r2",
+              "userId": "U22222222222222222222222222222222",
+              "userName": "other",
+            },
+          ],
+        },
+        "schema": "registration_dedupe_v2",
+      },
+      "path": "_regDedupe/cancel_U33333333333333333333333333333333_cancel-parity-09",
+    },
+    {
+      "data": {
+        "cancelledAt": "<ts>",
+        "companionId": null,
+        "companionName": null,
+        "eventId": "ce_1800000000000_abc",
+        "id": "reg_r1",
+        "participantType": "self",
+        "promotionOrder": 0,
+        "registeredAt": "<ts>",
+        "status": "cancelled",
+        "updatedAt": "<ts>",
+        "userId": "U11111111111111111111111111111111",
+        "userName": "self",
+      },
+      "path": "events/ce_1800000000000_abc/registrations/r1",
+    },
+    {
+      "data": {
+        "companionId": null,
+        "companionName": null,
+        "eventId": "ce_1800000000000_abc",
+        "id": "reg_r2",
+        "participantType": "self",
+        "promotedAt": "<ts>",
+        "promotionOrder": 0,
+        "registeredAt": "<ts>",
+        "status": "confirmed",
+        "updatedAt": "<ts>",
+        "userId": "U22222222222222222222222222222222",
+        "userName": "other",
+      },
+      "path": "events/ce_1800000000000_abc/registrations/r2",
+    },
+    {
+      "data": {
+        "createdAt": "<ts>",
+        "ruleKey": "register_activity",
+      },
+      "path": "_expDedupe/regexp_U22222222222222222222222222222222_ce_1800000000000_abc",
+    },
+    {
+      "data": {
+        "current": 1,
+        "date": "2099/06/15 10:00~12:00",
+        "id": "ce_1800000000000_abc",
+        "location": "河濱球場",
+        "max": 1,
+        "participants": [
+          "other",
+        ],
+        "participantsWithUid": [
+          {
+            "name": "other",
+            "teamKey": null,
+            "teamReservationTeamId": null,
+            "teamReservationTeamName": null,
+            "teamSeatSource": null,
+            "uid": "U22222222222222222222222222222222",
+          },
+        ],
+        "realCurrent": 1,
+        "schemaVersion": 2,
+        "status": "full",
+        "teamReservationSummaries": [],
+        "title": "W5 取消快照活動",
+        "type": "play",
+        "waitlist": 0,
+        "waitlistNames": [],
+        "waitlistWithUid": [],
+      },
+      "path": "events/ce_1800000000000_abc",
+    },
+    {
+      "data": {
+        "eventId": "ce_1800000000000_abc",
+        "status": "cancelled",
+        "uid": "U11111111111111111111111111111111",
+      },
+      "path": "events/ce_1800000000000_abc/activityRecords/ar1",
+    },
+    {
+      "data": {
+        "eventId": "ce_1800000000000_abc",
+        "status": "registered",
+        "uid": "U22222222222222222222222222222222",
+      },
+      "path": "events/ce_1800000000000_abc/activityRecords/ar2",
+    },
+  ],
+  "logs": [
+    [
+      "info",
+      "[registrationNotify] dispatched",
+      {
+        "cancelled": 1,
+        "cancelledRegs": 1,
+        "channels": "inbox+push",
+        "fn": "cancelRegistration",
+        "inboxFailed": 0,
+        "promoted": 1,
+        "promotedRegs": 1,
+        "pushDeduped": 0,
+        "pushFailed": 0,
+        "pushQueued": 2,
+        "removed": 0,
+        "signup": 0,
+      },
+    ],
+    [
+      "log",
+      {
+        "fn": "cancelRegistration",
+        "outcome": "ok",
+      },
+    ],
+  ],
+  "reads": [
+    {
+      "path": "users/U33333333333333333333333333333333",
+      "via": "direct",
+    },
+    {
+      "attempt": 1,
+      "path": "_regDedupe/cancel_U33333333333333333333333333333333_cancel-parity-09",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "path": "events/ce_1800000000000_abc",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "filters": [],
+      "limit": null,
+      "query": "events/ce_1800000000000_abc/registrations",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "filters": [],
+      "limit": null,
+      "query": "events/ce_1800000000000_abc/activityRecords",
+      "via": "tx",
+    },
+    {
+      "path": "users/U22222222222222222222222222222222",
+      "via": "direct",
+    },
+  ],
+  "response": {
+    "alreadyCancelled": [],
+    "cancelled": [
+      {
+        "courseLinked": false,
+        "docId": "r1",
+        "id": "reg_r1",
+        "userId": "U11111111111111111111111111111111",
+      },
+    ],
+    "event": {
+      "current": 1,
+      "participants": [
+        "other",
+      ],
+      "participantsWithUid": [
+        {
+          "name": "other",
+          "teamKey": null,
+          "teamReservationTeamId": null,
+          "teamReservationTeamName": null,
+          "teamSeatSource": null,
+          "uid": "U22222222222222222222222222222222",
+        },
+      ],
+      "realCurrent": 1,
+      "status": "full",
+      "teamReservationSummaries": [],
+      "waitlist": 0,
+      "waitlistNames": [],
+      "waitlistWithUid": [],
+    },
+    "lateCancelMarked": false,
+    "promoted": [
+      {
+        "courseLinked": false,
+        "docId": "r2",
+        "id": "reg_r2",
+        "userId": "U22222222222222222222222222222222",
+        "userName": "other",
+      },
+    ],
+    "success": true,
+  },
+  "writes": [
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc/registrations/r1",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "delete",
+      "path": "events/ce_1800000000000_abc/registrationLocks/self_U11111111111111111111111111111111",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc/registrations/r2",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc/activityRecords/ar1",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc/activityRecords/ar2",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "create",
+      "path": "_regDedupe/cancel_U33333333333333333333333333333333_cancel-parity-09",
+      "via": "tx",
+    },
+    {
+      "commit": 2,
+      "op": "create",
+      "path": "webPushQueue/<hex32>",
+      "via": "direct",
+    },
+    {
+      "commit": 3,
+      "op": "create",
+      "path": "webPushQueue/<hex32>",
+      "via": "direct",
+    },
+    {
+      "commit": 4,
+      "op": "set",
+      "path": "messages/auto00001",
+      "via": "batch",
+    },
+    {
+      "commit": 4,
+      "op": "set",
+      "path": "users/U11111111111111111111111111111111/inbox/<msgId>",
+      "via": "batch",
+    },
+    {
+      "commit": 5,
+      "op": "set",
+      "path": "messages/auto00002",
+      "via": "batch",
+    },
+    {
+      "commit": 5,
+      "op": "set",
+      "path": "users/U22222222222222222222222222222222/inbox/<msgId>",
+      "via": "batch",
+    },
+    {
+      "commit": 6,
+      "op": "create",
+      "path": "auditLogsByDay/<day>/auditEntries/auto00003",
+      "via": "direct",
+    },
+    {
+      "commit": 7,
+      "op": "create",
+      "path": "operationLogs/auto00004",
+      "via": "direct",
+    },
+    {
+      "commit": 8,
+      "op": "update",
+      "path": "users/U22222222222222222222222222222222",
+      "via": "batch",
+    },
+    {
+      "commit": 8,
+      "op": "create",
+      "path": "expLogs/auto00005",
+      "via": "batch",
+    },
+    {
+      "commit": 8,
+      "op": "create",
+      "path": "_expDedupe/regexp_U22222222222222222222222222222222_ce_1800000000000_abc",
+      "via": "batch",
+    },
+  ],
+}
+`;
+
+exports[`cancelRegistration 一般使用者行為快照 已取消的冪等重送 1`] = `
+{
+  "diff": [
+    {
+      "data": {
+        "action": "event_cancel_signup",
+        "actorName": "系統",
+        "actorRole": "system",
+        "actorUid": "U11111111111111111111111111111111",
+        "createdAt": "<ts>",
+        "dayKey": "<day>",
+        "expiresAt": "<date>",
+        "meta": {
+          "cancelledCount": 0,
+          "eventId": "ce_1800000000000_abc",
+          "promotedCount": 0,
+          "reason": "user_cancel",
+        },
+        "result": "success",
+        "source": "cloud_function",
+        "targetId": "ce_1800000000000_abc",
+        "targetLabel": "W5 取消快照活動",
+        "targetType": "event",
+        "timeKey": "<timeKey>",
+      },
+      "path": "auditLogsByDay/<day>/auditEntries/auto00001",
+    },
+    {
+      "data": {
+        "callerUid": "U11111111111111111111111111111111",
+        "createdAt": "<ts>",
+        "eventId": "ce_1800000000000_abc",
+        "expiresAt": "<ts>",
+        "fn": "cancel",
+        "result": {
+          "alreadyCancelled": [
+            {
+              "courseLinked": false,
+              "docId": "r1",
+              "id": "reg_r1",
+              "userId": "U11111111111111111111111111111111",
+            },
+          ],
+          "cancelled": [],
+          "promoted": [],
+        },
+        "schema": "registration_dedupe_v2",
+      },
+      "path": "_regDedupe/cancel_U11111111111111111111111111111111_cancel-parity-10",
+    },
+  ],
+  "logs": [
+    [
+      "info",
+      "[registrationNotify] dispatched",
+      {
+        "cancelled": 0,
+        "cancelledRegs": 0,
+        "channels": "inbox+push",
+        "fn": "cancelRegistration",
+        "inboxFailed": 0,
+        "promoted": 0,
+        "promotedRegs": 0,
+        "pushDeduped": 0,
+        "pushFailed": 0,
+        "pushQueued": 0,
+        "removed": 0,
+        "signup": 0,
+      },
+    ],
+    [
+      "log",
+      {
+        "fn": "cancelRegistration",
+        "outcome": "ok",
+      },
+    ],
+  ],
+  "reads": [
+    {
+      "attempt": 1,
+      "path": "_regDedupe/cancel_U11111111111111111111111111111111_cancel-parity-10",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "path": "events/ce_1800000000000_abc",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "filters": [],
+      "limit": null,
+      "query": "events/ce_1800000000000_abc/registrations",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "filters": [],
+      "limit": null,
+      "query": "events/ce_1800000000000_abc/activityRecords",
+      "via": "tx",
+    },
+  ],
+  "response": {
+    "alreadyCancelled": [
+      {
+        "courseLinked": false,
+        "docId": "r1",
+        "id": "reg_r1",
+        "userId": "U11111111111111111111111111111111",
+      },
+    ],
+    "cancelled": [],
+    "event": {
+      "current": 0,
+      "participants": [],
+      "participantsWithUid": [],
+      "realCurrent": 0,
+      "status": "open",
+      "teamReservationSummaries": [],
+      "waitlist": 0,
+      "waitlistNames": [],
+      "waitlistWithUid": [],
+    },
+    "lateCancelMarked": false,
+    "promoted": [],
+    "success": true,
+  },
+  "writes": [
+    {
+      "commit": 1,
+      "op": "create",
+      "path": "_regDedupe/cancel_U11111111111111111111111111111111_cancel-parity-10",
+      "via": "tx",
+    },
+    {
+      "commit": 2,
+      "op": "create",
+      "path": "auditLogsByDay/<day>/auditEntries/auto00001",
+      "via": "direct",
+    },
+  ],
+}
+`;
+
+exports[`cancelRegistration 一般使用者行為快照 早鳥正取取消不扣回 1`] = `
+{
+  "diff": [
+    {
+      "data": {
+        "action": "event_cancel_signup",
+        "actorName": "系統",
+        "actorRole": "system",
+        "actorUid": "U11111111111111111111111111111111",
+        "createdAt": "<ts>",
+        "dayKey": "<day>",
+        "expiresAt": "<date>",
+        "meta": {
+          "cancelledCount": 1,
+          "eventId": "ce_1800000000000_abc",
+          "promotedCount": 0,
+          "reason": "user_cancel",
+        },
+        "result": "success",
+        "source": "cloud_function",
+        "targetId": "ce_1800000000000_abc",
+        "targetLabel": "W5 取消快照活動",
+        "targetType": "event",
+        "timeKey": "<timeKey>",
+      },
+      "path": "auditLogsByDay/<day>/auditEntries/auto00002",
+    },
+    {
+      "data": {
+        "body": "活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "category": "activity",
+        "categoryLabel": "活動",
+        "createdAt": "<ts>",
+        "read": false,
+        "recipientUid": "U11111111111111111111111111111111",
+        "senderName": "系統",
+        "title": "取消報名通知",
+      },
+      "path": "messages/auto00001",
+    },
+    {
+      "data": {
+        "body": "活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "expireAt": "<date>",
+        "kind": "cancelled",
+        "recipientUid": "U11111111111111111111111111111111",
+        "schema": 1,
+        "source": "registration",
+        "status": "pending",
+        "title": "取消報名通知",
+        "url": "/inbox",
+      },
+      "path": "webPushQueue/<hex32>",
+    },
+    {
+      "data": {
+        "body": "活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "fromUid": "system",
+        "id": "<msgId>",
+        "preview": "活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:...",
+        "read": false,
+        "readAt": null,
+        "senderName": "系統",
+        "title": "取消報名通知",
+        "type": "activity",
+        "typeName": "活動",
+      },
+      "path": "users/U11111111111111111111111111111111/inbox/<msgId>",
+    },
+    {
+      "data": {
+        "callerUid": "U11111111111111111111111111111111",
+        "createdAt": "<ts>",
+        "eventId": "ce_1800000000000_abc",
+        "expiresAt": "<ts>",
+        "fn": "cancel",
+        "result": {
+          "alreadyCancelled": [],
+          "cancelled": [
+            {
+              "courseLinked": false,
+              "docId": "r1",
+              "id": "reg_r1",
+              "userId": "U11111111111111111111111111111111",
+            },
+          ],
+          "promoted": [],
+        },
+        "schema": "registration_dedupe_v2",
+      },
+      "path": "_regDedupe/cancel_U11111111111111111111111111111111_cancel-parity-06",
+    },
+    {
+      "data": {
+        "cancelledAt": "<ts>",
+        "companionId": null,
+        "companionName": null,
+        "earlyBird": true,
+        "eventId": "ce_1800000000000_abc",
+        "id": "reg_r1",
+        "participantType": "self",
+        "promotionOrder": 0,
+        "registeredAt": "<ts>",
+        "status": "cancelled",
+        "updatedAt": "<ts>",
+        "userId": "U11111111111111111111111111111111",
+        "userName": "self",
+      },
+      "path": "events/ce_1800000000000_abc/registrations/r1",
+    },
+    {
+      "data": {
+        "current": 0,
+        "date": "2099/06/15 10:00~12:00",
+        "id": "ce_1800000000000_abc",
+        "location": "河濱球場",
+        "max": 10,
+        "participants": [],
+        "participantsWithUid": [],
+        "realCurrent": 0,
+        "schemaVersion": 2,
+        "status": "open",
+        "teamReservationSummaries": [],
+        "title": "W5 取消快照活動",
+        "type": "play",
+        "waitlist": 0,
+        "waitlistNames": [],
+        "waitlistWithUid": [],
+      },
+      "path": "events/ce_1800000000000_abc",
+    },
+    {
+      "data": {
+        "eventId": "ce_1800000000000_abc",
+        "status": "cancelled",
+        "uid": "U11111111111111111111111111111111",
+      },
+      "path": "events/ce_1800000000000_abc/activityRecords/ar1",
+    },
+  ],
+  "logs": [
+    [
+      "info",
+      "[registrationNotify] dispatched",
+      {
+        "cancelled": 1,
+        "cancelledRegs": 1,
+        "channels": "inbox+push",
+        "fn": "cancelRegistration",
+        "inboxFailed": 0,
+        "promoted": 0,
+        "promotedRegs": 0,
+        "pushDeduped": 0,
+        "pushFailed": 0,
+        "pushQueued": 1,
+        "removed": 0,
+        "signup": 0,
+      },
+    ],
+    [
+      "log",
+      {
+        "fn": "cancelRegistration",
+        "outcome": "ok",
+      },
+    ],
+  ],
+  "reads": [
+    {
+      "attempt": 1,
+      "path": "_regDedupe/cancel_U11111111111111111111111111111111_cancel-parity-06",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "path": "events/ce_1800000000000_abc",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "filters": [],
+      "limit": null,
+      "query": "events/ce_1800000000000_abc/registrations",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "filters": [],
+      "limit": null,
+      "query": "events/ce_1800000000000_abc/activityRecords",
+      "via": "tx",
+    },
+  ],
+  "response": {
+    "alreadyCancelled": [],
+    "cancelled": [
+      {
+        "courseLinked": false,
+        "docId": "r1",
+        "id": "reg_r1",
+        "userId": "U11111111111111111111111111111111",
+      },
+    ],
+    "event": {
+      "current": 0,
+      "participants": [],
+      "participantsWithUid": [],
+      "realCurrent": 0,
+      "status": "open",
+      "teamReservationSummaries": [],
+      "waitlist": 0,
+      "waitlistNames": [],
+      "waitlistWithUid": [],
+    },
+    "lateCancelMarked": false,
+    "promoted": [],
+    "success": true,
+  },
+  "writes": [
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc/registrations/r1",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "delete",
+      "path": "events/ce_1800000000000_abc/registrationLocks/self_U11111111111111111111111111111111",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc/activityRecords/ar1",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "create",
+      "path": "_regDedupe/cancel_U11111111111111111111111111111111_cancel-parity-06",
+      "via": "tx",
+    },
+    {
+      "commit": 2,
+      "op": "create",
+      "path": "webPushQueue/<hex32>",
+      "via": "direct",
+    },
+    {
+      "commit": 3,
+      "op": "set",
+      "path": "messages/auto00001",
+      "via": "batch",
+    },
+    {
+      "commit": 3,
+      "op": "set",
+      "path": "users/U11111111111111111111111111111111/inbox/<msgId>",
+      "via": "batch",
+    },
+    {
+      "commit": 4,
+      "op": "create",
+      "path": "auditLogsByDay/<day>/auditEntries/auto00002",
+      "via": "direct",
+    },
+  ],
+}
+`;
+
+exports[`cancelRegistration 一般使用者行為快照 本人與同行者一起取消、兩名候補遞補 1`] = `
+{
+  "diff": [
+    {
+      "data": {
+        "action": "event_cancel_signup",
+        "actorName": "系統",
+        "actorRole": "system",
+        "actorUid": "U11111111111111111111111111111111",
+        "createdAt": "<ts>",
+        "dayKey": "<day>",
+        "expiresAt": "<date>",
+        "meta": {
+          "cancelledCount": 2,
+          "eventId": "ce_1800000000000_abc",
+          "promotedCount": 2,
+          "reason": "user_cancel",
+        },
+        "result": "success",
+        "source": "cloud_function",
+        "targetId": "ce_1800000000000_abc",
+        "targetLabel": "W5 取消快照活動",
+        "targetType": "event",
+        "timeKey": "<timeKey>",
+      },
+      "path": "auditLogsByDay/<day>/auditEntries/auto00004",
+    },
+    {
+      "data": {
+        "actorUid": "U11111111111111111111111111111111",
+        "content": "活動「W5 取消快照活動」候補 other 自動遞補為正取",
+        "createdAt": "<ts>",
+        "eventId": "ce_1800000000000_abc",
+        "operator": "系統",
+        "time": "<time>",
+        "type": "auto_promote",
+        "typeName": "自動遞補",
+      },
+      "path": "operationLogs/auto00005",
+    },
+    {
+      "data": {
+        "actorUid": "U11111111111111111111111111111111",
+        "content": "活動「W5 取消快照活動」候補 third 自動遞補為正取",
+        "createdAt": "<ts>",
+        "eventId": "ce_1800000000000_abc",
+        "operator": "系統",
+        "time": "<time>",
+        "type": "auto_promote",
+        "typeName": "自動遞補",
+      },
+      "path": "operationLogs/auto00006",
+    },
+    {
+      "data": {
+        "amount": "+10",
+        "createdAt": "<ts>",
+        "operator": "系統",
+        "operatorUid": "U11111111111111111111111111111111",
+        "reason": "候補遞補報名：W5 取消快照活動",
+        "ruleKey": "register_activity",
+        "target": "user-22",
+        "time": "<time>",
+        "uid": "U22222222222222222222222222222222",
+      },
+      "path": "expLogs/auto00007",
+    },
+    {
+      "data": {
+        "amount": "+10",
+        "createdAt": "<ts>",
+        "operator": "系統",
+        "operatorUid": "U11111111111111111111111111111111",
+        "reason": "候補遞補報名：W5 取消快照活動",
+        "ruleKey": "register_activity",
+        "target": "user-33",
+        "time": "<time>",
+        "uid": "U33333333333333333333333333333333",
+      },
+      "path": "expLogs/auto00008",
+    },
+    {
+      "data": {
+        "amount": "-10",
+        "createdAt": "<ts>",
+        "operator": "系統",
+        "operatorUid": "U11111111111111111111111111111111",
+        "reason": "取消報名：W5 取消快照活動",
+        "ruleKey": "cancel_registration",
+        "target": "user-11",
+        "time": "<time>",
+        "uid": "U11111111111111111111111111111111",
+      },
+      "path": "expLogs/auto00009",
+    },
+    {
+      "data": {
+        "birthday": "<ymd>",
+        "displayName": "user-11",
+        "exp": 90,
+        "gender": "male",
+        "lineUserId": "U11111111111111111111111111111111",
+        "name": "name-U111",
+        "region": "taipei",
+        "role": "user",
+        "uid": "U11111111111111111111111111111111",
+        "updatedAt": "<ts>",
+      },
+      "path": "users/U11111111111111111111111111111111",
+    },
+    {
+      "data": {
+        "birthday": "<ymd>",
+        "displayName": "user-22",
+        "exp": 110,
+        "gender": "male",
+        "lineUserId": "U22222222222222222222222222222222",
+        "name": "name-U222",
+        "region": "taipei",
+        "role": "user",
+        "uid": "U22222222222222222222222222222222",
+        "updatedAt": "<ts>",
+      },
+      "path": "users/U22222222222222222222222222222222",
+    },
+    {
+      "data": {
+        "birthday": "<ymd>",
+        "displayName": "user-33",
+        "exp": 110,
+        "gender": "male",
+        "lineUserId": "U33333333333333333333333333333333",
+        "name": "name-U333",
+        "region": "taipei",
+        "role": "user",
+        "uid": "U33333333333333333333333333333333",
+        "updatedAt": "<ts>",
+      },
+      "path": "users/U33333333333333333333333333333333",
+    },
+    {
+      "data": {
+        "body": "恭喜！您已從候補升為正取：
+
+活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "category": "activity",
+        "categoryLabel": "活動",
+        "createdAt": "<ts>",
+        "read": false,
+        "recipientUid": "U22222222222222222222222222222222",
+        "senderName": "系統",
+        "title": "候補遞補通知",
+      },
+      "path": "messages/auto00002",
+    },
+    {
+      "data": {
+        "body": "恭喜！您已從候補升為正取：
+
+活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "category": "activity",
+        "categoryLabel": "活動",
+        "createdAt": "<ts>",
+        "read": false,
+        "recipientUid": "U33333333333333333333333333333333",
+        "senderName": "系統",
+        "title": "候補遞補通知",
+      },
+      "path": "messages/auto00003",
+    },
+    {
+      "data": {
+        "body": "恭喜！您已從候補升為正取：
+
+活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "expireAt": "<date>",
+        "kind": "promoted",
+        "recipientUid": "U22222222222222222222222222222222",
+        "schema": 1,
+        "source": "registration",
+        "status": "pending",
+        "title": "候補遞補通知",
+        "url": "/inbox",
+      },
+      "path": "webPushQueue/<hex32>",
+    },
+    {
+      "data": {
+        "body": "恭喜！您已從候補升為正取：
+
+活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "expireAt": "<date>",
+        "kind": "promoted",
+        "recipientUid": "U33333333333333333333333333333333",
+        "schema": 1,
+        "source": "registration",
+        "status": "pending",
+        "title": "候補遞補通知",
+        "url": "/inbox",
+      },
+      "path": "webPushQueue/<hex32>",
+    },
+    {
+      "data": {
+        "body": "恭喜！您已從候補升為正取：
+
+活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "fromUid": "system",
+        "id": "<msgId>",
+        "preview": "恭喜！您已從候補升為正取：
+
+活動名稱：W5 取消快照活動
+活動時間：2099/...",
+        "read": false,
+        "readAt": null,
+        "senderName": "系統",
+        "title": "候補遞補通知",
+        "type": "activity",
+        "typeName": "活動",
+      },
+      "path": "users/U22222222222222222222222222222222/inbox/<msgId>",
+    },
+    {
+      "data": {
+        "body": "恭喜！您已從候補升為正取：
+
+活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "fromUid": "system",
+        "id": "<msgId>",
+        "preview": "恭喜！您已從候補升為正取：
+
+活動名稱：W5 取消快照活動
+活動時間：2099/...",
+        "read": false,
+        "readAt": null,
+        "senderName": "系統",
+        "title": "候補遞補通知",
+        "type": "activity",
+        "typeName": "活動",
+      },
+      "path": "users/U33333333333333333333333333333333/inbox/<msgId>",
+    },
+    {
+      "data": {
+        "body": "活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "category": "activity",
+        "categoryLabel": "活動",
+        "createdAt": "<ts>",
+        "read": false,
+        "recipientUid": "U11111111111111111111111111111111",
+        "senderName": "系統",
+        "title": "取消報名通知",
+      },
+      "path": "messages/auto00001",
+    },
+    {
+      "data": {
+        "body": "活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "expireAt": "<date>",
+        "kind": "cancelled",
+        "recipientUid": "U11111111111111111111111111111111",
+        "schema": 1,
+        "source": "registration",
+        "status": "pending",
+        "title": "取消報名通知",
+        "url": "/inbox",
+      },
+      "path": "webPushQueue/<hex32>",
+    },
+    {
+      "data": {
+        "body": "活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "fromUid": "system",
+        "id": "<msgId>",
+        "preview": "活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:...",
+        "read": false,
+        "readAt": null,
+        "senderName": "系統",
+        "title": "取消報名通知",
+        "type": "activity",
+        "typeName": "活動",
+      },
+      "path": "users/U11111111111111111111111111111111/inbox/<msgId>",
+    },
+    {
+      "data": {
+        "callerUid": "U11111111111111111111111111111111",
+        "createdAt": "<ts>",
+        "eventId": "ce_1800000000000_abc",
+        "expiresAt": "<ts>",
+        "fn": "cancel",
+        "result": {
+          "alreadyCancelled": [],
+          "cancelled": [
+            {
+              "courseLinked": false,
+              "docId": "r1",
+              "id": "reg_r1",
+              "userId": "U11111111111111111111111111111111",
+            },
+            {
+              "courseLinked": false,
+              "docId": "r2",
+              "id": "reg_r2",
+              "userId": "U11111111111111111111111111111111",
+            },
+          ],
+          "promoted": [
+            {
+              "courseLinked": false,
+              "docId": "r3",
+              "id": "reg_r3",
+              "userId": "U22222222222222222222222222222222",
+              "userName": "other",
+            },
+            {
+              "courseLinked": false,
+              "docId": "r4",
+              "id": "reg_r4",
+              "userId": "U33333333333333333333333333333333",
+              "userName": "third",
+            },
+          ],
+        },
+        "schema": "registration_dedupe_v2",
+      },
+      "path": "_regDedupe/cancel_U11111111111111111111111111111111_cancel-parity-03",
+    },
+    {
+      "data": {
+        "cancelledAt": "<ts>",
+        "companionId": "cmp1",
+        "companionName": "kid",
+        "eventId": "ce_1800000000000_abc",
+        "id": "reg_r2",
+        "participantType": "companion",
+        "promotionOrder": 0,
+        "registeredAt": "<ts>",
+        "status": "cancelled",
+        "updatedAt": "<ts>",
+        "userId": "U11111111111111111111111111111111",
+        "userName": "kid",
+      },
+      "path": "events/ce_1800000000000_abc/registrations/r2",
+    },
+    {
+      "data": {
+        "cancelledAt": "<ts>",
+        "companionId": null,
+        "companionName": null,
+        "eventId": "ce_1800000000000_abc",
+        "id": "reg_r1",
+        "participantType": "self",
+        "promotionOrder": 0,
+        "registeredAt": "<ts>",
+        "status": "cancelled",
+        "updatedAt": "<ts>",
+        "userId": "U11111111111111111111111111111111",
+        "userName": "self",
+      },
+      "path": "events/ce_1800000000000_abc/registrations/r1",
+    },
+    {
+      "data": {
+        "companionId": null,
+        "companionName": null,
+        "eventId": "ce_1800000000000_abc",
+        "id": "reg_r3",
+        "participantType": "self",
+        "promotedAt": "<ts>",
+        "promotionOrder": 0,
+        "registeredAt": "<ts>",
+        "status": "confirmed",
+        "updatedAt": "<ts>",
+        "userId": "U22222222222222222222222222222222",
+        "userName": "other",
+      },
+      "path": "events/ce_1800000000000_abc/registrations/r3",
+    },
+    {
+      "data": {
+        "companionId": null,
+        "companionName": null,
+        "eventId": "ce_1800000000000_abc",
+        "id": "reg_r4",
+        "participantType": "self",
+        "promotedAt": "<ts>",
+        "promotionOrder": 0,
+        "registeredAt": "<ts>",
+        "status": "confirmed",
+        "updatedAt": "<ts>",
+        "userId": "U33333333333333333333333333333333",
+        "userName": "third",
+      },
+      "path": "events/ce_1800000000000_abc/registrations/r4",
+    },
+    {
+      "data": {
+        "createdAt": "<ts>",
+        "ruleKey": "cancel_registration",
+      },
+      "path": "_expDedupe/regexpcancel_U11111111111111111111111111111111_ce_1800000000000_abc",
+    },
+    {
+      "data": {
+        "createdAt": "<ts>",
+        "ruleKey": "register_activity",
+      },
+      "path": "_expDedupe/regexp_U22222222222222222222222222222222_ce_1800000000000_abc",
+    },
+    {
+      "data": {
+        "createdAt": "<ts>",
+        "ruleKey": "register_activity",
+      },
+      "path": "_expDedupe/regexp_U33333333333333333333333333333333_ce_1800000000000_abc",
+    },
+    {
+      "data": {
+        "current": 2,
+        "date": "2099/06/15 10:00~12:00",
+        "id": "ce_1800000000000_abc",
+        "location": "河濱球場",
+        "max": 2,
+        "participants": [
+          "other",
+          "third",
+        ],
+        "participantsWithUid": [
+          {
+            "name": "other",
+            "teamKey": null,
+            "teamReservationTeamId": null,
+            "teamReservationTeamName": null,
+            "teamSeatSource": null,
+            "uid": "U22222222222222222222222222222222",
+          },
+          {
+            "name": "third",
+            "teamKey": null,
+            "teamReservationTeamId": null,
+            "teamReservationTeamName": null,
+            "teamSeatSource": null,
+            "uid": "U33333333333333333333333333333333",
+          },
+        ],
+        "realCurrent": 2,
+        "schemaVersion": 2,
+        "status": "full",
+        "teamReservationSummaries": [],
+        "title": "W5 取消快照活動",
+        "type": "play",
+        "waitlist": 0,
+        "waitlistNames": [],
+        "waitlistWithUid": [],
+      },
+      "path": "events/ce_1800000000000_abc",
+    },
+    {
+      "data": {
+        "eventId": "ce_1800000000000_abc",
+        "status": "cancelled",
+        "uid": "U11111111111111111111111111111111",
+      },
+      "path": "events/ce_1800000000000_abc/activityRecords/ar1",
+    },
+    {
+      "data": {
+        "eventId": "ce_1800000000000_abc",
+        "status": "registered",
+        "uid": "U22222222222222222222222222222222",
+      },
+      "path": "events/ce_1800000000000_abc/activityRecords/ar3",
+    },
+    {
+      "data": {
+        "eventId": "ce_1800000000000_abc",
+        "status": "registered",
+        "uid": "U33333333333333333333333333333333",
+      },
+      "path": "events/ce_1800000000000_abc/activityRecords/ar4",
+    },
+  ],
+  "logs": [
+    [
+      "info",
+      "[registrationNotify] dispatched",
+      {
+        "cancelled": 1,
+        "cancelledRegs": 2,
+        "channels": "inbox+push",
+        "fn": "cancelRegistration",
+        "inboxFailed": 0,
+        "promoted": 2,
+        "promotedRegs": 2,
+        "pushDeduped": 0,
+        "pushFailed": 0,
+        "pushQueued": 3,
+        "removed": 0,
+        "signup": 0,
+      },
+    ],
+    [
+      "log",
+      {
+        "fn": "cancelRegistration",
+        "outcome": "ok",
+      },
+    ],
+  ],
+  "reads": [
+    {
+      "attempt": 1,
+      "path": "_regDedupe/cancel_U11111111111111111111111111111111_cancel-parity-03",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "path": "events/ce_1800000000000_abc",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "filters": [],
+      "limit": null,
+      "query": "events/ce_1800000000000_abc/registrations",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "filters": [],
+      "limit": null,
+      "query": "events/ce_1800000000000_abc/activityRecords",
+      "via": "tx",
+    },
+    {
+      "path": "users/U22222222222222222222222222222222",
+      "via": "direct",
+    },
+    {
+      "path": "users/U33333333333333333333333333333333",
+      "via": "direct",
+    },
+    {
+      "path": "users/U11111111111111111111111111111111",
+      "via": "direct",
+    },
+  ],
+  "response": {
+    "alreadyCancelled": [],
+    "cancelled": [
+      {
+        "courseLinked": false,
+        "docId": "r1",
+        "id": "reg_r1",
+        "userId": "U11111111111111111111111111111111",
+      },
+      {
+        "courseLinked": false,
+        "docId": "r2",
+        "id": "reg_r2",
+        "userId": "U11111111111111111111111111111111",
+      },
+    ],
+    "event": {
+      "current": 2,
+      "participants": [
+        "other",
+        "third",
+      ],
+      "participantsWithUid": [
+        {
+          "name": "other",
+          "teamKey": null,
+          "teamReservationTeamId": null,
+          "teamReservationTeamName": null,
+          "teamSeatSource": null,
+          "uid": "U22222222222222222222222222222222",
+        },
+        {
+          "name": "third",
+          "teamKey": null,
+          "teamReservationTeamId": null,
+          "teamReservationTeamName": null,
+          "teamSeatSource": null,
+          "uid": "U33333333333333333333333333333333",
+        },
+      ],
+      "realCurrent": 2,
+      "status": "full",
+      "teamReservationSummaries": [],
+      "waitlist": 0,
+      "waitlistNames": [],
+      "waitlistWithUid": [],
+    },
+    "lateCancelMarked": false,
+    "promoted": [
+      {
+        "courseLinked": false,
+        "docId": "r3",
+        "id": "reg_r3",
+        "userId": "U22222222222222222222222222222222",
+        "userName": "other",
+      },
+      {
+        "courseLinked": false,
+        "docId": "r4",
+        "id": "reg_r4",
+        "userId": "U33333333333333333333333333333333",
+        "userName": "third",
+      },
+    ],
+    "success": true,
+  },
+  "writes": [
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc/registrations/r1",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "delete",
+      "path": "events/ce_1800000000000_abc/registrationLocks/self_U11111111111111111111111111111111",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc/registrations/r2",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "delete",
+      "path": "events/ce_1800000000000_abc/registrationLocks/companion_U11111111111111111111111111111111_cmp1",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc/registrations/r3",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc/registrations/r4",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc/activityRecords/ar1",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc/activityRecords/ar3",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc/activityRecords/ar4",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "create",
+      "path": "_regDedupe/cancel_U11111111111111111111111111111111_cancel-parity-03",
+      "via": "tx",
+    },
+    {
+      "commit": 2,
+      "op": "create",
+      "path": "webPushQueue/<hex32>",
+      "via": "direct",
+    },
+    {
+      "commit": 3,
+      "op": "create",
+      "path": "webPushQueue/<hex32>",
+      "via": "direct",
+    },
+    {
+      "commit": 4,
+      "op": "create",
+      "path": "webPushQueue/<hex32>",
+      "via": "direct",
+    },
+    {
+      "commit": 5,
+      "op": "set",
+      "path": "messages/auto00001",
+      "via": "batch",
+    },
+    {
+      "commit": 5,
+      "op": "set",
+      "path": "users/U11111111111111111111111111111111/inbox/<msgId>",
+      "via": "batch",
+    },
+    {
+      "commit": 6,
+      "op": "set",
+      "path": "messages/auto00002",
+      "via": "batch",
+    },
+    {
+      "commit": 6,
+      "op": "set",
+      "path": "users/U22222222222222222222222222222222/inbox/<msgId>",
+      "via": "batch",
+    },
+    {
+      "commit": 7,
+      "op": "set",
+      "path": "messages/auto00003",
+      "via": "batch",
+    },
+    {
+      "commit": 7,
+      "op": "set",
+      "path": "users/U33333333333333333333333333333333/inbox/<msgId>",
+      "via": "batch",
+    },
+    {
+      "commit": 8,
+      "op": "create",
+      "path": "auditLogsByDay/<day>/auditEntries/auto00004",
+      "via": "direct",
+    },
+    {
+      "commit": 9,
+      "op": "create",
+      "path": "operationLogs/auto00005",
+      "via": "direct",
+    },
+    {
+      "commit": 10,
+      "op": "create",
+      "path": "operationLogs/auto00006",
+      "via": "direct",
+    },
+    {
+      "commit": 11,
+      "op": "update",
+      "path": "users/U22222222222222222222222222222222",
+      "via": "batch",
+    },
+    {
+      "commit": 11,
+      "op": "create",
+      "path": "expLogs/auto00007",
+      "via": "batch",
+    },
+    {
+      "commit": 11,
+      "op": "create",
+      "path": "_expDedupe/regexp_U22222222222222222222222222222222_ce_1800000000000_abc",
+      "via": "batch",
+    },
+    {
+      "commit": 12,
+      "op": "update",
+      "path": "users/U33333333333333333333333333333333",
+      "via": "batch",
+    },
+    {
+      "commit": 12,
+      "op": "create",
+      "path": "expLogs/auto00008",
+      "via": "batch",
+    },
+    {
+      "commit": 12,
+      "op": "create",
+      "path": "_expDedupe/regexp_U33333333333333333333333333333333_ce_1800000000000_abc",
+      "via": "batch",
+    },
+    {
+      "commit": 13,
+      "op": "update",
+      "path": "users/U11111111111111111111111111111111",
+      "via": "batch",
+    },
+    {
+      "commit": 13,
+      "op": "create",
+      "path": "expLogs/auto00009",
+      "via": "batch",
+    },
+    {
+      "commit": 13,
+      "op": "create",
+      "path": "_expDedupe/regexpcancel_U11111111111111111111111111111111_ce_1800000000000_abc",
+      "via": "batch",
+    },
+  ],
+}
+`;
+
+exports[`cancelRegistration 一般使用者行為快照 無上限活動取消並正規化殘留候補 1`] = `
+{
+  "diff": [
+    {
+      "data": {
+        "action": "event_cancel_signup",
+        "actorName": "系統",
+        "actorRole": "system",
+        "actorUid": "U11111111111111111111111111111111",
+        "createdAt": "<ts>",
+        "dayKey": "<day>",
+        "expiresAt": "<date>",
+        "meta": {
+          "cancelledCount": 1,
+          "eventId": "ce_1800000000000_abc",
+          "promotedCount": 1,
+          "reason": "user_cancel",
+        },
+        "result": "success",
+        "source": "cloud_function",
+        "targetId": "ce_1800000000000_abc",
+        "targetLabel": "W5 取消快照活動",
+        "targetType": "event",
+        "timeKey": "<timeKey>",
+      },
+      "path": "auditLogsByDay/<day>/auditEntries/auto00003",
+    },
+    {
+      "data": {
+        "actorUid": "U11111111111111111111111111111111",
+        "content": "活動「W5 取消快照活動」候補 other 自動遞補為正取",
+        "createdAt": "<ts>",
+        "eventId": "ce_1800000000000_abc",
+        "operator": "系統",
+        "time": "<time>",
+        "type": "auto_promote",
+        "typeName": "自動遞補",
+      },
+      "path": "operationLogs/auto00004",
+    },
+    {
+      "data": {
+        "amount": "+10",
+        "createdAt": "<ts>",
+        "operator": "系統",
+        "operatorUid": "U11111111111111111111111111111111",
+        "reason": "候補遞補報名：W5 取消快照活動",
+        "ruleKey": "register_activity",
+        "target": "user-22",
+        "time": "<time>",
+        "uid": "U22222222222222222222222222222222",
+      },
+      "path": "expLogs/auto00005",
+    },
+    {
+      "data": {
+        "amount": "-10",
+        "createdAt": "<ts>",
+        "operator": "系統",
+        "operatorUid": "U11111111111111111111111111111111",
+        "reason": "取消報名：W5 取消快照活動",
+        "ruleKey": "cancel_registration",
+        "target": "user-11",
+        "time": "<time>",
+        "uid": "U11111111111111111111111111111111",
+      },
+      "path": "expLogs/auto00006",
+    },
+    {
+      "data": {
+        "birthday": "<ymd>",
+        "displayName": "user-11",
+        "exp": 90,
+        "gender": "male",
+        "lineUserId": "U11111111111111111111111111111111",
+        "name": "name-U111",
+        "region": "taipei",
+        "role": "user",
+        "uid": "U11111111111111111111111111111111",
+        "updatedAt": "<ts>",
+      },
+      "path": "users/U11111111111111111111111111111111",
+    },
+    {
+      "data": {
+        "birthday": "<ymd>",
+        "displayName": "user-22",
+        "exp": 110,
+        "gender": "male",
+        "lineUserId": "U22222222222222222222222222222222",
+        "name": "name-U222",
+        "region": "taipei",
+        "role": "user",
+        "uid": "U22222222222222222222222222222222",
+        "updatedAt": "<ts>",
+      },
+      "path": "users/U22222222222222222222222222222222",
+    },
+    {
+      "data": {
+        "body": "恭喜！您已從候補升為正取：
+
+活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "category": "activity",
+        "categoryLabel": "活動",
+        "createdAt": "<ts>",
+        "read": false,
+        "recipientUid": "U22222222222222222222222222222222",
+        "senderName": "系統",
+        "title": "候補遞補通知",
+      },
+      "path": "messages/auto00002",
+    },
+    {
+      "data": {
+        "body": "恭喜！您已從候補升為正取：
+
+活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "expireAt": "<date>",
+        "kind": "promoted",
+        "recipientUid": "U22222222222222222222222222222222",
+        "schema": 1,
+        "source": "registration",
+        "status": "pending",
+        "title": "候補遞補通知",
+        "url": "/inbox",
+      },
+      "path": "webPushQueue/<hex32>",
+    },
+    {
+      "data": {
+        "body": "恭喜！您已從候補升為正取：
+
+活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "fromUid": "system",
+        "id": "<msgId>",
+        "preview": "恭喜！您已從候補升為正取：
+
+活動名稱：W5 取消快照活動
+活動時間：2099/...",
+        "read": false,
+        "readAt": null,
+        "senderName": "系統",
+        "title": "候補遞補通知",
+        "type": "activity",
+        "typeName": "活動",
+      },
+      "path": "users/U22222222222222222222222222222222/inbox/<msgId>",
+    },
+    {
+      "data": {
+        "body": "活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "category": "activity",
+        "categoryLabel": "活動",
+        "createdAt": "<ts>",
+        "read": false,
+        "recipientUid": "U11111111111111111111111111111111",
+        "senderName": "系統",
+        "title": "取消報名通知",
+      },
+      "path": "messages/auto00001",
+    },
+    {
+      "data": {
+        "body": "活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "expireAt": "<date>",
+        "kind": "cancelled",
+        "recipientUid": "U11111111111111111111111111111111",
+        "schema": 1,
+        "source": "registration",
+        "status": "pending",
+        "title": "取消報名通知",
+        "url": "/inbox",
+      },
+      "path": "webPushQueue/<hex32>",
+    },
+    {
+      "data": {
+        "body": "活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "fromUid": "system",
+        "id": "<msgId>",
+        "preview": "活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:...",
+        "read": false,
+        "readAt": null,
+        "senderName": "系統",
+        "title": "取消報名通知",
+        "type": "activity",
+        "typeName": "活動",
+      },
+      "path": "users/U11111111111111111111111111111111/inbox/<msgId>",
+    },
+    {
+      "data": {
+        "callerUid": "U11111111111111111111111111111111",
+        "createdAt": "<ts>",
+        "eventId": "ce_1800000000000_abc",
+        "expiresAt": "<ts>",
+        "fn": "cancel",
+        "result": {
+          "alreadyCancelled": [],
+          "cancelled": [
+            {
+              "courseLinked": false,
+              "docId": "r1",
+              "id": "reg_r1",
+              "userId": "U11111111111111111111111111111111",
+            },
+          ],
+          "promoted": [
+            {
+              "courseLinked": false,
+              "docId": "r2",
+              "id": "reg_r2",
+              "userId": "U22222222222222222222222222222222",
+              "userName": "other",
+            },
+          ],
+        },
+        "schema": "registration_dedupe_v2",
+      },
+      "path": "_regDedupe/cancel_U11111111111111111111111111111111_cancel-parity-07",
+    },
+    {
+      "data": {
+        "cancelledAt": "<ts>",
+        "companionId": null,
+        "companionName": null,
+        "eventId": "ce_1800000000000_abc",
+        "id": "reg_r1",
+        "participantType": "self",
+        "promotionOrder": 0,
+        "registeredAt": "<ts>",
+        "status": "cancelled",
+        "updatedAt": "<ts>",
+        "userId": "U11111111111111111111111111111111",
+        "userName": "self",
+      },
+      "path": "events/ce_1800000000000_abc/registrations/r1",
+    },
+    {
+      "data": {
+        "companionId": null,
+        "companionName": null,
+        "eventId": "ce_1800000000000_abc",
+        "id": "reg_r2",
+        "participantType": "self",
+        "promotedAt": "<ts>",
+        "promotionOrder": 0,
+        "registeredAt": "<ts>",
+        "status": "confirmed",
+        "updatedAt": "<ts>",
+        "userId": "U22222222222222222222222222222222",
+        "userName": "other",
+      },
+      "path": "events/ce_1800000000000_abc/registrations/r2",
+    },
+    {
+      "data": {
+        "createdAt": "<ts>",
+        "ruleKey": "cancel_registration",
+      },
+      "path": "_expDedupe/regexpcancel_U11111111111111111111111111111111_ce_1800000000000_abc",
+    },
+    {
+      "data": {
+        "createdAt": "<ts>",
+        "ruleKey": "register_activity",
+      },
+      "path": "_expDedupe/regexp_U22222222222222222222222222222222_ce_1800000000000_abc",
+    },
+    {
+      "data": {
+        "current": 1,
+        "date": "2099/06/15 10:00~12:00",
+        "id": "ce_1800000000000_abc",
+        "location": "河濱球場",
+        "max": 0,
+        "participants": [
+          "other",
+        ],
+        "participantsWithUid": [
+          {
+            "name": "other",
+            "teamKey": null,
+            "teamReservationTeamId": null,
+            "teamReservationTeamName": null,
+            "teamSeatSource": null,
+            "uid": "U22222222222222222222222222222222",
+          },
+        ],
+        "realCurrent": 1,
+        "schemaVersion": 2,
+        "status": "open",
+        "teamReservationSummaries": [],
+        "title": "W5 取消快照活動",
+        "type": "play",
+        "waitlist": 0,
+        "waitlistNames": [],
+        "waitlistWithUid": [],
+      },
+      "path": "events/ce_1800000000000_abc",
+    },
+    {
+      "data": {
+        "eventId": "ce_1800000000000_abc",
+        "status": "cancelled",
+        "uid": "U11111111111111111111111111111111",
+      },
+      "path": "events/ce_1800000000000_abc/activityRecords/ar1",
+    },
+    {
+      "data": {
+        "eventId": "ce_1800000000000_abc",
+        "status": "registered",
+        "uid": "U22222222222222222222222222222222",
+      },
+      "path": "events/ce_1800000000000_abc/activityRecords/ar2",
+    },
+  ],
+  "logs": [
+    [
+      "info",
+      "[registrationNotify] dispatched",
+      {
+        "cancelled": 1,
+        "cancelledRegs": 1,
+        "channels": "inbox+push",
+        "fn": "cancelRegistration",
+        "inboxFailed": 0,
+        "promoted": 1,
+        "promotedRegs": 1,
+        "pushDeduped": 0,
+        "pushFailed": 0,
+        "pushQueued": 2,
+        "removed": 0,
+        "signup": 0,
+      },
+    ],
+    [
+      "log",
+      {
+        "fn": "cancelRegistration",
+        "outcome": "ok",
+      },
+    ],
+  ],
+  "reads": [
+    {
+      "attempt": 1,
+      "path": "_regDedupe/cancel_U11111111111111111111111111111111_cancel-parity-07",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "path": "events/ce_1800000000000_abc",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "filters": [],
+      "limit": null,
+      "query": "events/ce_1800000000000_abc/registrations",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "filters": [],
+      "limit": null,
+      "query": "events/ce_1800000000000_abc/activityRecords",
+      "via": "tx",
+    },
+    {
+      "path": "users/U22222222222222222222222222222222",
+      "via": "direct",
+    },
+    {
+      "path": "users/U11111111111111111111111111111111",
+      "via": "direct",
+    },
+  ],
+  "response": {
+    "alreadyCancelled": [],
+    "cancelled": [
+      {
+        "courseLinked": false,
+        "docId": "r1",
+        "id": "reg_r1",
+        "userId": "U11111111111111111111111111111111",
+      },
+    ],
+    "event": {
+      "current": 1,
+      "participants": [
+        "other",
+      ],
+      "participantsWithUid": [
+        {
+          "name": "other",
+          "teamKey": null,
+          "teamReservationTeamId": null,
+          "teamReservationTeamName": null,
+          "teamSeatSource": null,
+          "uid": "U22222222222222222222222222222222",
+        },
+      ],
+      "realCurrent": 1,
+      "status": "open",
+      "teamReservationSummaries": [],
+      "waitlist": 0,
+      "waitlistNames": [],
+      "waitlistWithUid": [],
+    },
+    "lateCancelMarked": false,
+    "promoted": [
+      {
+        "courseLinked": false,
+        "docId": "r2",
+        "id": "reg_r2",
+        "userId": "U22222222222222222222222222222222",
+        "userName": "other",
+      },
+    ],
+    "success": true,
+  },
+  "writes": [
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc/registrations/r1",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "delete",
+      "path": "events/ce_1800000000000_abc/registrationLocks/self_U11111111111111111111111111111111",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc/registrations/r2",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc/activityRecords/ar1",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc/activityRecords/ar2",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "create",
+      "path": "_regDedupe/cancel_U11111111111111111111111111111111_cancel-parity-07",
+      "via": "tx",
+    },
+    {
+      "commit": 2,
+      "op": "create",
+      "path": "webPushQueue/<hex32>",
+      "via": "direct",
+    },
+    {
+      "commit": 3,
+      "op": "create",
+      "path": "webPushQueue/<hex32>",
+      "via": "direct",
+    },
+    {
+      "commit": 4,
+      "op": "set",
+      "path": "messages/auto00001",
+      "via": "batch",
+    },
+    {
+      "commit": 4,
+      "op": "set",
+      "path": "users/U11111111111111111111111111111111/inbox/<msgId>",
+      "via": "batch",
+    },
+    {
+      "commit": 5,
+      "op": "set",
+      "path": "messages/auto00002",
+      "via": "batch",
+    },
+    {
+      "commit": 5,
+      "op": "set",
+      "path": "users/U22222222222222222222222222222222/inbox/<msgId>",
+      "via": "batch",
+    },
+    {
+      "commit": 6,
+      "op": "create",
+      "path": "auditLogsByDay/<day>/auditEntries/auto00003",
+      "via": "direct",
+    },
+    {
+      "commit": 7,
+      "op": "create",
+      "path": "operationLogs/auto00004",
+      "via": "direct",
+    },
+    {
+      "commit": 8,
+      "op": "update",
+      "path": "users/U22222222222222222222222222222222",
+      "via": "batch",
+    },
+    {
+      "commit": 8,
+      "op": "create",
+      "path": "expLogs/auto00005",
+      "via": "batch",
+    },
+    {
+      "commit": 8,
+      "op": "create",
+      "path": "_expDedupe/regexp_U22222222222222222222222222222222_ce_1800000000000_abc",
+      "via": "batch",
+    },
+    {
+      "commit": 9,
+      "op": "update",
+      "path": "users/U11111111111111111111111111111111",
+      "via": "batch",
+    },
+    {
+      "commit": 9,
+      "op": "create",
+      "path": "expLogs/auto00006",
+      "via": "batch",
+    },
+    {
+      "commit": 9,
+      "op": "create",
+      "path": "_expDedupe/regexpcancel_U11111111111111111111111111111111_ce_1800000000000_abc",
+      "via": "batch",
+    },
+  ],
+}
+`;
+
+exports[`cancelRegistration 一般使用者行為快照 管理員移除 1`] = `
+{
+  "diff": [
+    {
+      "data": {
+        "action": "event_cancel_signup",
+        "actorName": "系統",
+        "actorRole": "system",
+        "actorUid": "U33333333333333333333333333333333",
+        "createdAt": "<ts>",
+        "dayKey": "<day>",
+        "expiresAt": "<date>",
+        "meta": {
+          "cancelledCount": 1,
+          "eventId": "ce_1800000000000_abc",
+          "promotedCount": 1,
+          "reason": "manager_remove",
+        },
+        "result": "success",
+        "source": "cloud_function",
+        "targetId": "ce_1800000000000_abc",
+        "targetLabel": "W5 取消快照活動",
+        "targetType": "event",
+        "timeKey": "<timeKey>",
+      },
+      "path": "auditLogsByDay/<day>/auditEntries/auto00003",
+    },
+    {
+      "data": {
+        "actorUid": "U33333333333333333333333333333333",
+        "content": "活動「W5 取消快照活動」候補 other 自動遞補為正取",
+        "createdAt": "<ts>",
+        "eventId": "ce_1800000000000_abc",
+        "operator": "系統",
+        "time": "<time>",
+        "type": "auto_promote",
+        "typeName": "自動遞補",
+      },
+      "path": "operationLogs/auto00004",
+    },
+    {
+      "data": {
+        "amount": "+10",
+        "createdAt": "<ts>",
+        "operator": "系統",
+        "operatorUid": "U33333333333333333333333333333333",
+        "reason": "候補遞補報名：W5 取消快照活動",
+        "ruleKey": "register_activity",
+        "target": "user-22",
+        "time": "<time>",
+        "uid": "U22222222222222222222222222222222",
+      },
+      "path": "expLogs/auto00005",
+    },
+    {
+      "data": {
+        "birthday": "<ymd>",
+        "displayName": "user-22",
+        "exp": 110,
+        "gender": "male",
+        "lineUserId": "U22222222222222222222222222222222",
+        "name": "name-U222",
+        "region": "taipei",
+        "role": "user",
+        "uid": "U22222222222222222222222222222222",
+        "updatedAt": "<ts>",
+      },
+      "path": "users/U22222222222222222222222222222222",
+    },
+    {
+      "data": {
+        "body": "恭喜！您已從候補升為正取：
+
+活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "category": "activity",
+        "categoryLabel": "活動",
+        "createdAt": "<ts>",
+        "read": false,
+        "recipientUid": "U22222222222222222222222222222222",
+        "senderName": "系統",
+        "title": "候補遞補通知",
+      },
+      "path": "messages/auto00002",
+    },
+    {
+      "data": {
+        "body": "恭喜！您已從候補升為正取：
+
+活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "expireAt": "<date>",
+        "kind": "promoted",
+        "recipientUid": "U22222222222222222222222222222222",
+        "schema": 1,
+        "source": "registration",
+        "status": "pending",
+        "title": "候補遞補通知",
+        "url": "/inbox",
+      },
+      "path": "webPushQueue/<hex32>",
+    },
+    {
+      "data": {
+        "body": "恭喜！您已從候補升為正取：
+
+活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "fromUid": "system",
+        "id": "<msgId>",
+        "preview": "恭喜！您已從候補升為正取：
+
+活動名稱：W5 取消快照活動
+活動時間：2099/...",
+        "read": false,
+        "readAt": null,
+        "senderName": "系統",
+        "title": "候補遞補通知",
+        "type": "activity",
+        "typeName": "活動",
+      },
+      "path": "users/U22222222222222222222222222222222/inbox/<msgId>",
+    },
+    {
+      "data": {
+        "body": "活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "category": "activity",
+        "categoryLabel": "活動",
+        "createdAt": "<ts>",
+        "read": false,
+        "recipientUid": "U11111111111111111111111111111111",
+        "senderName": "系統",
+        "title": "報名已被管理員移除",
+      },
+      "path": "messages/auto00001",
+    },
+    {
+      "data": {
+        "body": "活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "expireAt": "<date>",
+        "kind": "removed",
+        "recipientUid": "U11111111111111111111111111111111",
+        "schema": 1,
+        "source": "registration",
+        "status": "pending",
+        "title": "報名已被管理員移除",
+        "url": "/inbox",
+      },
+      "path": "webPushQueue/<hex32>",
+    },
+    {
+      "data": {
+        "body": "活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "fromUid": "system",
+        "id": "<msgId>",
+        "preview": "活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:...",
+        "read": false,
+        "readAt": null,
+        "senderName": "系統",
+        "title": "報名已被管理員移除",
+        "type": "activity",
+        "typeName": "活動",
+      },
+      "path": "users/U11111111111111111111111111111111/inbox/<msgId>",
+    },
+    {
+      "data": {
+        "callerUid": "U33333333333333333333333333333333",
+        "createdAt": "<ts>",
+        "eventId": "ce_1800000000000_abc",
+        "expiresAt": "<ts>",
+        "fn": "cancel",
+        "result": {
+          "alreadyCancelled": [],
+          "cancelled": [
+            {
+              "courseLinked": false,
+              "docId": "r1",
+              "id": "reg_r1",
+              "userId": "U11111111111111111111111111111111",
+            },
+          ],
+          "promoted": [
+            {
+              "courseLinked": false,
+              "docId": "r2",
+              "id": "reg_r2",
+              "userId": "U22222222222222222222222222222222",
+              "userName": "other",
+            },
+          ],
+        },
+        "schema": "registration_dedupe_v2",
+      },
+      "path": "_regDedupe/cancel_U33333333333333333333333333333333_cancel-parity-08",
+    },
+    {
+      "data": {
+        "companionId": null,
+        "companionName": null,
+        "eventId": "ce_1800000000000_abc",
+        "id": "reg_r1",
+        "participantType": "self",
+        "promotionOrder": 0,
+        "registeredAt": "<ts>",
+        "removedAt": "<ts>",
+        "status": "removed",
+        "updatedAt": "<ts>",
+        "userId": "U11111111111111111111111111111111",
+        "userName": "self",
+      },
+      "path": "events/ce_1800000000000_abc/registrations/r1",
+    },
+    {
+      "data": {
+        "companionId": null,
+        "companionName": null,
+        "eventId": "ce_1800000000000_abc",
+        "id": "reg_r2",
+        "participantType": "self",
+        "promotedAt": "<ts>",
+        "promotionOrder": 0,
+        "registeredAt": "<ts>",
+        "status": "confirmed",
+        "updatedAt": "<ts>",
+        "userId": "U22222222222222222222222222222222",
+        "userName": "other",
+      },
+      "path": "events/ce_1800000000000_abc/registrations/r2",
+    },
+    {
+      "data": {
+        "createdAt": "<ts>",
+        "ruleKey": "register_activity",
+      },
+      "path": "_expDedupe/regexp_U22222222222222222222222222222222_ce_1800000000000_abc",
+    },
+    {
+      "data": {
+        "current": 1,
+        "date": "2099/06/15 10:00~12:00",
+        "id": "ce_1800000000000_abc",
+        "location": "河濱球場",
+        "max": 1,
+        "participants": [
+          "other",
+        ],
+        "participantsWithUid": [
+          {
+            "name": "other",
+            "teamKey": null,
+            "teamReservationTeamId": null,
+            "teamReservationTeamName": null,
+            "teamSeatSource": null,
+            "uid": "U22222222222222222222222222222222",
+          },
+        ],
+        "realCurrent": 1,
+        "schemaVersion": 2,
+        "status": "full",
+        "teamReservationSummaries": [],
+        "title": "W5 取消快照活動",
+        "type": "play",
+        "waitlist": 0,
+        "waitlistNames": [],
+        "waitlistWithUid": [],
+      },
+      "path": "events/ce_1800000000000_abc",
+    },
+    {
+      "data": {
+        "eventId": "ce_1800000000000_abc",
+        "status": "registered",
+        "uid": "U22222222222222222222222222222222",
+      },
+      "path": "events/ce_1800000000000_abc/activityRecords/ar2",
+    },
+    {
+      "data": {
+        "eventId": "ce_1800000000000_abc",
+        "status": "removed",
+        "uid": "U11111111111111111111111111111111",
+      },
+      "path": "events/ce_1800000000000_abc/activityRecords/ar1",
+    },
+  ],
+  "logs": [
+    [
+      "info",
+      "[registrationNotify] dispatched",
+      {
+        "cancelled": 0,
+        "cancelledRegs": 1,
+        "channels": "inbox+push",
+        "fn": "cancelRegistration",
+        "inboxFailed": 0,
+        "promoted": 1,
+        "promotedRegs": 1,
+        "pushDeduped": 0,
+        "pushFailed": 0,
+        "pushQueued": 2,
+        "removed": 1,
+        "signup": 0,
+      },
+    ],
+    [
+      "log",
+      {
+        "fn": "cancelRegistration",
+        "outcome": "ok",
+      },
+    ],
+  ],
+  "reads": [
+    {
+      "path": "users/U33333333333333333333333333333333",
+      "via": "direct",
+    },
+    {
+      "attempt": 1,
+      "path": "_regDedupe/cancel_U33333333333333333333333333333333_cancel-parity-08",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "path": "events/ce_1800000000000_abc",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "filters": [],
+      "limit": null,
+      "query": "events/ce_1800000000000_abc/registrations",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "filters": [],
+      "limit": null,
+      "query": "events/ce_1800000000000_abc/activityRecords",
+      "via": "tx",
+    },
+    {
+      "path": "users/U22222222222222222222222222222222",
+      "via": "direct",
+    },
+  ],
+  "response": {
+    "alreadyCancelled": [],
+    "cancelled": [
+      {
+        "courseLinked": false,
+        "docId": "r1",
+        "id": "reg_r1",
+        "userId": "U11111111111111111111111111111111",
+      },
+    ],
+    "event": {
+      "current": 1,
+      "participants": [
+        "other",
+      ],
+      "participantsWithUid": [
+        {
+          "name": "other",
+          "teamKey": null,
+          "teamReservationTeamId": null,
+          "teamReservationTeamName": null,
+          "teamSeatSource": null,
+          "uid": "U22222222222222222222222222222222",
+        },
+      ],
+      "realCurrent": 1,
+      "status": "full",
+      "teamReservationSummaries": [],
+      "waitlist": 0,
+      "waitlistNames": [],
+      "waitlistWithUid": [],
+    },
+    "lateCancelMarked": false,
+    "promoted": [
+      {
+        "courseLinked": false,
+        "docId": "r2",
+        "id": "reg_r2",
+        "userId": "U22222222222222222222222222222222",
+        "userName": "other",
+      },
+    ],
+    "success": true,
+  },
+  "writes": [
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc/registrations/r1",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "delete",
+      "path": "events/ce_1800000000000_abc/registrationLocks/self_U11111111111111111111111111111111",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc/registrations/r2",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc/activityRecords/ar1",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc/activityRecords/ar2",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "create",
+      "path": "_regDedupe/cancel_U33333333333333333333333333333333_cancel-parity-08",
+      "via": "tx",
+    },
+    {
+      "commit": 2,
+      "op": "create",
+      "path": "webPushQueue/<hex32>",
+      "via": "direct",
+    },
+    {
+      "commit": 3,
+      "op": "create",
+      "path": "webPushQueue/<hex32>",
+      "via": "direct",
+    },
+    {
+      "commit": 4,
+      "op": "set",
+      "path": "messages/auto00001",
+      "via": "batch",
+    },
+    {
+      "commit": 4,
+      "op": "set",
+      "path": "users/U11111111111111111111111111111111/inbox/<msgId>",
+      "via": "batch",
+    },
+    {
+      "commit": 5,
+      "op": "set",
+      "path": "messages/auto00002",
+      "via": "batch",
+    },
+    {
+      "commit": 5,
+      "op": "set",
+      "path": "users/U22222222222222222222222222222222/inbox/<msgId>",
+      "via": "batch",
+    },
+    {
+      "commit": 6,
+      "op": "create",
+      "path": "auditLogsByDay/<day>/auditEntries/auto00003",
+      "via": "direct",
+    },
+    {
+      "commit": 7,
+      "op": "create",
+      "path": "operationLogs/auto00004",
+      "via": "direct",
+    },
+    {
+      "commit": 8,
+      "op": "update",
+      "path": "users/U22222222222222222222222222222222",
+      "via": "batch",
+    },
+    {
+      "commit": 8,
+      "op": "create",
+      "path": "expLogs/auto00005",
+      "via": "batch",
+    },
+    {
+      "commit": 8,
+      "op": "create",
+      "path": "_expDedupe/regexp_U22222222222222222222222222222222_ce_1800000000000_abc",
+      "via": "batch",
+    },
+  ],
+}
+`;
