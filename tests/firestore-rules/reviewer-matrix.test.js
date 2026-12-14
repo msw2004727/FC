@@ -18,6 +18,8 @@ const RULES = fs.readFileSync(path.resolve(__dirname, '../..', 'firestore.rules'
 const [host, port] = (process.env.FIRESTORE_EMULATOR_HOST || '127.0.0.1:8080').split(':');
 const RV = 'U' + '0'.repeat(28) + '0091';
 const RV_SUPER = 'U' + '0'.repeat(28) + '0092';
+const DEMO = 'rv-demo-event-0001';
+const DEMO_HOST = 'U' + '0'.repeat(28) + '0098';
 const live = () => ({ reviewer: true, reviewerExpiresAt: Date.now() + 3600e3, role: 'reviewer' });
 const expired = () => ({ reviewer: true, reviewerExpiresAt: Date.now() - 60e3, role: 'reviewer' });
 
@@ -451,6 +453,51 @@ describe('讀取 R1：只縮別人的資料', () => {
     ['公開活動', 'events/ev_pub'],
   ])('設定類與公開資料維持可讀：%s', async (_l, p) => {
     await assertSucceeds(getDoc(doc(db(RV, live()), ...p.split('/'))));
+  });
+});
+
+describe('示範活動（3b 乙 D5；目前不開讀取分支，D6 實走後再定）', () => {
+  beforeAll(async () => {
+    await seedWorld();
+    await seed('events/' + DEMO, { ...event(DEMO), privateEvent: true, reviewerDemo: true, creatorUid: DEMO_HOST, delegates: [], delegateUids: [], endTimestamp: new Date('2099-01-02T12:00:00Z') });
+    await seed('events/' + DEMO + '/registrations/r_rv', { userId: RV, uid: RV, eventId: DEMO, status: 'confirmed', participantType: 'self' });
+    await seed('events/' + DEMO + '/registrationLocks/self_' + RV, { userId: RV, eventId: DEMO, status: 'active', registrationDocId: 'r_rv' });
+    await seed('events/' + DEMO + '/activityRecords/ar_rv', { uid: RV, eventId: DEMO, status: 'registered' });
+  });
+  test('審查帳號讀示範活動主文件：可（活動主文件公開可讀）', async () => {
+    await assertSucceeds(getDoc(doc(db(RV, live()), 'events', DEMO)));
+  });
+  test('審查帳號直寫示範活動子集合全拒', async () => {
+    const rv = db(RV, live());
+    await assertFails(setDoc(doc(rv, 'events', DEMO, 'registrations', 'r_new'), { userId: RV, uid: RV, eventId: DEMO, status: 'confirmed' }));
+    await assertFails(updateDoc(doc(rv, 'events', DEMO, 'registrations', 'r_rv'), { status: 'cancelled' }));
+    await assertFails(deleteDoc(doc(rv, 'events', DEMO, 'registrations', 'r_rv')));
+    await assertFails(setDoc(doc(rv, 'events', DEMO, 'registrationLocks', 'x'), { userId: RV, eventId: DEMO }));
+    await assertFails(setDoc(doc(rv, 'events', DEMO, 'activityRecords', 'x'), { uid: RV, eventId: DEMO }));
+    await assertFails(updateDoc(doc(rv, 'events', DEMO, 'activityRecords', 'ar_rv'), { status: 'cancelled' }));
+  });
+  test('審查帳號直改示範活動主文件全拒', async () => {
+    const rv = db(RV, live());
+    await assertFails(updateDoc(doc(rv, 'events', DEMO), { current: 1 }));
+    await assertFails(deleteDoc(doc(rv, 'events', DEMO)));
+  });
+  test('審查帳號讀自己的報名／鎖／活動紀錄（目前拒；D6 若加讀取分支要同步改這裡）', async () => {
+    const rv = db(RV, live());
+    await assertFails(getDoc(doc(rv, 'events', DEMO, 'registrations', 'r_rv')));
+    await assertFails(getDoc(doc(rv, 'events', DEMO, 'registrationLocks', 'self_' + RV)));
+    await assertFails(getDoc(doc(rv, 'events', DEMO, 'activityRecords', 'ar_rv')));
+  });
+  test('對照組：一般使用者讀上面三份可（一般使用者讀取不受影響）', async () => {
+    const u = db('owner');
+    await assertSucceeds(getDoc(doc(u, 'events', DEMO, 'registrations', 'r_rv')));
+    await assertSucceeds(getDoc(doc(u, 'events', DEMO, 'registrationLocks', 'self_' + RV)));
+    await assertSucceeds(getDoc(doc(u, 'events', DEMO, 'activityRecords', 'ar_rv')));
+  });
+  test('審查帳號讀其他活動的報名：拒', async () => {
+    await assertFails(getDoc(doc(db(RV, live()), 'events', 'ev_pub', 'registrations', 'r_other')));
+  });
+  test('過期審查帳號讀示範活動主文件：仍可（公開資料不因過期而改變）', async () => {
+    await assertSucceeds(getDoc(doc(db(RV, expired()), 'events', DEMO)));
   });
 });
 
