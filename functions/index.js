@@ -20488,6 +20488,10 @@ const {
 exports.queueNewEventNotice = onDocumentCreated({ ...NEW_EVENT_TRIGGER_OPTIONS }, createQueueNewEventNoticeHandler({ db, FieldValue, logger }));
 exports.dispatchNewEventNotices = onSchedule({ ...NEW_EVENT_DISPATCH_OPTIONS }, createDispatchNewEventNoticesHandler({ db, FieldValue, logger }));
 
+// 每日新活動的站內信合併通知（站長 2026-12-14）：每晚 23:05 把當天的新活動推播佇列依收件人合併成一封站內信，推播故障也收得到
+const { NEW_EVENT_INBOX_DIGEST_OPTIONS, createNewEventInboxDigestHandler } = require("./new-event-inbox-digest");
+exports.dispatchNewEventInboxDigest = onSchedule({ ...NEW_EVENT_INBOX_DIGEST_OPTIONS }, createNewEventInboxDigestHandler({ db, FieldValue, logger }));
+
 // 網頁推播 W2-B：佇列 onCreate 發送函式（顧問 §3.641 Q1）；唯一持有 VAPID 私鑰，web-push 在處理器內 lazy require
 const { createSendWebPushFromQueueHandler } = require("./web-push-sender");
 exports.sendWebPushFromQueue = onDocumentCreated(
