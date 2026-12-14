@@ -573,6 +573,9 @@ function createAccountDeletionAdminHandler(deps = {}) {
           updates.drainedAt = FieldValue.delete();
           updates.lockoutRestore = FieldValue.delete();
           updates.cancelBlockedReason = FieldValue.delete();
+          // 顧問 §3.1766：站方取消這次不計入本人個人限流（移除本案戳記）；全站每日計數不退回
+          updates.submitStamps = (Array.isArray(fresh.submitStamps) ? fresh.submitStamps : [])
+            .filter((stamp) => stamp !== fresh.requestedAt);
           tx.update(reqRef, updates);
           return { ok: true };
         });

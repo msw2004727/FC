@@ -458,7 +458,8 @@ describe("account-deletion-admin cancel", () => {
     expect(data.summaryIssuedAt).toBeNull();
     expect(data.cancelledBy).toBe(CALLER_UID);
     expect(data.cancelledAt).toBe(env.clock.now);
-    expect(data.submitStamps).toEqual(request.submitStamps);
+    // 顧問 §3.1766：站方取消不計入個人限流，移除本案戳記（requestedAt）；非本案戳記保留
+    expect(data.submitStamps).toEqual(request.submitStamps.filter((s) => s !== request.requestedAt));
     expect(Object.prototype.hasOwnProperty.call(data, "execCursor")).toBe(false);
     expect(Object.prototype.hasOwnProperty.call(data, "leaseUntil")).toBe(false);
     expect(Object.prototype.hasOwnProperty.call(data, "lockoutRestore")).toBe(false);
@@ -1111,6 +1112,56 @@ describe("account-deletion-admin cancel", () => {
       ...env.logger.error.mock.calls,
     ];
     expect(JSON.stringify(calls)).not.toContain(UID);
+  });
+
+  test("執行中取消（§3.1766）移除本案 submitStamp、保留其他戳記，每日計數不動", async () => {
+    const request = makeRecord({ submitStamps: [NOW - 10 * DAY_MS, NOW - DAY_MS] });
+    const env = makeEnv({
+      request,
+      authUser: { disabled: false, customClaims: null },
+      user: { displayName: "Alice" },
+    });
+    env.db.setByPath("accountDeletionLimits/daily-20261220", { count: 7 });
+
+    const result = await callCancel(env.handler);
+
+    expect(result.cancelled).toBe(true);
+    expect(env.db.snapshot(REQUEST_PATH).data().submitStamps).toEqual([NOW - DAY_MS]);
+    expect(env.db.snapshot("accountDeletionLimits/daily-20261220").data()).toEqual({ count: 7 });
+  });
+
+  test.each([
+    ["revokeRefreshTokens"],
+    ["setCustomUserClaims"],
+  ])("步驟 ① 在 %s 失敗、統計封鎖標記尚未設上時，取消仍成功且標記移除冪等（§3.1766）", async (method) => {
+    const env = makeEnv({
+      request: makeRecord({ execCursor: "step1_lockout" }),
+      authUser: { disabled: false, customClaims: { role: "coach" } },
+      hasGrants: true,
+      grants: { permissions: ["event.create"], enabled: true },
+      user: { displayName: "Alice", accountDeletionPending: true },
+    });
+    const ref = env.db.collection("accountDeletionRequests").doc(UID);
+    env.auth.injectError(method, { code: "auth/internal-error" });
+
+    expect(await env.executor(ref)).toBe(EXEC_OUTCOMES.FAILED);
+    const failed = env.db.snapshot(REQUEST_PATH).data();
+    expect(failed.state).toBe("manual_review");
+    expect(failed.manualFrom).toBe("executing");
+    expect(env.db.store.has(`userAttendanceStatsQueue/${UID}`)).toBe(false);
+
+    env.clock.now += MINUTE_MS;
+    const result = await callCancel(env.handler);
+
+    expect(result).toMatchObject({ cancelled: true, state: "withdrawn", restored: true });
+    expect(env.auth.users.get(UID)).toEqual({ disabled: false, customClaims: { role: "coach" } });
+    expect(env.db.snapshot(GRANTS_PATH).data()).toEqual({ permissions: ["event.create"], enabled: true });
+    const queue = env.db.snapshot(`userAttendanceStatsQueue/${UID}`).data();
+    expect(queue).not.toHaveProperty("accountDeletionHold");
+    expect(queue.lastReason).toBe("account_deletion_cancelled");
+    const holdErrors = env.logger.error.mock.calls
+      .filter((call) => call[0] === "[accountDeletionAdmin] cancel stats hold release failed");
+    expect(holdErrors).toEqual([]);
   });
 
   test("logger 所有呼叫參數不含 uid", async () => {
