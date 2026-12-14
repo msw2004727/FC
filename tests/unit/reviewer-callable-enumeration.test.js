@@ -47,7 +47,7 @@ const EXPECTED_DENY = [
   'reviewTeamJoin', 'runRegistrationSyntheticSmoke', 'runUidHealthCheck', 'saveEduCourseSelfAttendance',
   'saveEduCourseSelfLeave', 'saveEduSessionAttendanceChanges', 'saveRealtimeConfig', 'saveSportPrefs',
   'searchPmAuditUsers', 'sendPrivateMessage', 'socialAction', 'subgroupInvite',
-  'submitContactMessage', 'submitKickGameScore', 'submitShotGameScore', 'syncCourseLessonRosterToEvent',
+  'submitContactMessage', 'submitKickGameScore', 'submitReport', 'submitShotGameScore', 'syncCourseLessonRosterToEvent',
   'syncEduCoursePlanAutoSessionRosters', 'syncGroupActionStatus', 'syncUserRole', 'transferUserTeam',
   'translateTexts', 'unregisterWebPushSubscription', 'updateCourseLinkedEvent', 'updateEduCourseSession',
   'updateMyTeamMatchData', 'updatePrivateMessageSettings', 'upsertScoreboardTranslations', 'verifyDataSyncPassword',
@@ -71,7 +71,7 @@ const PENDING_ALLOWLIST = {
   requestAccountDeletion: '3a 的 Callable 尚未落地；落地時用預設全拒的 onCall，前端給示範回應（§3.1740 第 8 點）',
   'socialAction.block': '3c C1 已落地於 socialAction；整支用預設全拒的 onCall，前端給示範回應',
   'socialAction.unblock': '同上',
-  submitReport: '3c 尚未落地；落地時用預設全拒的 onCall，前端給示範回應',
+  submitReport: '3c C3 已落地；用預設全拒的 onCall，前端給示範回應',
 };
 
 // ── onRequest 例外（§3.1740 第 2 點）：不經 onCall，逐支寫明審查帳號的憑證打得到什麼 ──

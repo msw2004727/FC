@@ -66,6 +66,7 @@ const { selectEnqueuePool } = require("./notification-pool");
 const { relationMode } = require("./notification-relation-enforcement");
 const { maskUid } = require("./notification-fields");
 const { createSubmitContactMessageCallable } = require("./contact-message");
+const { createSubmitReportCallable } = require("./moderation");
 const { createLineLoginHandoffCallable } = require("./line-login-handoff");
 const { createSportsApiProScoreboardExports } = require("./scoreboard-sportsapipro");
 const {
@@ -19853,6 +19854,17 @@ exports.submitContactMessage = createSubmitContactMessageCallable({
   findUserDocByUidOrLineUserId,
   getLineRecipientUidFromUserDoc,
   isStaffRole: (role) => notificationGuards.isStaffRole(role),
+});
+
+// 3c 檢舉：預設全拒的 onCall（審查帳號不執行）；只通知 super_admin 站內信，不推 LINE。
+exports.submitReport = createSubmitReportCallable({
+  onCall,
+  HttpsError,
+  db,
+  FieldValue,
+  Timestamp,
+  logger,
+  pmBuildConversationId,
 });
 
 // LINE 登入交接：瀏覽器暫存授權碼，主畫面 App 憑密鑰取回。
