@@ -30,7 +30,7 @@
  *   D1：operationLogs／errorLogs／expLogs 設 180 天到期（TTL 設定屬另案）；本人自己的紀錄（錯誤、經驗值等）刪除；
  *       管理操作稽核（auditEntries、權限授予稽核、私訊稽核、賽事稽核等）保留到自動到期（auto_expire）。
  *   D2：本人當操作者留下的戳記換匿名值（anonymize_author）。
- *   D3：舊友誼賽比照活動（action 選擇見待確認假設 C10）。
+ *   D3：舊友誼賽——進行中的主辦會卡住（blocking_duty），已結束的匿名保留（見 C10）。
  *   D4：刊登中的商品刪除（delete_owned_docs）；已成立交易匿名保留（anonymize_author）。
  *   D5：客服與管理訊息刪除（delete_owned_docs）。
  *   D6：庫存系統 inv_* 不自動處理、屆時人工（manual_out_of_scope，C9）。
@@ -75,10 +75,10 @@
  *   C9 manual_out_of_scope（站長決定不自動處理、屆時人工，D6 庫存 inv_*）：basis 只能是 owner_decision、不能放 Storage；
  *      不產生寫入步驟、不擋執行、不進殘留掃描，但不論筆數都列進 summary.manualOutOfScope（含 0 筆），
  *      讓站長確認時看得到；筆數進入雜湊。
- *   C10（待確認）D3 舊友誼賽「比照活動」：目前以 transfer_host_or_cancel 表示主辦中的舊友誼賽（有委託人轉委託人、
- *      沒有才取消），**不**當成會卡住完成的職務（blocking_duty）。理由：活動的同一決定（第十四節）是到期自動處理、
- *      不擋執行；只有俱樂部主席是「不移交不能完成」。已結束賽事的名單與裁判紀錄則用 deidentify_placeholder／
- *      anonymize_author。若顧問認為進行中的舊友誼賽要卡住，改用 blocking_duty 即可，不需改本檔。
+ *   C10 D3 舊友誼賽「比照活動」——站長 2026-12-14 選項原文的說明是「還在進行的要先結束或取消才能刪帳號；已結束的
+ *      保留內容，主辦與裁判換匿名值；代價：他手上有進行中的友誼賽時，刪帳號會被擋住」（card-2-result.md 第十節題 5）。
+ *      所以**進行中的舊友誼賽主辦用 blocking_duty**（會卡住、不可執行；舊友誼賽沒有移交功能，不自動取消），
+ *      已結束賽事的主辦、名單與裁判紀錄用 deidentify_placeholder／anonymize_author。不得用 transfer_host_or_cancel。
  */
 
 const DBS = Object.freeze({ MAIN: "main", CP: "cp", STORAGE: "storage" });
