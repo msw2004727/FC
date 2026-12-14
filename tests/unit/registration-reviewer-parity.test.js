@@ -5,6 +5,7 @@
  * 快照先在 origin/main（e5b9777ee）產生並單獨 commit；
  * 之後修改 registerForEvent／cancelRegistration 時，快照必須一字不差。
  * 要改快照必須另開 commit，並寫明前後差異。
+ * 第 9 情境在 3b 乙 D2 前於 b7b5dfd55 補上並單獨 commit（臨時取消記點路徑原本不在快照範圍）。
  */
 
 const {
@@ -238,6 +239,44 @@ function normalize(value) {
   }
 
   return value;
+}
+
+function replaceExact(value, map) {
+  if (isFakeTimestampLike(value)) return value;
+  if (Object.prototype.toString.call(value) === "[object Date]") return value;
+  if (isSentinelLike(value)) return value;
+
+  if (typeof value === "string") {
+    let out = value;
+    for (const [from, to] of map) {
+      out = out.split(from).join(to);
+    }
+    return out;
+  }
+
+  if (Array.isArray(value)) {
+    return value.map((item) => replaceExact(item, map));
+  }
+
+  if (
+    value !== null &&
+    typeof value === "object" &&
+    Object.prototype.toString.call(value) === "[object Object]"
+  ) {
+    const out = {};
+    for (const key of Object.keys(value)) {
+      out[key] = replaceExact(value[key], map);
+    }
+    return out;
+  }
+
+  return value;
+}
+
+function taipeiEventDate(ms, endHour = "23:59") {
+  const d = new Date(ms + 8 * 60 * 60 * 1000);
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${d.getUTCFullYear()}/${pad(d.getUTCMonth() + 1)}/${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}~${endHour}`;
 }
 
 async function capture(call, seed) {
@@ -598,5 +637,56 @@ describe("一般使用者行為快照", () => {
       "cancelled"
     );
     expect(normalize(record)).toMatchSnapshot();
+  });
+
+  test("取消臨時取消記點", async () => {
+    const startMs = Date.now() + 90 * 60 * 1000;
+    const EVENT_DATE = taipeiEventDate(startMs, "23:59");
+
+    const seed = setup({
+      [EVENT_PATH]: event({
+        max: 10,
+        current: 1,
+        participants: ["self"],
+        date: EVENT_DATE,
+      }),
+      [`${EVENT_PATH}/registrations/r1`]: reg("r1", {
+        userId: U_SELF,
+        userName: "self",
+        status: "confirmed",
+        registeredAt: new FakeTimestamp(1000),
+      }),
+      [`${EVENT_PATH}/activityRecords/ar1`]: {
+        eventId: EVENT_ID,
+        uid: U_SELF,
+        status: "registered",
+      },
+    });
+
+    const { response, record } = await capture(
+      () =>
+        cancel(U_SELF, {
+          eventId: EVENT_ID,
+          registrationIds: ["r1"],
+          reason: "user_cancel",
+          requestId: "parity-09",
+        }),
+      seed
+    );
+
+    expect(response.lateCancelMarked).toBe(true);
+    expect(fake.get(`${EVENT_PATH}/registrations/r1`).status).toBe(
+      "cancelled"
+    );
+    expect(fake.get(`${EVENT_PATH}/registrations/r1`).lateCancel).toBe(true);
+
+    const md = EVENT_DATE.slice(5, 10);
+    expect(
+      replaceExact(normalize(record), [
+        [EVENT_DATE, "<eventDate>"],
+        [EVENT_DATE.slice(0, 16), "<eventStart>"],
+        [md, "<eventMD>"],
+      ])
+    ).toMatchSnapshot();
   });
 });

@@ -1586,6 +1586,371 @@ exports[`一般使用者行為快照 取消正取帶遞補 1`] = `
 }
 `;
 
+exports[`一般使用者行為快照 取消臨時取消記點 1`] = `
+{
+  "diff": [
+    {
+      "data": {
+        "action": "event_cancel_signup",
+        "actorName": "系統",
+        "actorRole": "system",
+        "actorUid": "U11111111111111111111111111111111",
+        "createdAt": "<ts>",
+        "dayKey": "<day>",
+        "expiresAt": "<date>",
+        "meta": {
+          "cancelledCount": 1,
+          "eventId": "ce_1800000000000_abc",
+          "promotedCount": 0,
+          "reason": "user_cancel",
+        },
+        "result": "success",
+        "source": "cloud_function",
+        "targetId": "ce_1800000000000_abc",
+        "targetLabel": "D1 行為快照活動",
+        "targetType": "event",
+        "timeKey": "<timeKey>",
+      },
+      "path": "auditLogsByDay/<day>/auditEntries/auto00002",
+    },
+    {
+      "data": {
+        "amount": "-10",
+        "createdAt": "<ts>",
+        "operator": "系統",
+        "operatorUid": "U11111111111111111111111111111111",
+        "reason": "取消報名：D1 行為快照活動",
+        "ruleKey": "cancel_registration",
+        "target": "user-11",
+        "time": "<time>",
+        "uid": "U11111111111111111111111111111111",
+      },
+      "path": "expLogs/auto00003",
+    },
+    {
+      "data": {
+        "birthday": "<ymd>",
+        "displayName": "user-11",
+        "exp": 90,
+        "gender": "male",
+        "lateCancelLevel": "black",
+        "lateCancelRecent": [
+          "<ts>",
+        ],
+        "lateCancelReleaseAt": 3,
+        "lateCancelTotal": 1,
+        "lateCancelUntil": "<ts>",
+        "lineUserId": "U11111111111111111111111111111111",
+        "name": "name-U111",
+        "region": "taipei",
+        "role": "user",
+        "uid": "U11111111111111111111111111111111",
+        "updatedAt": "<ts>",
+      },
+      "path": "users/U11111111111111111111111111111111",
+    },
+    {
+      "data": {
+        "body": "活動名稱：D1 行為快照活動
+活動時間：<eventDate>
+活動地點：河濱球場",
+        "category": "activity",
+        "categoryLabel": "活動",
+        "createdAt": "<ts>",
+        "read": false,
+        "recipientUid": "U11111111111111111111111111111111",
+        "senderName": "系統",
+        "title": "取消報名通知",
+      },
+      "path": "messages/auto00001",
+    },
+    {
+      "data": {
+        "body": "活動名稱：D1 行為快照活動
+活動時間：<eventDate>
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "expireAt": "<date>",
+        "kind": "cancelled",
+        "recipientUid": "U11111111111111111111111111111111",
+        "schema": 1,
+        "source": "registration",
+        "status": "pending",
+        "title": "取消報名通知",
+        "url": "/inbox",
+      },
+      "path": "webPushQueue/<hex32>",
+    },
+    {
+      "data": {
+        "body": "活動名稱：D1 行為快照活動
+活動時間：<eventDate>
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "fromUid": "system",
+        "id": "<msgId>",
+        "preview": "活動名稱：D1 行為快照活動
+活動時間：<eventStart>~23:...",
+        "read": false,
+        "readAt": null,
+        "senderName": "系統",
+        "title": "取消報名通知",
+        "type": "activity",
+        "typeName": "活動",
+      },
+      "path": "users/U11111111111111111111111111111111/inbox/<msgId>",
+    },
+    {
+      "data": {
+        "callerUid": "U11111111111111111111111111111111",
+        "createdAt": "<ts>",
+        "eventId": "ce_1800000000000_abc",
+        "expiresAt": "<ts>",
+        "fn": "cancel",
+        "result": {
+          "alreadyCancelled": [],
+          "cancelled": [
+            {
+              "courseLinked": false,
+              "docId": "r1",
+              "id": "reg_r1",
+              "userId": "U11111111111111111111111111111111",
+            },
+          ],
+          "lateCancelMarked": true,
+          "promoted": [],
+        },
+        "schema": "registration_dedupe_v2",
+      },
+      "path": "_regDedupe/cancel_U11111111111111111111111111111111_parity-09",
+    },
+    {
+      "data": {
+        "cancelledAt": "<ts>",
+        "companionId": null,
+        "companionName": null,
+        "eventId": "ce_1800000000000_abc",
+        "id": "reg_r1",
+        "lateCancel": true,
+        "participantType": "self",
+        "promotionOrder": 0,
+        "registeredAt": "<ts>",
+        "status": "cancelled",
+        "updatedAt": "<ts>",
+        "userId": "U11111111111111111111111111111111",
+        "userName": "self",
+      },
+      "path": "events/ce_1800000000000_abc/registrations/r1",
+    },
+    {
+      "data": {
+        "createdAt": "<ts>",
+        "eventDocId": "ce_1800000000000_abc",
+        "eventId": "ce_1800000000000_abc",
+        "level": "black",
+        "regDocIds": [
+          "r1",
+        ],
+        "uid": "U11111111111111111111111111111111",
+      },
+      "path": "lateCancelMarks/ce_1800000000000_abc_U11111111111111111111111111111111",
+    },
+    {
+      "data": {
+        "createdAt": "<ts>",
+        "ruleKey": "cancel_registration",
+      },
+      "path": "_expDedupe/regexpcancel_U11111111111111111111111111111111_ce_1800000000000_abc",
+    },
+    {
+      "data": {
+        "current": 0,
+        "date": "<eventDate>",
+        "id": "ce_1800000000000_abc",
+        "location": "河濱球場",
+        "max": 10,
+        "participants": [],
+        "participantsWithUid": [],
+        "realCurrent": 0,
+        "schemaVersion": 2,
+        "status": "open",
+        "teamReservationSummaries": [],
+        "title": "D1 行為快照活動",
+        "type": "play",
+        "waitlist": 0,
+        "waitlistNames": [],
+        "waitlistWithUid": [],
+      },
+      "path": "events/ce_1800000000000_abc",
+    },
+    {
+      "data": {
+        "eventId": "ce_1800000000000_abc",
+        "status": "cancelled",
+        "uid": "U11111111111111111111111111111111",
+      },
+      "path": "events/ce_1800000000000_abc/activityRecords/ar1",
+    },
+  ],
+  "reads": [
+    {
+      "attempt": 1,
+      "path": "_regDedupe/cancel_U11111111111111111111111111111111_parity-09",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "path": "events/ce_1800000000000_abc",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "filters": [],
+      "limit": null,
+      "query": "events/ce_1800000000000_abc/registrations",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "filters": [],
+      "limit": null,
+      "query": "events/ce_1800000000000_abc/activityRecords",
+      "via": "tx",
+    },
+    {
+      "path": "users/U11111111111111111111111111111111",
+      "via": "direct",
+    },
+    {
+      "attempt": 1,
+      "path": "lateCancelMarks/ce_1800000000000_abc_U11111111111111111111111111111111",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "path": "users/U11111111111111111111111111111111",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "path": "userAttendanceStats/U11111111111111111111111111111111",
+      "via": "tx",
+    },
+  ],
+  "response": {
+    "alreadyCancelled": [],
+    "cancelled": [
+      {
+        "courseLinked": false,
+        "docId": "r1",
+        "id": "reg_r1",
+        "userId": "U11111111111111111111111111111111",
+      },
+    ],
+    "event": {
+      "current": 0,
+      "participants": [],
+      "participantsWithUid": [],
+      "realCurrent": 0,
+      "status": "open",
+      "teamReservationSummaries": [],
+      "waitlist": 0,
+      "waitlistNames": [],
+      "waitlistWithUid": [],
+    },
+    "lateCancelMarked": true,
+    "promoted": [],
+    "success": true,
+  },
+  "writes": [
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc/registrations/r1",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "delete",
+      "path": "events/ce_1800000000000_abc/registrationLocks/self_U11111111111111111111111111111111",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc/activityRecords/ar1",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "create",
+      "path": "_regDedupe/cancel_U11111111111111111111111111111111_parity-09",
+      "via": "tx",
+    },
+    {
+      "commit": 2,
+      "op": "create",
+      "path": "webPushQueue/<hex32>",
+      "via": "direct",
+    },
+    {
+      "commit": 3,
+      "op": "set",
+      "path": "messages/auto00001",
+      "via": "batch",
+    },
+    {
+      "commit": 3,
+      "op": "set",
+      "path": "users/U11111111111111111111111111111111/inbox/<msgId>",
+      "via": "batch",
+    },
+    {
+      "commit": 4,
+      "op": "create",
+      "path": "auditLogsByDay/<day>/auditEntries/auto00002",
+      "via": "direct",
+    },
+    {
+      "commit": 5,
+      "op": "update",
+      "path": "users/U11111111111111111111111111111111",
+      "via": "batch",
+    },
+    {
+      "commit": 5,
+      "op": "create",
+      "path": "expLogs/auto00003",
+      "via": "batch",
+    },
+    {
+      "commit": 5,
+      "op": "create",
+      "path": "_expDedupe/regexpcancel_U11111111111111111111111111111111_ce_1800000000000_abc",
+      "via": "batch",
+    },
+    {
+      "commit": 6,
+      "op": "create",
+      "path": "lateCancelMarks/ce_1800000000000_abc_U11111111111111111111111111111111",
+      "via": "tx",
+    },
+    {
+      "commit": 6,
+      "op": "update",
+      "path": "users/U11111111111111111111111111111111",
+      "via": "tx",
+    },
+  ],
+}
+`;
+
 exports[`一般使用者行為快照 同行者 1`] = `
 {
   "diff": [
