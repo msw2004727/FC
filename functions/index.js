@@ -14732,60 +14732,18 @@ exports.manageCourseLinkedRegistrationStatus = onCall(
 );
 
 // ═══════════════════════════════════════════════════════════════
-//  cancelRegistration — 取消/移除/候補調整 callable
+//  runCancelRegistrationCore — cancelRegistration 交易本體（3a 刪除帳號 W5 抽出）
 // ═══════════════════════════════════════════════════════════════
-exports.cancelRegistration = onCall(
-  // 2026-04-28：minInstances: 1 暖機（消除 cold start tax、月成本約 NT$650）
-  { region: "asia-east1", timeoutSeconds: 30, memory: "512MiB", minInstances: 1 },
-  registrationGuards.withRegistrationErrorBoundary({ fn: "cancelRegistration", HttpsError }, async (request) => {
-    const startedAt = Date.now();
-    const timing = { authMs: 0, txnMs: 0, postMs: 0, authStamped: false };
-    let outcome = "ok";
-    const stampAuth = () => {
-      if (timing.authStamped) return;
-      timing.authMs = Date.now() - startedAt;
-      timing.authStamped = true;
-    };
-    try {
-      return await (async () => {
-    // ── 身份驗證 ──
-    if (!request.auth) {
-      throw new HttpsError("unauthenticated", "Authentication required");
-    }
-    const callerUid = request.auth.uid;
-
-    const { eventId, registrationIds, reason, requestId } = request.data || {};
-
-    // ── 參數驗證 ──
-    if (typeof eventId !== "string" || !eventId.trim()) {
-      throw new HttpsError("invalid-argument", "eventId is required");
-    }
-    if (!Array.isArray(registrationIds) || registrationIds.length === 0 || registrationIds.length > 20) {
-      throw new HttpsError("invalid-argument", "registrationIds must be an array (1-20)");
-    }
-    const validReasons = ["user_cancel", "manager_remove", "capacity_change"];
-    const cancelReason = validReasons.includes(reason) ? reason : "user_cancel";
-
-    // ── 冪等性保護（T-087：去重文件改在交易內讀寫；鍵含函式名與呼叫者 UID）──
-    // 取代原交易外 dedupRef.create()：交易失敗時去重文件仍在，同 requestId 重送會回假成功。
-    const dedupRef = registrationGuards.buildRegistrationDedupeRef(db, "cancel", callerUid, requestId);
-    if (!dedupRef) {
-      console.warn("[cancelRegistration] dedupe skipped", { function: "cancelRegistration", reason: "REQUEST_ID_MISSING_OR_INVALID" });
-    }
-
-    // ── 預先查詢呼叫者角色（在 Transaction 外，避免 Transaction 內非交易讀取）──
-    let callerAccess = null;
-    if (cancelReason !== "user_cancel") {
-      callerAccess = await getCallerAccessContext(request);
-    }
-
-    // ── Firestore Transaction ──
-    stampAuth();
-    const txnStart = Date.now();
-    let result;
-    // 交易耗時用 try/finally 量測（R-CODE-001：新增程式不用 .then() chain，Opus 審 P2）；callback 本體不動。
-    try {
-      result = await db.runTransaction(async (transaction) => {
+// 純搬移：交易內讀取順序、名額與遞補判定、寫入集合都不變；callable 外殼只驗參數、呼叫核心、跑後置操作。
+async function runCancelRegistrationCore({
+  eventId,
+  registrationIds,
+  cancelReason,
+  callerUid,
+  callerAccess,
+  dedupRef,
+}) {
+  return db.runTransaction(async (transaction) => {
       // T0（T-087）：交易第一個讀取＝去重文件；命中直接回存的結果，不寫任何東西
       // 按鈕加速③：活動直讀併進同一次 getAll（去重仍最先判斷，命中時不看活動讀取結果）
       const { dedupSnap, eventDirectSnap } = await readRegistrationDedupeAndEventDirectInTransaction(
@@ -15105,7 +15063,71 @@ exports.cancelRegistration = onCall(
         }));
       }
       return txResult;
-    });
+  });
+}
+
+// ═══════════════════════════════════════════════════════════════
+//  cancelRegistration — 取消/移除/候補調整 callable
+// ═══════════════════════════════════════════════════════════════
+exports.cancelRegistration = onCall(
+  // 2026-04-28：minInstances: 1 暖機（消除 cold start tax、月成本約 NT$650）
+  { region: "asia-east1", timeoutSeconds: 30, memory: "512MiB", minInstances: 1 },
+  registrationGuards.withRegistrationErrorBoundary({ fn: "cancelRegistration", HttpsError }, async (request) => {
+    const startedAt = Date.now();
+    const timing = { authMs: 0, txnMs: 0, postMs: 0, authStamped: false };
+    let outcome = "ok";
+    const stampAuth = () => {
+      if (timing.authStamped) return;
+      timing.authMs = Date.now() - startedAt;
+      timing.authStamped = true;
+    };
+    try {
+      return await (async () => {
+    // ── 身份驗證 ──
+    if (!request.auth) {
+      throw new HttpsError("unauthenticated", "Authentication required");
+    }
+    const callerUid = request.auth.uid;
+
+    const { eventId, registrationIds, reason, requestId } = request.data || {};
+
+    // ── 參數驗證 ──
+    if (typeof eventId !== "string" || !eventId.trim()) {
+      throw new HttpsError("invalid-argument", "eventId is required");
+    }
+    if (!Array.isArray(registrationIds) || registrationIds.length === 0 || registrationIds.length > 20) {
+      throw new HttpsError("invalid-argument", "registrationIds must be an array (1-20)");
+    }
+    const validReasons = ["user_cancel", "manager_remove", "capacity_change"];
+    const cancelReason = validReasons.includes(reason) ? reason : "user_cancel";
+
+    // ── 冪等性保護（T-087：去重文件改在交易內讀寫；鍵含函式名與呼叫者 UID）──
+    // 取代原交易外 dedupRef.create()：交易失敗時去重文件仍在，同 requestId 重送會回假成功。
+    const dedupRef = registrationGuards.buildRegistrationDedupeRef(db, "cancel", callerUid, requestId);
+    if (!dedupRef) {
+      console.warn("[cancelRegistration] dedupe skipped", { function: "cancelRegistration", reason: "REQUEST_ID_MISSING_OR_INVALID" });
+    }
+
+    // ── 預先查詢呼叫者角色（在 Transaction 外，避免 Transaction 內非交易讀取）──
+    let callerAccess = null;
+    if (cancelReason !== "user_cancel") {
+      callerAccess = await getCallerAccessContext(request);
+    }
+
+    // ── Firestore Transaction ──
+    stampAuth();
+    const txnStart = Date.now();
+    let result;
+    // 交易耗時用 try/finally 量測（R-CODE-001：新增程式不用 .then() chain，Opus 審 P2）；callback 本體不動。
+    try {
+      result = await runCancelRegistrationCore({
+        eventId,
+        registrationIds,
+        cancelReason,
+        callerUid,
+        callerAccess,
+        dedupRef,
+      });
     } finally {
       timing.txnMs = Date.now() - txnStart;
     }
