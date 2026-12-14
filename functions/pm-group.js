@@ -9,6 +9,7 @@
  */
 
 const crypto = require("crypto");
+const { edgeRefs, moderationConfigRef, evaluateBlock, isBlockEnforcementOn } = require("./block-edges");
 
 const PM_GROUP_MAX_MEMBERS = 20;
 const PM_GROUP_NAME_MAX = 20;
@@ -149,6 +150,21 @@ function getData(snap) {
   return snap && snap.exists ? (snap.data() || {}) : {};
 }
 
+/** 3c 封鎖：交易內判斷兩人是否有任一方向封鎖；開關文件每個交易只讀一次，關閉時不讀邊。 */
+function createBlockChecker(db, tx) {
+  let config;
+  return async (uidA, uidB) => {
+    if (config === undefined) {
+      const configSnap = await tx.get(moderationConfigRef(db));
+      config = configSnap.exists ? getData(configSnap) : null;
+    }
+    if (!isBlockEnforcementOn(config)) return false;
+    const refs = edgeRefs(db, uidA, uidB);
+    const [outSnap, inSnap] = await tx.getAll(refs.out, refs.in);
+    return evaluateBlock({ config, edgeOut: outSnap.exists, edgeIn: inSnap.exists }) !== "none";
+  };
+}
+
 function getMillis(ts) {
   if (!ts) return 0;
   if (typeof ts.toMillis === "function") return ts.toMillis();
@@ -278,9 +294,14 @@ function createPmGroupActionHandler(deps) {
           const allowedMembers = [];
           const skipped = [];
           const memberUsers = new Map();
+          const isBlockedPair = createBlockChecker(db, tx);
           for (const uid of memberUids) {
             const friendEntry = callerGraph.entries && callerGraph.entries[uid];
             if (!friendEntry || friendEntry.fr !== true) {
+              throw toHttpsError(deps, "failed-precondition", "只能邀請好友", { code: "NOT_FRIEND" });
+            }
+            // 3c 封鎖：任一方向封鎖視同非好友，回同一句（不透露封鎖）。
+            if (await isBlockedPair(callerUid, uid)) {
               throw toHttpsError(deps, "failed-precondition", "只能邀請好友", { code: "NOT_FRIEND" });
             }
             const userSnap = await get(db.collection("users").doc(uid));
@@ -836,6 +857,7 @@ function createPmGroupActionHandler(deps) {
           const added = [];
           const skipped = [];
           const candidateUsers = new Map();
+          const isBlockedPair = createBlockChecker(db, tx);
           for (const uid of requested) {
             if (existingMemberUids.includes(uid)) {
               skipped.push({ uid, reason: "already-member" });
@@ -843,6 +865,11 @@ function createPmGroupActionHandler(deps) {
             }
             const friendEntry = callerGraph.entries && callerGraph.entries[uid];
             if (!friendEntry || friendEntry.fr !== true) {
+              skipped.push({ uid, reason: "not-friend" });
+              continue;
+            }
+            // 3c 封鎖：任一方向封鎖視同非好友（不透露封鎖）。
+            if (await isBlockedPair(callerUid, uid)) {
               skipped.push({ uid, reason: "not-friend" });
               continue;
             }
@@ -1265,6 +1292,15 @@ function createReactPrivateMessageHandler(deps) {
         if (!callerUserSnap.exists) throw toHttpsError(deps, "failed-precondition", "請重新登入後再試", { code: "NO_PROFILE" });
         const callerUser = getData(callerUserSnap);
         assertNotRestricted(callerUser, deps);
+        // 3c 封鎖：一對一任一方向封鎖都不能按表情，回與私訊相同的錯誤。
+        const blockRefs = edgeRefs(db, callerUid, peerUid);
+        const [edgeOutSnap, edgeInSnap, moderationSnap] = await tx.getAll(blockRefs.out, blockRefs.in, moderationConfigRef(db));
+        const blockState = evaluateBlock({
+          config: moderationSnap.exists ? getData(moderationSnap) : null,
+          edgeOut: edgeOutSnap.exists,
+          edgeIn: edgeInSnap.exists,
+        });
+        if (blockState !== "none") throw toHttpsError(deps, "permission-denied", "pm permission denied");
         const rateSnap = await tx.get(rateRef(db, callerUid, dateKey));
         const rate = getData(rateSnap);
         if (Number(rate.reactions || 0) >= PM_DAILY_REACTIONS) {

@@ -20,6 +20,7 @@ const { getStorage } = require("firebase-admin/storage");
 const { createListUserDirectoryCallable } = require("./user-directory");
 const { createIncrementEventViewCountCallable } = require("./event-view-count");
 const { createSocialActionCallable } = require("./social-graph");
+const { edgeRefs, moderationConfigRef, evaluateBlock } = require("./block-edges");
 const {
   createPmGroupActionCallable,
   createReactPrivateMessageCallable,
@@ -19270,6 +19271,15 @@ exports.sendPrivateMessage = onCall(
           throw new HttpsError("failed-precondition", "clientMsgId reused");
         }
       }
+      // 3c 封鎖：任一方向封鎖都回與 pmCanSendTo 拒絕相同的錯誤（不透露封鎖、不扣額度）；放在冪等之後，已送過的重送仍回 deduped。
+      const blockRefs = edgeRefs(db, fromUid, toUid);
+      const [edgeOutSnap, edgeInSnap, moderationSnap] = await tx.getAll(blockRefs.out, blockRefs.in, moderationConfigRef(db));
+      const blockState = evaluateBlock({
+        config: moderationSnap.exists ? moderationSnap.data() : null,
+        edgeOut: edgeOutSnap.exists,
+        edgeIn: edgeInSnap.exists,
+      });
+      if (blockState !== "none") throw new HttpsError("permission-denied", "pm permission denied");
       const hasExistingConversation = senderThreadSnap.exists || recipientThreadSnap.exists;
       if (!pmCanSendTo(senderInfo.role, recipientInfo.role, hasExistingConversation, pmSettings)) {
         throw new HttpsError("permission-denied", "pm permission denied");
