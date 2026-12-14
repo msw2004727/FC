@@ -887,7 +887,7 @@ function makeAdminEnv(options = {}) {
   return { db, auth, logger, clock, writeAudit, executor, handler };
 }
 
-function callAdminCancel(handler, role = "super_admin", extra = {}) {
+function callAdminCancel(handler, role = "super_admin", extra = { reasonCode: "other" }) {
   return handler({
     auth: { uid: CALLER_UID, token: { role } },
     data: { action: "cancel", caseId: CASE_ID, ...extra },

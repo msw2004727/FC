@@ -52,6 +52,7 @@ const ERROR_CODES = Object.freeze({
   CANCEL_UNAVAILABLE: "CANCEL_UNAVAILABLE",
   CANCEL_FAILED: "CANCEL_FAILED",
   CANCEL_REASON_INVALID: "CANCEL_REASON_INVALID",
+  CANCEL_NO_SNAPSHOT: "CANCEL_NO_SNAPSHOT",
 });
 
 const CANCEL_REASON_LABELS = Object.freeze({
@@ -132,6 +133,8 @@ function createAccountDeletionAdminHandler(deps = {}) {
     const nowMs = now();
     const actorUid = request.auth.uid;
     const statusFrom = record.state;
+    // 顧問 §3.1767：三條取消路都必帶原因代碼（handle() 已驗證為六選一）
+    const cancelReasonCode = request.data.reasonCode;
 
     async function auditFailure(reasonCode) {
       try {
@@ -193,7 +196,7 @@ function createAccountDeletionAdminHandler(deps = {}) {
       }
     }
 
-    async function finishSuccess({ releaseStatsHold = false, preExecReasonCode = null } = {}) {
+    async function finishSuccess({ releaseStatsHold = false, preExec = false } = {}) {
       // 卡 C（顧問 §3.1764）：執行中取消時移除統計佇列封鎖標記，並補排一次重算；執行前取消不曾設標記，不多寫。
       if (releaseStatsHold) {
         try {
@@ -229,27 +232,20 @@ function createAccountDeletionAdminHandler(deps = {}) {
         });
       }
 
-      const hasPreExecReason = preExecReasonCode !== null && preExecReasonCode !== undefined;
-
+      // 顧問 §3.1767：三條取消路的成功稽核欄位一致（原因代碼、操作者、取消時間、狀態前後）
       try {
         await writeAudit({
           action: "admin_user_edit",
           targetType: "system",
           targetId: caseId,
           result: "success",
-          meta: hasPreExecReason
-            ? {
-              reasonCode: preExecReasonCode,
-              statusFrom,
-              statusTo: "withdrawn",
-              actorUid,
-              cancelledAt: nowMs,
-            }
-            : {
-              reasonCode: "account_deletion_cancelled",
-              statusFrom,
-              statusTo: "withdrawn",
-            },
+          meta: {
+            reasonCode: cancelReasonCode,
+            statusFrom,
+            statusTo: "withdrawn",
+            actorUid,
+            cancelledAt: nowMs,
+          },
           actorUid,
         });
       } catch (error) {
@@ -262,11 +258,11 @@ function createAccountDeletionAdminHandler(deps = {}) {
       try {
         const inboxId = `acctdel_${caseId}_cancelled`;
         const inboxRef = db.collection("users").doc(uid).collection("inbox").doc(inboxId);
-        const title = hasPreExecReason
+        const title = preExec
           ? "申請已由站方取消"
           : "刪除帳號申請已取消";
-        const body = hasPreExecReason
-          ? `案號 ${caseId} 的刪除帳號申請已由站方取消（原因：${CANCEL_REASON_LABELS[preExecReasonCode]}）。帳號照常使用；如仍要刪除，可以重新申請。網頁推播需要在裝置上重新開啟。`
+        const body = preExec
+          ? `案號 ${caseId} 的刪除帳號申請已由站方取消（原因：${CANCEL_REASON_LABELS[cancelReasonCode]}）。帳號照常使用；如仍要刪除，可以重新申請。網頁推播需要在裝置上重新開啟。`
           : `案號 ${caseId} 的刪除帳號申請已由站方取消，帳號已恢復，可以照常使用。網頁推播需要在裝置上重新開啟。`;
         const message = mods.buildInboxMessageDoc({
           id: inboxId,
@@ -292,7 +288,7 @@ function createAccountDeletionAdminHandler(deps = {}) {
         caseId,
         cancelled: true,
         reason: null,
-        reasonCode: preExecReasonCode || null,
+        reasonCode: cancelReasonCode,
         statusFrom,
       });
     }
@@ -303,12 +299,6 @@ function createAccountDeletionAdminHandler(deps = {}) {
       || (record.state === "manual_review" && record.manualFrom === "pending_duties");
 
     if (withdrawable) {
-      const reasonCode = request.data.reasonCode;
-      if (typeof reasonCode !== "string"
-        || !Object.prototype.hasOwnProperty.call(CANCEL_REASON_LABELS, reasonCode)) {
-        throw new HttpsError("invalid-argument", ERROR_CODES.CANCEL_REASON_INVALID);
-      }
-
       let txResult;
       try {
         txResult = await db.runTransaction(async (tx) => {
@@ -334,7 +324,7 @@ function createAccountDeletionAdminHandler(deps = {}) {
           for (const key of mods.RECORD_KEYS) updates[key] = tr.record[key];
           updates.cancelledBy = actorUid;
           updates.cancelledAt = nowMs;
-          updates.cancelReasonCode = reasonCode;
+          updates.cancelReasonCode = cancelReasonCode;
           updates.submitStamps = (Array.isArray(fresh.submitStamps) ? fresh.submitStamps : [])
             .filter((stamp) => stamp !== fresh.requestedAt);
           tx.update(reqRef, updates);
@@ -361,7 +351,7 @@ function createAccountDeletionAdminHandler(deps = {}) {
         throw new HttpsError("failed-precondition", ERROR_CODES.CANCEL_NOT_ALLOWED);
       }
 
-      await finishSuccess({ preExecReasonCode: reasonCode });
+      await finishSuccess({ preExec: true });
       return {
         caseId,
         action: "cancel",
@@ -402,7 +392,9 @@ function createAccountDeletionAdminHandler(deps = {}) {
           const restore = fresh.lockoutRestore;
           const validRestore = mods.isValidRestoreSnapshot(restore);
           if (isManualFromExecuting) {
-            if (restore === undefined || !validRestore) {
+            // 顧問 §3.1767：沒有快照 → 明確代碼；人工處理方式是先續跑步驟 ① 重新擷取快照，再取消
+            if (restore === undefined) return { noSnapshot: true };
+            if (!validRestore) {
               return { manualInvalid: true };
             }
           } else {
@@ -454,6 +446,12 @@ function createAccountDeletionAdminHandler(deps = {}) {
           throw new HttpsError("failed-precondition", ERROR_CODES.CANCEL_LEASED, { message: "處理中，請稍後再試" });
         }
         throw new HttpsError("failed-precondition", txResult.error);
+      }
+
+      if (txResult && txResult.noSnapshot === true) {
+        log.error("[accountDeletionAdmin] cancel blocked: restore snapshot missing", { caseId });
+        await auditFailure("restore_snapshot_missing");
+        throw new HttpsError("failed-precondition", ERROR_CODES.CANCEL_NO_SNAPSHOT);
       }
 
       if (txResult && txResult.manualInvalid === true) {
@@ -566,6 +564,7 @@ function createAccountDeletionAdminHandler(deps = {}) {
           for (const key of mods.RECORD_KEYS) updates[key] = tr.record[key];
           updates.cancelledBy = actorUid;
           updates.cancelledAt = nowMs;
+          updates.cancelReasonCode = cancelReasonCode;
           updates.leaseUntil = FieldValue.delete();
           updates.leaseHolder = FieldValue.delete();
           updates.execCursor = FieldValue.delete();
@@ -636,6 +635,11 @@ function createAccountDeletionAdminHandler(deps = {}) {
     }
     if (data.action === "confirm" && (typeof data.summaryHash !== "string" || !HASH_RE.test(data.summaryHash))) {
       throw new HttpsError("invalid-argument", ERROR_CODES.SUMMARY_HASH_INVALID);
+    }
+    // 顧問 §3.1767：三條取消路（執行前、執行中、需人工）都必帶原因代碼，在讀任何文件前檢查
+    if (data.action === "cancel" && (typeof data.reasonCode !== "string"
+      || !Object.prototype.hasOwnProperty.call(CANCEL_REASON_LABELS, data.reasonCode))) {
+      throw new HttpsError("invalid-argument", ERROR_CODES.CANCEL_REASON_INVALID);
     }
 
     if (data.action !== "cancel") {

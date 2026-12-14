@@ -398,7 +398,8 @@ function makeEnv(options = {}) {
   return { db, auth, logger, clock, writeAudit, executor, handler };
 }
 
-function callCancel(handler, role = "super_admin", extra = {}) {
+// 顧問 §3.1767：三條取消路都必帶原因代碼；預設帶 other，測缺值時明確傳 {}
+function callCancel(handler, role = "super_admin", extra = { reasonCode: "other" }) {
   return handler({
     auth: { uid: CALLER_UID, token: { role } },
     data: { action: "cancel", caseId: CASE_ID, ...extra },
@@ -928,8 +929,6 @@ describe("account-deletion-admin cancel", () => {
   });
 
   test.each([
-    ["step1_lockout 無快照", { execCursor: "step1_lockout", lockoutRestore: undefined }],
-    ["step2_wait 無快照", { execCursor: "step2_wait", lockoutDoneAt: NOW - HOUR_MS, lockoutRestore: undefined }],
     ["version 2 快照", { execCursor: "step2_wait", lockoutDoneAt: NOW - HOUR_MS, lockoutRestore: { ...makeRestoreSnapshot(), version: 2 } }],
   ])("需人工取消快照無效（%s）時不改文件並回 restore_snapshot_invalid", async (_label, overrides) => {
     const env = makeEnv({
@@ -1162,6 +1161,108 @@ describe("account-deletion-admin cancel", () => {
     const holdErrors = env.logger.error.mock.calls
       .filter((call) => call[0] === "[accountDeletionAdmin] cancel stats hold release failed");
     expect(holdErrors).toEqual([]);
+  });
+
+  test.each([
+    ["step1_lockout", { execCursor: "step1_lockout" }],
+    ["step2_wait", { execCursor: "step2_wait", lockoutDoneAt: NOW - HOUR_MS }],
+  ])("需人工沒有快照（%s）→ CANCEL_NO_SNAPSHOT、文件不變、logger.error（§3.1767）", async (_label, overrides) => {
+    const env = makeEnv({
+      request: makeRecord({ state: "manual_review", manualFrom: "executing", ...overrides }),
+      authUser: { disabled: false, customClaims: null },
+      user: { displayName: "Alice" },
+    });
+    const before = env.db.snapshot(REQUEST_PATH).data();
+
+    await expect(callCancel(env.handler)).rejects.toMatchObject({
+      code: "failed-precondition",
+      message: ERROR_CODES.CANCEL_NO_SNAPSHOT,
+    });
+    expect(env.db.snapshot(REQUEST_PATH).data()).toEqual(before);
+    expect(env.logger.error).toHaveBeenCalledWith(
+      "[accountDeletionAdmin] cancel blocked: restore snapshot missing",
+      { caseId: CASE_ID },
+    );
+    expect(env.auth.updateUser).not.toHaveBeenCalled();
+  });
+
+  test("沒有快照的需人工：取消被拒 → 續跑步驟 ① 重新擷取快照 → 取消成功、帳號還原（§3.1767）", async () => {
+    const { transition, RECORD_KEYS } = require("../../functions/account-deletion-state");
+    const env = makeEnv({
+      request: makeRecord({ execCursor: "step1_lockout" }),
+      authUser: { disabled: false, customClaims: { role: "coach" } },
+      hasGrants: true,
+      grants: { permissions: ["event.create"], enabled: true },
+      user: { displayName: "Alice", accountDeletionPending: true },
+    });
+    const ref = env.db.collection("accountDeletionRequests").doc(UID);
+
+    // 步驟 ① 擷取快照就失敗：轉需人工、沒有快照、帳號未被動到
+    env.auth.injectError("getUser", { code: "auth/internal-error" });
+    expect(await env.executor(ref)).toBe(EXEC_OUTCOMES.FAILED);
+    let data = env.db.snapshot(REQUEST_PATH).data();
+    expect(data.state).toBe("manual_review");
+    expect(data.lockoutRestore).toBeUndefined();
+
+    await expect(callCancel(env.handler)).rejects.toMatchObject({ message: ERROR_CODES.CANCEL_NO_SNAPSHOT });
+
+    // 人工作業：續跑（manual_resume 回 executing），排程重跑步驟 ① 重新擷取快照
+    const record = {};
+    for (const key of RECORD_KEYS) record[key] = data[key];
+    env.clock.now += MINUTE_MS;
+    const resumed = transition({ record, event: { type: "manual_resume" }, nowMs: env.clock.now });
+    expect(resumed.ok).toBe(true);
+    await env.db.collection("accountDeletionRequests").doc(UID).update(resumed.record);
+    expect(await env.executor(ref)).toBe(EXEC_OUTCOMES.LOCKOUT_DONE);
+    data = env.db.snapshot(REQUEST_PATH).data();
+    expect(data.lockoutRestore).toMatchObject({ authExists: true, disabled: false, customClaims: { role: "coach" } });
+
+    env.clock.now += MINUTE_MS;
+    const result = await callCancel(env.handler, "super_admin", { reasonCode: "user_request_via_support" });
+    expect(result).toMatchObject({ cancelled: true, state: "withdrawn", restored: true });
+    expect(env.auth.users.get(UID)).toEqual({ disabled: false, customClaims: { role: "coach" } });
+    expect(env.db.snapshot(GRANTS_PATH).data()).toEqual({ permissions: ["event.create"], enabled: true });
+  });
+
+  test.each([
+    ["執行前", { state: "awaiting_confirmation", executionStartedAt: null, summaryHash: "c".repeat(64), summaryIssuedAt: NOW - MINUTE_MS }],
+    ["執行中", { execCursor: "step2_wait", lockoutDoneAt: NOW - HOUR_MS, lockoutRestore: makeRestoreSnapshot() }],
+    ["需人工", { state: "manual_review", manualFrom: "executing", execCursor: "step2_wait", lockoutDoneAt: NOW - HOUR_MS, lockoutRestore: makeRestoreSnapshot() }],
+  ])("%s取消：缺原因代碼被拒；帶原因時稽核欄位一致（§3.1767）", async (_label, overrides) => {
+    const env = makeEnv({
+      request: makeRecord(overrides),
+      authUser: { disabled: true, customClaims: null },
+      user: { displayName: "Alice" },
+    });
+    const before = env.db.snapshot(REQUEST_PATH).data();
+    await expect(callCancel(env.handler, "super_admin", {})).rejects.toMatchObject({
+      code: "invalid-argument",
+      message: ERROR_CODES.CANCEL_REASON_INVALID,
+    });
+    expect(env.db.snapshot(REQUEST_PATH).data()).toEqual(before);
+
+    const result = await callCancel(env.handler, "super_admin", { reasonCode: "legal_obligation" });
+    expect(result.cancelled).toBe(true);
+    expect(env.db.snapshot(REQUEST_PATH).data().cancelReasonCode).toBe("legal_obligation");
+    const success = env.writeAudit.mock.calls.filter((call) => call[0].result === "success");
+    expect(success).toHaveLength(1);
+    expect(success[0][0].meta).toEqual({
+      reasonCode: "legal_obligation",
+      statusFrom: before.state,
+      statusTo: "withdrawn",
+      actorUid: CALLER_UID,
+      cancelledAt: NOW,
+    });
+  });
+
+  test("甲層寬限必須大於排程 timeout，且租約＋寬限也大於 timeout（§3.1767，數字取自程式常數）", () => {
+    const { CANCEL_LEASE_GRACE_MS } = require("../../functions/account-deletion-admin");
+    const { EXEC_LEASE_MS } = require("../../functions/account-deletion-execute");
+    const { ACCOUNT_DELETION_TICK_OPTIONS } = require("../../functions/account-deletion-tick");
+    const tickTimeoutMs = ACCOUNT_DELETION_TICK_OPTIONS.timeoutSeconds * 1000;
+    expect(Number.isFinite(tickTimeoutMs)).toBe(true);
+    expect(CANCEL_LEASE_GRACE_MS).toBeGreaterThan(tickTimeoutMs);
+    expect(EXEC_LEASE_MS + CANCEL_LEASE_GRACE_MS).toBeGreaterThan(tickTimeoutMs);
   });
 
   test("logger 所有呼叫參數不含 uid", async () => {
