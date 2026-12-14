@@ -29,7 +29,7 @@ const FUNCTIONS_DIR = path.join(__dirname, '..', '..', 'functions');
 const EXPECTED_DENY = [
   'adjustEventCapacity', 'adjustExp', 'adjustTeamReservation', 'adminManageUser',
   'applyFriendlyTournament', 'approveCourseEnrollment', 'autoPromoteTeamRole', 'backfillAuditActorNames',
-  'backfillRoleClaims', 'calcNoShowCountsManual', 'cancelCourseEnrollment', 'cancelRegistration',
+  'backfillRoleClaims', 'calcNoShowCountsManual', 'cancelCourseEnrollment',
   'clearLateCancelRed', 'commitIdentitySettings', 'commitSecondaryIdentityAvatar', 'confirmEventAttendance',
   'createEventFromCourseLesson', 'createFriendlyTournament', 'createUserTeam', 'deleteEvent',
   'deleteTeam', 'deleteTournament', 'deliverToInbox', 'editPrivateMessage',
@@ -42,7 +42,7 @@ const EXPECTED_DENY = [
   'migrateEduCourseAutoEnrollments', 'migrateToSubcollections', 'migrateUidFields', 'pmGroupAction',
   'reactPrivateMessage', 'recallPrivateMessage', 'recordProfileView', 'recordUserLoginIp',
   'recountTeamMembers', 'refreshMyActivityRecords', 'refreshSportsApiProScoreboard', 'registerForEduCoursePlan',
-  'registerForEvent', 'registerWebPushSubscription', 'removeFriendlyTournamentEntry', 'removeTeamMember',
+  'registerWebPushSubscription', 'removeFriendlyTournamentEntry', 'removeTeamMember',
   'repairActivityRecordsManual', 'repairCompanionAttendanceRecords', 'reviewFriendlyTournamentApplication',
   'reviewTeamJoin', 'runRegistrationSyntheticSmoke', 'runUidHealthCheck', 'saveEduCourseSelfAttendance',
   'saveEduCourseSelfLeave', 'saveEduSessionAttendanceChanges', 'saveRealtimeConfig', 'saveSportPrefs',
@@ -58,14 +58,14 @@ const EXPECTED_DENY = [
 const EXPECTED_AUTH_INDEPENDENT = [
   'createCustomToken', 'issueQaTestToken', 'issueReviewerToken', 'lineLoginHandoff',
 ];
+// ── named 包裝：報名兩支，白名單條件為 demo_target（3b 乙 D1）──
+const EXPECTED_NAMED = { registerForEvent: 'demo_target', cancelRegistration: 'demo_target' };
 // 尚未落地的匯出：B1 的 issueReviewerToken 已接線，清單為空（之後新增尚未落地的登入類 Callable 才放這裡）
 const PENDING_EXPORTS = [];
 
-// ── 白名單明列例外（卡 ③A 附件第三節）：純函式白名單裡的動作，第一階段都還沒用 onCall.named 接線 ──
+// ── 白名單明列例外（卡 ③A 附件第三節）：純函式白名單裡除 EXPECTED_NAMED 兩支外，其餘都還沒用 onCall.named 接線 ──
 // 白名單多一個動作名而這裡沒更新即紅；接線時把該項移出、改在期望表標 named。
 const PENDING_ALLOWLIST = {
-  registerForEvent: '第一階段不做示範活動報名（設計書 S1 甲），維持預設全拒；前端給示範回應',
-  cancelRegistration: '同上',
   markInboxRead: '站內信標已讀走前端直寫 Firestore，由 Rules 白名單管，不經 Callable',
   writeErrorLog: '錯誤紀錄走前端直寫 Firestore（errorLogs），由 Rules 管，不經 Callable',
   requestAccountDeletion: '3a 的 Callable 尚未落地；落地時用預設全拒的 onCall，前端給示範回應（§3.1740 第 8 點）',
@@ -137,27 +137,38 @@ describe('全 Callable 列舉：每一支都經守門包裝', () => {
     expect(unknown.map(([k]) => k)).toEqual([]);
   });
 
-  test('Callable 集合恰好等於期望表（預設全拒＋登入類四支，扣掉尚未落地的）', () => {
-    const expected = [...EXPECTED_DENY, ...EXPECTED_AUTH_INDEPENDENT]
+  test('Callable 集合恰好等於期望表（預設全拒＋登入類四支＋named 兩支，扣掉尚未落地的）', () => {
+    const namedKeys = Object.keys(EXPECTED_NAMED);
+    const expected = [...EXPECTED_DENY, ...EXPECTED_AUTH_INDEPENDENT, ...namedKeys]
       .filter((name) => !PENDING_EXPORTS.includes(name) || callables[name])
       .sort();
     expect(Object.keys(callables).sort()).toEqual(expected);
     expect(new Set(EXPECTED_DENY).size).toBe(EXPECTED_DENY.length);
     expect(EXPECTED_DENY.filter((n) => EXPECTED_AUTH_INDEPENDENT.includes(n))).toEqual([]);
+    expect(new Set(namedKeys).size).toBe(namedKeys.length);
+    expect(EXPECTED_DENY.filter((n) => namedKeys.includes(n))).toEqual([]);
+    expect(EXPECTED_AUTH_INDEPENDENT.filter((n) => namedKeys.includes(n))).toEqual([]);
   });
 
   test.each(EXPECTED_DENY)('%s 使用預設全拒包裝', (name) => {
     expect(modeOf(name)).toEqual({ mode: MODES.DENY, name: null });
   });
 
-  test('第一階段沒有任何 Callable 使用 named 包裝', () => {
+  test('named 包裝恰好是報名、取消兩支，且白名單條件為 demo_target', () => {
     const named = Object.keys(callables).filter((n) => modeOf(n) && modeOf(n).mode === MODES.NAMED);
-    expect(named).toEqual([]);
+    expect(named.sort()).toEqual(Object.keys(EXPECTED_NAMED).sort());
+    for (const name of named) {
+      expect(modeOf(name)).toEqual({ mode: MODES.NAMED, name });
+      expect(REVIEWER_ALLOWLIST[name]).toBe(EXPECTED_NAMED[name]);
+    }
   });
 
-  test('白名單動作名逐項列在明列例外表（多一項、少一項都紅）', () => {
-    expect(Object.keys(PENDING_ALLOWLIST).sort()).toEqual(Object.keys(REVIEWER_ALLOWLIST).sort());
+  test('白名單動作名逐項列在明列例外表或 named 期望表（多一項、少一項都紅）', () => {
+    const pending = Object.keys(PENDING_ALLOWLIST);
+    const named = Object.keys(EXPECTED_NAMED);
+    expect([...pending, ...named].sort()).toEqual(Object.keys(REVIEWER_ALLOWLIST).sort());
     for (const reason of Object.values(PENDING_ALLOWLIST)) expect(reason.length).toBeGreaterThan(0);
+    expect(pending.filter((n) => named.includes(n))).toEqual([]);
   });
 });
 
@@ -275,6 +286,77 @@ describe('審查帳號打預設版 Callable 一律拒絕、handler 不執行', (
     for (const token of [{}, { reviewer: false }, { role: 'user' }]) {
       const result = await callables.listUserDirectory.handler({ auth: { uid: 'U-normal', token }, data: {} });
       expect(result).toEqual({ users: [] });
+    }
+  });
+});
+
+describe('報名兩支 named：審查帳號只放行示範活動 id', () => {
+  const namedNames = ['registerForEvent', 'cancelRegistration'];
+
+  beforeEach(() => {
+    harness.current = null; // handler 一碰 db 就丟別的錯
+  });
+
+  test.each([
+    ['非示範活動 id', { eventId: 'ce_1800000000000_abc' }],
+    ['尾端空白', { eventId: 'rv-demo-event-0001 ' }],
+    ['大小寫不同', { eventId: 'RV-DEMO-EVENT-0001' }],
+    ['缺 eventId', {}],
+    ['eventId 非字串', { eventId: 123 }],
+  ])('有效審查帳號＋%s → 兩支都拒絕（permission-denied）', async (_label, data) => {
+    for (const name of namedNames) {
+      const request = reviewerRequest({}, { data });
+      let error = null;
+      try {
+        await callables[name].handler(request);
+      } catch (err) {
+        error = err;
+      }
+      expect({ name, code: error && error.code, message: error && error.message })
+        .toEqual({ name, code: 'permission-denied', message: REVIEWER_DENIED_MESSAGE });
+    }
+  });
+
+  test('有效審查帳號＋示範 id（缺必要欄位）→ handler 有執行，錯誤是 invalid-argument', async () => {
+    for (const name of namedNames) {
+      const request = reviewerRequest({}, { data: { eventId: 'rv-demo-event-0001' } });
+      let error = null;
+      try {
+        await callables[name].handler(request);
+      } catch (err) {
+        error = err;
+      }
+      expect({ name, code: error && error.code }).toEqual({ name, code: 'invalid-argument' });
+    }
+  });
+
+  test('已過期審查帳號＋示範 id → REVIEWER_DENIED', async () => {
+    for (const name of namedNames) {
+      const request = reviewerRequest(
+        { reviewerExpiresAt: NOW - 1 },
+        { data: { eventId: 'rv-demo-event-0001' } }
+      );
+      let error = null;
+      try {
+        await callables[name].handler(request);
+      } catch (err) {
+        error = err;
+      }
+      expect({ name, code: error && error.code, message: error && error.message })
+        .toEqual({ name, code: 'permission-denied', message: REVIEWER_DENIED_MESSAGE });
+    }
+  });
+
+  test('一般使用者 token {} ＋非示範 id → 照常執行（invalid-argument）', async () => {
+    for (const name of namedNames) {
+      const request = { auth: { uid: 'U-normal', token: {} }, data: { eventId: 'ce_x' } };
+      let error = null;
+      try {
+        await callables[name].handler(request);
+      } catch (err) {
+        error = err;
+      }
+      expect({ name, code: error && error.code }).toEqual({ name, code: 'invalid-argument' });
     }
   });
 });

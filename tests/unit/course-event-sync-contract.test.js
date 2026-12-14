@@ -158,7 +158,7 @@ describe('course-linked event registration sync contracts', () => {
     );
     const cancelSource = between(
       functionsSource,
-      'exports.cancelRegistration = onCall(',
+      'exports.cancelRegistration = onCall.named("cancelRegistration",',
       'exports.watchRegistrationCallableHealth'
     );
 
@@ -516,7 +516,7 @@ this.getCourseLinkedRegistrationOwnerUids = getCourseLinkedRegistrationOwnerUids
     const rosterSource = between(
       functionsSource,
       'exports.manageCourseLinkedRegistrationStatus = onCall(',
-      'exports.cancelRegistration = onCall('
+      'exports.cancelRegistration = onCall.named("cancelRegistration",'
     );
     const lifecycleSource = read('js/modules/event/event-manage-lifecycle.js');
     const waitlistSource = read('js/modules/event/event-manage-waitlist.js');
@@ -556,7 +556,7 @@ this.getCourseLinkedRegistrationOwnerUids = getCourseLinkedRegistrationOwnerUids
     const rosterSource = between(
       functionsSource,
       'exports.manageCourseLinkedRegistrationStatus = onCall(',
-      'exports.cancelRegistration = onCall('
+      'exports.cancelRegistration = onCall.named("cancelRegistration",'
     );
 
     expect(rosterSource).toContain('courseRosterOverride: nextStatus');
