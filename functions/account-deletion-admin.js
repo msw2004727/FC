@@ -1,7 +1,7 @@
 "use strict";
 
 /**
- * 站長後台 Callable 核心（W2）。提供 dryRun、confirm、cancel、resume。
+ * 站長後台 Callable 核心（W2）。提供 dryRun、confirm、cancel、resume、list。
  * 冷啟動規則：模組頂層只 require crypto 與 account-deletion-config；其他模組在第一次呼叫時才載入。
  */
 
@@ -21,7 +21,7 @@ const ACCOUNT_DELETION_ADMIN_OPTIONS = Object.freeze({
 });
 
 const WRITE_LIMIT = 5000;
-const ADMIN_ACTIONS = Object.freeze(["dryRun", "confirm", "cancel", "resume"]);
+const ADMIN_ACTIONS = Object.freeze(["dryRun", "confirm", "cancel", "resume", "list"]);
 const READ_ROLES = Object.freeze(["admin", "super_admin"]);
 const CONFIRM_ROLES = Object.freeze(["super_admin"]);
 const PRIVILEGED_TARGET_ROLES = Object.freeze(["admin", "super_admin"]);
@@ -58,6 +58,7 @@ const ERROR_CODES = Object.freeze({
   RESUME_UNAVAILABLE: "RESUME_UNAVAILABLE",
   RESUME_FAILED: "RESUME_FAILED",
   RESUME_REASON_INVALID: "RESUME_REASON_INVALID",
+  LIST_FAILED: "LIST_FAILED",
 });
 
 const CANCEL_REASON_LABELS = Object.freeze({
@@ -71,10 +72,50 @@ const CANCEL_REASON_LABELS = Object.freeze({
 
 const CANCEL_LEASE_GRACE_MS = 10 * 60 * 1000;
 
+// 卡 H（顧問 §3.1774）：後台申請清單
+const LIST_LIMIT = 200;
+const LIST_OPEN_STATES = Object.freeze(["cooling_off", "pending_duties", "awaiting_confirmation", "executing", "manual_review"]);
+// 清單查詢只取這些欄位（不取 uid 以外的個資、seed、summary 等）；lockoutRestore 只用來算 hasValidSnapshot，不回傳
+const LIST_SELECT_FIELDS = Object.freeze([
+  "caseId", "state", "requestedAt", "summaryHash", "summaryIssuedAt", "executionStartedAt",
+  "manualFrom", "withdrawnBy", "completedAt", "execCursor", "cancelBlockedReason", "lockoutRestore", "seedCommitment",
+]);
+// 每筆回傳的 key 白名單（測試斷言用）
+const LIST_ROW_KEYS = Object.freeze([
+  "caseId", "state", "manualFrom", "execCursor", "requestedAt", "cancelBlockedReason",
+  "hasValidSnapshot", "cancellable", "deadlineAt", "dayN", "confirmationExpired", "manualStep", "displayName",
+]);
+
 const HASH_RE = /^[0-9a-f]{64}$/;
 
 function sha256Hex(text) {
   return crypto.createHash("sha256").update(text).digest("hex");
+}
+
+/**
+ * 站長「取消」目前是否可能成功（卡 G resume 回傳值與卡 H list 共用，顧問 §3.1771、§3.1774）。
+ * - 執行前（冷靜期、待處理職務、待確認、從待處理職務進入的需人工）：true。
+ * - 執行開始後（executing、從執行中進入的需人工）：游標 step2_wait 且快照合法；或游標 step1_lockout 且
+ *   快照合法（或狀態是 executing、還沒有快照）。step3_ready 以後一律 false。
+ * - 排程租約是暫時狀態，不列入；取消仍可能回「處理中，請稍後再試」。
+ * @param {object} doc 申請文件內容（只讀 state、manualFrom、execCursor、lockoutRestore）
+ * @param {{isValidRestoreSnapshot: Function, EXEC_CURSORS: object}} mods
+ */
+function computeCancellable(doc, mods) {
+  if (!doc || typeof doc !== "object") return false;
+  const state = doc.state;
+  if (state === "cooling_off" || state === "pending_duties" || state === "awaiting_confirmation"
+    || (state === "manual_review" && doc.manualFrom === "pending_duties")) {
+    return true;
+  }
+  const execStarted = state === "executing"
+    || (state === "manual_review" && doc.manualFrom === "executing");
+  if (!execStarted) return false;
+  const cursor = doc.execCursor || mods.EXEC_CURSORS.STEP1_LOCKOUT;
+  const validRestore = mods.isValidRestoreSnapshot(doc.lockoutRestore);
+  return (cursor === mods.EXEC_CURSORS.STEP2_WAIT && validRestore)
+    || (cursor === mods.EXEC_CURSORS.STEP1_LOCKOUT
+      && (validRestore || (state === "executing" && doc.lockoutRestore === undefined)));
 }
 
 let lazyModules = null;
@@ -106,6 +147,9 @@ function loadModules() {
     OWNER_CANCEL_LEASE_HOLDER: execute.OWNER_CANCEL_LEASE_HOLDER,
     buildInboxMessageDoc: inbox.buildInboxMessageDoc,
     formatTaipeiDateTime: notificationFields.formatTaipeiDateTime,
+    maskUid: notificationFields.maskUid,
+    getDeadlines: state.getDeadlines,
+    DAY_MS: state.DAY_MS,
     STATS_QUEUE_COLLECTION: stats.QUEUE_COLLECTION,
     STATS_HOLD_FIELD: stats.ACCOUNT_DELETION_HOLD_FIELD,
     enqueueUserAttendanceStats: stats.enqueueUserAttendanceStats,
@@ -774,13 +818,7 @@ function createAccountDeletionAdminHandler(deps = {}) {
       const after = snap && snap.exists === true ? (snap.data() || {}) : {};
       stateAfter = after.state !== undefined ? after.state : null;
       cursorAfter = after.execCursor || mods.EXEC_CURSORS.STEP1_LOCKOUT;
-      const execStarted = stateAfter === "executing"
-        || (stateAfter === "manual_review" && after.manualFrom === "executing");
-      const validRestore = mods.isValidRestoreSnapshot(after.lockoutRestore);
-      cancellable = execStarted && (
-        (cursorAfter === mods.EXEC_CURSORS.STEP2_WAIT && validRestore)
-        || (cursorAfter === mods.EXEC_CURSORS.STEP1_LOCKOUT
-          && (validRestore || (stateAfter === "executing" && after.lockoutRestore === undefined))));
+      cancellable = computeCancellable(after, mods);
     } catch (error) {
       stateAfter = null;
       cursorAfter = null;
@@ -810,6 +848,110 @@ function createAccountDeletionAdminHandler(deps = {}) {
     };
   }
 
+  async function handleList({ request, enabled }) {
+    const mods = loadModules();
+    const nowMs = now();
+
+    // 不用 orderBy：state in + orderBy(requestedAt) 需要新複合索引（GATED 部署）。正常量遠小於上限；超過上限時 truncated: true，且截斷後的 200 筆不保證是最快到期的 200 筆。
+    let snap;
+    try {
+      snap = await db.collection(ACCOUNT_DELETION_REQUESTS)
+        .where("state", "in", [...LIST_OPEN_STATES])
+        .select(...LIST_SELECT_FIELDS)
+        .limit(LIST_LIMIT + 1)
+        .get();
+    } catch (error) {
+      const code = error && error.code !== undefined ? error.code : null;
+      log.error("[accountDeletionAdmin] list failed", { code });
+      throw new HttpsError("internal", ERROR_CODES.LIST_FAILED);
+    }
+
+    const allDocs = snap && Array.isArray(snap.docs) ? snap.docs : [];
+    const truncated = allDocs.length > LIST_LIMIT;
+    const docs = allDocs.slice(0, LIST_LIMIT);
+
+    const nameMap = new Map();
+    if (docs.length > 0) {
+      for (let i = 0; i < docs.length; i += 100) {
+        const batch = docs.slice(i, i + 100);
+        const refs = batch.map((d) => db.collection("users").doc(d.id));
+        try {
+          const userSnaps = await db.getAll(...refs, { fieldMask: ["displayName"] });
+          for (const userSnap of userSnaps) {
+            let name = "";
+            if (userSnap && userSnap.exists === true) {
+              const uData = userSnap.data() || {};
+              if (typeof uData.displayName === "string") name = uData.displayName.trim();
+            }
+            if (userSnap && userSnap.id) nameMap.set(userSnap.id, name);
+          }
+        } catch (error) {
+          const code = error && error.code !== undefined ? error.code : null;
+          log.warn("[accountDeletionAdmin] list names failed", { code });
+          for (const d of batch) {
+            if (!nameMap.has(d.id)) nameMap.set(d.id, "");
+          }
+        }
+      }
+    }
+
+    const rows = [];
+    for (const d of docs) {
+      const data = d.data() || {};
+      const record = {};
+      for (const key of mods.RECORD_KEYS) record[key] = data[key];
+      const recordValid = mods.validateRecord(record) === null
+        && typeof data.seedCommitment === "string"
+        && HASH_RE.test(data.seedCommitment);
+
+      const deadlines = recordValid ? mods.getDeadlines(record) : null;
+      const requestedAt = Number.isSafeInteger(data.requestedAt) ? data.requestedAt : null;
+      const hasValidSnapshot = mods.isValidRestoreSnapshot(data.lockoutRestore) === true;
+      const cancellable = recordValid && computeCancellable(data, mods);
+      const deadlineAt = deadlines ? deadlines.completionDeadlineAt : null;
+      const dayN = (requestedAt !== null && nowMs >= requestedAt)
+        ? Math.floor((nowMs - requestedAt) / mods.DAY_MS) + 1
+        : null;
+      const confirmationExpired = !!(recordValid
+        && deadlines
+        && deadlines.summaryExpiresAt !== null
+        && nowMs >= deadlines.summaryExpiresAt);
+
+      rows.push({
+        caseId: typeof data.caseId === "string" ? data.caseId : null,
+        state: typeof data.state === "string" ? data.state : null,
+        manualFrom: data.manualFrom !== undefined ? data.manualFrom : null,
+        execCursor: typeof data.execCursor === "string" ? data.execCursor : null,
+        requestedAt,
+        cancelBlockedReason: typeof data.cancelBlockedReason === "string" ? data.cancelBlockedReason : null,
+        hasValidSnapshot,
+        cancellable,
+        deadlineAt,
+        dayN,
+        confirmationExpired,
+        manualStep: null, // W7 補上執行器失敗步驟欄位後帶入（目前 markFailed 只寫 logger.error，不寫文件）
+        displayName: nameMap.get(d.id) || "",
+      });
+    }
+
+    rows.sort((a, b) => {
+      const ad = a.deadlineAt;
+      const bd = b.deadlineAt;
+      if (ad === null && bd === null) return String(a.caseId || "").localeCompare(String(b.caseId || ""));
+      if (ad === null) return 1;
+      if (bd === null) return -1;
+      if (ad !== bd) return ad - bd;
+      return String(a.caseId || "").localeCompare(String(b.caseId || ""));
+    });
+
+    log.info("[accountDeletionAdmin] list", {
+      caller: mods.maskUid(request.auth.uid),
+      count: rows.length,
+    });
+
+    return { action: "list", enabled, truncated, limit: LIST_LIMIT, items: rows };
+  }
+
   return async function handle(request) {
     if (!request || !request.auth) {
       throw new HttpsError("unauthenticated", ERROR_CODES.UNAUTHENTICATED);
@@ -826,7 +968,7 @@ function createAccountDeletionAdminHandler(deps = {}) {
       throw new HttpsError("invalid-argument", ERROR_CODES.UNKNOWN_ACTION);
     }
 
-    if ((data.action === "confirm" || data.action === "cancel" || data.action === "resume")
+    if ((data.action === "confirm" || data.action === "cancel" || data.action === "resume" || data.action === "list")
       && !CONFIRM_ROLES.includes(callerRole)) {
       throw new HttpsError("permission-denied", ERROR_CODES.OWNER_ONLY);
     }
@@ -847,9 +989,13 @@ function createAccountDeletionAdminHandler(deps = {}) {
     if (data.action !== "cancel") {
       enabled = await readAccountDeletionEnabled(db);
       // 卡 G（顧問 §3.1771）：resume 在總開關關閉時有唯一例外（游標在步驟 ① 且沒有還原快照），要讀到申請文件才能判斷，交給 handleResume
-      if (enabled !== true && data.action !== "resume") {
+      if (enabled !== true && data.action !== "resume" && data.action !== "list") {
         throw new HttpsError("failed-precondition", ERROR_CODES.ACCOUNT_DELETION_DISABLED);
       }
+    }
+
+    if (data.action === "list") {
+      return handleList({ request, enabled: enabled === true });
     }
 
     const caseId = data.caseId;
@@ -1161,5 +1307,9 @@ module.exports = {
   CANCEL_REASON_LABELS,
   CANCEL_LEASE_GRACE_MS,
   sha256Hex,
+  LIST_LIMIT,
+  LIST_OPEN_STATES,
+  LIST_ROW_KEYS,
+  computeCancellable,
   createAccountDeletionAdminHandler,
 };
