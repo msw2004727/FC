@@ -58,8 +58,8 @@ const EXPECTED_DENY = [
 const EXPECTED_AUTH_INDEPENDENT = [
   'createCustomToken', 'issueQaTestToken', 'issueReviewerToken', 'lineLoginHandoff',
 ];
-// 尚未落地的匯出（B1 實作 issueReviewerToken；落地後從這裡移除，本測試即要求它必須存在且為 authIndependent）
-const PENDING_EXPORTS = ['issueReviewerToken'];
+// 尚未落地的匯出：B1 的 issueReviewerToken 已接線，清單為空（之後新增尚未落地的登入類 Callable 才放這裡）
+const PENDING_EXPORTS = [];
 
 // ── 白名單明列例外（卡 ③A 附件第三節）：純函式白名單裡的動作，第一階段都還沒用 onCall.named 接線 ──
 // 白名單多一個動作名而這裡沒更新即紅；接線時把該項移出、改在期望表標 named。
@@ -80,8 +80,9 @@ const ON_REQUEST_EXCEPTIONS = {
   eventShareOg: '活動分享預覽頁（GET/HEAD）：只讀活動公開欄位組 OG HTML，不讀憑證、不寫資料；審查帳號＝訪客',
   teamShareOg: '俱樂部分享預覽頁（GET/HEAD）：只讀俱樂部公開欄位組 OG HTML，不讀憑證、不寫資料；審查帳號＝訪客',
   runtimeConfig: '前端執行設定（GET/HEAD）：回傳瀏覽器用地圖金鑰（本來就公開給瀏覽器），不讀憑證、不讀寫資料庫；審查帳號＝訪客',
-  trackPageView: '公開頁面瀏覽計數（GET/POST）：只能把白名單頁面 id 的計數 +1（siteStats/pageView_*），不讀憑證；'
-    + '審查帳號＝訪客，任何人本來就打得到，不涉及使用者資料',
+  trackPageView: '公開頁面瀏覽計數（GET/POST）：把任一符合 ^[a-z0-9_-]{1,32}$ 的頁面 id 計數 +1'
+    + '（siteStats/pageView_<id>，不存在就新建），沒有限流、不讀憑證；審查帳號＝未登入訪客，任何人本來就打得到，'
+    + '不涉及使用者資料（既有行為，非本卡範圍）',
 };
 
 function tag(kind) {
@@ -172,11 +173,8 @@ describe('登入類四支免守門（T4）', () => {
     for (const name of actual) expect(modeOf(name).name).toBe(name);
   });
 
-  test('尚未落地的只能是 issueReviewerToken；落地後必須是 authIndependent', () => {
-    expect(PENDING_EXPORTS).toEqual(['issueReviewerToken']);
-    if (callables.issueReviewerToken) {
-      expect(modeOf('issueReviewerToken')).toEqual({ mode: MODES.AUTH_INDEPENDENT, name: 'issueReviewerToken' });
-    }
+  test('issueReviewerToken 已接線且為 authIndependent', () => {
+    expect(modeOf('issueReviewerToken')).toEqual({ mode: MODES.AUTH_INDEPENDENT, name: 'issueReviewerToken' });
   });
 
   test('名單外的名字不得使用 authIndependent', () => {
@@ -202,12 +200,16 @@ describe('登入類四支免守門（T4）', () => {
       const close = indexSource.indexOf('\n}\n', at);
       pieces.push(indexSource.slice(at, close));
     }
-    for (const file of ['line-login-handoff.js', 'qa-test-mode.js', 'qa-test-mode-core.js']) {
-      pieces.push(fs.readFileSync(path.join(FUNCTIONS_DIR, file), 'utf8'));
+    for (const file of ['line-login-handoff.js', 'qa-test-mode.js', 'qa-test-mode-core.js',
+      'reviewer-login.js', 'reviewer-login-core.js']) {
+      // 只去掉整行註解（註解裡說明「不讀 request.auth」不算讀取）
+      pieces.push(fs.readFileSync(path.join(FUNCTIONS_DIR, file), 'utf8')
+        .split('\n').filter((line) => !line.trim().startsWith('//')).join('\n'));
     }
-    // 接線處：issueQaTestToken、lineLoginHandoff 的工廠呼叫只注入 authIndependentFor
+    // 接線處：issueQaTestToken、lineLoginHandoff、issueReviewerToken 的工廠呼叫只注入 authIndependentFor
     expect(indexSource).toContain('onCall: onCall.authIndependentFor("issueQaTestToken"),');
     expect(indexSource).toContain('onCall: onCall.authIndependentFor("lineLoginHandoff"),');
+    expect(indexSource).toContain('onCall: onCall.authIndependentFor("issueReviewerToken"),');
     const authRead = /\.auth\b|\[\s*["']auth["']\s*\]|\{[^}]*\bauth\b[^}]*\}\s*=/;
     pieces.forEach((piece) => expect(piece).not.toMatch(authRead));
   });
@@ -217,6 +219,7 @@ describe('登入類四支免守門（T4）', () => {
     ['createCustomToken', 'http://localhost:5173', [{}, { accessToken: '' }, { accessToken: 'x' }]],
     ['lineLoginHandoff', 'https://toosterx.com', [{}, { op: 'create' }, { op: 'consume', code: 'x' }]],
     ['issueQaTestToken', 'https://toosterx.com', [{}, { password: 'x' }, { password: 'x', persona: 'player' }]],
+    ['issueReviewerToken', 'https://toosterx.com', [{}, { agentId: 'reviewer' }, { agentId: 'reviewer', password: 'x' }]],
   ])('%s 執行時不碰 request.auth（動態）', async (name, origin, payloads) => {
     harness.current = createFakeFirestore({});
     let touched = 0;

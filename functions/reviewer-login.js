@@ -1,7 +1,7 @@
 "use strict";
 
 // 3b 審查專用登入 issueReviewerToken。順序沿用 QA 已審過的 issueQaTestToken。
-// - handler 不讀 request.auth：審查憑證過期後仍要能重新登入（接線時用「與登入身分無關」的包裝）。
+// - handler 不讀呼叫者的登入身分（request 的 auth 欄位）：審查憑證過期後仍要能重新登入（接線時用「與登入身分無關」的包裝）。
 // - 不記錄 request.data；log 只放 reasonCode 與 ipHash。
 // - App Check：未使用（與主庫其他 Callable 一致，index.js 沒有任何 enforceAppCheck 設定）。
 const {
@@ -18,6 +18,7 @@ const {
   REVIEWER_RESERVATION_TTL_MS,
   REVIEWER_THROTTLE_TTL_MS,
   REVIEWER_DAILY_DOC_TTL_MS,
+  REVIEWER_DAILY_SUCCESS_LIMIT,
   REVIEWER_ROLE,
   REVIEWER_DISPLAY_NAME,
   isReviewerUid,
@@ -107,6 +108,23 @@ function createIssueReviewerTokenHandler({
       } catch {
         // 記錄器故障不改變結果。
       }
+    }
+
+    // setCustomUserClaims 對尚未存在的 Auth 使用者會丟 auth/user-not-found；第一次登入時先建（只帶 uid），
+    // 再寫標記。同時兩筆都建時另一筆會遇到 auth/uid-already-exists，照樣接著寫標記。
+    async function applyReviewerAuthClaims(uid) {
+      try {
+        await authAdmin.setCustomUserClaims(uid, buildReviewerAuthClaims());
+        return;
+      } catch (error) {
+        if (!error || error.code !== "auth/user-not-found") throw error;
+      }
+      try {
+        await authAdmin.createUser({ uid });
+      } catch (error) {
+        if (!error || error.code !== "auth/uid-already-exists") throw error;
+      }
+      await authAdmin.setCustomUserClaims(uid, buildReviewerAuthClaims());
     }
 
     async function reserveAttempt() {
@@ -274,6 +292,25 @@ function createIssueReviewerTokenHandler({
       }
       if (reservation.throttled) return await deny("reviewer_throttled", { throttled: true });
 
+      // 每日成功上限：在比對密碼之前先看（顧問 §3.1743 (a)），已滿時密碼對錯回應完全相同。
+      // 一律讀輸入帳號名的當日文件（不論帳號是否存在都讀一次），不因帳號存在與否產生讀取差異。
+      // 簽發前仍以交易原子遞增再擋一次（防同時多筆）。
+      try {
+        const preAccount = Object.prototype.hasOwnProperty.call(config.accounts, data.agentId)
+          ? config.accounts[data.agentId] : null;
+        const preLimit = preAccount ? preAccount.dailySuccessLimit : REVIEWER_DAILY_SUCCESS_LIMIT;
+        const preSnap = await db.collection(REVIEWER_THROTTLE_COLLECTION)
+          .doc(`daily_${data.agentId}_${reviewerDayKey(nowMs)}`).get();
+        const preRaw = preSnap.exists ? preSnap.data() : null;
+        if (isPlainObject(preRaw) && safeCount(preRaw) >= preLimit) {
+          alert(DAILY_LIMIT_ALERT_MARK, "reviewer_daily_limit");
+          return await deny("reviewer_daily_limit");
+        }
+      } catch (error) {
+        if (error === deniedError) throw error;
+        return await deny("reviewer_daily_count_failed");
+      }
+
       let rawSecret;
       try {
         rawSecret = secret.value();
@@ -281,9 +318,11 @@ function createIssueReviewerTokenHandler({
         rawSecret = undefined;
       }
       const parsed = parseReviewerSecret(rawSecret, { nowMs });
-      if (parsed.invalidCount > 0) log("reviewer_secret_invalid_entries");
-      // Secret 缺值或全數無效：一律拒絕（fail-closed）。
-      if (parsed.entries.length === 0) return await deny("reviewer_secret_unavailable");
+      // Secret 缺值、或任何一筆不合格（含少於 16 字元）：整個通道視為關閉（fail-closed，顧問 §3.1743 (b)）。
+      // log 只記「設定不合格」，不記長度、筆數或任何內容；對外與一般失敗同碼同訊息。
+      if (parsed.invalidCount > 0 || parsed.entries.length === 0) {
+        return await deny("reviewer_secret_config_invalid");
+      }
 
       const entry = matchReviewerCredential(parsed.entries, data.agentId, data.password);
       if (!entry) return await deny("reviewer_credential_mismatch");
@@ -350,7 +389,7 @@ function createIssueReviewerTokenHandler({
       if (!(reviewerExpiresAt > nowMs)) return await deny("reviewer_password_expired");
 
       try {
-        await authAdmin.setCustomUserClaims(uid, buildReviewerAuthClaims());
+        await applyReviewerAuthClaims(uid);
       } catch {
         return await deny("reviewer_claims_write_failed");
       }

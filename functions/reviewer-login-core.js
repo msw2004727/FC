@@ -7,10 +7,12 @@ const {
   matchQaPassword,
   resolveQaClientIp,
   hashQaIp,
+  REVIEWER_RESERVED_UID_RE,
 } = require("./qa-test-mode-core");
 
 // 審查保留區：U + 28 個 0 + 009x。與 QA 既有 0001～0003、0011、0012 不重疊。
-const REVIEWER_UID_RE = /^U0{28}009[0-9]$/;
+// 直接用 QA core 的同一個 regex（QA 拒 009x、審查只收 009x，兩邊共用一份定義）。
+const REVIEWER_UID_RE = REVIEWER_RESERVED_UID_RE;
 const REVIEWER_ROLE = "reviewer";
 const REVIEWER_DISPLAY_NAME = "Demo Reviewer";
 const REVIEWER_SECRET_NAME = "REVIEWER_LOGIN_PASSWORD";

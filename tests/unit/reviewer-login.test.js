@@ -121,9 +121,26 @@ function setup({ docs = defaultDocs(), secretValue = `reviewer:${PW}`, secretThr
   const authAdmin = {
     claims: [],
     tokens: [],
+    created: [],
+    userExists: !auth.missingUser,
     async setCustomUserClaims(u, c) {
       if (auth.failClaims) throw new Error(`claims ${PW}`);
+      if (!this.userExists) {
+        const error = new Error('no user');
+        error.code = 'auth/user-not-found';
+        throw error;
+      }
       this.claims.push([u, c]);
+    },
+    async createUser(props) {
+      if (auth.createRace) {
+        this.userExists = true;
+        const error = new Error('exists');
+        error.code = 'auth/uid-already-exists';
+        throw error;
+      }
+      this.created.push(props);
+      this.userExists = true;
     },
     async createCustomToken(u, c) {
       if (auth.failToken) throw new Error(`token ${PW}`);
@@ -378,6 +395,153 @@ describe('issueReviewerToken：限流', () => {
     expect(ctx.logs.some((l) => l[0] === 'error' && l[1] === DAILY_LIMIT_ALERT_MARK)).toBe(true);
     ctx.setClock(NOW + 24 * HOUR_MS);
     await expect(ctx.handler(req({ agentId: 'reviewer', password: PW }))).resolves.toMatchObject({ customToken: TOKEN });
+  });
+
+  // 顧問 §3.1743 (a)：每日上限、每 IP 限流都在比對密碼之前判斷，密碼對錯回應完全相同。
+  async function outcomeOf(promise) {
+    try {
+      const value = await promise;
+      return { ok: true, value };
+    } catch (e) {
+      return { ok: false, code: e.code, message: e.message, details: e.details };
+    }
+  }
+
+  test('每日上限已滿：對的密碼與錯的密碼回應完全相同，且不簽發、不寫標記、不比密碼', async () => {
+    const dayKey = '20261215'; // NOW 為台灣 12-15 10:00
+    const docs = { ...defaultDocs(), [`reviewerLoginThrottle/daily_reviewer_${dayKey}`]: { count: 30 } };
+    const ctx = setup({ docs });
+    const right = await outcomeOf(ctx.handler(req({ agentId: 'reviewer', password: PW }, '203.0.113.60')));
+    const wrong = await outcomeOf(ctx.handler(req({ agentId: 'reviewer', password: PW_WRONG }, '203.0.113.61')));
+    expect(right).toEqual(wrong);
+    expect(right).toEqual({ ok: false, code: 'permission-denied', message: 'Unable to sign in', details: undefined });
+    expect(ctx.authAdmin.claims).toHaveLength(0);
+    expect(ctx.authAdmin.tokens).toHaveLength(0);
+    // 上限擋下時不計入每 IP 失敗（中性），兩個 IP 的計數都是 0
+    const ipDocs = [...ctx.db.docs.entries()].filter(([k]) => k.startsWith('reviewerLoginThrottle/ip_'));
+    expect(ipDocs.map(([, v]) => v.count)).toEqual([0, 0]);
+    expectLogsClean(ctx.logs);
+  });
+
+  test('每日上限在比對密碼之前：上限已滿時 Secret 不被讀取', async () => {
+    const docs = { ...defaultDocs(), 'reviewerLoginThrottle/daily_reviewer_20261215': { count: 30 } };
+    const db = createDb(docs);
+    let secretReads = 0;
+    const handler = createIssueReviewerTokenHandler({
+      HttpsError: FakeHttpsError,
+      db,
+      authAdmin: { setCustomUserClaims: async () => {}, createCustomToken: async () => TOKEN },
+      secret: { value: () => { secretReads += 1; return `reviewer:${PW}`; } },
+      writeAuditEntry: async () => {},
+      writeDedupedAuditEntry: async () => {},
+      logger: { warn: () => {}, error: () => {} },
+      now: () => NOW,
+    });
+    await expectGeneric(handler(req({ agentId: 'reviewer', password: PW })));
+    expect(secretReads).toBe(0);
+  });
+
+  test('帳號名不存在時也讀一次當日文件（讀取次數不因帳號存在與否而不同）', async () => {
+    const ctx = setup();
+    const reads = [];
+    const originalCollection = ctx.db.collection.bind(ctx.db);
+    ctx.db.collection = (name) => ({
+      doc: (id) => {
+        const r = originalCollection(name).doc(id);
+        return { ...r, get: async () => { reads.push(r.path); return r.get(); } };
+      },
+    });
+    await expectGeneric(ctx.handler(req({ agentId: 'ghost', password: PW_WRONG })));
+    await expectGeneric(ctx.handler(req({ agentId: 'reviewer', password: PW_WRONG })));
+    expect(reads.filter((p) => p.startsWith('reviewerLoginThrottle/daily_'))).toEqual([
+      'reviewerLoginThrottle/daily_ghost_20261215',
+      'reviewerLoginThrottle/daily_reviewer_20261215',
+    ]);
+  });
+
+  test('每 IP 已鎖：對的密碼與錯的密碼回應完全相同', async () => {
+    const ctx = setup();
+    for (let i = 0; i < 5; i += 1) {
+      await expectGeneric(ctx.handler(req({ agentId: 'reviewer', password: PW_WRONG }, '203.0.113.70')));
+    }
+    const right = await outcomeOf(ctx.handler(req({ agentId: 'reviewer', password: PW }, '203.0.113.70')));
+    const wrong = await outcomeOf(ctx.handler(req({ agentId: 'reviewer', password: PW_WRONG }, '203.0.113.70')));
+    expect(right).toEqual(wrong);
+    expect(right).toMatchObject({ ok: false, code: 'resource-exhausted', message: 'Please try again later' });
+    expect(ctx.authAdmin.tokens).toHaveLength(0);
+  });
+});
+
+describe('issueReviewerToken：Secret 設定不合格整個通道關閉（顧問 §3.1743 (b)）', () => {
+  test.each([
+    ['唯一一筆少於 16 字元', 'reviewer:Short-Pw-15char'],
+    ['合格一筆＋一筆少於 16 字元', `reviewer:${PW}\nautotest:Short-Pw-15char`],
+    ['合格一筆＋一筆格式錯', `reviewer:${PW}\nbroken-line`],
+  ])('%s → 對的密碼也拒，同碼同訊息；log 只記設定不合格', async (_label, secretValue) => {
+    const ctx = setup({ secretValue });
+    await expectGeneric(ctx.handler(req({ agentId: 'reviewer', password: PW })));
+    expect(ctx.authAdmin.tokens).toHaveLength(0);
+    const text = JSON.stringify(ctx.logs);
+    expect(text).toContain('reviewer_secret_config_invalid');
+    expect(text).not.toContain('Short-Pw');
+    expect(text).not.toMatch(/length|invalidCount|"count"/i);
+    expectLogsClean(ctx.logs);
+  });
+
+  test('Secret 長度不足不計入每 IP 失敗（設定問題不是猜錯）', async () => {
+    const ctx = setup({ secretValue: 'reviewer:Short-Pw-15char' });
+    await expectGeneric(ctx.handler(req({ agentId: 'reviewer', password: PW })));
+    const ipDoc = [...ctx.db.docs.entries()].find(([k]) => k.startsWith('reviewerLoginThrottle/ip_'));
+    expect(ipDoc[1].count).toBe(0);
+  });
+});
+
+describe('issueReviewerToken：第一次登入 Auth 使用者尚未存在', () => {
+  test('setCustomUserClaims 遇 user-not-found → 先建 Auth 使用者（只帶 uid）再寫標記、簽發', async () => {
+    const ctx = setup({ auth: { missingUser: true } });
+    await expect(ctx.handler(req({ agentId: 'reviewer', password: PW }))).resolves.toMatchObject({ customToken: TOKEN });
+    expect(ctx.authAdmin.created).toEqual([{ uid: REVIEWER_UID }]);
+    expect(ctx.authAdmin.claims).toEqual([[REVIEWER_UID, { role: 'reviewer' }]]);
+  });
+
+  test('同時建立遇 uid-already-exists → 照樣寫標記、簽發', async () => {
+    const ctx = setup({ auth: { missingUser: true, createRace: true } });
+    await expect(ctx.handler(req({ agentId: 'reviewer', password: PW }))).resolves.toMatchObject({ customToken: TOKEN });
+    expect(ctx.authAdmin.claims).toEqual([[REVIEWER_UID, { role: 'reviewer' }]]);
+  });
+
+  test('其他錯誤不建使用者，同碼同訊息拒絕', async () => {
+    const ctx = setup({ auth: { failClaims: true } });
+    await expectGeneric(ctx.handler(req({ agentId: 'reviewer', password: PW })));
+    expect(ctx.authAdmin.created).toEqual([]);
+  });
+});
+
+describe('index.js 接線', () => {
+  const indexSource = fs.readFileSync(path.join(__dirname, '../../functions/index.js'), 'utf8');
+
+  test('defineSecret、authIndependent 包裝、注入稽核兩支', () => {
+    expect(indexSource).toContain('const REVIEWER_LOGIN_PASSWORD = defineSecret("REVIEWER_LOGIN_PASSWORD");');
+    const at = indexSource.indexOf('exports.issueReviewerToken = createIssueReviewerTokenCallable({');
+    expect(at).toBeGreaterThan(0);
+    const block = indexSource.slice(at, indexSource.indexOf('});', at));
+    expect(block).toContain('onCall: onCall.authIndependentFor("issueReviewerToken"),');
+    expect(block).toContain('secret: REVIEWER_LOGIN_PASSWORD,');
+    expect(block).toContain('writeAuditEntry,');
+    expect(block).toContain('writeDedupedAuditEntry,');
+    expect(indexSource).not.toMatch(/enforceAppCheck/);
+  });
+
+  test('稽核 meta 白名單保留 reviewerAgentId（否則成功稽核會掉帳號名）', () => {
+    const start = indexSource.indexOf('const ALLOWED_AUDIT_META_KEYS = new Set([');
+    const end = indexSource.indexOf(']);', start);
+    expect(indexSource.slice(start, end)).toContain('"reviewerAgentId"');
+  });
+
+  test('保留區 regex 與 QA core 為同一個物件', () => {
+    const core = require('../../functions/reviewer-login-core');
+    const qaCore = require('../../functions/qa-test-mode-core');
+    expect(core.REVIEWER_UID_RE).toBe(qaCore.REVIEWER_RESERVED_UID_RE);
   });
 });
 

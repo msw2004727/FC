@@ -63,7 +63,7 @@ function projectUserDirectoryEntry(data = {}, documentId = "", forcedUid = "") {
   if (!uid) return null;
   // 3b：審查帳號保留區（009x）不進名錄
   if (REVIEWER_RESERVED_UID_RE.test(uid) || REVIEWER_RESERVED_UID_RE.test(String(documentId || ""))) return null;
-  const name =firstSafeText([data.name, data.displayName, uid], 80);
+  const name = firstSafeText([data.name, data.displayName, uid], 80);
   const displayName = firstSafeText([data.displayName, data.name, uid], 80);
   const pictureUrl = firstSafeText([data.pictureUrl, data.photoURL], 2000);
   const storedRole = normalizeDirectoryRole(data.role);

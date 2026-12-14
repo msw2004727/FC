@@ -12,4 +12,5 @@
 
 - 密碼只放在 Secret Manager 的 `REVIEWER_LOGIN_PASSWORD`，**只由站長本人產生與放入**；這三支腳本不讀、不寫、不印任何密碼。
 - 格式：每行一筆 `reviewer:<密碼>`，可加 `|<到期時間 ISO 8601 含時區>`（最長 400 天）；密碼 16～128 個可見 ASCII 字元，不可含 `|` 或 `;`，建議 32 字元以上隨機。
+- **建立步驟：密碼至少 16 字元。** 任何一筆不合格（少於 16 字元、格式錯、到期超過 400 天、帳號名或密碼重複），整個審查登入通道都視為關閉，審查員只會看到一般的「Unable to sign in」；log 只會出現 `reviewer_secret_config_invalid`，不記長度或內容。放好 Secret 後請用模擬器或乾淨手機實際登入一次確認。
 - 換密碼：發新的 Secret 版本後重新部署 `issueReviewerToken` 單支。
