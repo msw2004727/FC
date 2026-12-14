@@ -12,6 +12,7 @@
  */
 const config = require("./web-push-config");
 const core = require("./new-event-notify-core");
+const audience = require("./new-event-audience");
 const { taipeiDayKey } = require("./notification-fields");
 
 const LOG_PENDING = "[newEventPending]";
@@ -270,17 +271,7 @@ function createDispatchNewEventNoticesHandler({ db, FieldValue, logger, now = ()
         let users = usersBySport.get(sportTag);
         if (!users) {
           try {
-            const usersSnap = await db.collection("users")
-              .where("favSports", "array-contains", sportTag)
-              .select("favSports", "newEventNotify", "region").get();
-            users = usersSnap.docs.map((doc) => {
-              const data = doc.data() || {};
-              return {
-                uid: doc.id,
-                region: data.region,
-                notify: data.newEventNotify !== false,
-              };
-            });
+            users = (await audience.fetchFavSportUsers(db, sportTag)).users;
             usersBySport.set(sportTag, users);
           } catch (error) {
             logError("users_query", error);
@@ -289,9 +280,7 @@ function createDispatchNewEventNoticesHandler({ db, FieldValue, logger, now = ()
         }
 
         const citySet = new Set(remaining);
-        const candidates = users
-          .filter((user) => user.notify && user.uid !== ev.creatorUid && core.userMatchesCities(user.region, citySet))
-          .map((user) => user.uid);
+        const candidates = core.selectNewEventCandidates({ ev, users, citySet });
 
         const chunks = [];
         for (let i = 0; i < candidates.length; i += core.SUBSCRIPTION_IN_CHUNK) {

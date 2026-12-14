@@ -1,0 +1,29 @@
+"use strict";
+/**
+ * 新活動通知的收件對象查詢（推播 dispatchNewEventNotices 與每日站內信摘要共用）。
+ * core（new-event-notify-core.js）只放純函式、不收 db，所以需要 db 的查詢放這裡。
+ */
+
+/**
+ * 喜好含 sportTag 的使用者；只取 favSports、newEventNotify、region 三個欄位。
+ * limit 為正整數時多讀 1 筆判斷是否截斷（依文件 id 順序），回傳前 limit 筆；不給 limit 就不加上限（推播現況）。
+ * @returns {Promise<{ users: Array<{ uid: string, region: any, notify: boolean }>, truncated: boolean }>}
+ */
+async function fetchFavSportUsers(db, sportTag, { limit } = {}) {
+  let query = db.collection("users")
+    .where("favSports", "array-contains", sportTag)
+    .select("favSports", "newEventNotify", "region");
+  const capped = Number.isInteger(limit) && limit > 0;
+  if (capped) query = query.limit(limit + 1);
+  const snap = await query.get();
+  const docs = Array.isArray(snap.docs) ? snap.docs : [];
+  const truncated = capped && docs.length > limit;
+  const kept = truncated ? docs.slice(0, limit) : docs;
+  const users = kept.map((doc) => {
+    const data = doc.data() || {};
+    return { uid: doc.id, region: data.region, notify: data.newEventNotify !== false };
+  });
+  return { users, truncated };
+}
+
+module.exports = { fetchFavSportUsers };

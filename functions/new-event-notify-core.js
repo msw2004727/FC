@@ -75,6 +75,18 @@ function userMatchesCities(userRegion, citySet) {
   return citySet.has(c);
 }
 
+/**
+ * 新活動通知的收件候選人（推播與每日站內信摘要共用）：個人開關未關、不是建立者、縣市相符。
+ * users 為 fetchFavSportUsers 回傳的 { uid, region, notify }；保留輸入順序。
+ */
+function selectNewEventCandidates({ ev, users, citySet }) {
+  const creatorUid = ev && ev.creatorUid;
+  const list = Array.isArray(users) ? users : [];
+  return list
+    .filter((user) => user.notify && user.uid !== creatorUid && userMatchesCities(user.region, citySet))
+    .map((user) => user.uid);
+}
+
 function formatStartLabel(startMs) {
   const t = new Date(startMs + 8 * 3600 * 1000);
   const pad2 = (n) => String(n).padStart(2, "0");
@@ -127,6 +139,7 @@ module.exports = {
   dispatchTimeReason,
   resolveTargetCities,
   userMatchesCities,
+  selectNewEventCandidates,
   formatStartLabel,
   buildNewEventNotice,
   queueIdOf,
