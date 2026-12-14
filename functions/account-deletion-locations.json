@@ -1887,10 +1887,43 @@
             "field": "creatorUid",
             "op": "==",
             "value": "{uid}"
+          },
+          {
+            "field": "ended",
+            "op": "==",
+            "value": false
           }
         ]
       },
-      "note": "D3 進行中主辦會卡住；「進行中／已結束」的判定欄位未查證，保守全部擋、人工處理（舊友誼賽已停用）"
+      "note": "3a W4 查證：舊友誼賽以 ended 旗標判定（建立時寫 false，主辦按「結束賽事」寫 true、重開寫回 false；functions/index.js createTournament、js/modules/tournament/tournament-manage.js）；只擋 ended == false 的主辦賽事。前端 isTournamentEnded 另把最後比賽日 +24 小時視為結束，這裡不採用（保守：日期已過但未按結束的仍擋，寬限逾期轉人工）"
+    },
+    {
+      "id": "main.tournaments.host-ended",
+      "db": "main",
+      "path": "tournaments/{tournamentId}.creatorUid／creatorName／organizer／organizerDisplay",
+      "action": "anonymize_author",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "tournaments/{tournamentId}"
+        }
+      ],
+      "query": {
+        "kind": "query",
+        "collection": "tournaments",
+        "group": false,
+        "where": [
+          {
+            "field": "creatorUid",
+            "op": "==",
+            "value": "{uid}"
+          }
+        ]
+      },
+      "anonScope": "record",
+      "note": "3a W4：已結束的主辦賽事（D3 匿名保留）。不加 ended 條件，缺 ended 欄位的早期文件也會被處理；執行時職務已清零，所以查到的都是已結束者"
     },
     {
       "id": "main.tournaments.delegates",

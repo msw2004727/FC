@@ -213,6 +213,19 @@ describe("位置表 meta 與載入", () => {
       clause.value = Array.from({ length: 11 }, (_, index) => `v${index}`);
     })).toBe("query_invalid");
 
+    // 3a W4：== 可比布林旗標，但不能比其他字面值；uid 條件仍必須恰好一個
+    expect(reasonFor((table) => {
+      mustEntry(table, "main.tournaments.host").query.where.find((item) => item.field === "ended").value = "false";
+    })).toBe("query_invalid");
+
+    expect(reasonFor((table) => {
+      mustEntry(table, "main.tournaments.host").query.where.find((item) => item.field === "ended").op = "array-contains";
+    })).toBe("query_invalid");
+
+    expect(reasonFor((table) => {
+      mustEntry(table, "main.tournaments.host").query.where = [{ field: "ended", op: "==", value: false }];
+    })).toBe("query_invalid");
+
     expect(reasonFor((table) => {
       table.exclusions.reservedUidPatterns.push("[");
     })).toBe("exclusions_invalid");
@@ -302,6 +315,24 @@ describe("位置表內容約定", () => {
       "main.events.roster-snapshot-closed",
       "main.registrations.closed",
     ]);
+  });
+
+  test("舊友誼賽主辦（W4）：只擋未結束，已結束者另列匿名保留且不加 ended 條件", () => {
+    const host = findEntry("main.tournaments.host");
+    expect(host.action).toBe("blocking_duty");
+    expect(host.query.where).toEqual([
+      { field: "creatorUid", op: "==", value: "{uid}" },
+      { field: "ended", op: "==", value: false },
+    ]);
+    const ended = findEntry("main.tournaments.host-ended");
+    expect(ended.action).toBe("anonymize_author");
+    expect(ended.anonScope).toBe("record");
+    expect(ended.query).toEqual({
+      kind: "query",
+      collection: "tournaments",
+      group: false,
+      where: [{ field: "creatorUid", op: "==", value: "{uid}" }],
+    });
   });
 
   test("庫存（T6）：不計數且列為人工處理", () => {

@@ -96,7 +96,9 @@ function isUidPath(value, parity) {
 
 function validateWhereFields(clause) {
   if (typeof clause.field !== "string" || clause.field.length === 0) return false;
-  if (clause.op === "==" || clause.op === "array-contains") return clause.value === "{uid}";
+  // == 可比對布林旗標（3a W4：舊友誼賽主辦只擋 ended == false）；uid 條件仍限定恰好一個（見 validateCoreFields）
+  if (clause.op === "==") return clause.value === "{uid}" || typeof clause.value === "boolean";
+  if (clause.op === "array-contains") return clause.value === "{uid}";
   if (clause.op === "in") {
     if (!Array.isArray(clause.value) || clause.value.length < 1 || clause.value.length > 10) return false;
     return clause.value.every((value) => typeof value === "string");
