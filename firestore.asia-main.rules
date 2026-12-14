@@ -22,6 +22,11 @@ service cloud.firestore {
   match /databases/{database}/documents {
 
     // ── 共用身分 ─────────────────────────────────────────────────────
+    // 3b 審查專用登入（站長 12-14；顧問 §3.1740）：審查帳號的登入憑證帶 reviewer 附加標記。
+    // 未登入、或 token 沒有 reviewer key（一般使用者）時恆為真；reviewer 為 false 以外的任何值（含字串、數字、null）都當審查帳號。
+    function reviewOk() {
+      return request.auth == null || request.auth.token.get('reviewer', false) == false;
+    }
     function signedIn() { return request.auth != null; }
     function uid() { return request.auth.uid; }
     function isAdmin() {
@@ -694,14 +699,14 @@ service cloud.firestore {
       match /cheer/{docId} {
         allow get: if docId == 'count' && canReadComp(cid);
         allow list: if false;
-        allow create, update: if docId == 'count' && cheerActor() && cheerCountOk(cid);
+        allow create, update: if reviewOk() && (docId == 'count' && cheerActor() && cheerCountOk(cid));
         allow delete: if false;                       // 第 7 點
       }
       // 第 1 點：只有本人能讀寫，任何人都不能 list
       match /cheerers/{cheererUid} {
         allow get: if signedIn() && cheererUid == uid();
         allow list: if false;
-        allow create, update: if cheererUid == uid() && cheerActor() && cheerersOk(cid);
+        allow create, update: if reviewOk() && (cheererUid == uid() && cheerActor() && cheerersOk(cid));
         allow delete: if false;                       // 第 2、7 點
       }
 

@@ -1,6 +1,11 @@
 rules_version = '2';
 service firebase.storage {
   match /b/{bucket}/o {
+    // 3b 審查專用登入（站長 12-14；顧問 §3.1740）：審查帳號的登入憑證帶 reviewer 附加標記。
+    // 未登入、或 token 沒有 reviewer key（一般使用者）時恆為真；reviewer 為 false 以外的任何值（含字串、數字、null）都當審查帳號。
+    function reviewOk() {
+      return request.auth == null || request.auth.token.get('reviewer', false) == false;
+    }
     function isImageUpload() {
       return request.resource.size < 2 * 1024 * 1024
         && request.resource.contentType.matches('image/.*');
@@ -16,9 +21,9 @@ service firebase.storage {
     match /images/users/{uid}/identities/secondary/{fileName} {
       allow get: if true;
       allow list: if false;
-      allow create, update: if request.auth != null
+      allow create, update: if reviewOk() && (request.auth != null
         && request.auth.uid == uid
-        && isImageUpload();
+        && isImageUpload());
       // 正式部署版（2026-03-06）任何路徑都刪不掉；A 清除頭像走 commitSecondaryIdentityAvatar，不用用戶端刪除。
       // 開放本人刪除屬放寬，需站長授權（T-015 取代 5d3afd302 的「本人可刪」）。
       allow delete: if false;
@@ -31,22 +36,22 @@ service firebase.storage {
       // （取代原「登入即可 create, update」，2026-11-13 健檢 A3-01）。
       // 上傳到已存在的物件在 emulator 實測走 create 而不是 update，所以要用 resource == null 擋覆寫；
       // update（只改 metadata）一併關閉。
-      allow create: if request.auth != null
+      allow create: if reviewOk() && (request.auth != null
         && resource == null
         && !isSecondaryIdentityUpload()
-        && isImageUpload();
+        && isImageUpload());
       allow update: if false;
       allow delete: if false;
     }
 
     // 補充規則 PDF 暫存：只限本人新建、PDF、< 10 MB、檔名 20 碼英數＋.pdf、不可覆寫；其餘全關（伺服器 addRulesFile 檢查後搬正並刪除）。
     match /uploads/pdf/{uid}/{fileName} {
-      allow create: if request.auth != null
+      allow create: if reviewOk() && (request.auth != null
         && request.auth.uid == uid
         && resource == null
         && fileName.matches('[A-Za-z0-9]{20}[.]pdf')
         && request.resource.size < 10 * 1024 * 1024
-        && request.resource.contentType == 'application/pdf';
+        && request.resource.contentType == 'application/pdf');
       allow get, list, update, delete: if false;
     }
 
