@@ -1521,8 +1521,8 @@
       "id": "main.teams.groups",
       "db": "main",
       "path": "teams/{teamId}/groups/{groupId}",
-      "action": "pending_decision",
-      "basis": "unverified",
+      "action": "none",
+      "basis": "auto",
       "decisionRef": null,
       "rules": [
         {
@@ -1531,9 +1531,9 @@
         }
       ],
       "query": {
-        "kind": "uncounted"
+        "kind": "none"
       },
-      "note": "舊站教學分組，欄位未查到（card-2 第九節第 1 項）；未查證前所有計畫不可執行"
+      "note": "3a W3 查證：只有分組名、說明、年齡、時段等，無 uid（js/firebase-crud.js createEduGroup）；成員關係存在 students.groupIds"
     },
     {
       "id": "main.teams.subgroups.member",
@@ -1951,8 +1951,8 @@
       "id": "main.tournaments.entries",
       "db": "main",
       "path": "tournaments/*/entries/{teamId}",
-      "action": "pending_decision",
-      "basis": "unverified",
+      "action": "anonymize_author",
+      "basis": "owner_decision",
       "decisionRef": null,
       "rules": [
         {
@@ -1961,9 +1961,37 @@
         }
       ],
       "query": {
-        "kind": "uncounted"
+        "kind": "query",
+        "collection": "entries",
+        "group": true,
+        "where": [
+          {
+            "field": "approvedByUid",
+            "op": "==",
+            "value": "{uid}"
+          }
+        ]
       },
-      "note": "除文件 ID 外欄位未查到（card-2 第九節第 2 項）"
+      "note": "3a W3 查證：approvedByUid／approvedByName 為核准者（functions/index.js createTournament、reviewFriendlyTournamentApplication）；D3 已結束者匿名保留；collectionGroup entries 也含其他同名子集合，結果依路徑過濾",
+      "anonScope": "record"
+    },
+    {
+      "id": "main.tournaments.entries-roster",
+      "db": "main",
+      "path": "tournaments/*/entries/{teamId}.memberRoster[]",
+      "action": "remove_reference",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "tournaments/{tournamentId}/entries/{teamId}"
+        }
+      ],
+      "query": {
+        "kind": "scan"
+      },
+      "note": "3a W3 查證：前端 upsertTournamentEntry 可把 memberRoster[]（uid、name）寫進 entry（js/firebase-crud.js），目前沒有畫面呼叫；物件陣列無法查詢，只能掃描"
     },
     {
       "id": "main.tournaments.entry-members",
@@ -4291,14 +4319,14 @@
       "id": "main.ops-monitor",
       "db": "main",
       "path": "opsMonitorState／opsMonitorConfig",
-      "action": "pending_decision",
-      "basis": "unverified",
+      "action": "auto_expire",
+      "basis": "auto",
       "decisionRef": null,
       "rules": [],
       "query": {
         "kind": "uncounted"
       },
-      "note": "Rules 外；欄位未查到（card-2 第九節第 7 項）"
+      "note": "3a W3 查證：opsMonitorState.recentErrors[].uid 是最近一個監看視窗的錯誤樣本，每次檢查整欄重寫（functions/index.js recentErrors: errors.slice(0, 10)），自然汰換；config.smokeUid 是站方設定的測試帳號；opsMonitorConfig 無程式寫入"
     },
     {
       "id": "storage.identity-avatar",
@@ -4537,8 +4565,8 @@
       "id": "cp.summary",
       "db": "cp",
       "path": "competitions/{cid}/summary/{shardId}",
-      "action": "pending_decision",
-      "basis": "unverified",
+      "action": "none",
+      "basis": "auto",
       "decisionRef": null,
       "rules": [
         {
@@ -4547,9 +4575,9 @@
         }
       ],
       "query": {
-        "kind": "uncounted"
+        "kind": "none"
       },
-      "note": "是否含球員名未查到（card-2 第九節第 6 項）"
+      "note": "3a W3 查證：只有場次、比分、隊名與隊徽（functions-cp/src/cp/summary.ts 白名單投影），無 uid、無球員名"
     },
     {
       "id": "cp.stats",
@@ -4843,8 +4871,8 @@
       "id": "cp.clubs.members",
       "db": "cp",
       "path": "cpClubs/{teamId}/members/{memberUid}",
-      "action": "pending_decision",
-      "basis": "unverified",
+      "action": "none",
+      "basis": "auto",
       "decisionRef": null,
       "rules": [
         {
@@ -4853,9 +4881,9 @@
         }
       ],
       "query": {
-        "kind": "uncounted"
+        "kind": "none"
       },
-      "note": "寫入者未查到（card-2 第九節第 9 項）"
+      "note": "3a W3 查證：從沒有程式寫入（functions-cp/src/cp/context.ts、main-profile.ts 註明，顧問 §3.839；成員改看主站 users.teamIds）；Rules 全拒"
     },
     {
       "id": "cp.host-quota",

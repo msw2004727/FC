@@ -120,7 +120,7 @@ describe("位置表 meta 與載入", () => {
     }
   });
 
-  test("計畫層：未查證列擋執行、殘留掃描涵蓋所有非排除位置", () => {
+  test("計畫層：沒有未查證列、殘留掃描涵蓋所有非排除位置", () => {
     const planTable = toPlanTable(json);
     const counts = {};
     for (const entry of planTable.entries) counts[entry.id] = 0;
@@ -136,15 +136,10 @@ describe("位置表 meta 與載入", () => {
     });
 
     expect(result.ok).toBe(true);
-    expect(result.plan.blockingReasons).toEqual(["pending_decision"]);
-    const pendingIds = result.plan.summary.pendingDecisions.map((item) => item.locationId).sort();
-    expect(pendingIds).toEqual([
-      "cp.clubs.members",
-      "cp.summary",
-      "main.ops-monitor",
-      "main.teams.groups",
-      "main.tournaments.entries",
-    ]);
+    // 3a W3：原 5 個未查證位置已由唯讀查證結案，全 0 快照下沒有任何阻擋項。
+    expect(result.plan.blockingReasons).toEqual([]);
+    expect(result.plan.summary.pendingDecisions).toEqual([]);
+    expect(json.entries.filter((entry) => entry.basis === "unverified")).toEqual([]);
 
     const scanStep = result.plan.steps.find((step) => step.type === STEP_TYPES.RESIDUAL_SCAN);
     expect(scanStep).toBeDefined();
