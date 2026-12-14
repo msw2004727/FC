@@ -2,6 +2,7 @@
 const crypto = require("crypto");
 const catalog = require("./sport-catalog");
 const validate = require("./web-push-validate");
+const { isEventBlockedForCaller } = require("./registration-guards");
 
 const NEW_EVENT_PENDING_COLLECTION = "newEventPending";
 const SPORT_NEW_EVENT_DAILY_COLLECTION = "sportNewEventDaily";
@@ -75,16 +76,29 @@ function userMatchesCities(userRegion, citySet) {
   return citySet.has(c);
 }
 
-/**
- * 新活動通知的收件候選人（推播與每日站內信摘要共用）：個人開關未關、不是建立者、縣市相符。
- * users 為 fetchFavSportUsers 回傳的 { uid, region, notify }；保留輸入順序。
- */
-function selectNewEventCandidates({ ev, users, citySet }) {
+function baseCandidates({ ev, users, citySet }) {
   const creatorUid = ev && ev.creatorUid;
   const list = Array.isArray(users) ? users : [];
   return list
     .filter((user) => user.notify && user.uid !== creatorUid && userMatchesCities(user.region, citySet))
     .map((user) => user.uid);
+}
+
+/**
+ * 新活動通知的收件候選人（推播與每日站內信摘要共用）：個人開關未關、不是建立者、縣市相符，
+ * 而且看得到這場活動（與 registration-guards.isEventBlockedForCaller 同一判斷）。
+ * registrations 為該活動全部報名；只有 blockedCandidateUids 不為空時才需要讀，其餘情況傳 [] 即可。保留輸入順序。
+ */
+function selectNewEventCandidates({ ev, users, citySet, registrations }) {
+  const regs = Array.isArray(registrations) ? registrations : [];
+  return baseCandidates({ ev, users, citySet }).filter((uid) => !isEventBlockedForCaller(ev, uid, regs));
+}
+
+/** 其他條件都符合、且在活動 blockedUids 內的候選人；回傳空陣列表示不必讀報名名單。 */
+function blockedCandidateUids({ ev, users, citySet }) {
+  const blocked = new Set(Array.isArray(ev && ev.blockedUids) ? ev.blockedUids : []);
+  if (blocked.size === 0) return [];
+  return baseCandidates({ ev, users, citySet }).filter((uid) => blocked.has(uid));
 }
 
 function formatStartLabel(startMs) {
@@ -140,6 +154,7 @@ module.exports = {
   resolveTargetCities,
   userMatchesCities,
   selectNewEventCandidates,
+  blockedCandidateUids,
   formatStartLabel,
   buildNewEventNotice,
   queueIdOf,

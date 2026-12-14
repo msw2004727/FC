@@ -1173,6 +1173,149 @@ describe("F3b 接線與設定", () => {
     expect(/enqueueLine|linePushQueue|pushMessage|LINE_CHANNEL/.test(texts)).toBe(false);
     expect(/require\(["']web-push["']\)/.test(texts)).toBe(false);
   });
+
+  describe("通知收件人與活動可見性一致", () => {
+    function wrapDb(fake, { failRegistrations = false } = {}) {
+      const registrationsReads = [];
+      const db = {
+        ...fake.db,
+        collection(name) {
+          const col = fake.db.collection(name);
+          if (name !== "events") return col;
+          return {
+            ...col,
+            doc(id) {
+              const doc = col.doc(id);
+              return {
+                ...doc,
+                collection(sub) {
+                  const subCol = doc.collection(sub);
+                  if (sub !== "registrations") return subCol;
+                  registrationsReads.push(`${name}/${id}/${sub}`);
+                  if (!failRegistrations) return subCol;
+                  const failing = { get: async () => { throw { code: 14 }; } };
+                  return { ...subCol, ...failing, select: () => failing };
+                },
+              };
+            },
+          };
+        },
+      };
+      return { db, registrationsReads };
+    }
+
+    test("T-NE-V1 在 blockedUids 且沒有任何報名紀錄的人不入列", async () => {
+      const seed = { "webPushControl/sender": controlSeed() };
+      withEvent(seed, "ce_1", { blockedUids: [U1] });
+      withPending(seed, "ce_1");
+      withUser(seed, U1);
+      withUser(seed, U2);
+      withSub(seed, U1, 1);
+      withSub(seed, U2, 2);
+      const fake = createFakeFirestore(seed);
+      await runDispatch(fake);
+      expect(queueDocs(fake).map((doc) => doc.id)).toEqual([queueIdFor(U2)]);
+    });
+
+    test("T-NE-V2 在 blockedUids 但有報名紀錄（含 cancelled）的人照常入列", async () => {
+      const seed = { "webPushControl/sender": controlSeed() };
+      withEvent(seed, "ce_1", { blockedUids: [U1, U2, U3] });
+      withPending(seed, "ce_1");
+      withUser(seed, U1);
+      withUser(seed, U2);
+      withUser(seed, U3);
+      withSub(seed, U1, 1);
+      withSub(seed, U2, 2);
+      withSub(seed, U3, 3);
+      put(seed, "events/ce_1/registrations/r1", { userId: U1, status: "cancelled" });
+      put(seed, "events/ce_1/registrations/r2", { uid: U2, status: "removed" });
+      put(seed, "events/ce_1/registrations/r3", { userId: "Uother", courseOwnerUids: [U3], status: "confirmed" });
+      const fake = createFakeFirestore(seed);
+      await runDispatch(fake);
+      const ids = queueDocs(fake).map((doc) => doc.id);
+      expect(ids.sort()).toEqual([queueIdFor(U1), queueIdFor(U2), queueIdFor(U3)].sort());
+    });
+
+    test("T-NE-V3 blockedUids 空或與候選人沒有交集時不讀報名名單", async () => {
+      const seed1 = { "webPushControl/sender": controlSeed() };
+      withEvent(seed1, "ce_1", {});
+      withPending(seed1, "ce_1");
+      withUser(seed1, U1);
+      withSub(seed1, U1, 1);
+      const fake1 = createFakeFirestore(seed1);
+      const wrapped1 = wrapDb(fake1);
+      await runDispatch(fake1, { db: wrapped1.db });
+      expect(wrapped1.registrationsReads).toEqual([]);
+      expect(queueDocs(fake1).map((doc) => doc.id)).toEqual([queueIdFor(U1)]);
+
+      const seed2 = { "webPushControl/sender": controlSeed() };
+      withEvent(seed2, "ce_1", { blockedUids: [U4] });
+      withPending(seed2, "ce_1");
+      withUser(seed2, U1);
+      withUser(seed2, U4, { region: "高雄市" });
+      withSub(seed2, U1, 2);
+      const fake2 = createFakeFirestore(seed2);
+      const wrapped2 = wrapDb(fake2);
+      await runDispatch(fake2, { db: wrapped2.db });
+      expect(wrapped2.registrationsReads).toEqual([]);
+      expect(queueDocs(fake2).map((doc) => doc.id)).toEqual([queueIdFor(U1)]);
+    });
+
+    test("T-NE-V4 被擋的人沒有訂閱也不影響其他人", async () => {
+      const seed = { "webPushControl/sender": controlSeed() };
+      withEvent(seed, "ce_1", { blockedUids: [U2] });
+      withPending(seed, "ce_1");
+      withUser(seed, U1);
+      withUser(seed, U2);
+      withSub(seed, U1, 1);
+      const fake = createFakeFirestore(seed);
+      await runDispatch(fake);
+      expect(queueDocs(fake).map((doc) => doc.id)).toEqual([queueIdFor(U1)]);
+    });
+
+    test("T-NE-V5 讀報名名單失敗：該活動不入列、待處理留著、記 error stage registrations_read", async () => {
+      const seed = { "webPushControl/sender": controlSeed() };
+      withEvent(seed, "ce_1", { blockedUids: [U1] });
+      withPending(seed, "ce_1");
+      withUser(seed, U1);
+      withSub(seed, U1, 1);
+      const fake = createFakeFirestore(seed);
+      const wrapped = wrapDb(fake, { failRegistrations: true });
+      const { logs } = await runDispatch(fake, { db: wrapped.db });
+      expect(queueDocs(fake)).toEqual([]);
+      expect(fake.has("newEventPending/ce_1")).toBe(true);
+      const errorLog = logs.find((entry) => entry.level === "error"
+        && entry.fields && entry.fields.stage === "registrations_read");
+      expect(errorLog).toBeTruthy();
+      expect(errorLog.fields).toEqual({ stage: "registrations_read", code: "14" });
+    });
+
+    test("T-NE-V6 core.selectNewEventCandidates／blockedCandidateUids 純函式", () => {
+      const users = [
+        { uid: U1, region: "台北市", notify: true },
+        { uid: U2, region: "高雄市", notify: true },
+        { uid: U3, region: "台北市", notify: false },
+        { uid: HOST, region: "台北市", notify: true },
+        { uid: U4, region: "台北市", notify: true },
+        { uid: U5, region: "台北市", notify: true },
+        { uid: U6, region: "台北市", notify: true },
+        { uid: U7, region: "台北市", notify: true },
+      ];
+      const evData = { creatorUid: HOST, blockedUids: [U1, U4, U5, U6, U8] };
+      const citySet = new Set(["台北市"]);
+      const registrations = [
+        { userId: U1 },
+        { uid: U4 },
+        { courseOwnerUids: [U5] },
+      ];
+      expect(core.blockedCandidateUids({ ev: evData, users, citySet })).toEqual([U1, U4, U5, U6]);
+      expect(core.selectNewEventCandidates({ ev: evData, users, citySet, registrations }))
+        .toEqual([U1, U4, U5, U7]);
+      expect(core.selectNewEventCandidates({ ev: evData, users, citySet, registrations: [] }))
+        .toEqual([U7]);
+      expect(core.blockedCandidateUids({ ev: { creatorUid: HOST }, users, citySet })).toEqual([]);
+    });
+  });
 });
 
 describe("顧問 §3.803 條件", () => {

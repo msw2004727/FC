@@ -490,11 +490,29 @@ if (WRITE) {
 const t = WRITE ? test.skip : test;
 const baseline = WRITE ? null : JSON.parse(fs.readFileSync(FIXTURE, "utf8"));
 
+// 收件人與活動可見性一致之後，只有「blockedUids 命中且無任何報名紀錄」的情境與基準不同；差異逐項寫在這裡，
+// 基準檔本身不改（S09 有報名紀錄、S10 無交集，必須仍與基準逐字相同）。
+const EXPECTED_CHANGES = {
+  S08_block_hit: (base) => {
+    const next = JSON.parse(JSON.stringify(base));
+    next.candidatesChecked = [["U3"]];
+    next.queued = base.queued.filter((item) => item.recipient === "U3");
+    next.runLog.queued = 1;
+    next.expanded = [{ ...base.expanded[0], candidates: 1, recipients: 1, queued: 1 }];
+    return next;
+  },
+};
+
 t.each(Object.keys(SCENARIOS))("快照一致：%s", async (name) => {
   const scenario = SCENARIOS[name];
   const options = scenario.nowMs === undefined ? {} : { nowMs: scenario.nowMs };
   const actual = await runScenario(scenario.seed(), options);
-  expect(actual).toEqual(baseline[name]);
+  const expected = EXPECTED_CHANGES[name] ? EXPECTED_CHANGES[name](baseline[name]) : baseline[name];
+  expect(actual).toEqual(expected);
+});
+
+t("與基準不同的情境只有 S08_block_hit", () => {
+  expect(Object.keys(EXPECTED_CHANGES)).toEqual(["S08_block_hit"]);
 });
 
 t("基準檔情境鍵集合一致", () => {

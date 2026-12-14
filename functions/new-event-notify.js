@@ -280,7 +280,13 @@ function createDispatchNewEventNoticesHandler({ db, FieldValue, logger, now = ()
         }
 
         const citySet = new Set(remaining);
-        const candidates = core.selectNewEventCandidates({ ev, users, citySet });
+        let candidates;
+        try {
+          ({ candidates } = await audience.resolveEventCandidates(db, { eventDocId: item.id, ev, users, citySet }));
+        } catch (error) {
+          logError("registrations_read", error);
+          continue;
+        }
 
         const chunks = [];
         for (let i = 0; i < candidates.length; i += core.SUBSCRIPTION_IN_CHUNK) {
