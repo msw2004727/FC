@@ -431,6 +431,15 @@ describe("執行中與完成", () => {
     expect(run(m, { type: EVENTS.MANUAL_RESUME }, EXEC_T).record).toEqual(EXECUTING);
   });
 
+  test("續跑不重置計時：隔 20 天續跑，requestedAt、executionStartedAt、摘要與各期限不變（§3.1771）", () => {
+    const m = run(EXECUTING, { type: EVENTS.STEP_FAILED }, EXEC_T).record;
+    const later = EXEC_T + 20 * DAY_MS;
+    const r = run(m, { type: EVENTS.MANUAL_RESUME }, later);
+    expect(r.ok).toBe(true);
+    expect(r.record).toEqual(EXECUTING);
+    expect(getDeadlines(r.record)).toEqual(getDeadlines(EXECUTING));
+  });
+
   test("殘留為零 → 完成；殘留不為零 → 需人工；殘留筆數不合法 → 拒絕", () => {
     const done = run(EXECUTING, { type: EVENTS.EXECUTION_FINISHED, residualCount: 0 }, EXEC_T);
     expect(done.outcome).toBe(OUTCOMES.COMPLETED);

@@ -653,7 +653,7 @@ describe("站長後台 Callable：confirm", () => {
   });
 
   test("ADMIN_ACTIONS 與 CONFIRM_ROLES 內容正確且凍結", () => {
-    expect(ADMIN_ACTIONS).toEqual(["dryRun", "confirm", "cancel"]);
+    expect(ADMIN_ACTIONS).toEqual(["dryRun", "confirm", "cancel", "resume"]);
     expect(CONFIRM_ROLES).toEqual(["super_admin"]);
     expect(Object.isFrozen(ADMIN_ACTIONS)).toBe(true);
     expect(Object.isFrozen(CONFIRM_ROLES)).toBe(true);

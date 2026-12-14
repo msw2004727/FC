@@ -1,7 +1,7 @@
 "use strict";
 
 /**
- * 站長後台 Callable 核心（W2）。提供 dryRun 與 confirm。
+ * 站長後台 Callable 核心（W2）。提供 dryRun、confirm、cancel、resume。
  * 冷啟動規則：模組頂層只 require crypto 與 account-deletion-config；其他模組在第一次呼叫時才載入。
  */
 
@@ -21,7 +21,7 @@ const ACCOUNT_DELETION_ADMIN_OPTIONS = Object.freeze({
 });
 
 const WRITE_LIMIT = 5000;
-const ADMIN_ACTIONS = Object.freeze(["dryRun", "confirm", "cancel"]);
+const ADMIN_ACTIONS = Object.freeze(["dryRun", "confirm", "cancel", "resume"]);
 const READ_ROLES = Object.freeze(["admin", "super_admin"]);
 const CONFIRM_ROLES = Object.freeze(["super_admin"]);
 const PRIVILEGED_TARGET_ROLES = Object.freeze(["admin", "super_admin"]);
@@ -53,6 +53,11 @@ const ERROR_CODES = Object.freeze({
   CANCEL_FAILED: "CANCEL_FAILED",
   CANCEL_REASON_INVALID: "CANCEL_REASON_INVALID",
   CANCEL_NO_SNAPSHOT: "CANCEL_NO_SNAPSHOT",
+  RESUME_NOT_ALLOWED: "RESUME_NOT_ALLOWED",
+  RESUME_LEASED: "RESUME_LEASED",
+  RESUME_UNAVAILABLE: "RESUME_UNAVAILABLE",
+  RESUME_FAILED: "RESUME_FAILED",
+  RESUME_REASON_INVALID: "RESUME_REASON_INVALID",
 });
 
 const CANCEL_REASON_LABELS = Object.freeze({
@@ -95,6 +100,7 @@ function loadModules() {
     validateRecord: state.validateRecord,
     transition: state.transition,
     isValidRestoreSnapshot: execute.isValidRestoreSnapshot,
+    createAccountDeletionExecutor: execute.createAccountDeletionExecutor,
     EXEC_CURSORS: execute.EXEC_CURSORS,
     EXEC_LEASE_MS: execute.EXEC_LEASE_MS,
     OWNER_CANCEL_LEASE_HOLDER: execute.OWNER_CANCEL_LEASE_HOLDER,
@@ -124,6 +130,20 @@ function createAccountDeletionAdminHandler(deps = {}) {
   const loadTable = typeof deps.loadTable === "function"
     ? deps.loadTable
     : () => loadModules().loadLocationTable();
+  const injectedExecuteOne = typeof deps.executeOne === "function" ? deps.executeOne : null;
+  let cachedExecuteOne = injectedExecuteOne;
+  function getExecuteOne(mods) {
+    if (cachedExecuteOne === null) {
+      cachedExecuteOne = mods.createAccountDeletionExecutor({
+        db,
+        authAdmin: getAuth(),
+        FieldValue,
+        logger: log,
+        now,
+      });
+    }
+    return cachedExecuteOne;
+  }
 
   async function handleCancel({ request, caseId, uid, reqRef, record, mods }) {
     if (!FieldValue || typeof writeAudit !== "function") {
@@ -613,6 +633,183 @@ function createAccountDeletionAdminHandler(deps = {}) {
     throw new HttpsError("failed-precondition", ERROR_CODES.CANCEL_NOT_ALLOWED);
   }
 
+  async function handleResume({ request, caseId, reqRef, record, mods, enabled, seedCommitment }) {
+    if (!FieldValue || typeof writeAudit !== "function") {
+      throw new HttpsError("internal", ERROR_CODES.RESUME_UNAVAILABLE);
+    }
+
+    const nowMs = now();
+    const actorUid = request.auth.uid;
+    const resumeReasonCode = request.data.reasonCode;
+
+    if (!(record.state === "manual_review" && record.manualFrom === "executing")) {
+      throw new HttpsError("failed-precondition", ERROR_CODES.RESUME_NOT_ALLOWED);
+    }
+
+    let txResult;
+    try {
+      txResult = await db.runTransaction(async (tx) => {
+        const snap = await tx.get(reqRef);
+        if (!snap || snap.exists !== true) {
+          return { reason: "request_changed" };
+        }
+        const fresh = snap.data() || {};
+        if (fresh.caseId !== caseId || fresh.seedCommitment !== seedCommitment) {
+          return { reason: "request_changed" };
+        }
+        if (!(fresh.state === "manual_review" && fresh.manualFrom === "executing")) {
+          return { error: ERROR_CODES.RESUME_NOT_ALLOWED };
+        }
+
+        const cursor = fresh.execCursor || mods.EXEC_CURSORS.STEP1_LOCKOUT;
+        if (cursor !== mods.EXEC_CURSORS.STEP1_LOCKOUT
+          && cursor !== mods.EXEC_CURSORS.STEP2_WAIT
+          && cursor !== mods.EXEC_CURSORS.STEP3_READY) {
+          return { error: ERROR_CODES.RESUME_NOT_ALLOWED };
+        }
+
+        // 總開關關閉時唯一例外是步驟 ① 且沒有還原快照，續跑只做步驟 ①；排程在開關關閉時不執行，所以不會越過步驟 ①，站長接著可以取消。顧問 §3.1771
+        if (enabled !== true
+          && !(cursor === mods.EXEC_CURSORS.STEP1_LOCKOUT && fresh.lockoutRestore === undefined)) {
+          return { error: ERROR_CODES.ACCOUNT_DELETION_DISABLED };
+        }
+
+        if (Number.isSafeInteger(fresh.leaseUntil)
+          && fresh.leaseUntil > nowMs - CANCEL_LEASE_GRACE_MS) {
+          return { error: ERROR_CODES.RESUME_LEASED };
+        }
+
+        const freshRecord = {};
+        for (const key of mods.RECORD_KEYS) freshRecord[key] = fresh[key];
+        const tr = mods.transition({
+          record: freshRecord,
+          event: { type: "manual_resume" },
+          nowMs,
+        });
+        if (tr.ok !== true) {
+          return { error: ERROR_CODES.RESUME_NOT_ALLOWED };
+        }
+
+        const updates = {};
+        for (const key of mods.RECORD_KEYS) updates[key] = tr.record[key];
+        updates.resumedBy = actorUid;
+        updates.resumedAt = nowMs;
+        updates.resumeReasonCode = resumeReasonCode;
+        updates.resumeCursor = cursor;
+        updates.cancelBlockedReason = FieldValue.delete();
+        updates.leaseUntil = FieldValue.delete();
+        updates.leaseHolder = FieldValue.delete();
+        tx.update(reqRef, updates);
+        return { ok: true, cursor };
+      });
+    } catch (error) {
+      log.error("[accountDeletionAdmin] resume failed", {
+        caseId,
+        code: error && error.code !== undefined ? error.code : null,
+      });
+      throw new HttpsError("internal", ERROR_CODES.RESUME_FAILED);
+    }
+
+    if (txResult && txResult.reason === "request_changed") {
+      return {
+        caseId,
+        action: "resume",
+        resumed: false,
+        reason: "request_changed",
+        state: record.state,
+      };
+    }
+    if (txResult && txResult.error === ERROR_CODES.RESUME_LEASED) {
+      throw new HttpsError("failed-precondition", ERROR_CODES.RESUME_LEASED, { message: "處理中，請稍後再試" });
+    }
+    if (txResult && txResult.error) {
+      throw new HttpsError("failed-precondition", txResult.error);
+    }
+
+    const cursor = txResult.cursor;
+
+    try {
+      await writeAudit({
+        action: "admin_user_edit",
+        targetType: "system",
+        targetId: caseId,
+        result: "success",
+        meta: {
+          reasonCode: resumeReasonCode,
+          statusFrom: "manual_review",
+          statusTo: "executing",
+          actorUid,
+          resumedAt: nowMs,
+          resumeCursor: cursor,
+        },
+        actorUid,
+      });
+    } catch (error) {
+      log.warn("[accountDeletionAdmin] resume audit failed", {
+        caseId,
+        code: error && error.code !== undefined ? error.code : null,
+      });
+    }
+
+    let execOutcome = null;
+    if (cursor === mods.EXEC_CURSORS.STEP1_LOCKOUT) {
+      // 步驟 ① 當場跑，總開關關閉時也只會跑到步驟 ①；執行器自己取租約，與排程互斥。
+      try {
+        const executeOne = getExecuteOne(mods);
+        execOutcome = await executeOne(reqRef);
+      } catch (error) {
+        execOutcome = "failed";
+        log.error("[accountDeletionAdmin] resume execute failed", {
+          caseId,
+          code: error && error.code !== undefined ? error.code : null,
+        });
+      }
+    }
+
+    let stateAfter = null;
+    let cursorAfter = null;
+    let cancellable = false;
+    try {
+      const snap = await reqRef.get();
+      const after = snap && snap.exists === true ? (snap.data() || {}) : {};
+      stateAfter = after.state !== undefined ? after.state : null;
+      cursorAfter = after.execCursor || mods.EXEC_CURSORS.STEP1_LOCKOUT;
+      const execStarted = stateAfter === "executing"
+        || (stateAfter === "manual_review" && after.manualFrom === "executing");
+      const validRestore = mods.isValidRestoreSnapshot(after.lockoutRestore);
+      cancellable = execStarted && (
+        (cursorAfter === mods.EXEC_CURSORS.STEP2_WAIT && validRestore)
+        || (cursorAfter === mods.EXEC_CURSORS.STEP1_LOCKOUT
+          && (validRestore || (stateAfter === "executing" && after.lockoutRestore === undefined))));
+    } catch (error) {
+      stateAfter = null;
+      cursorAfter = null;
+      cancellable = false;
+      log.warn("[accountDeletionAdmin] resume reread failed", {
+        caseId,
+        code: error && error.code !== undefined ? error.code : null,
+      });
+    }
+
+    log.info("[accountDeletionAdmin] resume", {
+      caseId,
+      resumeCursor: cursor,
+      execOutcome,
+      cancellable,
+    });
+
+    return {
+      caseId,
+      action: "resume",
+      resumed: true,
+      resumeCursor: cursor,
+      execOutcome,
+      state: stateAfter,
+      execCursor: cursorAfter,
+      cancellable,
+    };
+  }
+
   return async function handle(request) {
     if (!request || !request.auth) {
       throw new HttpsError("unauthenticated", ERROR_CODES.UNAUTHENTICATED);
@@ -629,7 +826,7 @@ function createAccountDeletionAdminHandler(deps = {}) {
       throw new HttpsError("invalid-argument", ERROR_CODES.UNKNOWN_ACTION);
     }
 
-    if ((data.action === "confirm" || data.action === "cancel")
+    if ((data.action === "confirm" || data.action === "cancel" || data.action === "resume")
       && !CONFIRM_ROLES.includes(callerRole)) {
       throw new HttpsError("permission-denied", ERROR_CODES.OWNER_ONLY);
     }
@@ -641,10 +838,16 @@ function createAccountDeletionAdminHandler(deps = {}) {
       || !Object.prototype.hasOwnProperty.call(CANCEL_REASON_LABELS, data.reasonCode))) {
       throw new HttpsError("invalid-argument", ERROR_CODES.CANCEL_REASON_INVALID);
     }
+    if (data.action === "resume" && (typeof data.reasonCode !== "string"
+      || !Object.prototype.hasOwnProperty.call(CANCEL_REASON_LABELS, data.reasonCode))) {
+      throw new HttpsError("invalid-argument", ERROR_CODES.RESUME_REASON_INVALID);
+    }
 
+    let enabled = null;
     if (data.action !== "cancel") {
-      const enabled = await readAccountDeletionEnabled(db);
-      if (enabled !== true) {
+      enabled = await readAccountDeletionEnabled(db);
+      // 卡 G（顧問 §3.1771）：resume 在總開關關閉時有唯一例外（游標在步驟 ① 且沒有還原快照），要讀到申請文件才能判斷，交給 handleResume
+      if (enabled !== true && data.action !== "resume") {
         throw new HttpsError("failed-precondition", ERROR_CODES.ACCOUNT_DELETION_DISABLED);
       }
     }
@@ -689,6 +892,9 @@ function createAccountDeletionAdminHandler(deps = {}) {
 
     if (data.action === "cancel") {
       return handleCancel({ request, caseId, uid, reqRef, record, mods });
+    }
+    if (data.action === "resume") {
+      return handleResume({ request, caseId, reqRef, record, mods, enabled: enabled === true, seedCommitment });
     }
 
     const state = record.state;

@@ -1302,3 +1302,372 @@ describe("account-deletion-admin cancel", () => {
     expect(JSON.stringify(calls)).not.toContain(UID);
   });
 });
+
+const { createAccountDeletionTickHandler } = require("../../functions/account-deletion-tick");
+
+function callResume(handler, role = "super_admin", extra = { reasonCode: "system_error" }) {
+  return handler({
+    auth: { uid: CALLER_UID, token: { role } },
+    data: { action: "resume", caseId: CASE_ID, ...extra },
+  });
+}
+
+function makeManual(overrides = {}) {
+  return makeRecord({ state: "manual_review", manualFrom: "executing", cancelBlockedReason: "x", ...overrides });
+}
+
+describe("account-deletion-admin resume（卡 G，顧問 §3.1771）", () => {
+  test("步驟 ① 沒有快照、開關開：續跑當場跑完步驟 ① 並寫入稽核", async () => {
+    const env = makeEnv({
+      request: makeManual({ execCursor: "step1_lockout" }),
+      authUser: { disabled: false, customClaims: { role: "coach" } },
+      hasGrants: true,
+      grants: { permissions: ["event.create"], enabled: true },
+      user: { displayName: "Alice", accountDeletionPending: true },
+    });
+    const before = env.db.snapshot(REQUEST_PATH).data();
+    const result = await callResume(env.handler);
+    expect(result).toMatchObject({
+      resumed: true,
+      resumeCursor: "step1_lockout",
+      execOutcome: EXEC_OUTCOMES.LOCKOUT_DONE,
+      state: "executing",
+      execCursor: "step2_wait",
+      cancellable: true,
+    });
+    expect(env.auth.users.get(UID).disabled).toBe(true);
+    const data = env.db.snapshot(REQUEST_PATH).data();
+    expect(data.resumedBy).toBe(CALLER_UID);
+    expect(data.resumedAt).toBe(NOW);
+    expect(data.resumeReasonCode).toBe("system_error");
+    expect(data.resumeCursor).toBe("step1_lockout");
+    expect(data.cancelBlockedReason).toBeUndefined();
+    expect(data.requestedAt).toBe(before.requestedAt);
+    expect(data.executionStartedAt).toBe(before.executionStartedAt);
+    expect(data.lockoutRestore).toBeDefined();
+    const success = env.writeAudit.mock.calls.filter((call) => call[0].result === "success");
+    expect(success).toHaveLength(1);
+    expect(success[0][0].meta).toEqual({
+      reasonCode: "system_error",
+      statusFrom: "manual_review",
+      statusTo: "executing",
+      actorUid: CALLER_UID,
+      resumedAt: NOW,
+      resumeCursor: "step1_lockout",
+    });
+  });
+
+  test("總開關關閉的唯一例外：步驟 ① 無快照可續跑，排程停用，之後可取消還原", async () => {
+    const env = makeEnv({
+      request: makeManual({ execCursor: "step1_lockout" }),
+      authUser: { disabled: false, customClaims: { role: "coach" } },
+      hasGrants: true,
+      grants: { permissions: ["event.create"], enabled: true },
+      user: { displayName: "Alice", accountDeletionPending: true },
+    });
+    env.db.setByPath(CONFIG_PATH, { enabled: false });
+
+    const result = await callResume(env.handler);
+    expect(result).toMatchObject({
+      execOutcome: EXEC_OUTCOMES.LOCKOUT_DONE,
+      execCursor: "step2_wait",
+      cancellable: true,
+    });
+
+    env.clock.now += 2 * HOUR_MS;
+    const before = env.db.snapshot(REQUEST_PATH).data();
+    const tick = createAccountDeletionTickHandler({
+      db: env.db,
+      FieldPath: { documentId: () => "__name__" },
+      logger: env.logger,
+      now: () => env.clock.now,
+      executeOne: env.executor,
+      loadTable: () => loadLocationTable(),
+      collectSnapshot: async () => ({ counts: {} }),
+    });
+    const tickResult = await tick();
+    expect(tickResult).toEqual({ skipped: "disabled" });
+    expect(env.db.snapshot(REQUEST_PATH).data()).toEqual(before);
+
+    const cancelled = await callCancel(env.handler);
+    expect(cancelled).toMatchObject({ cancelled: true, state: "withdrawn", restored: true });
+    expect(env.auth.users.get(UID)).toEqual({ disabled: false, customClaims: { role: "coach" } });
+    expect(env.db.snapshot(GRANTS_PATH).data()).toEqual({ permissions: ["event.create"], enabled: true });
+  });
+
+  test.each([
+    ["步驟 ① 已有快照", { execCursor: "step1_lockout", lockoutRestore: makeRestoreSnapshot() }],
+    ["步驟 ②", { execCursor: "step2_wait", lockoutDoneAt: NOW - HOUR_MS, lockoutRestore: makeRestoreSnapshot() }],
+    ["步驟 ③", { execCursor: "step3_ready", lockoutDoneAt: NOW - HOUR_MS, lockoutRestore: makeRestoreSnapshot() }],
+  ])("總開關關閉時，%s 一律拒絕且文件不變", async (_label, overrides) => {
+    const env = makeEnv({
+      request: makeManual(overrides),
+      authUser: { disabled: false, customClaims: { role: "coach" } },
+    });
+    env.db.setByPath(CONFIG_PATH, { enabled: false });
+    const before = env.db.snapshot(REQUEST_PATH).data();
+
+    await expect(callResume(env.handler)).rejects.toMatchObject({
+      code: "failed-precondition",
+      message: ERROR_CODES.ACCOUNT_DELETION_DISABLED,
+    });
+    expect(env.db.snapshot(REQUEST_PATH).data()).toEqual(before);
+    expect(env.auth.updateUser).not.toHaveBeenCalled();
+  });
+
+  test("開關開、步驟 ② 有快照：續跑成功但不呼叫 Auth", async () => {
+    const env = makeEnv({
+      request: makeManual({
+        execCursor: "step2_wait",
+        lockoutDoneAt: NOW - HOUR_MS,
+        lockoutRestore: makeRestoreSnapshot(),
+      }),
+      authUser: { disabled: true, customClaims: null },
+    });
+    const result = await callResume(env.handler);
+    expect(result).toMatchObject({
+      resumed: true,
+      execOutcome: null,
+      state: "executing",
+      execCursor: "step2_wait",
+      cancellable: true,
+    });
+    expect(env.auth.updateUser).not.toHaveBeenCalled();
+    expect(env.db.snapshot(REQUEST_PATH).data().lockoutDoneAt).toBe(NOW - HOUR_MS);
+  });
+
+  test("開關開、步驟 ③：續跑成功但不可取消，取消回 CANCEL_TOO_LATE", async () => {
+    const env = makeEnv({
+      request: makeManual({
+        execCursor: "step3_ready",
+        lockoutDoneAt: NOW - HOUR_MS,
+        lockoutRestore: makeRestoreSnapshot(),
+        drainedAt: NOW - MINUTE_MS,
+      }),
+      authUser: { disabled: true, customClaims: null },
+    });
+    const result = await callResume(env.handler);
+    expect(result).toMatchObject({ resumed: true, execOutcome: null, cancellable: false });
+
+    const before = env.db.snapshot(REQUEST_PATH).data();
+    await expect(callCancel(env.handler)).rejects.toMatchObject({
+      code: "failed-precondition",
+      message: ERROR_CODES.CANCEL_TOO_LATE,
+    });
+    expect(env.db.snapshot(REQUEST_PATH).data()).toEqual(before);
+  });
+
+  test.each([
+    ["admin 角色", "admin", { reasonCode: "system_error" }, "permission-denied", ERROR_CODES.OWNER_ONLY],
+    ["缺原因代碼", "super_admin", {}, "invalid-argument", ERROR_CODES.RESUME_REASON_INVALID],
+    ["原因代碼無效", "super_admin", { reasonCode: "bogus" }, "invalid-argument", ERROR_CODES.RESUME_REASON_INVALID],
+  ])("%s：拒絕且文件不變", async (_label, role, extra, code, message) => {
+    const env = makeEnv({ request: makeManual({ execCursor: "step1_lockout" }) });
+    const before = env.db.snapshot(REQUEST_PATH).data();
+    await expect(callResume(env.handler, role, extra)).rejects.toMatchObject({ code, message });
+    expect(env.db.snapshot(REQUEST_PATH).data()).toEqual(before);
+  });
+
+  test.each([
+    ["執行中非需人工", () => makeRecord({ execCursor: "step1_lockout" })],
+    ["需人工來自待處理職務", () => {
+      const r = makeRecord({
+        state: "manual_review",
+        manualFrom: "pending_duties",
+        executionStartedAt: null,
+        execCursor: undefined,
+      });
+      delete r.execCursor;
+      return r;
+    }],
+    ["已撤回", () => makeRecord({
+      state: "withdrawn",
+      withdrawnBy: "owner",
+      executionStartedAt: null,
+      summaryHash: null,
+      summaryIssuedAt: null,
+      manualFrom: null,
+    })],
+  ])("%s 狀態不符：RESUME_NOT_ALLOWED 且文件不變", async (_label, makeRequest) => {
+    const env = makeEnv({ request: makeRequest() });
+    const before = env.db.snapshot(REQUEST_PATH).data();
+    await expect(callResume(env.handler)).rejects.toMatchObject({
+      code: "failed-precondition",
+      message: ERROR_CODES.RESUME_NOT_ALLOWED,
+    });
+    expect(env.db.snapshot(REQUEST_PATH).data()).toEqual(before);
+  });
+
+  test("租約寬限：5 分鐘前仍視為處理中，11 分鐘前可續跑且清除租約", async () => {
+    const leasedEnv = makeEnv({
+      request: makeManual({
+        execCursor: "step2_wait",
+        lockoutDoneAt: NOW - HOUR_MS,
+        lockoutRestore: makeRestoreSnapshot(),
+        leaseUntil: NOW - 5 * MINUTE_MS,
+      }),
+      authUser: { disabled: true, customClaims: null },
+    });
+    const before = leasedEnv.db.snapshot(REQUEST_PATH).data();
+    await expect(callResume(leasedEnv.handler)).rejects.toMatchObject({
+      code: "failed-precondition",
+      message: ERROR_CODES.RESUME_LEASED,
+    });
+    expect(leasedEnv.db.snapshot(REQUEST_PATH).data()).toEqual(before);
+
+    const staleEnv = makeEnv({
+      request: makeManual({
+        execCursor: "step2_wait",
+        lockoutDoneAt: NOW - HOUR_MS,
+        lockoutRestore: makeRestoreSnapshot(),
+        leaseUntil: NOW - 11 * MINUTE_MS,
+      }),
+      authUser: { disabled: true, customClaims: null },
+    });
+    const result = await callResume(staleEnv.handler);
+    expect(result.resumed).toBe(true);
+    expect(staleEnv.db.snapshot(REQUEST_PATH).data().leaseUntil).toBeUndefined();
+  });
+
+  test.each([0, 1, 2, 3, 4, 5, 6, 7, 8, 9])(
+    "續跑 vs 排程（種子 %i）：恰好一邊完成步驟 ①",
+    async (seed) => {
+      const env = makeEnv({
+        request: makeManual({ execCursor: "step1_lockout" }),
+        authUser: { disabled: false, customClaims: { role: "coach" } },
+        hasGrants: true,
+        grants: { permissions: ["event.create"], enabled: true },
+        user: { displayName: "Alice", accountDeletionPending: true },
+      });
+      const ref = env.db.collection("accountDeletionRequests").doc(UID);
+      const execDelay = seed % 4;
+      const resumeDelay = (seed * 3 + 1) % 4;
+
+      const startExec = () => waitSetImmediates(execDelay).then(() => env.executor(ref));
+      const startResume = () => waitSetImmediates(resumeDelay).then(() => callResume(env.handler));
+
+      let resumePromise;
+      let execPromise;
+      if (seed % 2 === 0) {
+        execPromise = startExec();
+        resumePromise = startResume();
+      } else {
+        resumePromise = startResume();
+        execPromise = startExec();
+      }
+
+      const [resumeSettled, execSettled] = await Promise.allSettled([resumePromise, execPromise]);
+      expect(resumeSettled.status).toBe("fulfilled");
+      const resumeResult = resumeSettled.value;
+      expect(resumeResult.resumed).toBe(true);
+      expect(execSettled.status).toBe("fulfilled");
+      const execValue = execSettled.value;
+
+      const lockoutCount = [resumeResult.execOutcome, execValue]
+        .filter((v) => v === EXEC_OUTCOMES.LOCKOUT_DONE).length;
+      expect(lockoutCount).toBe(1);
+
+      const data = env.db.snapshot(REQUEST_PATH).data();
+      expect(data.state).toBe("executing");
+      expect(data.execCursor).toBe("step2_wait");
+      expect(data.lockoutRestore).toBeDefined();
+      expect(env.auth.users.get(UID).disabled).toBe(true);
+    }
+  );
+
+  test.each([0, 1, 2, 3, 4, 5, 6, 7, 8, 9])(
+    "續跑 vs 取消（種子 %i）：取消成功且最終撤回",
+    async (seed) => {
+      const env = makeEnv({
+        request: makeManual({
+          execCursor: "step2_wait",
+          lockoutDoneAt: NOW - HOUR_MS,
+          lockoutRestore: makeRestoreSnapshot(),
+        }),
+        authUser: { disabled: true, customClaims: null },
+        hasGrants: true,
+        grants: { permissions: ["event.create"], enabled: true },
+        user: { displayName: "Alice" },
+      });
+      const resumeDelay = seed % 4;
+      const cancelDelay = (seed * 3 + 1) % 4;
+
+      const startResume = () => waitSetImmediates(resumeDelay).then(() => callResume(env.handler));
+      const startCancel = () => waitSetImmediates(cancelDelay).then(() => callCancel(env.handler));
+
+      let resumePromise;
+      let cancelPromise;
+      if (seed % 2 === 0) {
+        resumePromise = startResume();
+        cancelPromise = startCancel();
+      } else {
+        cancelPromise = startCancel();
+        resumePromise = startResume();
+      }
+
+      const [resumeSettled, cancelSettled] = await Promise.allSettled([resumePromise, cancelPromise]);
+      expect(cancelSettled.status).toBe("fulfilled");
+      expect(cancelSettled.value.cancelled).toBe(true);
+      if (resumeSettled.status === "rejected") {
+        expect([ERROR_CODES.RESUME_LEASED, ERROR_CODES.RESUME_NOT_ALLOWED])
+          .toContain(resumeSettled.reason.message);
+      } else {
+        expect(resumeSettled.value.resumed).toBe(true);
+      }
+
+      const data = env.db.snapshot(REQUEST_PATH).data();
+      expect(data.state).toBe("withdrawn");
+      expect(data.leaseUntil).toBeUndefined();
+      expect(env.auth.users.get(UID)).toEqual({ disabled: false, customClaims: { role: "coach" } });
+    }
+  );
+
+  test("logger 不含 uid：續跑流程的 logger 與稽核參數皆不含目標 UID", async () => {
+    const env1 = makeEnv({
+      request: makeManual({ execCursor: "step1_lockout" }),
+      authUser: { disabled: false, customClaims: { role: "coach" } },
+      hasGrants: true,
+      grants: { permissions: ["event.create"], enabled: true },
+      user: { displayName: "Alice", accountDeletionPending: true },
+    });
+    await callResume(env1.handler);
+
+    const env2 = makeEnv({
+      request: makeManual({ execCursor: "step1_lockout" }),
+      authUser: { disabled: false, customClaims: { role: "coach" } },
+      hasGrants: true,
+      grants: { permissions: ["event.create"], enabled: true },
+      user: { displayName: "Alice", accountDeletionPending: true },
+    });
+    env2.db.setByPath(CONFIG_PATH, { enabled: false });
+    await callResume(env2.handler);
+    env2.clock.now += 2 * HOUR_MS;
+    const tick = createAccountDeletionTickHandler({
+      db: env2.db,
+      FieldPath: { documentId: () => "__name__" },
+      logger: env2.logger,
+      now: () => env2.clock.now,
+      executeOne: env2.executor,
+      loadTable: () => loadLocationTable(),
+      collectSnapshot: async () => ({ counts: {} }),
+    });
+    await tick();
+    await callCancel(env2.handler);
+
+    const calls = [
+      ...env1.logger.info.mock.calls,
+      ...env1.logger.warn.mock.calls,
+      ...env1.logger.error.mock.calls,
+      ...env2.logger.info.mock.calls,
+      ...env2.logger.warn.mock.calls,
+      ...env2.logger.error.mock.calls,
+    ];
+    expect(JSON.stringify(calls)).not.toContain(UID);
+
+    const auditCalls = [
+      ...env1.writeAudit.mock.calls,
+      ...env2.writeAudit.mock.calls,
+    ];
+    expect(JSON.stringify(auditCalls)).not.toContain(UID);
+  });
+});
