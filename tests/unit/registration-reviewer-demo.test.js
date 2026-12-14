@@ -678,3 +678,131 @@ describe('時序（可連跑）', () => {
     }
   }, 30000 * REPEAT);
 });
+
+describe('D2：審查帳號後置操作只留稽核', () => {
+  const FORBIDDEN_PREFIXES = [
+    `users/${REVIEWER_UID}/inbox/`,
+    'messages/',
+    'webPushQueue/',
+    'linePushQueue/',
+    'expLogs/',
+    '_expDedupe/',
+    'operationLogs/',
+  ];
+
+  function newPathsSince(seedPaths) {
+    return fake.paths().filter((path) => (
+      !seedPaths.has(path)
+      && !path.startsWith('events/')
+      && !path.startsWith('_regDedupe/')
+    ));
+  }
+
+  function expectNoPostOpPaths(paths) {
+    expect(
+      paths.filter((path) => FORBIDDEN_PREFIXES.some((prefix) => path.startsWith(prefix)))
+    ).toEqual([]);
+  }
+
+  test('審查帳號報名示範活動成功後，只新增一筆稽核，略過通知與 EXP', async () => {
+    setup({ [DEMO_PATH]: demoEvent() });
+    const seedPaths = new Set(fake.paths());
+
+    const result = await reviewerCall('registerForEvent', reviewerRegisterData());
+    expect(result.success).toBe(true);
+
+    const added = newPathsSince(seedPaths);
+    expect(added).toHaveLength(1);
+    expect(added[0].startsWith('auditLogsByDay/')).toBe(true);
+    expect(fake.get(added[0]).action).toBe('event_signup');
+    expect(fake.get(`users/${REVIEWER_UID}`).exp).toBe(100);
+    expectNoPostOpPaths(added);
+  });
+
+  test('審查帳號取消示範活動報名後，同樣只新增一筆稽核，略過通知與 EXP', async () => {
+    setup({ [DEMO_PATH]: demoEvent() });
+
+    await reviewerCall('registerForEvent', reviewerRegisterData());
+    const confirmed = confirmedRegs(DEMO_ID);
+    expect(confirmed).toHaveLength(1);
+
+    const seedPaths = new Set(fake.paths());
+    const result = await reviewerCall('cancelRegistration', reviewerCancelData(confirmed[0]._docId));
+    expect(result.success).toBe(true);
+
+    const added = newPathsSince(seedPaths);
+    expect(added).toHaveLength(1);
+    expect(added[0].startsWith('auditLogsByDay/')).toBe(true);
+    expect(fake.get(added[0]).action).toBe('event_cancel_signup');
+    expect(fake.get(`users/${REVIEWER_UID}`).exp).toBe(100);
+    expectNoPostOpPaths(added);
+  });
+
+  test('審查帳號臨時取消記點也略過：使用者文件不變、無統計、僅一筆稽核', async () => {
+    setup({
+      [DEMO_PATH]: demoEvent({
+        date: taipeiEventDate(Date.now() + 90 * 60 * 1000, '23:59'),
+        current: 1,
+        realCurrent: 1,
+      }),
+    });
+    seedRegistrationWithActivity(DEMO_ID, 'rv1', REVIEWER_UID, 'confirmed', {
+      registeredAt: new FakeTimestamp(1000),
+    });
+    seedLock(REVIEWER_UID, { eventId: DEMO_ID, registrationId: 'rv1' });
+
+    const reviewerBefore = JSON.parse(JSON.stringify(fake.get(`users/${REVIEWER_UID}`)));
+    const seedPaths = new Set(fake.paths());
+
+    const result = await reviewerCall('cancelRegistration', reviewerCancelData('rv1'));
+    expect(result.success).toBe(true);
+    // PM 審後補：確認真的走到臨時取消判定（交易內標記），證明略過的是後置記點
+    expect(result.lateCancelMarked).toBe(true);
+
+    expect(fake.get(`users/${REVIEWER_UID}`)).toEqual(reviewerBefore);
+    expect(fake.paths().some((path) => path.startsWith('userAttendanceStats/'))).toBe(false);
+
+    const added = newPathsSince(seedPaths);
+    expect(added).toHaveLength(1);
+    expect(added[0].startsWith('auditLogsByDay/')).toBe(true);
+  });
+
+  test('對照組：一般使用者報名成功後，新路徑含站內信與 EXP 紀錄', async () => {
+    setup({ [`events/${EVENT_ID}`]: event({ max: 10 }) });
+    const seedPaths = new Set(fake.paths());
+
+    const result = await normalRegister(U_SELF, normalPayload(U_SELF));
+    expect(result.success).toBe(true);
+
+    const added = newPathsSince(seedPaths);
+    expect(added.some((path) => path.startsWith(`users/${U_SELF}/inbox/`))).toBe(true);
+    expect(added.some((path) => path.startsWith('expLogs/'))).toBe(true);
+  });
+
+  test('3 次連續報名→取消後，稽核新增 6 筆、EXP 仍 100、通知與 EXP 後置路徑 0 筆', async () => {
+    setup({ [DEMO_PATH]: demoEvent() });
+    const seedPaths = new Set(fake.paths());
+
+    for (let i = 0; i < 3; i += 1) {
+      const regResult = await reviewerCall(
+        'registerForEvent',
+        reviewerRegisterData({ requestId: `rv-d2-${i}` })
+      );
+      expect(regResult.success).toBe(true);
+
+      const confirmed = confirmedRegs(DEMO_ID);
+      expect(confirmed).toHaveLength(1);
+
+      const cancelResult = await reviewerCall(
+        'cancelRegistration',
+        reviewerCancelData(confirmed[0]._docId)
+      );
+      expect(cancelResult.success).toBe(true);
+    }
+
+    const added = newPathsSince(seedPaths);
+    expect(added.filter((path) => path.startsWith('auditLogsByDay/'))).toHaveLength(6);
+    expect(fake.get(`users/${REVIEWER_UID}`).exp).toBe(100);
+    expectNoPostOpPaths(added);
+  });
+});

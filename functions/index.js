@@ -13913,15 +13913,16 @@ exports.registerForEvent = onCall.named("registerForEvent",
       })
     );
 
+    // 3b 乙 D2：審查帳號只留稽核，略過站內信／推播與 EXP（遞補已在交易內擋死，P4 不會發生）
     // P2: 站內信（本人報名成功、P4 空洞遞補者）統一由 registration-notify 發送，收件人只取自交易結果
     const selfReg = result.registrations.find((r) => r.participantType === "self");
-    postOps.push(registrationNotify.notifyRegistrationResult(
+    if (!reviewerCaller) postOps.push(registrationNotify.notifyRegistrationResult(
       { fn: "registerForEvent", result, callerUid, eventId, requestId },
       registrationNotifyDeps
     ));
 
     // P3: adjustExp（僅 confirmed 才加分）
-    if (selfReg && selfReg.status === "confirmed" && !result.earlyBirdCharged) {
+    if (selfReg && selfReg.status === "confirmed" && !result.earlyBirdCharged && !reviewerCaller) {
       postOps.push(
         adjustExpInternal({
           targetUid: callerUid,
@@ -15169,8 +15170,9 @@ exports.cancelRegistration = onCall.named("cancelRegistration",
     try {
     const postOps = [];
 
+    // 3b 乙 D2：審查帳號只留稽核，略過站內信／推播與 EXP（遞補已在交易內擋死，P2、P5 不會發生）
     // P1: 站內信（取消者／被移除者、升補者）統一由 registration-notify 發送，收件人只取自交易結果
-    postOps.push(registrationNotify.notifyRegistrationResult(
+    if (!reviewerCaller) postOps.push(registrationNotify.notifyRegistrationResult(
       { fn: "cancelRegistration", result, callerUid, cancelReason, eventId, requestId },
       registrationNotifyDeps
     ));
@@ -15192,7 +15194,7 @@ exports.cancelRegistration = onCall.named("cancelRegistration",
     }
 
     // P3: 取消者扣 EXP（僅 user_cancel）。本人文件只讀一次，再傳給每一筆，避免 adjustExpInternal 重讀。
-    if (cancelReason === "user_cancel") {
+    if (cancelReason === "user_cancel" && !reviewerCaller) {
       let callerExpUserPromise = null;
       const loadCallerExpUser = () => {
         // 讀取失敗時回 null，交由 adjustExpInternal 各自重讀，避免一次失敗連坐本人與同行者（Opus 審 P3）。
