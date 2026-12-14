@@ -207,6 +207,7 @@ function makeHarness(options = {}) {
   const logger = createLogger();
   const loadTable = options.loadTable || (() => SMALL_TABLE);
   const collectSnapshot = options.collectSnapshot || jest.fn(async () => ({ counts: { d1: 0, d2: 0 } }));
+  const executeOne = options.executeOne || jest.fn(async () => "waiting");
   const handler = createAccountDeletionTickHandler({
     db,
     FieldPath,
@@ -214,8 +215,9 @@ function makeHarness(options = {}) {
     now: () => (options.now !== undefined ? options.now : NOW),
     loadTable,
     collectSnapshot,
+    executeOne,
   });
-  return { db, logger, handler, collectSnapshot, loadTable };
+  return { db, logger, handler, collectSnapshot, loadTable, executeOne };
 }
 
 async function run(harness) {
@@ -437,7 +439,7 @@ describe("刪除帳號排程推進", () => {
     expect(JSON.stringify(h.logger.records)).not.toContain(UID);
   });
 
-  test("executing 不會被查出，查詢條件只有三種狀態", async () => {
+  test("executing 交給執行器，不走 tick 計數與 transition（W4）", async () => {
     const h = makeHarness({
       data: {
         [PATH]: {
@@ -453,14 +455,18 @@ describe("刪除帳號排程推進", () => {
       },
     });
     const r = await run(h);
-    expect(r.result.scanned).toBe(0);
+    expect(r.result.scanned).toBe(1);
+    expect(h.executeOne).toHaveBeenCalledTimes(1);
+    expect(h.collectSnapshot).not.toHaveBeenCalled();
+    expect(r.result.execution).toEqual({ waiting: 1 });
+    expect(r.result.advanced).toBe(0);
     const query = h.db.calls.find((call) => call.type === "query_get" && call.collection === "accountDeletionRequests");
     expect(query).toBeDefined();
     expect(query.wheres.length).toBe(1);
     expect(query.wheres[0].field).toBe("state");
     expect(query.wheres[0].op).toBe("in");
-    expect(query.wheres[0].value).toEqual(["cooling_off", "pending_duties", "awaiting_confirmation"]);
-    expect(query.wheres[0].value).not.toContain("executing");
+    expect(query.wheres[0].value).toEqual(["cooling_off", "pending_duties", "awaiting_confirmation", "executing"]);
+    expect(query.wheres[0].value).not.toContain("manual_review");
   });
 
   test("選項正確且凍結，缺依賴丟 TypeError", () => {
@@ -475,7 +481,7 @@ describe("刪除帳號排程推進", () => {
       retryCount: 0,
     });
     expect(Object.isFrozen(ACCOUNT_DELETION_TICK_OPTIONS)).toBe(true);
-    expect(TICK_STATES).toEqual(["cooling_off", "pending_duties", "awaiting_confirmation"]);
+    expect(TICK_STATES).toEqual(["cooling_off", "pending_duties", "awaiting_confirmation", "executing"]);
     expect(Object.isFrozen(TICK_STATES)).toBe(true);
     expect(TICK_BATCH_LIMIT).toBe(200);
 
@@ -484,6 +490,7 @@ describe("刪除帳號排程推進", () => {
       FieldPath,
       logger: createLogger(),
       now: () => NOW,
+      executeOne: async () => "waiting",
     };
     expect(() => createAccountDeletionTickHandler(full)).not.toThrow();
     for (const key of Object.keys(full)) {

@@ -1,7 +1,8 @@
 "use strict";
 
 /**
- * 刪除帳號排程推進（W3）。每 15 分鐘掃描冷靜期、待處理職務、待確認三種狀態。
+ * 刪除帳號排程推進（W3）。每 15 分鐘掃描冷靜期、待處理職務、待確認三種狀態；
+ * W4 起加上執行中（交給 account-deletion-execute 推進步驟 ①②）。
  */
 
 const {
@@ -20,7 +21,8 @@ const ACCOUNT_DELETION_TICK_OPTIONS = Object.freeze({
   retryCount: 0,
 });
 
-const TICK_STATES = Object.freeze(["cooling_off", "pending_duties", "awaiting_confirmation"]);
+// executing（W4）：交給執行器推進步驟 ①②；從 executing 進入的 manual_review 不在此列（只能站長續跑）
+const TICK_STATES = Object.freeze(["cooling_off", "pending_duties", "awaiting_confirmation", "executing"]);
 const TICK_BATCH_LIMIT = 200;
 
 let lazyModules = null;
@@ -55,6 +57,18 @@ function createAccountDeletionTickHandler(deps = {}) {
   const collectSnapshot = typeof deps.collectSnapshot === "function"
     ? deps.collectSnapshot
     : (args) => loadModules().collectDeletionSnapshot(args);
+  if (typeof deps.executeOne !== "function" && !(deps.authAdmin && deps.FieldValue)) {
+    throw new TypeError("createAccountDeletionTickHandler: missing executeOne or authAdmin/FieldValue");
+  }
+  let executeOne = typeof deps.executeOne === "function" ? deps.executeOne : null;
+  const getExecuteOne = () => {
+    if (executeOne === null) {
+      executeOne = require("./account-deletion-execute").createAccountDeletionExecutor({
+        db, authAdmin: deps.authAdmin, FieldValue: deps.FieldValue, logger, now,
+      });
+    }
+    return executeOne;
+  };
 
   return async function handle() {
     const enabled = await readAccountDeletionEnabled(db);
@@ -82,6 +96,7 @@ function createAccountDeletionTickHandler(deps = {}) {
     let invalid = 0;
     let failed = 0;
     const outcomes = {};
+    const execution = {};
 
     for (const doc of docs) {
       const data = typeof doc.data === "function" ? (doc.data() || {}) : {};
@@ -89,6 +104,21 @@ function createAccountDeletionTickHandler(deps = {}) {
       for (const key of mods.RECORD_KEYS) record[key] = data[key];
       if (mods.validateRecord(record) !== null) {
         invalid += 1;
+        continue;
+      }
+
+      if (record.state === "executing") {
+        let execOutcome;
+        try {
+          execOutcome = await getExecuteOne()(doc.ref);
+        } catch (error) {
+          execOutcome = "failed";
+          logger.error("[accountDeletionTick] execute failed", {
+            caseId: data.caseId !== undefined ? data.caseId : null,
+            code: error && error.code !== undefined ? error.code : null,
+          });
+        }
+        execution[execOutcome] = (execution[execOutcome] || 0) + 1;
         continue;
       }
 
@@ -172,7 +202,7 @@ function createAccountDeletionTickHandler(deps = {}) {
       }
     }
 
-    const summary = { scanned, advanced, unchanged, rejected, raced, invalid, failed, outcomes };
+    const summary = { scanned, advanced, unchanged, rejected, raced, invalid, failed, outcomes, execution };
     logger.info("[accountDeletionTick] run", summary);
     return summary;
   };

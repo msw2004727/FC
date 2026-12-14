@@ -1,0 +1,268 @@
+"use strict";
+
+/**
+ * 刪除帳號執行步驟 ①②（W4）：登入鎖定，之後等滿 65 分鐘讓舊 ID token 失效。由 accountDeletionTick 逐輪呼叫。
+ */
+
+const EXEC_CURSORS = Object.freeze({
+  STEP1_LOCKOUT: "step1_lockout",
+  STEP2_WAIT: "step2_wait",
+  STEP3_READY: "step3_ready",
+});
+
+const TOKEN_DRAIN_MS = 65 * 60 * 1000;
+const EXEC_LEASE_MS = 5 * 60 * 1000;
+
+const EXEC_OUTCOMES = Object.freeze({
+  LOCKOUT_DONE: "lockout_done",
+  WAITING: "waiting",
+  DRAINED: "drained",
+  ALREADY_READY: "already_ready",
+  LEASED: "leased",
+  RACED: "raced",
+  FAILED: "failed",
+});
+
+let lazyModules = null;
+
+function loadModules() {
+  if (lazyModules !== null) return lazyModules;
+  const state = require("./account-deletion-state");
+  lazyModules = {
+    RECORD_KEYS: state.RECORD_KEYS,
+    transition: state.transition,
+  };
+  return lazyModules;
+}
+
+function isNonNegativeSafeInteger(value) {
+  return Number.isSafeInteger(value) && value >= 0;
+}
+
+function getErrorCode(error) {
+  if (error && error.code !== undefined) return error.code;
+  return null;
+}
+
+function getAuthErrorCode(error) {
+  if (error && error.code !== undefined) return error.code;
+  if (error && error.errorInfo && error.errorInfo.code !== undefined) {
+    return error.errorInfo.code;
+  }
+  return null;
+}
+
+function isUserNotFound(error) {
+  return getAuthErrorCode(error) === "auth/user-not-found";
+}
+
+function createAccountDeletionExecutor(deps = {}) {
+  for (const key of ["db", "authAdmin", "FieldValue", "logger", "now"]) {
+    if (!deps[key]) {
+      throw new TypeError(`createAccountDeletionExecutor: missing ${key}`);
+    }
+  }
+
+  const db = deps.db;
+  const authAdmin = deps.authAdmin;
+  const FieldValue = deps.FieldValue;
+  const logger = deps.logger;
+  const now = deps.now;
+
+  async function performLockout(uid) {
+    const authSteps = [
+      () => authAdmin.updateUser(uid, { disabled: true }),
+      () => authAdmin.setCustomUserClaims(uid, null),
+      () => authAdmin.revokeRefreshTokens(uid),
+    ];
+
+    for (const step of authSteps) {
+      try {
+        await step();
+      } catch (error) {
+        if (isUserNotFound(error)) break;
+        return { ok: false, step: "step1_lockout", code: getErrorCode(error) };
+      }
+    }
+
+    try {
+      await db.collection("userPermissionGrants").doc(uid).delete();
+    } catch (error) {
+      return { ok: false, step: "step1_lockout", code: getErrorCode(error) };
+    }
+
+    try {
+      const userRef = db.collection("users").doc(uid);
+      const snap = await userRef.get();
+      if (snap && snap.exists === true) {
+        await userRef.update({ accountDeletionExecuting: true });
+      }
+    } catch (error) {
+      return { ok: false, step: "step1_lockout", code: getErrorCode(error) };
+    }
+
+    return { ok: true };
+  }
+
+  async function markFailed(ref, nowMs, step, code, caseId) {
+    logger.error("[accountDeletionExecute] step failed", { caseId, step, code });
+    try {
+      await db.runTransaction(async (tx) => {
+        const snap = await tx.get(ref);
+        if (!snap || snap.exists !== true) return;
+        const data = snap.data() || {};
+        if (data.state !== "executing") return;
+        const mods = loadModules();
+        const record = {};
+        for (const key of mods.RECORD_KEYS) record[key] = data[key];
+        const tr = mods.transition({
+          record,
+          event: { type: "step_failed" },
+          nowMs,
+        });
+        if (tr.ok !== true) return;
+        const updates = {};
+        for (const key of mods.RECORD_KEYS) updates[key] = tr.record[key];
+        updates.leaseUntil = FieldValue.delete();
+        tx.update(ref, updates);
+      });
+    } catch (error) {
+      logger.error("[accountDeletionExecute] mark failed", {
+        caseId,
+        code: getErrorCode(error),
+      });
+    }
+    return EXEC_OUTCOMES.FAILED;
+  }
+
+  return async function executeOne(ref) {
+    let nowMs = 0;
+    let caseId = null;
+
+    try {
+      nowMs = Number(now());
+    } catch (error) {
+      logger.error("[accountDeletionExecute] step failed", {
+        caseId: null,
+        step: "step1_lockout",
+        code: getErrorCode(error),
+      });
+      return EXEC_OUTCOMES.FAILED;
+    }
+
+    try {
+      let txAResult;
+      try {
+        txAResult = await db.runTransaction(async (tx) => {
+          const snap = await tx.get(ref);
+          if (!snap || snap.exists !== true) return { outcome: EXEC_OUTCOMES.RACED };
+
+          const data = snap.data() || {};
+          if (data.state !== "executing") return { outcome: EXEC_OUTCOMES.RACED };
+
+          const docCaseId = data.caseId !== undefined ? data.caseId : null;
+          const cursor = data.execCursor || EXEC_CURSORS.STEP1_LOCKOUT;
+          const validCursors = [
+            EXEC_CURSORS.STEP1_LOCKOUT,
+            EXEC_CURSORS.STEP2_WAIT,
+            EXEC_CURSORS.STEP3_READY,
+          ];
+
+          if (!validCursors.includes(cursor)) {
+            return { failedStep: "cursor", caseId: docCaseId };
+          }
+
+          if (cursor === EXEC_CURSORS.STEP3_READY) {
+            return { outcome: EXEC_OUTCOMES.ALREADY_READY, caseId: docCaseId };
+          }
+
+          if (cursor === EXEC_CURSORS.STEP2_WAIT) {
+            if (!isNonNegativeSafeInteger(data.lockoutDoneAt)) {
+              return { failedStep: "step2_wait", caseId: docCaseId };
+            }
+            if (nowMs - data.lockoutDoneAt >= TOKEN_DRAIN_MS) {
+              tx.update(ref, {
+                execCursor: EXEC_CURSORS.STEP3_READY,
+                drainedAt: nowMs,
+              });
+              return { outcome: EXEC_OUTCOMES.DRAINED, caseId: docCaseId };
+            }
+            return { outcome: EXEC_OUTCOMES.WAITING, caseId: docCaseId };
+          }
+
+          if (Number.isSafeInteger(data.leaseUntil) && data.leaseUntil > nowMs) {
+            return { outcome: EXEC_OUTCOMES.LEASED, caseId: docCaseId };
+          }
+
+          const updates = { leaseUntil: nowMs + EXEC_LEASE_MS };
+          if (!isNonNegativeSafeInteger(data.pitrAnchorAt)) {
+            updates.pitrAnchorAt = nowMs;
+          }
+          tx.update(ref, updates);
+          return { doLockout: true, caseId: docCaseId };
+        });
+      } catch (error) {
+        // 交易 A 只讀游標、取租約，還沒做任何鎖定動作：不轉需人工，下一輪排程重試（Opus 審 P3）
+        logger.error("[accountDeletionExecute] step failed", { caseId, step: "lease", code: getErrorCode(error) });
+        return EXEC_OUTCOMES.FAILED;
+      }
+
+      if (txAResult && txAResult.outcome) return txAResult.outcome;
+      if (txAResult && txAResult.caseId !== undefined) caseId = txAResult.caseId;
+      if (txAResult && txAResult.failedStep) {
+        return await markFailed(ref, nowMs, txAResult.failedStep, null, caseId);
+      }
+      if (!txAResult || txAResult.doLockout !== true) {
+        return EXEC_OUTCOMES.RACED;
+      }
+
+      const lockout = await performLockout(ref.id);
+      if (lockout.ok !== true) {
+        return await markFailed(ref, nowMs, lockout.step, lockout.code, caseId);
+      }
+
+      let txBResult;
+      try {
+        txBResult = await db.runTransaction(async (tx) => {
+          const snap = await tx.get(ref);
+          if (!snap || snap.exists !== true) return { outcome: EXEC_OUTCOMES.RACED };
+
+          const fresh = snap.data() || {};
+          if (fresh.state !== "executing") return { outcome: EXEC_OUTCOMES.RACED };
+
+          const freshCaseId = fresh.caseId !== undefined ? fresh.caseId : caseId;
+          const freshCursor = fresh.execCursor || EXEC_CURSORS.STEP1_LOCKOUT;
+          if (freshCursor !== EXEC_CURSORS.STEP1_LOCKOUT) {
+            return { outcome: EXEC_OUTCOMES.RACED, caseId: freshCaseId };
+          }
+
+          tx.update(ref, {
+            execCursor: EXEC_CURSORS.STEP2_WAIT,
+            lockoutDoneAt: nowMs,
+            leaseUntil: FieldValue.delete(),
+          });
+          return { outcome: EXEC_OUTCOMES.LOCKOUT_DONE, caseId: freshCaseId };
+        });
+      } catch (error) {
+        return await markFailed(ref, nowMs, "step1_lockout", getErrorCode(error), caseId);
+      }
+
+      if (txBResult && txBResult.caseId !== undefined) caseId = txBResult.caseId;
+      if (txBResult && txBResult.outcome === EXEC_OUTCOMES.LOCKOUT_DONE) {
+        logger.info("[accountDeletionExecute] lockout done", { caseId });
+        return EXEC_OUTCOMES.LOCKOUT_DONE;
+      }
+      return EXEC_OUTCOMES.RACED;
+    } catch (error) {
+      return await markFailed(ref, nowMs, "step1_lockout", getErrorCode(error), caseId);
+    }
+  };
+}
+
+module.exports = {
+  EXEC_CURSORS,
+  TOKEN_DRAIN_MS,
+  EXEC_LEASE_MS,
+  EXEC_OUTCOMES,
+  createAccountDeletionExecutor,
+};

@@ -3435,7 +3435,13 @@ exports.createCustomToken = onCall(
       throw new HttpsError("unauthenticated", "LINE 驗證失敗");
     }
 
-    await ensureAuthUser(lineUserId);
+    const authUser = await ensureAuthUser(lineUserId);
+    // 刪除帳號執行中（3a W4）：步驟 ① 會停用 Auth 帳號；在讀寫 users 文件與設定 role 標記之前就拒絕，避免重建任何資料。
+    // getUser 本來就有呼叫，不多一次讀取；repo 內沒有其他停用 Auth 帳號的流程，停用專門代表刪除執行中。
+    if (authUser && authUser.disabled === true) {
+      logger.warn("[createCustomToken] account disabled", { ...buildLogTraceField(request) });
+      throw new HttpsError("permission-denied", "ACCOUNT_DELETION_IN_PROGRESS");
+    }
     const ensureUserDoneMs = Date.now();
     const login = await findUserDocForLogin(lineUserId);
     const role = login.role;
@@ -19803,7 +19809,7 @@ const { ACCOUNT_DELETION_ADMIN_OPTIONS, createAccountDeletionAdminHandler } = re
 const { ACCOUNT_DELETION_SELF_OPTIONS, createAccountDeletionSelfHandler } = require("./account-deletion-self");
 exports.accountDeletionSelf = onCall({ ...ACCOUNT_DELETION_SELF_OPTIONS }, createAccountDeletionSelfHandler({ db, FieldValue, FieldPath, HttpsError, logger, now: () => Date.now(), randomBytes: crypto.randomBytes, randomInt: crypto.randomInt }));
 const { ACCOUNT_DELETION_TICK_OPTIONS, createAccountDeletionTickHandler } = require("./account-deletion-tick");
-exports.accountDeletionTick = onSchedule({ ...ACCOUNT_DELETION_TICK_OPTIONS }, createAccountDeletionTickHandler({ db, FieldPath, logger, now: () => Date.now() }));
+exports.accountDeletionTick = onSchedule({ ...ACCOUNT_DELETION_TICK_OPTIONS }, createAccountDeletionTickHandler({ db, FieldPath, FieldValue, authAdmin, logger, now: () => Date.now() }));
 exports.accountDeletionAdmin = onCall({ ...ACCOUNT_DELETION_ADMIN_OPTIONS }, createAccountDeletionAdminHandler({ db, FieldPath, HttpsError, logger, getStorage: getStorageAdmin, getAuth: () => authAdmin, getCallerRole: getCallerRoleWithFallback, getUserRole: getUserRoleFromFirestore }));
 
 Object.assign(exports, createSportsApiProScoreboardExports({
