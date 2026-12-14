@@ -69,7 +69,7 @@ const PENDING_ALLOWLIST = {
   markInboxRead: '站內信標已讀走前端直寫 Firestore，由 Rules 白名單管，不經 Callable',
   writeErrorLog: '錯誤紀錄走前端直寫 Firestore（errorLogs），由 Rules 管，不經 Callable',
   requestAccountDeletion: '3a 的 Callable 尚未落地；落地時用預設全拒的 onCall，前端給示範回應（§3.1740 第 8 點）',
-  'socialAction.block': '3c 尚未落地；socialAction 整支維持預設全拒，前端給示範回應',
+  'socialAction.block': '3c C1 已落地於 socialAction；整支用預設全拒的 onCall，前端給示範回應',
   'socialAction.unblock': '同上',
   submitReport: '3c 尚未落地；落地時用預設全拒的 onCall，前端給示範回應',
 };
