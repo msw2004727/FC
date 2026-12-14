@@ -9,7 +9,8 @@
  * - 只用 createdAt 單欄位範圍查詢（不加複合索引），報名類佇列文件一起讀到後在記憶體濾掉。
  * - 文件 id 固定 ned_{dayKey} 並用 create()：同一天重跑只會撞號（ALREADY_EXISTS），不會寄兩封。
  * - 只寫 users/{uid}/inbox 新路徑（同 event-comment-notify），不寫舊 messages 集合。
- * - 「當天」以排程事件的 scheduleTime 為準（排程延遲或手動補跑仍算預定那天）；讀佇列出錯整批不寫，當天手動重跑即可補齊。
+ * - 「當天」以排程事件的 scheduleTime 為準（排程自己延遲跨日仍算預定那天）；讀佇列出錯整批不寫，當天 23:00～24:00 手動重跑即可補齊。
+ *   手動執行若帶的是執行當下的 scheduleTime：隔天 23:00 前會被 too_early 擋下，23:00 後算的是隔天的份，補不到前一天。
  * - 寫入每批 100 人依序進行，並留時間預算，不會在 300 秒逾時被直接中斷而沒有 log（審查 P2-1）。
  */
 const config = require("./web-push-config");

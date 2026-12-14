@@ -233,6 +233,30 @@ describe("new-event-inbox-digest", () => {
     }));
   });
 
+  test("某人寫入時同步丟錯：其他人照常寫入、failed 加 1（第二輪審查 P3-3）", async () => {
+    const U1 = "U" + "1".repeat(32);
+    const U2 = "U" + "2".repeat(32);
+    const world = fakeDb({
+      queue: [newEventQ(U1, "football", DAY_START + 9 * HOUR), newEventQ(U2, "football", DAY_START + 9 * HOUR)],
+    });
+    const realCollection = world.db.collection;
+    world.db.collection = (name) => {
+      const col = realCollection(name);
+      if (name !== "users") return col;
+      return {
+        doc: (uid) => {
+          if (uid === U2) throw new Error("sync boom");
+          return col.doc(uid);
+        },
+      };
+    };
+    const log = await run(world);
+    expect([...world.inbox.keys()]).toEqual([`${U1}/ned_${DAY_KEY}`]);
+    expect(log.info).toHaveBeenCalledWith("[newEventInboxDigest] run", expect.objectContaining({
+      outcome: "partial", written: 1, failed: 1,
+    }));
+  });
+
   test("寫入每批 100 人依序進行：250 人同時最多 100 個寫入，全部寫完（審查 P2-1）", async () => {
     expect(digest.WRITE_CHUNK).toBe(100);
     const queue = [];
