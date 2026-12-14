@@ -36,6 +36,9 @@ describe("常數形狀", () => {
       "markInboxRead",
       "registerForEvent",
       "requestAccountDeletion",
+      "socialAction.block",
+      "socialAction.unblock",
+      "submitReport",
       "writeErrorLog",
     ]);
     expect(Object.isFrozen(REVIEWER_ALLOWLIST)).toBe(true);
@@ -44,7 +47,7 @@ describe("常數形狀", () => {
 
   test("白名單只有明列名稱：不含萬用字元、前綴或正則記號", () => {
     for (const name of Object.keys(REVIEWER_ALLOWLIST)) {
-      expect(name).toMatch(/^[A-Za-z]+$/);
+      expect(name).toMatch(/^[A-Za-z]+(\.[A-Za-z]+)?$/);
     }
   });
 
@@ -135,8 +138,8 @@ describe("審查帳號：動作名嚴格比對、預設拒絕", () => {
     ["前置空白", " registerForEvent", REASONS.DENY_NOT_ALLOWLISTED],
     ["後置空白", "registerForEvent ", REASONS.DENY_NOT_ALLOWLISTED],
     ["後置換行", "registerForEvent\n", REASONS.DENY_NOT_ALLOWLISTED],
-    ["全形空白", "　registerForEvent", REASONS.DENY_NOT_ALLOWLISTED],
-    ["零寬字元", "register​ForEvent", REASONS.DENY_NOT_ALLOWLISTED],
+    ["全形空白", "\u3000registerForEvent", REASONS.DENY_NOT_ALLOWLISTED],
+    ["零寬字元", "register\u200BForEvent", REASONS.DENY_NOT_ALLOWLISTED],
     ["白名單名當前綴", "registerForEventX", REASONS.DENY_NOT_ALLOWLISTED],
     ["白名單名加 action 後綴", "registerForEvent.admin", REASONS.DENY_NOT_ALLOWLISTED],
     ["萬用字元", "*", REASONS.DENY_NOT_ALLOWLISTED],
@@ -167,10 +170,17 @@ describe("審查帳號：動作名嚴格比對、預設拒絕", () => {
     expect(guard({ operation, targetIsDemo: true })).toEqual(deny(REASONS.DENY_NOT_ALLOWLISTED));
   });
 
-  // 3c 新動作：照 PM 指示一律拒絕（待確認假設 A8，3c 設計書寫的是示範回應）
+  // 3c 新動作（A8）：只給示範回應；socialAction 其他 action 與相近名稱仍拒絕
   test.each([
     "socialAction.block", "socialAction.unblock", "submitReport",
-  ])("3c 封鎖／檢舉 %s → 拒絕", (operation) => {
+  ])("3c 封鎖／檢舉 %s → 只給示範回應", (operation) => {
+    expect(guard({ operation })).toEqual(allow(REASONS.ALLOW_DEMO_RESPONSE_ONLY));
+  });
+
+  test.each([
+    "socialAction.follow", "socialAction.request", "socialAction.accept", "socialAction.Block",
+    "socialAction.block ", "socialAction.blockX", "pmGroupAction.block", "block", "unblock", "submitReport.resolve",
+  ])("3c 相近名稱 %s → 拒絕", (operation) => {
     expect(guard({ operation, targetIsDemo: true, targetIsSelf: true })).toEqual(deny(REASONS.DENY_NOT_ALLOWLISTED));
   });
 });
@@ -201,6 +211,8 @@ describe("審查帳號：白名單內的附帶條件", () => {
       ["markInboxRead", { targetIsSelf: true }],
       ["writeErrorLog", { errorLogCountLastHour: 0, errorLogCountToday: 0 }],
       ["requestAccountDeletion", {}],
+      ["socialAction.block", {}],
+      ["submitReport", {}],
     ]) {
       expect(evaluateReviewerGuard({ claims, nowMs: NOW, operation, ...extra })).toEqual(deny(REASONS.DENY_EXPIRED));
     }

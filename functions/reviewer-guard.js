@@ -13,7 +13,8 @@
  *     ② 已確定是審查帳號 → 預設拒絕；只有 REVIEWER_ALLOWLIST 明列的動作名（嚴格相等，不 trim、不轉小寫、
  *        不用前綴／正則／萬用字元）且附帶條件全部成立時才 allow。任何輸入缺漏或型別錯都走拒絕。
  * - 動作名格式：一般 Callable 用匯出名（例 registerForEvent）；以 action 分派的 Callable 用「Callable 名.action」
- *   組合名（例 socialAction.block、cpParticipant.cheer）。白名單沒有任何組合名，所以賽事後端與 socialAction 全拒。
+ *   組合名（例 socialAction.block、cpParticipant.cheer）。白名單內的組合名只有 3c 的 socialAction.block／unblock（A8），
+ *   賽事後端全部拒絕、socialAction 其他 action 也拒絕。
  *
  * 待確認假設（設計書未寫清楚，由本檔先定，送顧問裁定）：
  *   A1 claim 名稱：審查旗標用 `reviewer`（嚴格 true 才算），到期時間用自訂 claim `reviewerExpiresAt`，
@@ -30,8 +31,9 @@
  *      達上限（>=）即拒絕；計數缺漏或非非負整數即拒絕。
  *   A7 站內信標已讀要求 targetIsSelf 嚴格 true（設計書寫「把自己的站內信」）；報名／取消要求 targetIsDemo 嚴格 true。
  *      「白名單內但目標不是示範資料 → 拒絕」對站內信與錯誤紀錄不適用（它們的目標本來就不是示範資料）。
- *   A8 3c 的封鎖／解除封鎖（socialAction.block／socialAction.unblock）與送出檢舉（暫定名 submitReport）照 PM 指示
- *      一律拒絕；但 3c 設計書第六節寫「送出時走示範回應、加進 3b 白名單」，兩者矛盾，待顧問裁定。
+ *   A8 3c 的封鎖／解除封鎖（socialAction.block／socialAction.unblock）與送出檢舉（暫定名 submitReport）照 3c 細部設計
+ *      第六節列入白名單，但只給示範回應（allow＋reason=allow_demo_response_only），呼叫端不得寫入任何資料。
+ *      socialAction 的其他 action（follow、request 等）與 socialAction 本身仍拒絕。是否改為一律拒絕，待顧問裁定。
  *   A9 讀取類 Callable 也不在白名單，審查帳號呼叫一律拒絕；與 4.3「讀取：與一般登入者相同」可能衝突，待裁定。
  */
 
@@ -81,6 +83,10 @@ const REVIEWER_ALLOWLIST = Object.freeze({
   markInboxRead: REQUIRE.SELF_TARGET,
   writeErrorLog: REQUIRE.ERROR_LOG_QUOTA,
   requestAccountDeletion: REQUIRE.DEMO_RESPONSE_ONLY,
+  // 3c 封鎖／解除封鎖／送出檢舉：只回示範訊息、伺服器不寫任何資料（3c 細部設計第六節）
+  "socialAction.block": REQUIRE.DEMO_RESPONSE_ONLY,
+  "socialAction.unblock": REQUIRE.DEMO_RESPONSE_ONLY,
+  submitReport: REQUIRE.DEMO_RESPONSE_ONLY,
 });
 
 function result(decision, reason) {
