@@ -1152,6 +1152,29 @@ describe('QA 測試模式', () => {
       })).toEqual({ ok: false, reasonCode: 'qa_persona_unknown' });
     });
 
+    test('審查保留區 009x 一律 qa_persona_unknown，相鄰的 0089、0100 照常可用', () => {
+      const { REVIEWER_RESERVED_UID_RE } = require('../../functions/qa-test-mode-core');
+      for (let n = 90; n <= 99; n += 1) {
+        expect(REVIEWER_RESERVED_UID_RE.test(qaUid(n))).toBe(true);
+        expect(QA_UID_RE.test(qaUid(n))).toBe(true);
+        const config = configOf({ reserved: { ...player, uid: qaUid(n) } });
+        expect(resolveQaPersona({
+          config,
+          agent: { allowedPersonas: null },
+          requestedPersona: 'reserved',
+        })).toEqual({ ok: false, reasonCode: 'qa_persona_unknown' });
+      }
+      for (const n of [89, 100, 1, 9, 900, 990]) {
+        expect(REVIEWER_RESERVED_UID_RE.test(qaUid(n))).toBe(false);
+        const config = configOf({ near: { ...player, uid: qaUid(n) } });
+        expect(resolveQaPersona({
+          config,
+          agent: { allowedPersonas: null },
+          requestedPersona: 'near',
+        })).toMatchObject({ ok: true, personaKey: 'near' });
+      }
+    });
+
     test('在設定中但不在專員第三欄時為 qa_persona_not_allowed', () => {
       const config = configOf({ player, coach });
       expect(resolveQaPersona({
@@ -1478,6 +1501,16 @@ describe('QA 測試模式', () => {
           enabled: true,
         },
       }, 'intruder'],
+      // 3b 審查帳號保留區（009x）：QA 簽發一律拒絕（顧問 §3.1740 第 5 點）
+      ...[90, 91, 92, 99].map((suffix) => [`審查保留區 ${suffix}`, {
+        reserved: {
+          uid: qaUid(suffix),
+          displayName: 'QA測試-保留區',
+          role: 'user',
+          teamKey: 'alpha',
+          enabled: true,
+        },
+      }, 'reserved']),
       ['role 為 admin', {
         boss: {
           uid: qaUid(8),
@@ -2085,9 +2118,13 @@ describe('QA 測試模式', () => {
   describe('靜態檢查', () => {
     test('createCustomToken 區塊雜湊不變，且不含 qa 識別字', () => {
       const source = readSource('functions/index.js');
-      const start = source.indexOf('exports.createCustomToken = onCall(');
+      // 測試同步更新：3b 起開頭改為 onCall.authIndependent（登入類免審查守門）；把開頭換回舊寫法後雜湊須與原值相同，
+      // 證明 handler 本體一字未動。
+      const header = 'exports.createCustomToken = onCall.authIndependent("createCustomToken",';
+      const start = source.indexOf(header);
       const end = source.indexOf('exports.issueQaTestToken = ');
-      const block = source.slice(start, end).trim();
+      expect(start).toBeGreaterThanOrEqual(0);
+      const block = source.slice(start, end).trim().replace(header, 'exports.createCustomToken = onCall(');
       const hash = crypto.createHash('sha256').update(block, 'utf8').digest('hex');
 
       // 刻意修改 LINE 登入時才更新此雜湊。（2026-11-27 賽事名單原始暱稱：簽 token 後存 LINE 暱稱，顧問 §3.903）

@@ -99,13 +99,14 @@ function loadHandler(overrides = {}) {
   const traceIdSource = extractFunctionSource(source, "getRequestTraceId");
   const traceFieldSource = extractFunctionSource(source, "buildLogTraceField");
   const headerSource = extractFunctionSource(source, "getCallableRequestHeader");
-  const handlerStart = source.indexOf("exports.createCustomToken = onCall(");
+  // 測試同步更新：3b 起 createCustomToken 改用 onCall.authIndependent（登入類免審查守門），handler 本體不變。
+  const handlerStart = source.indexOf('exports.createCustomToken = onCall.authIndependent("createCustomToken",');
   const handlerEnd = source.indexOf("exports.issueQaTestToken = ");
   if (handlerStart < 0 || handlerEnd < 0) throw new Error("找不到 createCustomToken handler 區塊");
   const handlerSource = source.slice(handlerStart, handlerEnd);
 
   const sandbox = {
-    onCall: (opts, fn) => fn,
+    onCall: { authIndependent: (name, opts, fn) => fn },
     HttpsError,
     isLocalDevelopmentCreateCustomTokenRequest: jest.fn(() => false),
     getCreateCustomTokenRequestContext: jest.fn(() => ({})),

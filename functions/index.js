@@ -5,7 +5,11 @@ const {
   onDocumentWritten,
   onDocumentWrittenWithAuthContext,
 } = require("firebase-functions/v2/firestore");
-const { onCall, onRequest, HttpsError } = require("firebase-functions/v2/https");
+const { onCall: rawOnCall, onRequest, HttpsError } = require("firebase-functions/v2/https");
+// 3b 審查專用登入：所有 Callable 都經審查帳號入口守門（預設全拒）；登入類四支改用 onCall.authIndependent。
+const onCall = require("./reviewer-call-guard").createReviewerCallGuard({
+  onCall: rawOnCall, HttpsError, logger: require("firebase-functions/logger"),
+});
 const { onSchedule } = require("firebase-functions/v2/scheduler");
 const { defineSecret } = require("firebase-functions/params");
 const { initializeApp } = require("firebase-admin/app");
@@ -3342,7 +3346,7 @@ exports.deleteTournament = onCall(
   }
 );
 
-exports.createCustomToken = onCall(
+exports.createCustomToken = onCall.authIndependent("createCustomToken",
   { region: "asia-east1", timeoutSeconds: 15, minInstances: 1 },
   async (request) => {
     const { accessToken } = request.data;
@@ -3471,7 +3475,7 @@ exports.createCustomToken = onCall(
 );
 
 exports.issueQaTestToken = createIssueQaTestTokenCallable({
-  onCall,
+  onCall: onCall.authIndependentFor("issueQaTestToken"),
   HttpsError,
   db,
   authAdmin,
@@ -19827,7 +19831,7 @@ exports.submitContactMessage = createSubmitContactMessageCallable({
 
 // LINE 登入交接：瀏覽器暫存授權碼，主畫面 App 憑密鑰取回。
 exports.lineLoginHandoff = createLineLoginHandoffCallable({
-  onCall,
+  onCall: onCall.authIndependentFor("lineLoginHandoff"),
   HttpsError,
   db,
   isLocalRequest: isLocalDevelopmentCreateCustomTokenRequest,

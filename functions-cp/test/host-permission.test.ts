@@ -165,7 +165,25 @@ describe('createCompetition 主辦開關', () => {
     const off = fakeDeps({ 'rolePermissions/custom_x': { disabledCodes: [COMPETITION_HOST_CODE] } });
     expect(await outcome(off.deps, { uid: 'u1', role: 'custom_x' })).toBe('permission-denied:HOST_DISABLED');
     expect(off.reads).toEqual(['main:rolePermissions/custom_x']);
-    expect(await outcome(fakeDeps().deps, { uid: 'u1', role: 'custom_x' })).toBe(TX_REACHED);
+    // 測試同步更新（3b T2）：自訂角色有角色文件時照開關；沒有角色文件改為不能主辦。
+    expect(await outcome(fakeDeps({ 'rolePermissions/custom_x': { permissions: [] } }).deps, { uid: 'u1', role: 'custom_x' })).toBe(TX_REACHED);
+    expect(await outcome(fakeDeps({ 'rolePermissions/custom_x': { disabledCodes: [] } }).deps, { uid: 'u1', role: 'custom_x' })).toBe(TX_REACHED);
+  });
+  it.each(['reviewer', 'custom_x', 'deleted_role', 'User', 'SUPER_ADMIN'])(
+    '未知角色 %s（非內建、無角色文件）→ HOST_DISABLED，只讀 1 次、不進交易',
+    async role => {
+      const { deps, reads, meter } = fakeDeps();
+      expect(await outcome(deps, { uid: 'u1', role })).toBe('permission-denied:HOST_DISABLED');
+      expect(reads).toEqual([`main:rolePermissions/${role}`]);
+      expect(meter.reads).toBe(1);
+    }
+  );
+  it.each(['coach', 'captain', 'venue_owner', 'admin'])('內建角色 %s 無角色文件 → 仍預設開', async role => {
+    expect(await outcome(fakeDeps().deps, { uid: 'u1', role })).toBe(TX_REACHED);
+  });
+  it('未知角色讀取失敗 → 仍是 unavailable（不被改成 HOST_DISABLED）', async () => {
+    expect(await outcome(fakeDeps({ 'rolePermissions/reviewer': 'throw' }).deps, { uid: 'u1', role: 'reviewer' }))
+      .toBe('unavailable:HOST_PERMISSION_UNAVAILABLE');
   });
   it('角色含「/」不讀、直接拒絕', async () => {
     const { deps, reads } = fakeDeps();

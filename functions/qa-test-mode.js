@@ -3,6 +3,7 @@
 // ASSUMPTION: require 限制針對外部依賴；沿用附件的本地 core 匯入。
 const {
   QA_UID_RE,
+  REVIEWER_RESERVED_UID_RE,
   QA_DISPLAY_NAME_PREFIX,
   QA_ALLOWED_ROLES,
   QA_PUBLIC_ERROR_MESSAGE,
@@ -316,6 +317,7 @@ function createIssueQaTestTokenHandler({
 
       // 簽發邊界再次檢查不變量。
       if (typeof persona.uid !== "string" || !QA_UID_RE.test(persona.uid) ||
+          REVIEWER_RESERVED_UID_RE.test(persona.uid) ||
           !QA_ALLOWED_ROLES.has(persona.role) ||
           typeof persona.displayName !== "string" ||
           !persona.displayName.startsWith(QA_DISPLAY_NAME_PREFIX)) {
