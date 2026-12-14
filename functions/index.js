@@ -67,6 +67,7 @@ const { relationMode } = require("./notification-relation-enforcement");
 const { maskUid } = require("./notification-fields");
 const { createSubmitContactMessageCallable } = require("./contact-message");
 const { createSubmitReportCallable } = require("./moderation");
+const { createListReportsCallable, createResolveReportCallable } = require("./moderation-admin");
 const { createLineLoginHandoffCallable } = require("./line-login-handoff");
 const { createSportsApiProScoreboardExports } = require("./scoreboard-sportsapipro");
 const {
@@ -353,6 +354,7 @@ const ALLOWED_AUDIT_ACTIONS = new Set([
   "event_waitlist_promote",
   "event_waitlist_demote",
   "late_cancel_red_clear",
+  "report_resolve",
 ]);
 const ALLOWED_AUDIT_TARGET_TYPES = new Set([
   "system",
@@ -388,6 +390,9 @@ const ALLOWED_AUDIT_META_KEYS = new Set([
   "ipHash",
   // 3b 審查專用登入：稽核要記是哪個審查帳號名（設計書 1.3 第 10 步）
   "reviewerAgentId",
+  // 3c 檢舉處理稽核：只記對象雜湊 id 與處理結果
+  "reportTargetId",
+  "outcome",
 ]);
 const AUDIT_RETENTION_DAYS = 180;
 const LOGIN_FAILURE_AUDIT_DEDUPE_WINDOW_MS = 60 * 1000;
@@ -19866,6 +19871,19 @@ exports.submitReport = createSubmitReportCallable({
   logger,
   pmBuildConversationId,
 });
+
+// 3c 後台檢舉：權限碼 admin.reports.entry／admin.reports.resolve；預設只有 super_admin（站長 S3），不進預設規則與個別授權。
+const moderationAdminDeps = {
+  db,
+  HttpsError,
+  FieldValue,
+  Timestamp,
+  logger,
+  getCallerAccessContext,
+  writeAuditEntry,
+};
+exports.listReports = createListReportsCallable({ onCall, ...moderationAdminDeps });
+exports.resolveReport = createResolveReportCallable({ onCall, ...moderationAdminDeps });
 
 // LINE 登入交接：瀏覽器暫存授權碼，主畫面 App 憑密鑰取回。
 exports.lineLoginHandoff = createLineLoginHandoffCallable({

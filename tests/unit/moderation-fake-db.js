@@ -196,6 +196,7 @@ class FakeDb {
       txCreates: 0,
     };
     this.getAllCalls = [];
+    this.outsideGetAllCalls = [];
     this.failCommits = 0;
     this.beforeCommit = null;
     this.failCreatePrefix = null;
@@ -212,6 +213,11 @@ class FakeDb {
 
   data(path) {
     return this.store.has(path) ? clone(this.store.get(path)) : undefined;
+  }
+
+  async getAll(...refs) {
+    this.outsideGetAllCalls.push(refs.map((ref) => ref.path));
+    return refs.map((ref) => snapshot(this, ref.path));
   }
 
   paths(prefix) {
@@ -256,6 +262,14 @@ class FakeDb {
         }
         return a.id.localeCompare(b.id);
       });
+    }
+    if (query.afterId) {
+      const index = docs.findIndex((doc) => doc.id === query.afterId);
+      if (index < 0) {
+        docs = [];
+      } else {
+        docs = docs.slice(index + 1);
+      }
     }
     if (Number.isInteger(query.limitN) && query.limitN >= 0) docs = docs.slice(0, query.limitN);
     return { docs, size: docs.length, empty: docs.length === 0 };
@@ -320,24 +334,50 @@ class CollRef {
 }
 
 class Query {
-  constructor(db, path, filters, orders, limitN) {
+  constructor(db, path, filters, orders, limitN, afterId = null) {
     this.db = db;
     this.path = path;
     this.filters = filters;
     this.orders = orders;
     this.limitN = limitN;
+    this.afterId = afterId;
   }
 
   where(field, op, value) {
-    return new Query(this.db, this.path, [...this.filters, { field, op, value }], this.orders, this.limitN);
+    return new Query(
+      this.db,
+      this.path,
+      [...this.filters, { field, op, value }],
+      this.orders,
+      this.limitN,
+      this.afterId,
+    );
   }
 
   orderBy(field, direction = "asc") {
-    return new Query(this.db, this.path, this.filters, [...this.orders, { field, direction }], this.limitN);
+    return new Query(
+      this.db,
+      this.path,
+      this.filters,
+      [...this.orders, { field, direction }],
+      this.limitN,
+      this.afterId,
+    );
   }
 
   limit(n) {
-    return new Query(this.db, this.path, this.filters, this.orders, n);
+    return new Query(this.db, this.path, this.filters, this.orders, n, this.afterId);
+  }
+
+  startAfter(snapshot) {
+    return new Query(
+      this.db,
+      this.path,
+      this.filters,
+      this.orders,
+      this.limitN,
+      snapshot && snapshot.id ? snapshot.id : null,
+    );
   }
 
   async get() {
