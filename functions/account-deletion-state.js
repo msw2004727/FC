@@ -26,16 +26,25 @@
  *      主辦中的未來活動逾期會自動轉委託人或取消（第十四節），由執行計畫處理，不卡在這裡；進行中賽事主辦分兩段
  *      完成（第十四節），也不卡。職務筆數由呼叫端在 TICK／MANUAL_RESUME 傳入 pendingDutyCount。
  *   B4 14 天寬限逾期仍有職務 → manual_review（需人工），不自動前進、不自動撤回（設計書未寫逾期後怎麼辦）。
- *   B5 30 天完成期限逾期**不改狀態**（5.2「申請本身不失效」），只由 getDeadlines() 提供期限給提醒用。
+ *   B5 30 天完成期限逾期**不改狀態**（5.2「申請本身不失效」），只由 getDeadlines()／getCompletionStatus()
+ *      提供期限與逾期天數給提醒用。
  *   B6 確認碼 72 小時從摘要產生（SUMMARY_ISSUED）起算；逾時或雜湊不符都回 ok:true 並作廢摘要（不是拒絕），
  *      因為作廢本身是要被寫回的狀態變化。OWNER_CONFIRM 要求「站長看到的雜湊」與「確認當下重算的雜湊」
  *      都等於紀錄上的 summaryHash。
- *   B7 站長取消可在 cooling_off／pending_duties／awaiting_confirmation，以及「不是從執行中進入」的 manual_review；
- *      一旦開始執行（executing 或從執行中進入的 manual_review）就不能撤回或取消，只能續跑。
+ *   B7（顧問裁定）**執行開始前本人都可自助撤回**：cooling_off、pending_duties、awaiting_confirmation、
+ *      從 pending_duties 進入的 manual_review 都可 WITHDRAW → withdrawn（self），並清掉摘要與 manualFrom。
+ *      7 天冷靜期的意義是「這段期間站方不會開始處理」，不是撤回期限。站長取消可用的狀態與本人撤回相同。
+ *      （取代第一版「冷靜期滿即不能自助撤回」。）
+ *      需人工之後能做什麼：
+ *        - 從執行中進入（步驟失敗、殘留不為零）：**只能續跑**（MANUAL_RESUME 回 executing），不能撤回或取消。
+ *        - 從待處理職務進入（14 天寬限逾期）：職務清零後可續跑回 awaiting_confirmation；可由站長取消；可由本人撤回。
  *   B8 執行中（或從執行中進入的需人工）本人登入回 login_deletion_in_progress、再次申請回 deletion_in_progress 拒絕，
  *      都不建立新紀錄（13.1 重建競態）。真正擋登入簽發的是封鎖標記，本函式只給判斷。
  *   B9 完成後再申請視為新申請（同一 uid 已是全新使用者，5.2）；撤回後再申請也是新申請，冷靜期重新計算。
  *   B10 摘要雜湊格式定為 64 位小寫十六進位（sha-256 hex）。
+ *   B11 getCompletionStatus(record, nowMs)：回 { overdue, overdueDays, state, completionDeadlineAt }；
+ *      逾期天數 = floor((nowMs − 期限) / 1 天)，nowMs 等於期限即算逾期（overdue = true、0 天）。
+ *      已完成／已撤回回「不逾期」。紀錄或時間不合法回 null（同 getDeadlines()）。不改任何狀態。
  */
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -105,7 +114,6 @@ const REASONS = Object.freeze({
   TRANSITION_NOT_ALLOWED: "transition_not_allowed",
   ALREADY_REQUESTED: "already_requested",
   DELETION_IN_PROGRESS: "deletion_in_progress",
-  SELF_WITHDRAW_CLOSED: "self_withdraw_closed",
   DUTY_COUNT_INVALID: "duty_count_invalid",
   DUTIES_OUTSTANDING: "duties_outstanding",
   SUMMARY_HASH_INVALID: "summary_hash_invalid",
@@ -246,6 +254,27 @@ function getDeadlines(record) {
   };
 }
 
+/**
+ * 30 天完成期限狀態（B11）：只回報、不改任何狀態（B5）。
+ * @returns {{overdue: boolean, overdueDays: number, state: string, completionDeadlineAt: number}|null}
+ *          紀錄或 nowMs 不合法、nowMs 早於紀錄內任一時間 → null
+ */
+function getCompletionStatus(record, nowMs) {
+  const deadlines = getDeadlines(record);
+  if (deadlines === null || !isTime(nowMs)) return null;
+  for (const key of TIME_KEYS) {
+    if (record[key] !== null && nowMs < record[key]) return null;
+  }
+  const settled = record.state === STATES.COMPLETED || record.state === STATES.WITHDRAWN;
+  const overdue = !settled && nowMs >= deadlines.completionDeadlineAt;
+  return {
+    overdue,
+    overdueDays: overdue ? Math.floor((nowMs - deadlines.completionDeadlineAt) / DAY_MS) : 0,
+    state: record.state,
+    completionDeadlineAt: deadlines.completionDeadlineAt,
+  };
+}
+
 function newRequest(nowMs) {
   return ok(OUTCOMES.REQUEST_CREATED, withChanges(emptyRecord(), {
     state: STATES.COOLING_OFF,
@@ -275,34 +304,32 @@ function handleLogin(record) {
   }
 }
 
-function handleWithdraw(record, nowMs, deadlines) {
+/** 執行開始前可撤回的狀態（B7）：冷靜期、待處理職務、待確認、從待處理職務進入的需人工 */
+function isWithdrawable(record) {
+  return !isExecutionStarted(record) && (record.state === STATES.COOLING_OFF
+    || record.state === STATES.PENDING_DUTIES || record.state === STATES.AWAITING_CONFIRMATION
+    || record.state === STATES.MANUAL_REVIEW);
+}
+
+function toWithdrawn(record, by, outcome) {
+  return ok(outcome, withChanges(record, {
+    state: STATES.WITHDRAWN,
+    withdrawnBy: by,
+    manualFrom: null,
+    summaryHash: null,
+    summaryIssuedAt: null,
+  }));
+}
+
+function handleWithdraw(record) {
   if (isExecutionStarted(record)) return reject(REASONS.DELETION_IN_PROGRESS, record.state);
-  if (record.state === STATES.COOLING_OFF) {
-    if (nowMs >= deadlines.coolingEndsAt) return reject(REASONS.SELF_WITHDRAW_CLOSED, record.state);
-    return ok(OUTCOMES.WITHDRAWN_BY_SELF, withChanges(record, {
-      state: STATES.WITHDRAWN,
-      withdrawnBy: WITHDRAWN_BY.SELF,
-    }));
-  }
-  if (record.state === STATES.PENDING_DUTIES || record.state === STATES.AWAITING_CONFIRMATION
-    || record.state === STATES.MANUAL_REVIEW) {
-    return reject(REASONS.SELF_WITHDRAW_CLOSED, record.state);
-  }
+  if (isWithdrawable(record)) return toWithdrawn(record, WITHDRAWN_BY.SELF, OUTCOMES.WITHDRAWN_BY_SELF);
   return reject(REASONS.TRANSITION_NOT_ALLOWED, record.state);
 }
 
 function handleOwnerCancel(record) {
   if (isExecutionStarted(record)) return reject(REASONS.DELETION_IN_PROGRESS, record.state);
-  if (record.state === STATES.COOLING_OFF || record.state === STATES.PENDING_DUTIES
-    || record.state === STATES.AWAITING_CONFIRMATION || record.state === STATES.MANUAL_REVIEW) {
-    return ok(OUTCOMES.CANCELLED_BY_OWNER, withChanges(record, {
-      state: STATES.WITHDRAWN,
-      withdrawnBy: WITHDRAWN_BY.OWNER,
-      manualFrom: null,
-      summaryHash: null,
-      summaryIssuedAt: null,
-    }));
-  }
+  if (isWithdrawable(record)) return toWithdrawn(record, WITHDRAWN_BY.OWNER, OUTCOMES.CANCELLED_BY_OWNER);
   return reject(REASONS.TRANSITION_NOT_ALLOWED, record.state);
 }
 
@@ -444,7 +471,7 @@ function transition(input) {
 
   const deadlines = getDeadlines(record);
   switch (event.type) {
-    case EVENTS.WITHDRAW: return handleWithdraw(record, nowMs, deadlines);
+    case EVENTS.WITHDRAW: return handleWithdraw(record);
     case EVENTS.OWNER_CANCEL: return handleOwnerCancel(record);
     case EVENTS.TICK: return handleTick(record, event, nowMs, deadlines);
     case EVENTS.SUMMARY_ISSUED: return handleSummaryIssued(record, event, nowMs);
@@ -471,5 +498,6 @@ module.exports = {
   RECORD_KEYS,
   validateRecord,
   getDeadlines,
+  getCompletionStatus,
   transition,
 };

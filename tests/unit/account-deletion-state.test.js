@@ -17,6 +17,7 @@ const {
   REASONS,
   RECORD_KEYS,
   getDeadlines,
+  getCompletionStatus,
   transition,
 } = require("../../functions/account-deletion-state");
 
@@ -84,6 +85,56 @@ describe("常數（第十四節站長決定與 5.2）", () => {
     expect(getDeadlines(AWAITING_WITH_SUMMARY).summaryExpiresAt).toBe(ISSUED_AT + 72 * HOUR_MS);
     expect(getDeadlines({ state: "bogus" })).toBeNull();
   });
+
+  test("原因碼不再含已撤銷的 self_withdraw_closed", () => {
+    expect(Object.values(REASONS)).not.toContain("self_withdraw_closed");
+  });
+});
+
+describe("30 天完成期限狀態（只回報、不改狀態）", () => {
+  const DEADLINE = T0 + 30 * DAY_MS;
+  const status = (overdue, overdueDays, state) => ({ overdue, overdueDays, state, completionDeadlineAt: DEADLINE });
+
+  test("差 1 毫秒 → 未逾期、0 天", () => {
+    expect(getCompletionStatus(AWAITING, DEADLINE - 1)).toEqual(status(false, 0, STATES.AWAITING_CONFIRMATION));
+  });
+
+  test("剛好等於期限 → 逾期、0 天", () => {
+    expect(getCompletionStatus(AWAITING, DEADLINE)).toEqual(status(true, 0, STATES.AWAITING_CONFIRMATION));
+  });
+
+  test("逾期 1 天又 1 毫秒 → 1 天；逾期 2 天減 1 毫秒仍是 1 天", () => {
+    expect(getCompletionStatus(AWAITING, DEADLINE + DAY_MS + 1)).toEqual(status(true, 1, STATES.AWAITING_CONFIRMATION));
+    expect(getCompletionStatus(AWAITING, DEADLINE + 2 * DAY_MS - 1).overdueDays).toBe(1);
+  });
+
+  test("回報目前卡住的狀態（執行中、需人工、待處理職務）", () => {
+    const m = { ...EXECUTING, state: STATES.MANUAL_REVIEW, manualFrom: STATES.EXECUTING };
+    expect(getCompletionStatus(EXECUTING, DEADLINE).state).toBe(STATES.EXECUTING);
+    expect(getCompletionStatus(m, DEADLINE).overdue).toBe(true);
+    expect(getCompletionStatus(rec({ state: STATES.PENDING_DUTIES }), DEADLINE + 3 * DAY_MS))
+      .toEqual(status(true, 3, STATES.PENDING_DUTIES));
+  });
+
+  test("已完成、已撤回 → 不逾期", () => {
+    const done = { ...EXECUTING, state: STATES.COMPLETED, completedAt: EXEC_T };
+    expect(getCompletionStatus(done, DEADLINE + 5 * DAY_MS)).toEqual(status(false, 0, STATES.COMPLETED));
+    expect(getCompletionStatus(rec({ state: STATES.WITHDRAWN, withdrawnBy: "self" }), DEADLINE + 5 * DAY_MS))
+      .toEqual(status(false, 0, STATES.WITHDRAWN));
+  });
+
+  test("紀錄或時間不合法、時間早於紀錄 → null；不修改紀錄", () => {
+    for (const nowMs of [undefined, null, NaN, Infinity, -1, 1.5, "1", 2 ** 60]) {
+      expect(getCompletionStatus(AWAITING, nowMs)).toBeNull();
+    }
+    for (const bad of [null, undefined, {}, rec({ state: "bogus" }), rec({ requestedAt: "x" })]) {
+      expect(getCompletionStatus(bad, DEADLINE)).toBeNull();
+    }
+    expect(getCompletionStatus(AWAITING, T0 - 1)).toBeNull();
+    const frozen = Object.freeze({ ...AWAITING });
+    expect(getCompletionStatus(frozen, DEADLINE + DAY_MS).state).toBe(STATES.AWAITING_CONFIRMATION);
+    expect(frozen).toEqual(AWAITING);
+  });
 });
 
 describe("申請", () => {
@@ -118,27 +169,57 @@ describe("冷靜期內登入與撤回", () => {
     expect(r).toEqual({ ok: true, outcome: OUTCOMES.LOGIN_WITH_PENDING_NOTICE, record: rec() });
   });
 
+  const WITHDRAWN_SELF = rec({ state: STATES.WITHDRAWN, withdrawnBy: "self" });
+
   test("冷靜期內本人撤回 → withdrawn（self）", () => {
     const r = run(rec(), { type: EVENTS.WITHDRAW }, COOL_END - 1);
     expect(r.ok).toBe(true);
     expect(r.outcome).toBe(OUTCOMES.WITHDRAWN_BY_SELF);
-    expect(r.record).toEqual(rec({ state: STATES.WITHDRAWN, withdrawnBy: "self" }));
+    expect(r.record).toEqual(WITHDRAWN_SELF);
   });
 
-  test("剛好滿 7 天（等於）即不能自助撤回，即使排程尚未推進狀態", () => {
-    expect(run(rec(), { type: EVENTS.WITHDRAW }, COOL_END))
-      .toEqual(rejected(REASONS.SELF_WITHDRAW_CLOSED, STATES.COOLING_OFF));
+  test("冷靜期剛好滿 7 天（排程尚未推進）仍可撤回", () => {
+    expect(run(rec(), { type: EVENTS.WITHDRAW }, COOL_END).record).toEqual(WITHDRAWN_SELF);
   });
 
-  test("冷靜期滿後（待處理職務、待確認）自助撤回 → 關閉；站長仍可取消", () => {
-    for (const state of [STATES.PENDING_DUTIES, STATES.AWAITING_CONFIRMATION]) {
-      expect(run(rec({ state }), { type: EVENTS.WITHDRAW }, COOL_END + DAY_MS))
-        .toEqual(rejected(REASONS.SELF_WITHDRAW_CLOSED, state));
-      const c = run(rec({ state }), { type: EVENTS.OWNER_CANCEL }, COOL_END + DAY_MS);
-      expect(c.ok).toBe(true);
+  test("待處理職務 → 可自助撤回", () => {
+    const r = run(rec({ state: STATES.PENDING_DUTIES }), { type: EVENTS.WITHDRAW }, COOL_END + DAY_MS);
+    expect(r.outcome).toBe(OUTCOMES.WITHDRAWN_BY_SELF);
+    expect(r.record).toEqual(WITHDRAWN_SELF);
+  });
+
+  test("待確認（已有摘要）→ 可自助撤回，摘要清掉", () => {
+    const r = run(AWAITING_WITH_SUMMARY, { type: EVENTS.WITHDRAW }, ISSUED_AT + HOUR_MS);
+    expect(r.outcome).toBe(OUTCOMES.WITHDRAWN_BY_SELF);
+    expect(r.record).toEqual(WITHDRAWN_SELF);
+    expect(r.record.summaryHash).toBeNull();
+    expect(r.record.summaryIssuedAt).toBeNull();
+  });
+
+  test("從待處理職務進入的需人工 → 可自助撤回，manualFrom 清掉", () => {
+    const m = rec({ state: STATES.MANUAL_REVIEW, manualFrom: STATES.PENDING_DUTIES });
+    const r = run(m, { type: EVENTS.WITHDRAW }, DUTY_END);
+    expect(r.outcome).toBe(OUTCOMES.WITHDRAWN_BY_SELF);
+    expect(r.record).toEqual(WITHDRAWN_SELF);
+  });
+
+  test("撤回後再申請 → 新申請（冷靜期從新的申請時間起算）", () => {
+    const w = run(AWAITING_WITH_SUMMARY, { type: EVENTS.WITHDRAW }, ISSUED_AT + HOUR_MS).record;
+    const r = run(w, { type: EVENTS.SUBMIT }, ISSUED_AT + 2 * HOUR_MS);
+    expect(r.outcome).toBe(OUTCOMES.REQUEST_CREATED);
+    expect(r.record).toEqual(rec({ requestedAt: ISSUED_AT + 2 * HOUR_MS }));
+  });
+
+  test("站長取消：與本人撤回同樣的四種狀態皆可，摘要清掉", () => {
+    for (const r0 of [
+      rec(),
+      rec({ state: STATES.PENDING_DUTIES }),
+      AWAITING_WITH_SUMMARY,
+      rec({ state: STATES.MANUAL_REVIEW, manualFrom: STATES.PENDING_DUTIES }),
+    ]) {
+      const c = run(r0, { type: EVENTS.OWNER_CANCEL }, DUTY_END);
       expect(c.outcome).toBe(OUTCOMES.CANCELLED_BY_OWNER);
-      expect(c.record.state).toBe(STATES.WITHDRAWN);
-      expect(c.record.withdrawnBy).toBe("owner");
+      expect(c.record).toEqual(rec({ state: STATES.WITHDRAWN, withdrawnBy: "owner" }));
     }
   });
 
@@ -288,6 +369,8 @@ describe("執行中與完成", () => {
     expect(run(m, { type: EVENTS.LOGIN }, EXEC_T).outcome).toBe(OUTCOMES.LOGIN_DELETION_IN_PROGRESS);
     expect(run(m, { type: EVENTS.SUBMIT }, EXEC_T)).toEqual(rejected(REASONS.DELETION_IN_PROGRESS, STATES.MANUAL_REVIEW));
     expect(run(m, { type: EVENTS.OWNER_CANCEL }, EXEC_T))
+      .toEqual(rejected(REASONS.DELETION_IN_PROGRESS, STATES.MANUAL_REVIEW));
+    expect(run(m, { type: EVENTS.WITHDRAW }, EXEC_T))
       .toEqual(rejected(REASONS.DELETION_IN_PROGRESS, STATES.MANUAL_REVIEW));
     expect(run(m, { type: EVENTS.MANUAL_RESUME }, EXEC_T).record).toEqual(EXECUTING);
   });

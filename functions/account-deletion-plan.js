@@ -4,9 +4,9 @@
  * 刪除帳號的執行計畫與試算摘要（Android 上架刪除帳號，先行卡 ③B；設計書 3a 第 5.9、13.1、13.2、十四、十六、二十節；
  * 資料位置依先行卡 ② 結果 card-2-result.md 總表）
  *
- * - 純函式：無 I/O、不 require 任何套件、不讀時間、不讀環境變數、不用亂數。匿名值由呼叫端注入的產生器提供。
+ * - 純函式：無 I/O、不 require 任何套件、不讀時間、不讀環境變數、不用亂數。雜湊函式由呼叫端注入。
  * - 本檔目前**沒有接線**：functions/index.js 沒有引用，不匯出成 Cloud Function，不讀寫任何資料庫。
- * - 入口 buildDeletionPlan({ locationTable, snapshot, anonymizer })：
+ * - 入口 buildDeletionPlan({ locationTable, snapshot, seedCommitment })：
  *     成功 → { ok: true,  plan }
  *     拒絕 → { ok: false, reason, detail }   detail 為出問題的位置 id 或欄位名（字串），無則 null
  *   同輸入必得同輸出；stableSerialize(plan) 為鍵排序的穩定序列化，computePlanDigest(plan, hashFn) 以注入的雜湊函式
@@ -39,11 +39,20 @@
  *   C5 筆數為 0 的可執行位置不產生步驟，但**所有**非 none 位置（含 0 筆、含 auto_expire、含待定）都進殘留掃描清單；
  *      賽事庫位置標 allowDeferred（5.9 第 9 步「賽事庫延後項除外」）。auto_expire（TTL 自然到期）不產生寫入步驟，
  *      也不進殘留掃描（到期前必然還在），只列入摘要的 autoExpire。
- *   C6 匿名值：去識別與作者匿名步驟每筆要一個匿名值（5.5「每筆不同匿名值」、第十四節作者換隨機匿名值），由產生器
- *      依全域序號 0,1,2… 產生並放進步驟的 anonymousIds；整份計畫內必須互不相同、格式為 [A-Za-z0-9_-]{8,64}、
- *      不得包含 uid 原文，否則拒絕。匿名值進入雜湊，所以正式產生器必須能在站長確認時以同一種子重算（種子存放方式
- *      留給接線卡）；計畫本身不含 uid 原文，改以申請案號 caseId 綁定這一筆申請（13.2）。
+ *   C6（顧問裁定，取代第一版「整批匿名值放進計畫」）匿名值**不進計畫**：
+ *      - 計畫頂層只放 seedCommitment（種子的承諾雜湊，64 位小寫十六進位）；去識別／作者匿名步驟只放 count。
+ *        seedCommitment 進入計畫雜湊，種子換了摘要就作廢。
+ *      - 每筆匿名值在執行時以 deriveAnonymousId({ seed, locationId, index, hashFn }) 逐筆導出
+ *        （5.5「每筆不同匿名值」、第十四節作者換隨機匿名值）：輸入字串為
+ *        「fc-anon-v1|<種子長度>:<種子>|<位置 id 長度>:<位置 id>|<序號>」，以長度前綴避免 ("a","bc") 與 ("ab","c") 相撞；
+ *        輸出固定為 "anon_" + 雜湊前 32 位十六進位。不同位置或序號必為不同輸入字串。
+ *      - 承諾值 = hashFn("fc-anon-seed-v1|" + 種子)，以 verifySeedCommitment() 核對（前綴與導出輸入不同，互不混用）。
+ *      - **種子本身不進計畫、不進雜湊；種子只存在伺服器端申請紀錄、完成後刪除（留給接線卡）。**
+ *      - deriveAnonymousId／verifySeedCommitment 參數型別錯一律丟 TypeError（同 computePlanDigest）；
+ *        verifySeedCommitment 只有「參數合法但不相符」時回 false。
+ *      計畫本身不含 uid 原文，以申請案號 caseId 綁定這一筆申請（13.2）。
  *   C7 摘要列出 activePenaltyCount（16.1：站長確認時要看得到該帳號是否有進行中處分），由快照提供，不影響可執行與否。
+ *      待辦：「進行中處分」的定義留給接線卡，現在只顯示呼叫端給的筆數。
  */
 
 const DBS = Object.freeze({ MAIN: "main", CP: "cp", STORAGE: "storage" });
@@ -156,21 +165,27 @@ const REASONS = Object.freeze({
   SNAPSHOT_INCOMPLETE: "snapshot_incomplete",
   SNAPSHOT_UNKNOWN_LOCATION: "snapshot_unknown_location",
   COUNT_INVALID: "count_invalid",
-  ANONYMIZER_INVALID: "anonymizer_invalid",
-  ANONYMIZER_DUPLICATE: "anonymizer_duplicate",
+  SEED_COMMITMENT_INVALID: "seed_commitment_invalid",
 });
 
 // 步驟固定欄位（不適用者為 null）
 const STEP_KEYS = Object.freeze([
-  "seq", "type", "phase", "locationId", "db", "path", "action", "basis", "decisionRef", "count",
-  "anonymousIds", "targets",
+  "seq", "type", "phase", "locationId", "db", "path", "action", "basis", "decisionRef", "count", "targets",
 ]);
 
 const MAX_LOCATIONS = 1000;
 const LOCATION_ID_RE = /^[a-z0-9][a-z0-9_.-]{0,99}$/;
 const TABLE_VERSION_RE = /^[A-Za-z0-9_.:-]{1,64}$/;
 const CASE_ID_RE = /^[A-Za-z0-9_-]{6,64}$/;
-const ANON_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
+const HASH_RE = /^[0-9a-f]{64}$/;
+
+// 匿名值導出（C6）
+const ANON_DERIVE_PREFIX = "fc-anon-v1";
+const SEED_COMMIT_PREFIX = "fc-anon-seed-v1";
+const ANON_ID_PREFIX = "anon_";
+const ANON_ID_HEX_LENGTH = 32;
+const SEED_MIN_LENGTH = 16;
+const SEED_MAX_LENGTH = 256;
 
 function hasOwn(obj, key) {
   return Object.prototype.hasOwnProperty.call(obj, key);
@@ -239,11 +254,11 @@ function compareIds(a, b) {
  * @param {{version: string, entries: object[]}} input.locationTable 資料位置表（見檔頂說明）
  * @param {{caseId: string, uid: string, counts: Object<string, number>, activePenaltyCount: number}} input.snapshot
  *        使用者資料快照：counts 必須涵蓋表內每一個位置 id（含 0 筆），不得多也不得少
- * @param {function(number): string} input.anonymizer 匿名值產生器（依序號回傳，正式版由呼叫端以種子決定）
+ * @param {string} input.seedCommitment 匿名種子的承諾雜湊（64 位小寫十六進位；種子本身不傳入，C6）
  */
 function buildDeletionPlan(input) {
   if (!isPlainObject(input)) return fail(REASONS.INPUT_INVALID, null);
-  const { locationTable, snapshot, anonymizer } = input;
+  const { locationTable, snapshot, seedCommitment } = input;
 
   // ── 表 ──
   if (!isPlainObject(locationTable) || !Array.isArray(locationTable.entries)
@@ -283,7 +298,9 @@ function buildDeletionPlan(input) {
     if (!isCount(snapshot.counts[id])) return fail(REASONS.COUNT_INVALID, id);
   }
 
-  if (typeof anonymizer !== "function") return fail(REASONS.ANONYMIZER_INVALID, null);
+  if (typeof seedCommitment !== "string" || !HASH_RE.test(seedCommitment)) {
+    return fail(REASONS.SEED_COMMITMENT_INVALID, null);
+  }
 
   // ── 排步驟 ──
   const buckets = new Map(PHASE_ORDER.map((phase) => [phase, []]));
@@ -293,8 +310,7 @@ function buildDeletionPlan(input) {
   const byAction = {};
   const byBasis = {};
   const byDb = {};
-  const seenAnon = new Set();
-  let anonSeq = 0;
+  let anonymousIdCount = 0;
 
   const add = (obj, key, n) => { obj[key] = (obj[key] || 0) + n; };
 
@@ -330,29 +346,12 @@ function buildDeletionPlan(input) {
       }));
       continue;
     }
-    let anonymousIds = null;
-    if (ANONYMIZING_ACTIONS.includes(loc.action)) {
-      anonymousIds = [];
-      for (let i = 0; i < count; i += 1) {
-        let value;
-        try {
-          value = anonymizer(anonSeq);
-        } catch (err) {
-          return fail(REASONS.ANONYMIZER_INVALID, id);
-        }
-        anonSeq += 1;
-        if (typeof value !== "string" || !ANON_ID_RE.test(value) || value.includes(uid)) {
-          return fail(REASONS.ANONYMIZER_INVALID, id);
-        }
-        if (seenAnon.has(value)) return fail(REASONS.ANONYMIZER_DUPLICATE, id);
-        seenAnon.add(value);
-        anonymousIds.push(value);
-      }
-    }
+    // 去識別／作者匿名只記筆數；匿名值在執行時以 deriveAnonymousId 逐筆導出（C6）
+    if (ANONYMIZING_ACTIONS.includes(loc.action)) anonymousIdCount += count;
     const phase = ACTION_PHASE[loc.action];
     buckets.get(phase).push(makeStep({
       type: STEP_TYPES.LOCATION_ACTION, phase, locationId: id, db: loc.db, path: loc.path,
-      action: loc.action, basis: loc.basis, count, anonymousIds,
+      action: loc.action, basis: loc.basis, count,
     }));
   }
 
@@ -384,6 +383,7 @@ function buildDeletionPlan(input) {
     plan: {
       caseId: snapshot.caseId,
       tableVersion: locationTable.version,
+      seedCommitment,
       executable,
       blockingReasons,
       steps,
@@ -391,7 +391,7 @@ function buildDeletionPlan(input) {
         locationCount: sortedIds.length,
         stepCount: steps.length,
         actionStepCount: steps.filter((s) => s.type === STEP_TYPES.LOCATION_ACTION).length,
-        anonymousIdCount: anonSeq,
+        anonymousIdCount,
         totalsByAction: byAction,
         totalsByBasis: byBasis,
         totalsByDb: byDb,
@@ -435,12 +435,59 @@ function stableSerialize(value) {
 
 /** 以注入的雜湊函式（輸入字串、回 64 位小寫十六進位）算計畫摘要雜湊 */
 function computePlanDigest(plan, hashFn) {
-  if (typeof hashFn !== "function") throw new TypeError("computePlanDigest: hashFn required");
-  const digest = hashFn(stableSerialize(plan));
-  if (typeof digest !== "string" || !/^[0-9a-f]{64}$/.test(digest)) {
-    throw new TypeError("computePlanDigest: hashFn must return 64 lowercase hex chars");
+  return callHash(hashFn, stableSerialize(plan), "computePlanDigest");
+}
+
+/** 呼叫注入的雜湊函式並檢查輸出為 64 位小寫十六進位，否則丟 TypeError */
+function callHash(hashFn, text, name) {
+  if (typeof hashFn !== "function") throw new TypeError(`${name}: hashFn required`);
+  const digest = hashFn(text);
+  if (typeof digest !== "string" || !HASH_RE.test(digest)) {
+    throw new TypeError(`${name}: hashFn must return 64 lowercase hex chars`);
   }
   return digest;
+}
+
+function assertSeed(seed, name) {
+  if (typeof seed !== "string" || seed.length < SEED_MIN_LENGTH || seed.length > SEED_MAX_LENGTH) {
+    throw new TypeError(`${name}: seed must be a string of ${SEED_MIN_LENGTH}-${SEED_MAX_LENGTH} chars`);
+  }
+}
+
+/**
+ * 由種子＋位置 id＋序號逐筆導出匿名值（C6）。同輸入同輸出；輸出固定為 "anon_" + 32 位小寫十六進位。
+ * 輸入字串以長度前綴組合，不同（位置 id, 序號）必為不同輸入字串。參數型別錯丟 TypeError。
+ */
+function deriveAnonymousId(params) {
+  const name = "deriveAnonymousId";
+  if (!isPlainObject(params)) throw new TypeError(`${name}: params required`);
+  const { seed, locationId, index, hashFn } = params;
+  assertSeed(seed, name);
+  if (typeof locationId !== "string" || !LOCATION_ID_RE.test(locationId)) {
+    throw new TypeError(`${name}: invalid locationId`);
+  }
+  if (!isCount(index)) throw new TypeError(`${name}: index must be a non-negative safe integer`);
+  const text = `${ANON_DERIVE_PREFIX}|${seed.length}:${seed}|${locationId.length}:${locationId}|${index}`;
+  return ANON_ID_PREFIX + callHash(hashFn, text, name).slice(0, ANON_ID_HEX_LENGTH);
+}
+
+/** 種子的承諾值（C6）：hashFn("fc-anon-seed-v1|" + 種子)。參數型別錯丟 TypeError。 */
+function computeSeedCommitment(params) {
+  const name = "computeSeedCommitment";
+  if (!isPlainObject(params)) throw new TypeError(`${name}: params required`);
+  assertSeed(params.seed, name);
+  return callHash(params.hashFn, `${SEED_COMMIT_PREFIX}|${params.seed}`, name);
+}
+
+/** 核對種子與承諾值：參數合法但不相符回 false；參數型別錯丟 TypeError。 */
+function verifySeedCommitment(params) {
+  const name = "verifySeedCommitment";
+  if (!isPlainObject(params)) throw new TypeError(`${name}: params required`);
+  const { seed, seedCommitment, hashFn } = params;
+  if (typeof seedCommitment !== "string" || !HASH_RE.test(seedCommitment)) {
+    throw new TypeError(`${name}: seedCommitment must be 64 lowercase hex chars`);
+  }
+  return computeSeedCommitment({ seed, hashFn }) === seedCommitment;
 }
 
 module.exports = {
@@ -461,4 +508,7 @@ module.exports = {
   isPlanExecutable,
   stableSerialize,
   computePlanDigest,
+  deriveAnonymousId,
+  computeSeedCommitment,
+  verifySeedCommitment,
 };

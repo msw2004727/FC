@@ -20,6 +20,9 @@ const {
   isPlanExecutable,
   stableSerialize,
   computePlanDigest,
+  deriveAnonymousId,
+  computeSeedCommitment,
+  verifySeedCommitment,
 } = require("../../functions/account-deletion-plan");
 const { STATES, EVENTS, OUTCOMES, transition } = require("../../functions/account-deletion-state");
 
@@ -84,27 +87,15 @@ function snap(counts = {}, overrides = {}) {
   return { caseId: CASE_ID, uid: UID, counts: { ...CLEAN_COUNTS, ...counts }, activePenaltyCount: 0, ...overrides };
 }
 
-// 固定種子的匿名值產生器（mulberry32），每筆不同
-function seededAnonymizer(seed) {
-  let a = seed >>> 0;
-  const next = () => {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = a;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0).toString(16).padStart(8, "0");
-  };
-  const cache = [];
-  return (seq) => {
-    while (cache.length <= seq) cache.push(`anon_${next()}${next()}`);
-    return cache[seq];
-  };
-}
-
 const sha256 = (s) => crypto.createHash("sha256").update(s, "utf8").digest("hex");
 
+// 測試用固定種子（不是真實值）
+const SEED = "seed_TEST_fixed_000000000001";
+const SEED2 = "seed_TEST_fixed_000000000002";
+const COMMIT = computeSeedCommitment({ seed: SEED, hashFn: sha256 });
+
 function build(overrides = {}) {
-  return buildDeletionPlan({ locationTable: TABLE, snapshot: snap(), anonymizer: seededAnonymizer(42), ...overrides });
+  return buildDeletionPlan({ locationTable: TABLE, snapshot: snap(), seedCommitment: COMMIT, ...overrides });
 }
 
 describe("常數", () => {
@@ -183,16 +174,27 @@ describe("可執行的計畫", () => {
     expect(scan.targets.filter((t) => t.allowDeferred).map((t) => t.locationId)).toEqual(["cp.competitions"]);
   });
 
-  test("去識別與作者匿名每筆一個匿名值，整份計畫互不相同", () => {
-    const anonSteps = plan.steps.filter((s) => s.anonymousIds !== null);
-    expect(anonSteps.map((s) => [s.locationId, s.anonymousIds.length])).toEqual([
+  test("去識別與作者匿名步驟只放筆數；計畫頂層放種子承諾值", () => {
+    const anonSteps = plan.steps.filter((s) => [ACTIONS.ANONYMIZE_AUTHOR, ACTIONS.DEIDENTIFY_PLACEHOLDER].includes(s.action));
+    expect(anonSteps.map((s) => [s.locationId, s.count])).toEqual([
       ["main.event_comments", 3],
       ["main.inbox.others_sender", 2],
       ["main.registrations.ended", 2],
     ]);
-    const all = anonSteps.flatMap((s) => s.anonymousIds);
-    expect(new Set(all).size).toBe(7);
+    expect(STEP_KEYS).not.toContain("anonymousIds");
     expect(plan.summary.anonymousIdCount).toBe(7);
+    expect(plan.seedCommitment).toBe(COMMIT);
+  });
+
+  test("計畫序列化後不含種子與任何導出的匿名值", () => {
+    const text = stableSerialize(plan);
+    expect(text).not.toContain(SEED);
+    for (const s of plan.steps.filter((x) => x.count !== null)) {
+      for (let i = 0; i < s.count; i += 1) {
+        expect(text).not.toContain(deriveAnonymousId({ seed: SEED, locationId: s.locationId, index: i, hashFn: sha256 }));
+      }
+    }
+    expect(text).not.toContain("anon_");
   });
 
   test("試算摘要", () => {
@@ -306,13 +308,13 @@ describe("同輸入同輸出與雜湊", () => {
     expect(build({ locationTable: reversed }).plan).toEqual(build().plan);
   });
 
-  test("快照筆數、案號、表版本、匿名種子任一改變 → 雜湊不同", () => {
+  test("快照筆數、案號、表版本、種子承諾值任一改變 → 雜湊不同", () => {
     const base = computePlanDigest(build().plan, sha256);
     const variants = [
       build({ snapshot: snap({ "cp.competitions": 0 }) }),
       build({ snapshot: snap({}, { caseId: "case_TEST_0002" }) }),
       build({ locationTable: { version: "card2-test-2", entries: ENTRIES } }),
-      build({ anonymizer: seededAnonymizer(43) }),
+      build({ seedCommitment: computeSeedCommitment({ seed: SEED2, hashFn: sha256 }) }),
     ];
     for (const v of variants) expect(computePlanDigest(v.plan, sha256)).not.toBe(base);
   });
@@ -360,29 +362,66 @@ describe("同輸入同輸出與雜湊", () => {
   });
 });
 
-describe("匿名值產生器（注入）", () => {
-  test("同種子同序列、每筆不同；不同種子不同", () => {
-    const g1 = seededAnonymizer(7);
-    const g2 = seededAnonymizer(7);
-    const g3 = seededAnonymizer(8);
-    const seq = [0, 1, 2, 3, 4].map((i) => g1(i));
-    expect([0, 1, 2, 3, 4].map((i) => g2(i))).toEqual(seq);
-    expect(new Set(seq).size).toBe(5);
-    expect(g3(0)).not.toBe(seq[0]);
+describe("匿名值逐筆導出與種子承諾", () => {
+  const derive = (locationId, index, seed = SEED) => deriveAnonymousId({ seed, locationId, index, hashFn: sha256 });
+
+  test("同輸入同輸出、格式固定、不含 uid", () => {
+    const v = derive("main.event_comments", 0);
+    expect(v).toBe(derive("main.event_comments", 0));
+    expect(v).toMatch(/^anon_[0-9a-f]{32}$/);
+    expect(v).not.toContain(UID);
   });
 
-  test("重複值、含 uid、格式錯、丟例外、不是函式 → 拒絕", () => {
-    expect(build({ anonymizer: () => "anon_fixed_value" }))
-      .toEqual({ ok: false, reason: REASONS.ANONYMIZER_DUPLICATE, detail: "main.event_comments" });
-    expect(build({ anonymizer: (i) => `x_${UID}_${i}` }))
-      .toEqual({ ok: false, reason: REASONS.ANONYMIZER_INVALID, detail: "main.event_comments" });
-    for (const gen of [(i) => `短${i}`, () => "abc", (i) => i, () => { throw new Error("boom"); }]) {
-      expect(build({ anonymizer: gen }).reason).toBe(REASONS.ANONYMIZER_INVALID);
+  test("跨位置、跨序號、跨種子互不相同", () => {
+    const ids = ["main.event_comments", "main.inbox.others_sender", "main.registrations.ended"];
+    const all = [];
+    for (const id of ids) for (let i = 0; i < 50; i += 1) all.push(derive(id, i));
+    expect(new Set(all).size).toBe(all.length);
+    expect(derive("main.event_comments", 0, SEED2)).not.toBe(derive("main.event_comments", 0));
+  });
+
+  test("長度前綴避免邊界混淆（位置 id 結尾數字與序號、種子與位置 id 的切分）", () => {
+    expect(derive("a1", 23)).not.toBe(derive("a12", 3));
+    expect(derive("main.x1", 0)).not.toBe(derive("main.x", 10));
+    const seedA = "seed_TEST_aaaaaaaaaaaa";
+    expect(deriveAnonymousId({ seed: `${seedA}b`, locationId: "cx", index: 0, hashFn: sha256 }))
+      .not.toBe(deriveAnonymousId({ seed: seedA, locationId: "bcx", index: 0, hashFn: sha256 }));
+  });
+
+  test("承諾值與種子相符回 true；不符回 false", () => {
+    expect(COMMIT).toMatch(/^[0-9a-f]{64}$/);
+    expect(verifySeedCommitment({ seed: SEED, seedCommitment: COMMIT, hashFn: sha256 })).toBe(true);
+    expect(verifySeedCommitment({ seed: SEED2, seedCommitment: COMMIT, hashFn: sha256 })).toBe(false);
+    expect(verifySeedCommitment({ seed: SEED, seedCommitment: "0".repeat(64), hashFn: sha256 })).toBe(false);
+    // 承諾值帶前綴：不等於直接以種子為輸入的雜湊
+    expect(COMMIT).not.toBe(sha256(SEED));
+  });
+
+  test("參數型別錯一律丟 TypeError", () => {
+    const ok = { seed: SEED, locationId: "main.event_comments", index: 0, hashFn: sha256 };
+    const bads = [
+      undefined, null, [],
+      { ...ok, seed: undefined }, { ...ok, seed: "short" }, { ...ok, seed: 123 }, { ...ok, seed: "s".repeat(257) },
+      { ...ok, locationId: "" }, { ...ok, locationId: "Upper" }, { ...ok, locationId: "a b" },
+      { ...ok, locationId: "a\u3000b" }, { ...ok, locationId: "a\u200bb" },
+      { ...ok, index: -1 }, { ...ok, index: 1.5 }, { ...ok, index: "0" }, { ...ok, index: NaN },
+      { ...ok, hashFn: undefined }, { ...ok, hashFn: () => "ABC" }, { ...ok, hashFn: (s) => sha256(s).toUpperCase() },
+    ];
+    for (const bad of bads) expect(() => deriveAnonymousId(bad)).toThrow(TypeError);
+    const vOk = { seed: SEED, seedCommitment: COMMIT, hashFn: sha256 };
+    for (const bad of [undefined, null, { ...vOk, seed: "short" }, { ...vOk, seedCommitment: "x" },
+      { ...vOk, seedCommitment: COMMIT.toUpperCase() }, { ...vOk, hashFn: null }]) {
+      expect(() => verifySeedCommitment(bad)).toThrow(TypeError);
     }
-    // 含看不見字元（全形空白、零寬空白）也拒絕
-    expect(build({ anonymizer: (i) => `anon_\u3000${i}xxxxxxxx` }).reason).toBe(REASONS.ANONYMIZER_INVALID);
-    expect(build({ anonymizer: (i) => `anon_\u200b${i}xxxxxxxx` }).reason).toBe(REASONS.ANONYMIZER_INVALID);
-    expect(build({ anonymizer: "seed" })).toEqual({ ok: false, reason: REASONS.ANONYMIZER_INVALID, detail: null });
+    for (const bad of [undefined, { seed: "short", hashFn: sha256 }, { seed: SEED }]) {
+      expect(() => computeSeedCommitment(bad)).toThrow(TypeError);
+    }
+  });
+
+  test("計畫的 seedCommitment 缺漏或格式錯 → 拒絕", () => {
+    for (const seedCommitment of [undefined, null, "", "x", COMMIT.toUpperCase(), COMMIT.slice(1), SEED, 1]) {
+      expect(build({ seedCommitment })).toEqual({ ok: false, reason: REASONS.SEED_COMMITMENT_INVALID, detail: null });
+    }
   });
 });
 
@@ -491,7 +530,7 @@ describe("純函式與未接線", () => {
     const table = JSON.parse(JSON.stringify(TABLE));
     const snapshot = snap();
     const before = JSON.stringify({ table, snapshot });
-    buildDeletionPlan({ locationTable: table, snapshot, anonymizer: seededAnonymizer(1) });
+    buildDeletionPlan({ locationTable: table, snapshot, seedCommitment: COMMIT });
     expect(JSON.stringify({ table, snapshot })).toBe(before);
   });
 });
