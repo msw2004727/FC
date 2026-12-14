@@ -4161,11 +4161,12 @@ service cloud.firestore {
     match /{path=**}/registrations/{regId} {
       allow read: if (reviewOk() && (request.auth != null)) || (reviewerLive() && resource.data.userId == request.auth.uid);
     }
+    // 3b（顧問 §3.1766）：未過期的審查帳號只可讀 uid 等於自己的出席／活動紀錄（FC-B 個人頁以 where uid == uid 查；R-STAT-002 兩者身分欄位是 uid）。
     match /{path=**}/attendanceRecords/{recId} {
-      allow read: if reviewOk() && (request.auth != null);
+      allow read: if (reviewOk() && (request.auth != null)) || (reviewerLive() && resource.data.uid == request.auth.uid);
     }
     match /{path=**}/activityRecords/{recId} {
-      allow read: if reviewOk() && (request.auth != null);
+      allow read: if (reviewOk() && (request.auth != null)) || (reviewerLive() && resource.data.uid == request.auth.uid);
     }
 
     // 會員資料讀取強化：管理員名單一次讀取私密子文件。collectionGroup 依名稱全域生效，見 users/{userId}/profilePrivate 註解。
