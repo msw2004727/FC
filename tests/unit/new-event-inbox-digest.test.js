@@ -9,6 +9,7 @@
 const config = require("../../functions/web-push-config");
 const core = require("../../functions/new-event-notify-core");
 const digest = require("../../functions/new-event-inbox-digest");
+const { loadFunctionsIndex } = require("./registration-callable-harness");
 
 const T_2305 = Date.UTC(2026, 11, 14, 15, 5); // 台北 2026-12-14 23:05
 const DAY_START = Date.UTC(2026, 11, 13, 16, 0); // 台北 2026-12-14 00:00
@@ -23,6 +24,7 @@ class Ts {
 function fakeDb({ queue = [], failQueueReadAt = -1, failCreateFor = new Set() } = {}) {
   const inbox = new Map();
   const reads = { pages: 0 };
+  const writes = { inFlight: 0, maxInFlight: 0 };
   function queueQuery(state) {
     return {
       where(field, op, value) {
@@ -67,6 +69,10 @@ function fakeDb({ queue = [], failQueueReadAt = -1, failCreateFor = new Set() } 
             return {
               doc: (id) => ({
                 async create(data) {
+                  writes.inFlight += 1;
+                  writes.maxInFlight = Math.max(writes.maxInFlight, writes.inFlight);
+                  await new Promise((r) => setImmediate(r));
+                  writes.inFlight -= 1;
                   if (failCreateFor.has(uid)) throw Object.assign(new Error("denied"), { code: 7 });
                   const key = `${uid}/${id}`;
                   if (inbox.has(key)) throw Object.assign(new Error("exists"), { code: 6 });
@@ -79,7 +85,7 @@ function fakeDb({ queue = [], failQueueReadAt = -1, failCreateFor = new Set() } 
       };
     },
   };
-  return { db, inbox, reads };
+  return { db, inbox, reads, writes };
 }
 
 function newEventQ(uid, sportTag, atMs, extra = {}) {
@@ -104,12 +110,14 @@ function logger() {
 
 const FieldValue = { serverTimestamp: () => "SERVER_TS" };
 
-async function run(world, nowMs = T_2305) {
+async function run(world, nowMs = T_2305, { event = {}, now, ...opts } = {}) {
   const log = logger();
-  const handler = digest.createNewEventInboxDigestHandler({ db: world.db, FieldValue, logger: log, now: () => nowMs });
-  await handler({});
+  const handler = digest.createNewEventInboxDigestHandler({ db: world.db, FieldValue, logger: log, now: now || (() => nowMs), ...opts });
+  await handler(event);
   return log;
 }
+
+const uidOf = (i) => `U${String(i).padStart(32, "0")}`;
 
 describe("new-event-inbox-digest", () => {
   test("排程：每晚 23:05 台北、asia-east1、不重試、最多一個實例", () => {
@@ -147,6 +155,7 @@ describe("new-event-inbox-digest", () => {
     expect(d1).toMatchObject({
       id: `ned_${DAY_KEY}`, title: digest.DIGEST_TITLE, type: "activity", typeName: "活動",
       read: false, senderName: "系統", createdAt: "SERVER_TS",
+      time: "2026/12/14 23:05", fromUid: "system",
     });
     const lines = d1.body.split("\n");
     expect(lines).toHaveLength(3);
@@ -192,18 +201,99 @@ describe("new-event-inbox-digest", () => {
     expect(body[digest.MAX_ITEMS_PER_DIGEST]).toBe("還有 2 項");
   });
 
-  test("讀佇列失敗：已讀到的照寄、記 error；單人寫入失敗不影響別人", async () => {
+  test("讀佇列出錯：整批不寫、記 failed（當天手動重跑可完整補上，審查 P2-2）", async () => {
     const U1 = "U" + "1".repeat(32);
     const U2 = "U" + "2".repeat(32);
     const queue = [];
-    for (let i = 0; i < digest.PAGE_SIZE; i += 1) queue.push(newEventQ(i % 2 ? U1 : U2, "football", DAY_START + 9 * HOUR + i));
-    const world = fakeDb({ queue, failQueueReadAt: 1, failCreateFor: new Set([U2]) });
+    for (let i = 0; i < digest.PAGE_SIZE + 5; i += 1) queue.push(newEventQ(i % 2 ? U1 : U2, "football", DAY_START + 9 * HOUR + i));
+    const world = fakeDb({ queue, failQueueReadAt: 1 });
     const log = await run(world);
-    expect([...world.inbox.keys()]).toEqual([`${U1}/ned_${DAY_KEY}`]);
+    expect(world.inbox.size).toBe(0);
     expect(log.error).toHaveBeenCalledWith("[newEventInboxDigest] error", { stage: "queue_read", code: "14" });
     expect(log.info).toHaveBeenCalledWith("[newEventInboxDigest] run", expect.objectContaining({
-      outcome: "partial", reason: "truncated", written: 1, failed: 1,
+      outcome: "failed", reason: "queue_read", written: 0,
     }));
+    // 之後重跑（讀取恢復）就完整寄出，不會撞號。
+    const ok = fakeDb({ queue });
+    await run(ok);
+    expect(ok.inbox.size).toBe(2);
+  });
+
+  test("單人寫入失敗不影響別人", async () => {
+    const U1 = "U" + "1".repeat(32);
+    const U2 = "U" + "2".repeat(32);
+    const world = fakeDb({
+      queue: [newEventQ(U1, "football", DAY_START + 9 * HOUR), newEventQ(U2, "football", DAY_START + 9 * HOUR)],
+      failCreateFor: new Set([U2]),
+    });
+    const log = await run(world);
+    expect([...world.inbox.keys()]).toEqual([`${U1}/ned_${DAY_KEY}`]);
+    expect(log.info).toHaveBeenCalledWith("[newEventInboxDigest] run", expect.objectContaining({
+      outcome: "partial", written: 1, failed: 1,
+    }));
+  });
+
+  test("寫入每批 100 人依序進行：250 人同時最多 100 個寫入，全部寫完（審查 P2-1）", async () => {
+    expect(digest.WRITE_CHUNK).toBe(100);
+    const queue = [];
+    for (let i = 0; i < 250; i += 1) queue.push(newEventQ(uidOf(i), "football", DAY_START + 9 * HOUR + i));
+    const world = fakeDb({ queue });
+    const log = await run(world);
+    expect(world.inbox.size).toBe(250);
+    expect(world.writes.maxInFlight).toBe(100);
+    expect(log.info).toHaveBeenCalledWith("[newEventInboxDigest] run", expect.objectContaining({ outcome: "ok", written: 250 }));
+  });
+
+  test("寫入超過時間預算：停在批次之間，剩下的記 skipped、reason time_budget", async () => {
+    const queue = [];
+    for (let i = 0; i < 250; i += 1) queue.push(newEventQ(uidOf(i), "football", DAY_START + 9 * HOUR + i));
+    const world = fakeDb({ queue });
+    let calls = 0;
+    // 第 1 次 now() 是開始；第 2 次（第一批前）還在預算內；第 3 次（第二批前）超過。
+    const now = () => (calls++ < 2 ? T_2305 : T_2305 + digest.WRITE_TIME_BUDGET_MS + 1);
+    const log = await run(world, T_2305, { now });
+    expect(world.inbox.size).toBe(100);
+    expect(log.info).toHaveBeenCalledWith("[newEventInboxDigest] run", expect.objectContaining({
+      outcome: "partial", reason: "time_budget", written: 100, skipped: 150,
+    }));
+  });
+
+  test("讀取上限可注入：到上限就停讀、已讀到的照寄、truncated（審查 P3-5）", async () => {
+    const queue = [];
+    for (let i = 0; i < digest.PAGE_SIZE * 2 + 3; i += 1) queue.push(newEventQ(uidOf(i), "football", DAY_START + 9 * HOUR + i));
+    const world = fakeDb({ queue });
+    const log = await run(world, T_2305, { maxQueueReads: digest.PAGE_SIZE });
+    expect(world.reads.pages).toBe(1);
+    expect(world.inbox.size).toBe(digest.PAGE_SIZE);
+    expect(log.info).toHaveBeenCalledWith("[newEventInboxDigest] run", expect.objectContaining({
+      outcome: "partial", reason: "truncated", truncated: true, queueRead: digest.PAGE_SIZE,
+    }));
+  });
+
+  test("當天以 scheduleTime 為準：排程延遲到隔天 00:20 才跑，仍寄 12/14 的信並標 late（審查 P3-1）", async () => {
+    const U1 = "U" + "1".repeat(32);
+    const world = fakeDb({
+      queue: [
+        newEventQ(U1, "football", DAY_START + 9 * HOUR),
+        newEventQ(U1, "badminton", DAY_START + 24 * HOUR + 10 * 60 * 1000), // 隔天 00:10，不算
+      ],
+    });
+    const late = T_2305 + 75 * 60 * 1000; // 台北 12-15 00:20
+    const log = await run(world, late, { event: { scheduleTime: new Date(T_2305).toISOString() } });
+    expect([...world.inbox.keys()]).toEqual([`${U1}/ned_${DAY_KEY}`]);
+    expect(world.inbox.get(`${U1}/ned_${DAY_KEY}`).body).not.toContain("羽球");
+    expect(log.info).toHaveBeenCalledWith("[newEventInboxDigest] run", expect.objectContaining({ late: true, written: 1 }));
+  });
+
+  test("index.js 接線（比照 T-NE-81）", () => {
+    const loaded = loadFunctionsIndex({
+      stubs: {
+        "firebase-functions/v2/scheduler": {
+          onSchedule: (options, handler) => Object.assign(handler, { __options: options }),
+        },
+      },
+    });
+    expect(loaded.exports.dispatchNewEventInboxDigest.__options).toEqual(digest.NEW_EVENT_INBOX_DIGEST_OPTIONS);
   });
 
   test("taipeiDayStartMs：台北當天 00:00", () => {

@@ -9,9 +9,11 @@
  * - 只用 createdAt 單欄位範圍查詢（不加複合索引），報名類佇列文件一起讀到後在記憶體濾掉。
  * - 文件 id 固定 ned_{dayKey} 並用 create()：同一天重跑只會撞號（ALREADY_EXISTS），不會寄兩封。
  * - 只寫 users/{uid}/inbox 新路徑（同 event-comment-notify），不寫舊 messages 集合。
+ * - 「當天」以排程事件的 scheduleTime 為準（排程延遲或手動補跑仍算預定那天）；讀佇列出錯整批不寫，當天手動重跑即可補齊。
+ * - 寫入每批 100 人依序進行，並留時間預算，不會在 300 秒逾時被直接中斷而沒有 log（審查 P2-1）。
  */
 const config = require("./web-push-config");
-const { taipeiDayKey } = require("./notification-fields");
+const { taipeiDayKey, formatTaipeiDateTime } = require("./notification-fields");
 const { buildInboxMessageDoc } = require("./inbox-message-doc");
 
 const LOG_RUN = "[newEventInboxDigest] run";
@@ -25,6 +27,12 @@ const NEW_EVENT_INBOX_DIGEST_OPTIONS = Object.freeze({
 const PAGE_SIZE = 500;
 // 佇列讀取上限：新活動每次展開最多 500 人、每人每天最多 5 則，加上報名類，正常一天遠低於此；超過就停讀並記 log。
 const MAX_QUEUE_READS = 20000;
+// 寫站內信每批人數（一批寫完才下一批，避免單一實例一次發出上萬個寫入）。
+const WRITE_CHUNK = 100;
+// 寫入時間預算：timeoutSeconds 300 秒扣掉讀取與收尾的餘裕；超過就停寫並記 log（剩下的人當天手動重跑可補）。
+const WRITE_TIME_BUDGET_MS = 240 * 1000;
+// 實際執行時刻比預定時刻晚這麼多，log 標 late（排程延遲或手動補跑）。
+const LATE_AFTER_MS = 30 * 60 * 1000;
 const MAX_ITEMS_PER_DIGEST = 10;
 const TAIPEI_OFFSET_MS = 8 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -75,12 +83,22 @@ function buildDigestBody(lines) {
   return parts.join("\n");
 }
 
-function createNewEventInboxDigestHandler({ db, FieldValue, logger, now = () => Date.now(), settings = config }) {
-  async function dispatchNewEventInboxDigest(_event) {
+function createNewEventInboxDigestHandler({
+  db, FieldValue, logger, now = () => Date.now(), settings = config,
+  maxQueueReads = MAX_QUEUE_READS, writeChunk = WRITE_CHUNK, writeTimeBudgetMs = WRITE_TIME_BUDGET_MS,
+}) {
+  async function dispatchNewEventInboxDigest(event) {
     const nowMs = now();
-    const dayKey = taipeiDayKey(nowMs);
-    const startMs = taipeiDayStartMs(nowMs);
-    const stats = { queueRead: 0, matched: 0, recipients: 0, written: 0, deduped: 0, failed: 0, truncated: false };
+    // 審查 P3-1：用排程事件的預定時刻決定「當天」；沒有（手動測試呼叫）才用現在。
+    const scheduledMs = Date.parse(event?.scheduleTime || "");
+    const baseMs = Number.isFinite(scheduledMs) ? scheduledMs : nowMs;
+    const dayKey = taipeiDayKey(baseMs);
+    const startMs = taipeiDayStartMs(baseMs);
+    const endMs = Math.min(nowMs, startMs + DAY_MS);
+    const stats = {
+      queueRead: 0, matched: 0, recipients: 0, written: 0, deduped: 0, failed: 0, skipped: 0,
+      truncated: false, late: nowMs - baseMs > LATE_AFTER_MS,
+    };
     const logRun = (outcome, reason) => logger.info(LOG_RUN, { outcome, reason: reason || "", ...stats });
 
     const linesByUid = new Map();
@@ -89,7 +107,7 @@ function createNewEventInboxDigestHandler({ db, FieldValue, logger, now = () => 
       for (;;) {
         let query = db.collection(settings.WEB_PUSH_COLLECTIONS.queue)
           .where("createdAt", ">=", new Date(startMs))
-          .where("createdAt", "<", new Date(nowMs))
+          .where("createdAt", "<", new Date(endMs))
           .orderBy("createdAt", "asc")
           .limit(PAGE_SIZE);
         if (cursor) query = query.startAfter(cursor);
@@ -107,25 +125,29 @@ function createNewEventInboxDigestHandler({ db, FieldValue, logger, now = () => 
         }
         stats.queueRead += docs.length;
         if (docs.length < PAGE_SIZE) break;
-        if (stats.queueRead >= MAX_QUEUE_READS) {
+        if (stats.queueRead >= maxQueueReads) {
           stats.truncated = true;
           break;
         }
         cursor = docs[docs.length - 1];
       }
     } catch (error) {
+      // 審查 P2-2：讀到一半出錯就整批不寫。固定 id＋create() 下，先寄出不完整的信會讓之後重跑補不回缺的行；
+      // 整批不寫時，當天在 Cloud Scheduler 手動重跑一次就能完整補上（推播本身不受影響）。
       logger.error(LOG_ERROR, { stage: "queue_read", code: safeErrorCode(error) });
-      // 讀到一半失敗：已讀到的照樣寄（缺的那幾則只少在站內信，推播本身不受影響）。
-      stats.truncated = true;
+      stats.recipients = linesByUid.size;
+      logRun("failed", "queue_read");
+      return;
     }
 
     stats.recipients = linesByUid.size;
     if (stats.recipients === 0) {
-      logRun(stats.truncated ? "failed" : "ok", stats.truncated ? "queue_read" : "empty");
+      logRun("ok", stats.truncated ? "truncated" : "empty");
       return;
     }
 
-    const outcomes = await Promise.allSettled([...linesByUid.entries()].map(([uid, items]) => {
+    const time = formatTaipeiDateTime(nowMs);
+    const writeDigest = (uid, items) => {
       items.sort((a, b) => (a.at || 0) - (b.at || 0));
       const doc = buildInboxMessageDoc({
         id: `ned_${dayKey}`,
@@ -133,16 +155,31 @@ function createNewEventInboxDigestHandler({ db, FieldValue, logger, now = () => 
         body: buildDigestBody(items.map((item) => item.line)),
         type: "activity",
         typeName: "活動",
+        time,
+        fromUid: "system",
       }, { createdAt: FieldValue.serverTimestamp() });
       return db.collection("users").doc(uid).collection("inbox").doc(doc.id).create(doc);
-    }));
-    for (const outcome of outcomes) {
-      if (outcome.status === "fulfilled") stats.written += 1;
-      else if (isAlreadyExists(outcome.reason)) stats.deduped += 1;
-      else stats.failed += 1;
+    };
+
+    const entries = [...linesByUid.entries()];
+    let timeUp = false;
+    for (let i = 0; i < entries.length; i += writeChunk) {
+      if (now() - nowMs > writeTimeBudgetMs) {
+        timeUp = true;
+        stats.skipped = entries.length - i;
+        break;
+      }
+      const chunk = entries.slice(i, i + writeChunk);
+      const outcomes = await Promise.allSettled(chunk.map(([uid, items]) => writeDigest(uid, items)));
+      for (const outcome of outcomes) {
+        if (outcome.status === "fulfilled") stats.written += 1;
+        else if (isAlreadyExists(outcome.reason)) stats.deduped += 1;
+        else stats.failed += 1;
+      }
     }
     if (stats.failed > 0) logger.error(LOG_ERROR, { stage: "inbox_create", code: "partial", failed: stats.failed });
-    logRun(stats.failed > 0 || stats.truncated ? "partial" : "ok", stats.truncated ? "truncated" : "");
+    const reason = timeUp ? "time_budget" : stats.truncated ? "truncated" : "";
+    logRun(stats.failed > 0 || timeUp || stats.truncated ? "partial" : "ok", reason);
   }
   return dispatchNewEventInboxDigest;
 }
@@ -151,6 +188,8 @@ module.exports = {
   NEW_EVENT_INBOX_DIGEST_OPTIONS,
   PAGE_SIZE,
   MAX_QUEUE_READS,
+  WRITE_CHUNK,
+  WRITE_TIME_BUDGET_MS,
   MAX_ITEMS_PER_DIGEST,
   DIGEST_TITLE,
   DIGEST_FOOTER,
