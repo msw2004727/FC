@@ -1,0 +1,1333 @@
+{
+  "S01_basic_filters": {
+    "candidatesChecked": [
+      [
+        "U1",
+        "U2",
+        "U5",
+        "U6"
+      ]
+    ],
+    "queued": [
+      {
+        "recipient": "U1",
+        "title": "足球有新活動囉！",
+        "body": "11/29（日）12:00，點開看看",
+        "url": "/events/ce_1",
+        "source": "newEvent",
+        "kind": "new_event",
+        "status": "pending"
+      },
+      {
+        "recipient": "U5",
+        "title": "足球有新活動囉！",
+        "body": "11/29（日）12:00，點開看看",
+        "url": "/events/ce_1",
+        "source": "newEvent",
+        "kind": "new_event",
+        "status": "pending"
+      },
+      {
+        "recipient": "U6",
+        "title": "足球有新活動囉！",
+        "body": "11/29（日）12:00，點開看看",
+        "url": "/events/ce_1",
+        "source": "newEvent",
+        "kind": "new_event",
+        "status": "pending"
+      }
+    ],
+    "markers": [
+      {
+        "sportTag": "football",
+        "city": "台北市",
+        "date": "20261127"
+      }
+    ],
+    "creatorCounters": [
+      {
+        "count": 1
+      }
+    ],
+    "pendingLeft": [],
+    "runLog": {
+      "outcome": "done",
+      "reason": "",
+      "pendingRead": 1,
+      "ready": 1,
+      "young": 0,
+      "tooOld": 0,
+      "ineligible": {},
+      "allMarked": 0,
+      "creatorLimit": 0,
+      "expansions": 1,
+      "deferred": 0,
+      "queued": 3,
+      "deduped": 0,
+      "failed": 0
+    },
+    "expanded": [
+      {
+        "level": "info",
+        "sportTag": "football",
+        "cities": 1,
+        "candidates": 4,
+        "recipients": 3,
+        "queued": 3,
+        "deduped": 0,
+        "failed": 0,
+        "capped": false,
+        "markers": 1
+      }
+    ],
+    "errors": []
+  },
+  "S02_same_sport_city_marker": {
+    "candidatesChecked": [
+      [
+        "U1",
+        "U2"
+      ]
+    ],
+    "queued": [
+      {
+        "recipient": "U1",
+        "title": "足球有新活動囉！",
+        "body": "11/29（日）12:00，點開看看",
+        "url": "/events/ce_1",
+        "source": "newEvent",
+        "kind": "new_event",
+        "status": "pending"
+      },
+      {
+        "recipient": "U2",
+        "title": "足球有新活動囉！",
+        "body": "11/29（日）12:00，點開看看",
+        "url": "/events/ce_1",
+        "source": "newEvent",
+        "kind": "new_event",
+        "status": "pending"
+      }
+    ],
+    "markers": [
+      {
+        "sportTag": "football",
+        "city": "台北市",
+        "date": "20261127"
+      }
+    ],
+    "creatorCounters": [
+      {
+        "count": 1
+      }
+    ],
+    "pendingLeft": [],
+    "runLog": {
+      "outcome": "done",
+      "reason": "",
+      "pendingRead": 2,
+      "ready": 2,
+      "young": 0,
+      "tooOld": 0,
+      "ineligible": {},
+      "allMarked": 1,
+      "creatorLimit": 0,
+      "expansions": 1,
+      "deferred": 0,
+      "queued": 2,
+      "deduped": 0,
+      "failed": 0
+    },
+    "expanded": [
+      {
+        "level": "info",
+        "sportTag": "football",
+        "cities": 1,
+        "candidates": 2,
+        "recipients": 2,
+        "queued": 2,
+        "deduped": 0,
+        "failed": 0,
+        "capped": false,
+        "markers": 1
+      }
+    ],
+    "errors": []
+  },
+  "S03_creator_limit": {
+    "candidatesChecked": [],
+    "queued": [],
+    "markers": [],
+    "creatorCounters": [
+      {
+        "count": 2
+      }
+    ],
+    "pendingLeft": [],
+    "runLog": {
+      "outcome": "done",
+      "reason": "",
+      "pendingRead": 1,
+      "ready": 1,
+      "young": 0,
+      "tooOld": 0,
+      "ineligible": {},
+      "allMarked": 0,
+      "creatorLimit": 1,
+      "expansions": 0,
+      "deferred": 0,
+      "queued": 0,
+      "deduped": 0,
+      "failed": 0
+    },
+    "expanded": [],
+    "errors": []
+  },
+  "S04_ineligible": {
+    "candidatesChecked": [
+      [
+        "U1"
+      ]
+    ],
+    "queued": [
+      {
+        "recipient": "U1",
+        "title": "足球有新活動囉！",
+        "body": "11/29（日）12:00，點開看看",
+        "url": "/events/ce_ok",
+        "source": "newEvent",
+        "kind": "new_event",
+        "status": "pending"
+      }
+    ],
+    "markers": [
+      {
+        "sportTag": "football",
+        "city": "台北市",
+        "date": "20261127"
+      }
+    ],
+    "creatorCounters": [
+      {
+        "count": 1
+      }
+    ],
+    "pendingLeft": [],
+    "runLog": {
+      "outcome": "done",
+      "reason": "",
+      "pendingRead": 6,
+      "ready": 6,
+      "young": 0,
+      "tooOld": 0,
+      "ineligible": {
+        "status": 1,
+        "private": 1,
+        "started": 1,
+        "team_only": 1,
+        "external": 1
+      },
+      "allMarked": 0,
+      "creatorLimit": 0,
+      "expansions": 1,
+      "deferred": 0,
+      "queued": 1,
+      "deduped": 0,
+      "failed": 0
+    },
+    "expanded": [
+      {
+        "level": "info",
+        "sportTag": "football",
+        "cities": 1,
+        "candidates": 1,
+        "recipients": 1,
+        "queued": 1,
+        "deduped": 0,
+        "failed": 0,
+        "capped": false,
+        "markers": 1
+      }
+    ],
+    "errors": []
+  },
+  "S05_partial_markers": {
+    "candidatesChecked": [
+      [
+        "U2"
+      ]
+    ],
+    "queued": [
+      {
+        "recipient": "U2",
+        "title": "足球有新活動囉！",
+        "body": "11/29（日）12:00，點開看看",
+        "url": "/events/ce_1",
+        "source": "newEvent",
+        "kind": "new_event",
+        "status": "pending"
+      }
+    ],
+    "markers": [
+      {
+        "sportTag": "football",
+        "city": "台北市",
+        "date": "20261127"
+      },
+      {
+        "sportTag": "football",
+        "city": "新北市",
+        "date": "20261127"
+      }
+    ],
+    "creatorCounters": [
+      {
+        "count": 1
+      }
+    ],
+    "pendingLeft": [],
+    "runLog": {
+      "outcome": "done",
+      "reason": "",
+      "pendingRead": 1,
+      "ready": 1,
+      "young": 0,
+      "tooOld": 0,
+      "ineligible": {},
+      "allMarked": 0,
+      "creatorLimit": 0,
+      "expansions": 1,
+      "deferred": 0,
+      "queued": 1,
+      "deduped": 0,
+      "failed": 0
+    },
+    "expanded": [
+      {
+        "level": "info",
+        "sportTag": "football",
+        "cities": 1,
+        "candidates": 1,
+        "recipients": 1,
+        "queued": 1,
+        "deduped": 0,
+        "failed": 0,
+        "capped": false,
+        "markers": 1
+      }
+    ],
+    "errors": []
+  },
+  "S06_quiet": {
+    "candidatesChecked": [],
+    "queued": [],
+    "markers": [],
+    "creatorCounters": [],
+    "pendingLeft": [
+      "ce_1"
+    ],
+    "runLog": {
+      "outcome": "skipped",
+      "reason": "quiet",
+      "pendingRead": 0,
+      "ready": 0,
+      "young": 0,
+      "tooOld": 0,
+      "ineligible": {},
+      "allMarked": 0,
+      "creatorLimit": 0,
+      "expansions": 0,
+      "deferred": 0,
+      "queued": 0,
+      "deduped": 0,
+      "failed": 0
+    },
+    "expanded": [],
+    "errors": []
+  },
+  "S07_disabled": {
+    "candidatesChecked": [],
+    "queued": [],
+    "markers": [],
+    "creatorCounters": [],
+    "pendingLeft": [
+      "ce_1"
+    ],
+    "runLog": {
+      "outcome": "skipped",
+      "reason": "disabled",
+      "pendingRead": 0,
+      "ready": 0,
+      "young": 0,
+      "tooOld": 0,
+      "ineligible": {},
+      "allMarked": 0,
+      "creatorLimit": 0,
+      "expansions": 0,
+      "deferred": 0,
+      "queued": 0,
+      "deduped": 0,
+      "failed": 0
+    },
+    "expanded": [],
+    "errors": []
+  },
+  "S08_block_hit": {
+    "candidatesChecked": [
+      [
+        "U1",
+        "U2",
+        "U3"
+      ]
+    ],
+    "queued": [
+      {
+        "recipient": "U1",
+        "title": "足球有新活動囉！",
+        "body": "11/29（日）12:00，點開看看",
+        "url": "/events/ce_1",
+        "source": "newEvent",
+        "kind": "new_event",
+        "status": "pending"
+      },
+      {
+        "recipient": "U3",
+        "title": "足球有新活動囉！",
+        "body": "11/29（日）12:00，點開看看",
+        "url": "/events/ce_1",
+        "source": "newEvent",
+        "kind": "new_event",
+        "status": "pending"
+      }
+    ],
+    "markers": [
+      {
+        "sportTag": "football",
+        "city": "台北市",
+        "date": "20261127"
+      }
+    ],
+    "creatorCounters": [
+      {
+        "count": 1
+      }
+    ],
+    "pendingLeft": [],
+    "runLog": {
+      "outcome": "done",
+      "reason": "",
+      "pendingRead": 1,
+      "ready": 1,
+      "young": 0,
+      "tooOld": 0,
+      "ineligible": {},
+      "allMarked": 0,
+      "creatorLimit": 0,
+      "expansions": 1,
+      "deferred": 0,
+      "queued": 2,
+      "deduped": 0,
+      "failed": 0
+    },
+    "expanded": [
+      {
+        "level": "info",
+        "sportTag": "football",
+        "cities": 1,
+        "candidates": 3,
+        "recipients": 2,
+        "queued": 2,
+        "deduped": 0,
+        "failed": 0,
+        "capped": false,
+        "markers": 1
+      }
+    ],
+    "errors": []
+  },
+  "S09_block_with_registration": {
+    "candidatesChecked": [
+      [
+        "U1",
+        "U3"
+      ]
+    ],
+    "queued": [
+      {
+        "recipient": "U1",
+        "title": "足球有新活動囉！",
+        "body": "11/29（日）12:00，點開看看",
+        "url": "/events/ce_1",
+        "source": "newEvent",
+        "kind": "new_event",
+        "status": "pending"
+      },
+      {
+        "recipient": "U3",
+        "title": "足球有新活動囉！",
+        "body": "11/29（日）12:00，點開看看",
+        "url": "/events/ce_1",
+        "source": "newEvent",
+        "kind": "new_event",
+        "status": "pending"
+      }
+    ],
+    "markers": [
+      {
+        "sportTag": "football",
+        "city": "台北市",
+        "date": "20261127"
+      }
+    ],
+    "creatorCounters": [
+      {
+        "count": 1
+      }
+    ],
+    "pendingLeft": [],
+    "runLog": {
+      "outcome": "done",
+      "reason": "",
+      "pendingRead": 1,
+      "ready": 1,
+      "young": 0,
+      "tooOld": 0,
+      "ineligible": {},
+      "allMarked": 0,
+      "creatorLimit": 0,
+      "expansions": 1,
+      "deferred": 0,
+      "queued": 2,
+      "deduped": 0,
+      "failed": 0
+    },
+    "expanded": [
+      {
+        "level": "info",
+        "sportTag": "football",
+        "cities": 1,
+        "candidates": 2,
+        "recipients": 2,
+        "queued": 2,
+        "deduped": 0,
+        "failed": 0,
+        "capped": false,
+        "markers": 1
+      }
+    ],
+    "errors": []
+  },
+  "S10_block_no_overlap": {
+    "candidatesChecked": [
+      [
+        "U1"
+      ]
+    ],
+    "queued": [
+      {
+        "recipient": "U1",
+        "title": "足球有新活動囉！",
+        "body": "11/29（日）12:00，點開看看",
+        "url": "/events/ce_1",
+        "source": "newEvent",
+        "kind": "new_event",
+        "status": "pending"
+      }
+    ],
+    "markers": [
+      {
+        "sportTag": "football",
+        "city": "台北市",
+        "date": "20261127"
+      }
+    ],
+    "creatorCounters": [
+      {
+        "count": 1
+      }
+    ],
+    "pendingLeft": [],
+    "runLog": {
+      "outcome": "done",
+      "reason": "",
+      "pendingRead": 1,
+      "ready": 1,
+      "young": 0,
+      "tooOld": 0,
+      "ineligible": {},
+      "allMarked": 0,
+      "creatorLimit": 0,
+      "expansions": 1,
+      "deferred": 0,
+      "queued": 1,
+      "deduped": 0,
+      "failed": 0
+    },
+    "expanded": [
+      {
+        "level": "info",
+        "sportTag": "football",
+        "cities": 1,
+        "candidates": 1,
+        "recipients": 1,
+        "queued": 1,
+        "deduped": 0,
+        "failed": 0,
+        "capped": false,
+        "markers": 1
+      }
+    ],
+    "errors": []
+  },
+  "S11_chunking_35": {
+    "candidatesChecked": [
+      [
+        "UX001",
+        "UX002",
+        "UX003",
+        "UX004",
+        "UX005",
+        "UX006",
+        "UX007",
+        "UX008",
+        "UX009",
+        "UX010",
+        "UX011",
+        "UX012",
+        "UX013",
+        "UX014",
+        "UX015",
+        "UX016",
+        "UX017",
+        "UX018",
+        "UX019",
+        "UX020",
+        "UX021",
+        "UX022",
+        "UX023",
+        "UX024",
+        "UX025",
+        "UX026",
+        "UX027",
+        "UX028",
+        "UX029",
+        "UX030"
+      ],
+      [
+        "UX031",
+        "UX032",
+        "UX033",
+        "UX034",
+        "UX035"
+      ]
+    ],
+    "queued": [
+      {
+        "recipient": "UX001",
+        "title": "足球有新活動囉！",
+        "body": "11/29（日）12:00，點開看看",
+        "url": "/events/ce_1",
+        "source": "newEvent",
+        "kind": "new_event",
+        "status": "pending"
+      },
+      {
+        "recipient": "UX002",
+        "title": "足球有新活動囉！",
+        "body": "11/29（日）12:00，點開看看",
+        "url": "/events/ce_1",
+        "source": "newEvent",
+        "kind": "new_event",
+        "status": "pending"
+      },
+      {
+        "recipient": "UX003",
+        "title": "足球有新活動囉！",
+        "body": "11/29（日）12:00，點開看看",
+        "url": "/events/ce_1",
+        "source": "newEvent",
+        "kind": "new_event",
+        "status": "pending"
+      },
+      {
+        "recipient": "UX004",
+        "title": "足球有新活動囉！",
+        "body": "11/29（日）12:00，點開看看",
+        "url": "/events/ce_1",
+        "source": "newEvent",
+        "kind": "new_event",
+        "status": "pending"
+      },
+      {
+        "recipient": "UX005",
+        "title": "足球有新活動囉！",
+        "body": "11/29（日）12:00，點開看看",
+        "url": "/events/ce_1",
+        "source": "newEvent",
+        "kind": "new_event",
+        "status": "pending"
+      },
+      {
+        "recipient": "UX006",
+        "title": "足球有新活動囉！",
+        "body": "11/29（日）12:00，點開看看",
+        "url": "/events/ce_1",
+        "source": "newEvent",
+        "kind": "new_event",
+        "status": "pending"
+      },
+      {
+        "recipient": "UX007",
+        "title": "足球有新活動囉！",
+        "body": "11/29（日）12:00，點開看看",
+        "url": "/events/ce_1",
+        "source": "newEvent",
+        "kind": "new_event",
+        "status": "pending"
+      },
+      {
+        "recipient": "UX008",
+        "title": "足球有新活動囉！",
+        "body": "11/29（日）12:00，點開看看",
+        "url": "/events/ce_1",
+        "source": "newEvent",
+        "kind": "new_event",
+        "status": "pending"
+      },
+      {
+        "recipient": "UX009",
+        "title": "足球有新活動囉！",
+        "body": "11/29（日）12:00，點開看看",
+        "url": "/events/ce_1",
+        "source": "newEvent",
+        "kind": "new_event",
+        "status": "pending"
+      },
+      {
+        "recipient": "UX010",
+        "title": "足球有新活動囉！",
+        "body": "11/29（日）12:00，點開看看",
+        "url": "/events/ce_1",
+        "source": "newEvent",
+        "kind": "new_event",
+        "status": "pending"
+      },
+      {
+        "recipient": "UX011",
+        "title": "足球有新活動囉！",
+        "body": "11/29（日）12:00，點開看看",
+        "url": "/events/ce_1",
+        "source": "newEvent",
+        "kind": "new_event",
+        "status": "pending"
+      },
+      {
+        "recipient": "UX012",
+        "title": "足球有新活動囉！",
+        "body": "11/29（日）12:00，點開看看",
+        "url": "/events/ce_1",
+        "source": "newEvent",
+        "kind": "new_event",
+        "status": "pending"
+      },
+      {
+        "recipient": "UX013",
+        "title": "足球有新活動囉！",
+        "body": "11/29（日）12:00，點開看看",
+        "url": "/events/ce_1",
+        "source": "newEvent",
+        "kind": "new_event",
+        "status": "pending"
+      },
+      {
+        "recipient": "UX014",
+        "title": "足球有新活動囉！",
+        "body": "11/29（日）12:00，點開看看",
+        "url": "/events/ce_1",
+        "source": "newEvent",
+        "kind": "new_event",
+        "status": "pending"
+      },
+      {
+        "recipient": "UX015",
+        "title": "足球有新活動囉！",
+        "body": "11/29（日）12:00，點開看看",
+        "url": "/events/ce_1",
+        "source": "newEvent",
+        "kind": "new_event",
+        "status": "pending"
+      },
+      {
+        "recipient": "UX016",
+        "title": "足球有新活動囉！",
+        "body": "11/29（日）12:00，點開看看",
+        "url": "/events/ce_1",
+        "source": "newEvent",
+        "kind": "new_event",
+        "status": "pending"
+      },
+      {
+        "recipient": "UX017",
+        "title": "足球有新活動囉！",
+        "body": "11/29（日）12:00，點開看看",
+        "url": "/events/ce_1",
+        "source": "newEvent",
+        "kind": "new_event",
+        "status": "pending"
+      },
+      {
+        "recipient": "UX018",
+        "title": "足球有新活動囉！",
+        "body": "11/29（日）12:00，點開看看",
+        "url": "/events/ce_1",
+        "source": "newEvent",
+        "kind": "new_event",
+        "status": "pending"
+      },
+      {
+        "recipient": "UX019",
+        "title": "足球有新活動囉！",
+        "body": "11/29（日）12:00，點開看看",
+        "url": "/events/ce_1",
+        "source": "newEvent",
+        "kind": "new_event",
+        "status": "pending"
+      },
+      {
+        "recipient": "UX020",
+        "title": "足球有新活動囉！",
+        "body": "11/29（日）12:00，點開看看",
+        "url": "/events/ce_1",
+        "source": "newEvent",
+        "kind": "new_event",
+        "status": "pending"
+      },
+      {
+        "recipient": "UX021",
+        "title": "足球有新活動囉！",
+        "body": "11/29（日）12:00，點開看看",
+        "url": "/events/ce_1",
+        "source": "newEvent",
+        "kind": "new_event",
+        "status": "pending"
+      },
+      {
+        "recipient": "UX022",
+        "title": "足球有新活動囉！",
+        "body": "11/29（日）12:00，點開看看",
+        "url": "/events/ce_1",
+        "source": "newEvent",
+        "kind": "new_event",
+        "status": "pending"
+      },
+      {
+        "recipient": "UX023",
+        "title": "足球有新活動囉！",
+        "body": "11/29（日）12:00，點開看看",
+        "url": "/events/ce_1",
+        "source": "newEvent",
+        "kind": "new_event",
+        "status": "pending"
+      },
+      {
+        "recipient": "UX024",
+        "title": "足球有新活動囉！",
+        "body": "11/29（日）12:00，點開看看",
+        "url": "/events/ce_1",
+        "source": "newEvent",
+        "kind": "new_event",
+        "status": "pending"
+      },
+      {
+        "recipient": "UX025",
+        "title": "足球有新活動囉！",
+        "body": "11/29（日）12:00，點開看看",
+        "url": "/events/ce_1",
+        "source": "newEvent",
+        "kind": "new_event",
+        "status": "pending"
+      },
+      {
+        "recipient": "UX026",
+        "title": "足球有新活動囉！",
+        "body": "11/29（日）12:00，點開看看",
+        "url": "/events/ce_1",
+        "source": "newEvent",
+        "kind": "new_event",
+        "status": "pending"
+      },
+      {
+        "recipient": "UX027",
+        "title": "足球有新活動囉！",
+        "body": "11/29（日）12:00，點開看看",
+        "url": "/events/ce_1",
+        "source": "newEvent",
+        "kind": "new_event",
+        "status": "pending"
+      },
+      {
+        "recipient": "UX028",
+        "title": "足球有新活動囉！",
+        "body": "11/29（日）12:00，點開看看",
+        "url": "/events/ce_1",
+        "source": "newEvent",
+        "kind": "new_event",
+        "status": "pending"
+      },
+      {
+        "recipient": "UX029",
+        "title": "足球有新活動囉！",
+        "body": "11/29（日）12:00，點開看看",
+        "url": "/events/ce_1",
+        "source": "newEvent",
+        "kind": "new_event",
+        "status": "pending"
+      },
+      {
+        "recipient": "UX030",
+        "title": "足球有新活動囉！",
+        "body": "11/29（日）12:00，點開看看",
+        "url": "/events/ce_1",
+        "source": "newEvent",
+        "kind": "new_event",
+        "status": "pending"
+      },
+      {
+        "recipient": "UX031",
+        "title": "足球有新活動囉！",
+        "body": "11/29（日）12:00，點開看看",
+        "url": "/events/ce_1",
+        "source": "newEvent",
+        "kind": "new_event",
+        "status": "pending"
+      },
+      {
+        "recipient": "UX032",
+        "title": "足球有新活動囉！",
+        "body": "11/29（日）12:00，點開看看",
+        "url": "/events/ce_1",
+        "source": "newEvent",
+        "kind": "new_event",
+        "status": "pending"
+      },
+      {
+        "recipient": "UX033",
+        "title": "足球有新活動囉！",
+        "body": "11/29（日）12:00，點開看看",
+        "url": "/events/ce_1",
+        "source": "newEvent",
+        "kind": "new_event",
+        "status": "pending"
+      },
+      {
+        "recipient": "UX034",
+        "title": "足球有新活動囉！",
+        "body": "11/29（日）12:00，點開看看",
+        "url": "/events/ce_1",
+        "source": "newEvent",
+        "kind": "new_event",
+        "status": "pending"
+      },
+      {
+        "recipient": "UX035",
+        "title": "足球有新活動囉！",
+        "body": "11/29（日）12:00，點開看看",
+        "url": "/events/ce_1",
+        "source": "newEvent",
+        "kind": "new_event",
+        "status": "pending"
+      }
+    ],
+    "markers": [
+      {
+        "sportTag": "football",
+        "city": "台北市",
+        "date": "20261127"
+      }
+    ],
+    "creatorCounters": [
+      {
+        "count": 1
+      }
+    ],
+    "pendingLeft": [],
+    "runLog": {
+      "outcome": "done",
+      "reason": "",
+      "pendingRead": 1,
+      "ready": 1,
+      "young": 0,
+      "tooOld": 0,
+      "ineligible": {},
+      "allMarked": 0,
+      "creatorLimit": 0,
+      "expansions": 1,
+      "deferred": 0,
+      "queued": 35,
+      "deduped": 0,
+      "failed": 0
+    },
+    "expanded": [
+      {
+        "level": "info",
+        "sportTag": "football",
+        "cities": 1,
+        "candidates": 35,
+        "recipients": 35,
+        "queued": 35,
+        "deduped": 0,
+        "failed": 0,
+        "capped": false,
+        "markers": 1
+      }
+    ],
+    "errors": []
+  },
+  "S12_region_all": {
+    "candidatesChecked": [
+      [
+        "U1",
+        "U4"
+      ]
+    ],
+    "queued": [
+      {
+        "recipient": "U1",
+        "title": "足球有新活動囉！",
+        "body": "11/29（日）12:00，點開看看",
+        "url": "/events/ce_1",
+        "source": "newEvent",
+        "kind": "new_event",
+        "status": "pending"
+      },
+      {
+        "recipient": "U4",
+        "title": "足球有新活動囉！",
+        "body": "11/29（日）12:00，點開看看",
+        "url": "/events/ce_1",
+        "source": "newEvent",
+        "kind": "new_event",
+        "status": "pending"
+      }
+    ],
+    "markers": [
+      {
+        "sportTag": "football",
+        "city": "南投縣",
+        "date": "20261127"
+      },
+      {
+        "sportTag": "football",
+        "city": "台中市",
+        "date": "20261127"
+      },
+      {
+        "sportTag": "football",
+        "city": "台北市",
+        "date": "20261127"
+      },
+      {
+        "sportTag": "football",
+        "city": "台南市",
+        "date": "20261127"
+      },
+      {
+        "sportTag": "football",
+        "city": "台東縣",
+        "date": "20261127"
+      },
+      {
+        "sportTag": "football",
+        "city": "嘉義市",
+        "date": "20261127"
+      },
+      {
+        "sportTag": "football",
+        "city": "嘉義縣",
+        "date": "20261127"
+      },
+      {
+        "sportTag": "football",
+        "city": "基隆市",
+        "date": "20261127"
+      },
+      {
+        "sportTag": "football",
+        "city": "宜蘭縣",
+        "date": "20261127"
+      },
+      {
+        "sportTag": "football",
+        "city": "屏東縣",
+        "date": "20261127"
+      },
+      {
+        "sportTag": "football",
+        "city": "彰化縣",
+        "date": "20261127"
+      },
+      {
+        "sportTag": "football",
+        "city": "新北市",
+        "date": "20261127"
+      },
+      {
+        "sportTag": "football",
+        "city": "新竹市",
+        "date": "20261127"
+      },
+      {
+        "sportTag": "football",
+        "city": "新竹縣",
+        "date": "20261127"
+      },
+      {
+        "sportTag": "football",
+        "city": "桃園市",
+        "date": "20261127"
+      },
+      {
+        "sportTag": "football",
+        "city": "澎湖縣",
+        "date": "20261127"
+      },
+      {
+        "sportTag": "football",
+        "city": "花蓮縣",
+        "date": "20261127"
+      },
+      {
+        "sportTag": "football",
+        "city": "苗栗縣",
+        "date": "20261127"
+      },
+      {
+        "sportTag": "football",
+        "city": "連江縣",
+        "date": "20261127"
+      },
+      {
+        "sportTag": "football",
+        "city": "金門縣",
+        "date": "20261127"
+      },
+      {
+        "sportTag": "football",
+        "city": "雲林縣",
+        "date": "20261127"
+      },
+      {
+        "sportTag": "football",
+        "city": "高雄市",
+        "date": "20261127"
+      }
+    ],
+    "creatorCounters": [
+      {
+        "count": 1
+      }
+    ],
+    "pendingLeft": [],
+    "runLog": {
+      "outcome": "done",
+      "reason": "",
+      "pendingRead": 1,
+      "ready": 1,
+      "young": 0,
+      "tooOld": 0,
+      "ineligible": {},
+      "allMarked": 0,
+      "creatorLimit": 0,
+      "expansions": 1,
+      "deferred": 0,
+      "queued": 2,
+      "deduped": 0,
+      "failed": 0
+    },
+    "expanded": [
+      {
+        "level": "info",
+        "sportTag": "football",
+        "cities": 22,
+        "candidates": 2,
+        "recipients": 2,
+        "queued": 2,
+        "deduped": 0,
+        "failed": 0,
+        "capped": false,
+        "markers": 22
+      }
+    ],
+    "errors": []
+  },
+  "S13_dedupe_existing_queue": {
+    "candidatesChecked": [
+      [
+        "U1",
+        "U2"
+      ]
+    ],
+    "queued": [
+      {
+        "recipient": "U1",
+        "title": "t",
+        "body": "b",
+        "url": "/events/x",
+        "source": "newEvent",
+        "kind": "new_event",
+        "status": "sent"
+      },
+      {
+        "recipient": "U2",
+        "title": "足球有新活動囉！",
+        "body": "11/29（日）12:00，點開看看",
+        "url": "/events/ce_1",
+        "source": "newEvent",
+        "kind": "new_event",
+        "status": "pending"
+      }
+    ],
+    "markers": [
+      {
+        "sportTag": "football",
+        "city": "台北市",
+        "date": "20261127"
+      }
+    ],
+    "creatorCounters": [
+      {
+        "count": 1
+      }
+    ],
+    "pendingLeft": [],
+    "runLog": {
+      "outcome": "done",
+      "reason": "",
+      "pendingRead": 1,
+      "ready": 1,
+      "young": 0,
+      "tooOld": 0,
+      "ineligible": {},
+      "allMarked": 0,
+      "creatorLimit": 0,
+      "expansions": 1,
+      "deferred": 0,
+      "queued": 1,
+      "deduped": 1,
+      "failed": 0
+    },
+    "expanded": [
+      {
+        "level": "info",
+        "sportTag": "football",
+        "cities": 1,
+        "candidates": 2,
+        "recipients": 2,
+        "queued": 1,
+        "deduped": 1,
+        "failed": 0,
+        "capped": false,
+        "markers": 1
+      }
+    ],
+    "errors": []
+  },
+  "S14_two_sports": {
+    "candidatesChecked": [
+      [
+        "U1",
+        "U2"
+      ]
+    ],
+    "queued": [
+      {
+        "recipient": "U1",
+        "title": "羽球有新活動囉！",
+        "body": "11/29（日）12:00，點開看看",
+        "url": "/events/ce_b",
+        "source": "newEvent",
+        "kind": "new_event",
+        "status": "pending"
+      },
+      {
+        "recipient": "U1",
+        "title": "足球有新活動囉！",
+        "body": "11/29（日）12:00，點開看看",
+        "url": "/events/ce_f",
+        "source": "newEvent",
+        "kind": "new_event",
+        "status": "pending"
+      },
+      {
+        "recipient": "U2",
+        "title": "羽球有新活動囉！",
+        "body": "11/29（日）12:00，點開看看",
+        "url": "/events/ce_b",
+        "source": "newEvent",
+        "kind": "new_event",
+        "status": "pending"
+      }
+    ],
+    "markers": [
+      {
+        "sportTag": "badminton",
+        "city": "台北市",
+        "date": "20261127"
+      },
+      {
+        "sportTag": "football",
+        "city": "台北市",
+        "date": "20261127"
+      }
+    ],
+    "creatorCounters": [
+      {
+        "count": 2
+      }
+    ],
+    "pendingLeft": [],
+    "runLog": {
+      "outcome": "done",
+      "reason": "",
+      "pendingRead": 2,
+      "ready": 2,
+      "young": 0,
+      "tooOld": 0,
+      "ineligible": {},
+      "allMarked": 0,
+      "creatorLimit": 0,
+      "expansions": 2,
+      "deferred": 0,
+      "queued": 3,
+      "deduped": 0,
+      "failed": 0
+    },
+    "expanded": [
+      {
+        "level": "info",
+        "sportTag": "badminton",
+        "cities": 1,
+        "candidates": 2,
+        "recipients": 2,
+        "queued": 2,
+        "deduped": 0,
+        "failed": 0,
+        "capped": false,
+        "markers": 1
+      },
+      {
+        "level": "info",
+        "sportTag": "football",
+        "cities": 1,
+        "candidates": 1,
+        "recipients": 1,
+        "queued": 1,
+        "deduped": 0,
+        "failed": 0,
+        "capped": false,
+        "markers": 1
+      }
+    ],
+    "errors": []
+  }
+}
