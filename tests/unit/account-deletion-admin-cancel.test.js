@@ -1,0 +1,790 @@
+"use strict";
+
+const {
+  ERROR_CODES,
+  createAccountDeletionAdminHandler,
+} = require("../../functions/account-deletion-admin");
+const {
+  EXEC_OUTCOMES,
+  createAccountDeletionExecutor,
+} = require("../../functions/account-deletion-execute");
+const { loadLocationTable } = require("../../functions/account-deletion-locations");
+
+const UID = "U_TEST_alice001";
+const CALLER_UID = "admin-caller";
+const CASE_ID = "DR-1214-ABCD";
+const NOW = Date.UTC(2026, 11, 20, 2, 0, 0);
+const SECOND_MS = 1000;
+const MINUTE_MS = 60 * SECOND_MS;
+const HOUR_MS = 60 * MINUTE_MS;
+const DAY_MS = 24 * HOUR_MS;
+
+const CONFIG_PATH = "accountDeletionConfig/runtime";
+const REQUEST_PATH = `accountDeletionRequests/${UID}`;
+const GRANTS_PATH = `userPermissionGrants/${UID}`;
+const USER_PATH = `users/${UID}`;
+const INBOX_PATH = `users/${UID}/inbox/acctdel_${CASE_ID}_cancelled`;
+
+const DELETE_SENTINEL = Object.freeze({ type: "fieldDelete" });
+const SERVER_TS = "SERVER_TS";
+
+const FieldValue = {
+  delete: () => DELETE_SENTINEL,
+  serverTimestamp: () => SERVER_TS,
+};
+
+class FakeHttpsError extends Error {
+  constructor(code, message) {
+    super(message);
+    this.name = "HttpsError";
+    this.code = code;
+  }
+}
+
+class FakeDocRef {
+  constructor(db, pathValue) {
+    this.db = db;
+    this.path = pathValue;
+    this.id = pathValue.slice(pathValue.lastIndexOf("/") + 1);
+  }
+
+  get() {
+    return Promise.resolve(this.db.snapshot(this.path));
+  }
+
+  set(data) {
+    this.db.setByPath(this.path, data);
+    return Promise.resolve();
+  }
+
+  create(data) {
+    if (this.db.store.has(this.path)) {
+      const error = new Error("document already exists");
+      error.code = 6;
+      throw error;
+    }
+    this.db.setByPath(this.path, data);
+    return Promise.resolve();
+  }
+
+  update(data) {
+    this.db.applyUpdate(this.path, data);
+    return Promise.resolve();
+  }
+
+  delete() {
+    this.db.deleteByPath(this.path);
+    return Promise.resolve();
+  }
+
+  collection(subName) {
+    return this.db.collection(`${this.path}/${subName}`);
+  }
+}
+
+class FakeQuery {
+  constructor(db, collectionName) {
+    this.db = db;
+    this.collectionName = collectionName;
+    this.filters = [];
+    this.limitValue = null;
+  }
+
+  where(field, op, value) {
+    const next = new FakeQuery(this.db, this.collectionName);
+    next.filters = this.filters.concat([{ field, op, value }]);
+    next.limitValue = this.limitValue;
+    return next;
+  }
+
+  limit(value) {
+    const next = new FakeQuery(this.db, this.collectionName);
+    next.filters = this.filters;
+    next.limitValue = value;
+    return next;
+  }
+
+  async get() {
+    const prefix = `${this.collectionName}/`;
+    const docs = [];
+    for (const [pathValue, rawData] of this.db.store.entries()) {
+      if (!pathValue.startsWith(prefix)) continue;
+      const rest = pathValue.slice(prefix.length);
+      if (rest.includes("/")) continue;
+      let matched = true;
+      for (const filter of this.filters) {
+        if (filter.op === "==" && rawData[filter.field] !== filter.value) {
+          matched = false;
+          break;
+        }
+      }
+      if (!matched) continue;
+      const ref = new FakeDocRef(this.db, pathValue);
+      const id = rest;
+      const data = structuredClone(rawData);
+      docs.push({ id, ref, data: () => structuredClone(data) });
+    }
+    const limited = this.limitValue === null ? docs : docs.slice(0, this.limitValue);
+    return { docs: limited };
+  }
+}
+
+class FakeFirestore {
+  constructor() {
+    this.store = new Map();
+    this.versions = new Map();
+  }
+
+  bump(pathValue) {
+    this.versions.set(pathValue, (this.versions.get(pathValue) || 0) + 1);
+  }
+
+  setByPath(pathValue, data) {
+    this.store.set(pathValue, structuredClone(data));
+    this.bump(pathValue);
+  }
+
+  deleteByPath(pathValue) {
+    if (!this.store.has(pathValue)) return;
+    this.store.delete(pathValue);
+    this.bump(pathValue);
+  }
+
+  applyUpdate(pathValue, data) {
+    if (!this.store.has(pathValue)) {
+      const error = new Error("document not found");
+      error.code = "not-found";
+      throw error;
+    }
+    const current = this.store.get(pathValue);
+    const next = structuredClone(current);
+    for (const [key, value] of Object.entries(data)) {
+      if (value === DELETE_SENTINEL) delete next[key];
+      else next[key] = structuredClone(value);
+    }
+    this.store.set(pathValue, next);
+    this.bump(pathValue);
+  }
+
+  snapshot(pathValue) {
+    const exists = this.store.has(pathValue);
+    const data = exists ? structuredClone(this.store.get(pathValue)) : undefined;
+    return {
+      exists,
+      data: () => (data === undefined ? undefined : structuredClone(data)),
+    };
+  }
+
+  collection(name) {
+    const db = this;
+    return {
+      doc(id) {
+        return new FakeDocRef(db, `${name}/${id}`);
+      },
+      where(field, op, value) {
+        return new FakeQuery(db, name).where(field, op, value);
+      },
+      limit(value) {
+        return new FakeQuery(db, name).limit(value);
+      },
+    };
+  }
+
+  async runTransaction(fn) {
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      const readVersions = new Map();
+      const writes = [];
+      const tx = {
+        get: async (ref) => {
+          await new Promise((resolve) => setImmediate(resolve));
+          readVersions.set(ref.path, this.versions.get(ref.path) || 0);
+          return this.snapshot(ref.path);
+        },
+        update: (ref, data) => {
+          writes.push({ type: "update", path: ref.path, data });
+        },
+        set: (ref, data) => {
+          writes.push({ type: "set", path: ref.path, data });
+        },
+      };
+
+      const result = await fn(tx);
+
+      let conflict = false;
+      for (const [pathValue, version] of readVersions.entries()) {
+        if ((this.versions.get(pathValue) || 0) !== version) {
+          conflict = true;
+          break;
+        }
+      }
+      if (conflict) {
+        await new Promise((resolve) => setImmediate(resolve));
+        continue;
+      }
+
+      for (const write of writes) {
+        if (write.type === "update") this.applyUpdate(write.path, write.data);
+        else this.setByPath(write.path, write.data);
+      }
+      return result;
+    }
+    const error = new Error("transaction retries exhausted");
+    error.code = "aborted";
+    throw error;
+  }
+}
+
+class FakeAuth {
+  constructor() {
+    this.users = new Map();
+    this.injections = new Map();
+
+    this.getUser = jest.fn(async (uid) => {
+      this.consumeInjection("getUser");
+      const user = this.users.get(uid);
+      if (!user) throw { code: "auth/user-not-found" };
+      return {
+        disabled: user.disabled,
+        customClaims: user.customClaims === null ? null : structuredClone(user.customClaims),
+      };
+    });
+
+    this.updateUser = jest.fn(async (uid, updates) => {
+      this.consumeInjection("updateUser");
+      const user = this.users.get(uid);
+      if (!user) throw { code: "auth/user-not-found" };
+      if (Object.prototype.hasOwnProperty.call(updates, "disabled")) {
+        user.disabled = updates.disabled;
+      }
+    });
+
+    this.setCustomUserClaims = jest.fn(async (uid, claims) => {
+      this.consumeInjection("setCustomUserClaims");
+      const user = this.users.get(uid);
+      if (!user) throw { code: "auth/user-not-found" };
+      user.customClaims = claims === null ? null : structuredClone(claims);
+    });
+
+    this.revokeRefreshTokens = jest.fn(async (uid) => {
+      this.consumeInjection("revokeRefreshTokens");
+      if (!this.users.has(uid)) throw { code: "auth/user-not-found" };
+    });
+  }
+
+  setUser(uid, data) {
+    this.users.set(uid, {
+      disabled: data.disabled === true,
+      customClaims: data.customClaims === undefined || data.customClaims === null
+        ? null
+        : structuredClone(data.customClaims),
+    });
+  }
+
+  injectError(method, error) {
+    const list = this.injections.get(method) || [];
+    list.push(error);
+    this.injections.set(method, list);
+  }
+
+  consumeInjection(method) {
+    const list = this.injections.get(method);
+    if (!list || list.length === 0) return;
+    throw list.shift();
+  }
+}
+
+function makeLogger() {
+  return {
+    info: jest.fn(),
+    warn: jest.fn(),
+    error: jest.fn(),
+  };
+}
+
+function makeRecord(overrides = {}) {
+  return {
+    state: "executing",
+    requestedAt: NOW - 10 * DAY_MS,
+    summaryHash: "a".repeat(64),
+    summaryIssuedAt: NOW - HOUR_MS,
+    executionStartedAt: NOW - 5 * MINUTE_MS,
+    manualFrom: null,
+    withdrawnBy: null,
+    completedAt: null,
+    caseId: CASE_ID,
+    seedCommitment: "b".repeat(64),
+    execCursor: "step1_lockout",
+    submitStamps: [NOW - DAY_MS],
+    ...overrides,
+  };
+}
+
+function makeRestoreSnapshot(overrides = {}) {
+  return {
+    version: 1,
+    capturedAt: NOW - 10 * MINUTE_MS,
+    authExists: true,
+    disabled: false,
+    customClaims: { role: "coach" },
+    grantsExists: true,
+    grantsData: { permissions: ["event.create"], enabled: true },
+    ...overrides,
+  };
+}
+
+function makeEnv(options = {}) {
+  const db = new FakeFirestore();
+  const auth = new FakeAuth();
+  const logger = makeLogger();
+  const clock = { now: options.now === undefined ? NOW : options.now };
+  const writeAudit = jest.fn(async () => {});
+
+  db.setByPath(CONFIG_PATH, { enabled: true });
+  if (options.request !== undefined) db.setByPath(REQUEST_PATH, options.request);
+  if (options.user !== undefined) db.setByPath(USER_PATH, options.user);
+  if (options.hasGrants === true) db.setByPath(GRANTS_PATH, options.grants);
+  if (options.authUser !== undefined) auth.setUser(UID, options.authUser);
+
+  const executor = createAccountDeletionExecutor({
+    db,
+    authAdmin: auth,
+    FieldValue,
+    logger,
+    now: () => clock.now,
+  });
+
+  const handler = createAccountDeletionAdminHandler({
+    db,
+    FieldPath: { documentId: () => "__name__" },
+    HttpsError: FakeHttpsError,
+    logger,
+    getStorage: () => ({}),
+    getAuth: () => auth,
+    getCallerRole: async (req) => req.auth.token.role,
+    getUserRole: async () => "user",
+    FieldValue,
+    writeAudit,
+    now: () => clock.now,
+    loadTable: () => loadLocationTable(),
+  });
+
+  return { db, auth, logger, clock, writeAudit, executor, handler };
+}
+
+function callCancel(handler, role = "super_admin") {
+  return handler({
+    auth: { uid: CALLER_UID, token: { role } },
+    data: { action: "cancel", caseId: CASE_ID },
+  });
+}
+
+function waitSetImmediates(count) {
+  let chain = Promise.resolve();
+  for (let i = 0; i < count; i += 1) {
+    chain = chain.then(() => new Promise((resolve) => setImmediate(resolve)));
+  }
+  return chain;
+}
+
+const observedWinners = new Set();
+
+describe("account-deletion-admin cancel", () => {
+  test("完整還原：鎖定後取消可還原 Auth、授權與使用者文件", async () => {
+    const request = makeRecord({ execCursor: "step1_lockout" });
+    const env = makeEnv({
+      request,
+      authUser: { disabled: false, customClaims: { role: "coach" } },
+      hasGrants: true,
+      grants: { permissions: ["event.create"], enabled: true, updatedBy: "x" },
+      user: { displayName: "Alice", role: "coach", accountDeletionPending: true },
+    });
+
+    const ref = env.db.collection("accountDeletionRequests").doc(UID);
+    const execResult = await env.executor(ref);
+    expect(execResult).toBe(EXEC_OUTCOMES.LOCKOUT_DONE);
+    expect(env.auth.users.get(UID)).toEqual({ disabled: true, customClaims: null });
+    expect(env.db.store.has(GRANTS_PATH)).toBe(false);
+
+    env.clock.now += MINUTE_MS;
+    const result = await callCancel(env.handler);
+
+    expect(result).toMatchObject({
+      caseId: CASE_ID,
+      action: "cancel",
+      cancelled: true,
+      state: "withdrawn",
+      restored: true,
+    });
+    expect(env.auth.users.get(UID)).toEqual({ disabled: false, customClaims: { role: "coach" } });
+    expect(env.db.snapshot(GRANTS_PATH).data()).toEqual({
+      permissions: ["event.create"],
+      enabled: true,
+      updatedBy: "x",
+    });
+    expect(env.db.snapshot(USER_PATH).data()).toEqual({ displayName: "Alice", role: "coach" });
+
+    const data = env.db.snapshot(REQUEST_PATH).data();
+    expect(data.state).toBe("withdrawn");
+    expect(data.withdrawnBy).toBe("owner");
+    expect(data.executionStartedAt).toBeNull();
+    expect(data.summaryHash).toBeNull();
+    expect(data.summaryIssuedAt).toBeNull();
+    expect(data.cancelledBy).toBe(CALLER_UID);
+    expect(data.cancelledAt).toBe(env.clock.now);
+    expect(data.submitStamps).toEqual(request.submitStamps);
+    expect(Object.prototype.hasOwnProperty.call(data, "execCursor")).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(data, "leaseUntil")).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(data, "lockoutRestore")).toBe(false);
+
+    const inbox = env.db.snapshot(INBOX_PATH);
+    expect(inbox.exists).toBe(true);
+    expect(inbox.data().id).toBe(`acctdel_${CASE_ID}_cancelled`);
+    expect(inbox.data().title).toBe("刪除帳號申請已取消");
+    expect(inbox.data().meta).toEqual({ caseId: CASE_ID });
+    expect(inbox.data().createdAt).toBe(SERVER_TS);
+
+    expect(env.writeAudit).toHaveBeenCalledTimes(1);
+    expect(env.writeAudit.mock.calls[0][0]).toMatchObject({
+      action: "admin_user_edit",
+      targetType: "system",
+      targetId: CASE_ID,
+      result: "success",
+    });
+    expect(JSON.stringify(env.writeAudit.mock.calls)).not.toContain(UID);
+  });
+
+  test("鎖定前 grants 不存在、claims 為 null 時還原後仍不存在且為 null", async () => {
+    const env = makeEnv({
+      request: makeRecord(),
+      authUser: { disabled: false, customClaims: null },
+      hasGrants: false,
+      user: { displayName: "Alice" },
+    });
+    const ref = env.db.collection("accountDeletionRequests").doc(UID);
+
+    await env.executor(ref);
+    env.clock.now += MINUTE_MS;
+    const result = await callCancel(env.handler);
+
+    expect(result.cancelled).toBe(true);
+    expect(result.restored).toBe(true);
+    expect(env.auth.users.get(UID)).toEqual({ disabled: false, customClaims: null });
+    expect(env.db.store.has(GRANTS_PATH)).toBe(false);
+  });
+
+  test("游標 step1_lockout 且沒有快照時可取消，不還原 Auth", async () => {
+    const env = makeEnv({
+      request: makeRecord({ execCursor: "step1_lockout" }),
+      authUser: { disabled: false, customClaims: { role: "coach" } },
+      user: { displayName: "Alice", accountDeletionPending: true },
+    });
+
+    const result = await callCancel(env.handler);
+
+    expect(result).toMatchObject({
+      cancelled: true,
+      state: "withdrawn",
+      restored: false,
+    });
+    expect(env.auth.updateUser).not.toHaveBeenCalled();
+    expect(env.auth.setCustomUserClaims).not.toHaveBeenCalled();
+  });
+
+  test("游標 step3_ready 時回 CANCEL_TOO_LATE 且文件不變", async () => {
+    const env = makeEnv({
+      request: makeRecord({ execCursor: "step3_ready" }),
+      user: { displayName: "Alice" },
+    });
+    const before = env.db.snapshot(REQUEST_PATH).data();
+
+    await expect(callCancel(env.handler)).rejects.toMatchObject({
+      code: "failed-precondition",
+      message: ERROR_CODES.CANCEL_TOO_LATE,
+    });
+    expect(env.db.snapshot(REQUEST_PATH).data()).toEqual(before);
+  });
+
+  test("排程租約未到期時回 CANCEL_LEASED 且文件不變", async () => {
+    const env = makeEnv({
+      request: makeRecord({
+        execCursor: "step2_wait",
+        lockoutDoneAt: NOW - MINUTE_MS,
+        leaseUntil: NOW + MINUTE_MS,
+      }),
+      user: { displayName: "Alice" },
+    });
+    const before = env.db.snapshot(REQUEST_PATH).data();
+
+    await expect(callCancel(env.handler)).rejects.toMatchObject({
+      code: "failed-precondition",
+      message: ERROR_CODES.CANCEL_LEASED,
+    });
+    expect(env.db.snapshot(REQUEST_PATH).data()).toEqual(before);
+  });
+
+  test("step2_wait 但沒有 lockoutRestore 時轉 manual_review", async () => {
+    const env = makeEnv({
+      request: makeRecord({
+        execCursor: "step2_wait",
+        lockoutDoneAt: NOW - MINUTE_MS,
+      }),
+      user: { displayName: "Alice" },
+    });
+
+    const result = await callCancel(env.handler);
+
+    expect(result).toMatchObject({
+      caseId: CASE_ID,
+      action: "cancel",
+      cancelled: false,
+      reason: "restore_snapshot_invalid",
+      state: "manual_review",
+    });
+    const data = env.db.snapshot(REQUEST_PATH).data();
+    expect(data.state).toBe("manual_review");
+    expect(data.manualFrom).toBe("executing");
+    expect(data.cancelBlockedReason).toBe("restore_snapshot_invalid");
+    expect(Object.prototype.hasOwnProperty.call(data, "leaseUntil")).toBe(false);
+  });
+
+  test("還原時 setCustomUserClaims 失敗會轉 manual_review 並清租約", async () => {
+    const env = makeEnv({
+      request: makeRecord({
+        execCursor: "step2_wait",
+        lockoutDoneAt: NOW - MINUTE_MS,
+        lockoutRestore: makeRestoreSnapshot(),
+      }),
+      authUser: { disabled: true, customClaims: null },
+      hasGrants: false,
+      user: { displayName: "Alice" },
+    });
+    env.auth.injectError("setCustomUserClaims", { code: "auth/internal-error" });
+
+    const result = await callCancel(env.handler);
+
+    expect(result).toMatchObject({
+      cancelled: false,
+      reason: "restore_failed",
+      state: "manual_review",
+    });
+    const data = env.db.snapshot(REQUEST_PATH).data();
+    expect(data.state).toBe("manual_review");
+    expect(data.manualFrom).toBe("executing");
+    expect(data.cancelBlockedReason).toBe("restore_failed");
+    expect(Object.prototype.hasOwnProperty.call(data, "leaseUntil")).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(data, "leaseHolder")).toBe(false);
+    // 還原失敗後帳號仍維持鎖定：停用、無 claims、無授權文件（Opus 審新增）
+    expect(env.auth.users.get(UID)).toEqual({ disabled: true, customClaims: null });
+    expect(env.db.store.has(GRANTS_PATH)).toBe(false);
+    expect(env.db.snapshot(USER_PATH).data()).toEqual({ displayName: "Alice" });
+  });
+
+  test("非 super_admin 呼叫 cancel 回 OWNER_ONLY", async () => {
+    const env = makeEnv();
+
+    await expect(callCancel(env.handler, "admin")).rejects.toMatchObject({
+      code: "permission-denied",
+      message: ERROR_CODES.OWNER_ONLY,
+    });
+  });
+
+  test("awaiting_confirmation 可取消並清摘要、使用者旗標與寄站內信", async () => {
+    const env = makeEnv({
+      request: makeRecord({
+        state: "awaiting_confirmation",
+        executionStartedAt: null,
+        summaryHash: "c".repeat(64),
+        summaryIssuedAt: NOW - MINUTE_MS,
+      }),
+      authUser: { disabled: false, customClaims: null },
+      user: { displayName: "Alice", accountDeletionPending: true },
+    });
+
+    const result = await callCancel(env.handler);
+
+    expect(result).toMatchObject({
+      cancelled: true,
+      state: "withdrawn",
+      restored: false,
+    });
+    const data = env.db.snapshot(REQUEST_PATH).data();
+    expect(data.state).toBe("withdrawn");
+    expect(data.withdrawnBy).toBe("owner");
+    expect(data.summaryHash).toBeNull();
+    expect(data.summaryIssuedAt).toBeNull();
+    expect(env.db.snapshot(USER_PATH).data()).toEqual({ displayName: "Alice" });
+    expect(env.db.snapshot(INBOX_PATH).exists).toBe(true);
+  });
+
+  test.each([
+    ["completed", {
+      state: "completed",
+      executionStartedAt: NOW - 5 * MINUTE_MS,
+      completedAt: NOW - MINUTE_MS,
+    }],
+    ["withdrawn", {
+      state: "withdrawn",
+      executionStartedAt: null,
+      summaryHash: null,
+      summaryIssuedAt: null,
+      withdrawnBy: "self",
+    }],
+    ["manual_review(executing)", {
+      state: "manual_review",
+      manualFrom: "executing",
+    }],
+  ])("狀態 %s 呼叫 cancel 回 CANCEL_NOT_ALLOWED", async (_name, overrides) => {
+    const env = makeEnv({
+      request: makeRecord(overrides),
+      user: { displayName: "Alice" },
+    });
+
+    await expect(callCancel(env.handler)).rejects.toMatchObject({
+      code: "failed-precondition",
+      message: ERROR_CODES.CANCEL_NOT_ALLOWED,
+    });
+  });
+
+  test.each([0, 1, 2, 3, 4, 5, 6, 7, 8, 9])(
+    "並行互斥（種子 %i）：排程推進與站長取消恰好一邊成功",
+    async (seed) => {
+      const env = makeEnv({
+        request: makeRecord({
+          execCursor: "step2_wait",
+          lockoutDoneAt: NOW - 65 * MINUTE_MS,
+          lockoutRestore: makeRestoreSnapshot({
+            grantsData: { permissions: ["event.create"], enabled: true },
+          }),
+        }),
+        authUser: { disabled: true, customClaims: null },
+        hasGrants: true,
+        grants: { permissions: ["event.create"], enabled: true },
+        user: { displayName: "Alice", role: "coach" },
+      });
+
+      const ref = env.db.collection("accountDeletionRequests").doc(UID);
+      const execDelay = seed % 4;
+      const cancelDelay = (seed * 3 + 1) % 4;
+
+      const startExec = () => waitSetImmediates(execDelay).then(() => env.executor(ref));
+      const startCancel = () => waitSetImmediates(cancelDelay).then(() => callCancel(env.handler));
+
+      let execPromise;
+      let cancelPromise;
+      if (seed % 2 === 0) {
+        execPromise = startExec();
+        cancelPromise = startCancel();
+      } else {
+        cancelPromise = startCancel();
+        execPromise = startExec();
+      }
+
+      const [execSettled, cancelSettled] = await Promise.allSettled([execPromise, cancelPromise]);
+      const data = env.db.snapshot(REQUEST_PATH).data();
+
+      // executeOne 永不丟錯，以回傳值判斷；cancel 成功＝fulfilled 且 cancelled true（Opus 審修正）
+      expect(execSettled.status).toBe("fulfilled");
+      const execSucceeded = execSettled.value === EXEC_OUTCOMES.DRAINED;
+      observedWinners.add(execSucceeded ? "exec" : "cancel");
+      const cancelSucceeded = cancelSettled.status === "fulfilled" && cancelSettled.value.cancelled === true;
+      expect(execSucceeded !== cancelSucceeded).toBe(true);
+
+      if (execSucceeded) {
+        expect(data.execCursor).toBe("step3_ready");
+        expect(data.state).toBe("executing");
+        expect(cancelSettled.status).toBe("rejected");
+        expect(["CANCEL_TOO_LATE", "CANCEL_LEASED"]).toContain(cancelSettled.reason.message);
+      } else {
+        expect([EXEC_OUTCOMES.LEASED, EXEC_OUTCOMES.RACED]).toContain(execSettled.value);
+        expect(data.state).toBe("withdrawn");
+        expect(data.execCursor).toBeUndefined();
+      }
+    }
+  );
+
+  test("並行互斥的 10 個種子兩種結果都出現過（確認測試真的有交錯）", () => {
+    expect([...observedWinners].sort()).toEqual(["cancel", "exec"]);
+  });
+
+  test("租約中的排程：取消遇到有效租約回 CANCEL_LEASED", async () => {
+    const env = makeEnv({
+      request: makeRecord({
+        execCursor: "step1_lockout",
+        leaseUntil: NOW + MINUTE_MS,
+      }),
+      user: { displayName: "Alice" },
+    });
+    const before = env.db.snapshot(REQUEST_PATH).data();
+
+    await expect(callCancel(env.handler)).rejects.toMatchObject({
+      code: "failed-precondition",
+      message: ERROR_CODES.CANCEL_LEASED,
+    });
+    expect(env.db.snapshot(REQUEST_PATH).data()).toEqual(before);
+  });
+
+  test("取消持有租約時執行器回 leased，游標不變", async () => {
+    const env = makeEnv({
+      request: makeRecord({
+        execCursor: "step2_wait",
+        lockoutDoneAt: NOW - 65 * MINUTE_MS,
+        lockoutRestore: makeRestoreSnapshot(),
+      }),
+      authUser: { disabled: true, customClaims: null },
+      hasGrants: true,
+      grants: { permissions: ["event.create"], enabled: true },
+      user: { displayName: "Alice" },
+    });
+    const ref = env.db.collection("accountDeletionRequests").doc(UID);
+
+    let execResult = null;
+    let cursorDuring = null;
+    env.auth.setCustomUserClaims.mockImplementationOnce(async () => {
+      execResult = await env.executor(ref);
+      cursorDuring = env.db.snapshot(REQUEST_PATH).data().execCursor;
+    });
+
+    const result = await callCancel(env.handler);
+
+    expect(execResult).toBe(EXEC_OUTCOMES.LEASED);
+    expect(cursorDuring).toBe("step2_wait");
+    expect(result.cancelled).toBe(true);
+  });
+
+  test("logger 所有呼叫參數不含 uid", async () => {
+    const successEnv = makeEnv({
+      request: makeRecord(),
+      authUser: { disabled: false, customClaims: { role: "coach" } },
+      hasGrants: true,
+      grants: { permissions: ["event.create"], enabled: true },
+      user: { displayName: "Alice", accountDeletionPending: true },
+    });
+    const ref = successEnv.db.collection("accountDeletionRequests").doc(UID);
+    await successEnv.executor(ref);
+    successEnv.clock.now += MINUTE_MS;
+    await callCancel(successEnv.handler);
+
+    const failureEnv = makeEnv({
+      request: makeRecord({
+        execCursor: "step2_wait",
+        lockoutDoneAt: NOW - MINUTE_MS,
+        lockoutRestore: makeRestoreSnapshot(),
+      }),
+      authUser: { disabled: true, customClaims: null },
+      hasGrants: false,
+      user: { displayName: "Alice" },
+    });
+    failureEnv.auth.injectError("setCustomUserClaims", { code: "auth/internal-error" });
+    await callCancel(failureEnv.handler);
+
+    const calls = [
+      ...successEnv.logger.info.mock.calls,
+      ...successEnv.logger.warn.mock.calls,
+      ...successEnv.logger.error.mock.calls,
+      ...failureEnv.logger.info.mock.calls,
+      ...failureEnv.logger.warn.mock.calls,
+      ...failureEnv.logger.error.mock.calls,
+    ];
+    expect(JSON.stringify(calls)).not.toContain(UID);
+  });
+});

@@ -12,6 +12,7 @@ const EXEC_CURSORS = Object.freeze({
 
 const TOKEN_DRAIN_MS = 65 * 60 * 1000;
 const EXEC_LEASE_MS = 5 * 60 * 1000;
+const OWNER_CANCEL_LEASE_HOLDER = "owner_cancel";
 
 const EXEC_OUTCOMES = Object.freeze({
   LOCKOUT_DONE: "lockout_done",
@@ -68,6 +69,51 @@ function createAccountDeletionExecutor(deps = {}) {
   const FieldValue = deps.FieldValue;
   const logger = deps.logger;
   const now = deps.now;
+
+  async function captureRestoreSnapshot(uid, nowMs) {
+    let authExists;
+    let disabled;
+    let customClaims;
+    try {
+      const user = await authAdmin.getUser(uid);
+      authExists = true;
+      disabled = user.disabled === true;
+      customClaims = (user.customClaims && typeof user.customClaims === "object")
+        ? { ...user.customClaims }
+        : null;
+    } catch (error) {
+      if (isUserNotFound(error)) {
+        authExists = false;
+        disabled = null;
+        customClaims = null;
+      } else {
+        return { ok: false, code: getErrorCode(error) };
+      }
+    }
+
+    let grantsExists;
+    let grantsData;
+    try {
+      const snap = await db.collection("userPermissionGrants").doc(uid).get();
+      grantsExists = snap.exists === true;
+      grantsData = grantsExists ? (snap.data() || {}) : null;
+    } catch (error) {
+      return { ok: false, code: getErrorCode(error) };
+    }
+
+    return {
+      ok: true,
+      snapshot: {
+        version: 1,
+        capturedAt: nowMs,
+        authExists,
+        disabled,
+        customClaims,
+        grantsExists,
+        grantsData,
+      },
+    };
+  }
 
   async function performLockout(uid) {
     const authSteps = [
@@ -177,6 +223,10 @@ function createAccountDeletionExecutor(deps = {}) {
           }
 
           if (cursor === EXEC_CURSORS.STEP2_WAIT) {
+            // 卡 A：站長取消持有租約期間不推進游標（與取消互斥）
+            if (Number.isSafeInteger(data.leaseUntil) && data.leaseUntil > nowMs) {
+              return { outcome: EXEC_OUTCOMES.LEASED, caseId: docCaseId };
+            }
             if (!isNonNegativeSafeInteger(data.lockoutDoneAt)) {
               return { failedStep: "step2_wait", caseId: docCaseId };
             }
@@ -199,7 +249,7 @@ function createAccountDeletionExecutor(deps = {}) {
             updates.pitrAnchorAt = nowMs;
           }
           tx.update(ref, updates);
-          return { doLockout: true, caseId: docCaseId };
+          return { doLockout: true, caseId: docCaseId, leaseUntil: updates.leaseUntil };
         });
       } catch (error) {
         // 交易 A 只讀游標、取租約，還沒做任何鎖定動作：不轉需人工，下一輪排程重試（Opus 審 P3）
@@ -213,6 +263,40 @@ function createAccountDeletionExecutor(deps = {}) {
         return await markFailed(ref, nowMs, txAResult.failedStep, null, caseId);
       }
       if (!txAResult || txAResult.doLockout !== true) {
+        return EXEC_OUTCOMES.RACED;
+      }
+
+      const myLease = txAResult.leaseUntil;
+
+      const captured = await captureRestoreSnapshot(ref.id, nowMs);
+      if (captured.ok !== true) {
+        return await markFailed(ref, nowMs, "step1_lockout", captured.code, caseId);
+      }
+
+      let snapshotResult;
+      try {
+        snapshotResult = await db.runTransaction(async (tx) => {
+          const snap = await tx.get(ref);
+          if (!snap || snap.exists !== true) {
+            return { outcome: EXEC_OUTCOMES.RACED };
+          }
+          const fresh = snap.data() || {};
+          if (fresh.state !== "executing") {
+            return { outcome: EXEC_OUTCOMES.RACED };
+          }
+          const freshCursor = fresh.execCursor || EXEC_CURSORS.STEP1_LOCKOUT;
+          if (freshCursor !== EXEC_CURSORS.STEP1_LOCKOUT || fresh.leaseUntil !== myLease) {
+            return { outcome: EXEC_OUTCOMES.RACED };
+          }
+          if (fresh.lockoutRestore === undefined) {
+            tx.update(ref, { lockoutRestore: captured.snapshot });
+          }
+          return { ok: true };
+        });
+      } catch (error) {
+        return await markFailed(ref, nowMs, "step1_lockout", getErrorCode(error), caseId);
+      }
+      if (!snapshotResult || snapshotResult.outcome === EXEC_OUTCOMES.RACED) {
         return EXEC_OUTCOMES.RACED;
       }
 
@@ -232,7 +316,7 @@ function createAccountDeletionExecutor(deps = {}) {
 
           const freshCaseId = fresh.caseId !== undefined ? fresh.caseId : caseId;
           const freshCursor = fresh.execCursor || EXEC_CURSORS.STEP1_LOCKOUT;
-          if (freshCursor !== EXEC_CURSORS.STEP1_LOCKOUT) {
+          if (freshCursor !== EXEC_CURSORS.STEP1_LOCKOUT || fresh.leaseUntil !== myLease) {
             return { outcome: EXEC_OUTCOMES.RACED, caseId: freshCaseId };
           }
 
@@ -263,6 +347,7 @@ module.exports = {
   EXEC_CURSORS,
   TOKEN_DRAIN_MS,
   EXEC_LEASE_MS,
+  OWNER_CANCEL_LEASE_HOLDER,
   EXEC_OUTCOMES,
   createAccountDeletionExecutor,
 };

@@ -168,6 +168,7 @@ function setupRequest(db, overrides = {}) {
 function makeEnv() {
   const db = new FakeFirestore();
   const authAdmin = {
+    getUser: jest.fn(async () => ({ disabled: false, customClaims: { role: "coach" } })),
     updateUser: jest.fn(async () => {}),
     setCustomUserClaims: jest.fn(async () => {}),
     revokeRefreshTokens: jest.fn(async () => {}),
@@ -214,11 +215,68 @@ describe("account-deletion-execute", () => {
     expect(data.execCursor).toBe(EXEC_CURSORS.STEP2_WAIT);
     expect(data.lockoutDoneAt).toBe(NOW);
     expect(data.pitrAnchorAt).toBe(NOW);
+    expect(data.lockoutRestore).toEqual({
+      version: 1,
+      capturedAt: NOW,
+      authExists: true,
+      disabled: false,
+      customClaims: { role: "coach" },
+      grantsExists: true,
+      grantsData: { role: "admin" },
+    });
     expect(Object.prototype.hasOwnProperty.call(data, "leaseUntil")).toBe(false);
     for (const key of RECORD_KEYS) {
       expect(data[key]).toBe(initial[key]);
     }
     expect(logger.info).toHaveBeenCalledWith("[accountDeletionExecute] lockout done", { caseId: CASE_ID });
+  });
+
+  test("已有 lockoutRestore 時重跑不覆寫", async () => {
+    const { db, executeOne, ref } = makeEnv();
+    const existing = {
+      version: 1,
+      capturedAt: NOW - 1000,
+      authExists: true,
+      disabled: true,
+      customClaims: null,
+      grantsExists: false,
+      grantsData: null,
+    };
+    setupRequest(db, { lockoutRestore: existing });
+
+    const result = await executeOne(ref);
+
+    expect(result).toBe(EXEC_OUTCOMES.LOCKOUT_DONE);
+    expect(db.getDoc(REQUEST_PATH).lockoutRestore).toEqual(existing);
+  });
+
+  test("getUser 非 user-not-found 失敗時轉 manual_review 且不呼叫 updateUser", async () => {
+    const { db, authAdmin, executeOne, ref } = makeEnv();
+    setupRequest(db);
+    authAdmin.getUser.mockRejectedValueOnce({ code: "auth/internal-error" });
+
+    const result = await executeOne(ref);
+
+    expect(result).toBe(EXEC_OUTCOMES.FAILED);
+    expect(authAdmin.updateUser).not.toHaveBeenCalled();
+    const data = db.getDoc(REQUEST_PATH);
+    expect(data.state).toBe("manual_review");
+    expect(data.manualFrom).toBe("executing");
+  });
+
+  test("step2_wait 且租約未到期時回 leased 且文件不變", async () => {
+    const { db, executeOne, ref } = makeEnv();
+    setupRequest(db, {
+      execCursor: EXEC_CURSORS.STEP2_WAIT,
+      lockoutDoneAt: NOW - TOKEN_DRAIN_MS,
+      leaseUntil: NOW + 1,
+    });
+    const before = db.getDoc(REQUEST_PATH);
+
+    const result = await executeOne(ref);
+
+    expect(result).toBe(EXEC_OUTCOMES.LEASED);
+    expect(db.getDoc(REQUEST_PATH)).toEqual(before);
   });
 
   test("已有合法 pitrAnchorAt 時不覆寫", async () => {

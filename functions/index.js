@@ -19960,14 +19960,14 @@ exports.cleanupPmAuditRetention = onSchedule(
 const { LOG_RETENTION_OPTIONS, createCleanupLogRetentionHandler } = require("./log-retention");
 exports.cleanupLogRetention = onSchedule({ ...LOG_RETENTION_OPTIONS }, createCleanupLogRetentionHandler({ db, FieldPath, logger }));
 
-// 刪除帳號站長後台（3a W2，目前只有 dryRun 試算）：核心在 account-deletion-admin.js，這裡只接線；總開關 accountDeletionConfig/runtime 讀不到即關。
+// 刪除帳號站長後台（3a W2 dryRun、W4b confirm、卡 A cancel：執行中游標未到 step3_ready 可取消並照快照還原，顧問 §3.1761）：核心在 account-deletion-admin.js，這裡只接線；總開關 accountDeletionConfig/runtime 讀不到即關。
 const { ACCOUNT_DELETION_ADMIN_OPTIONS, createAccountDeletionAdminHandler } = require("./account-deletion-admin");
 // 刪除帳號本人 Callable 與每 15 分鐘排程推進（3a W3）：核心在 account-deletion-self.js／account-deletion-tick.js，這裡只接線。
 const { ACCOUNT_DELETION_SELF_OPTIONS, createAccountDeletionSelfHandler } = require("./account-deletion-self");
 exports.accountDeletionSelf = onCall({ ...ACCOUNT_DELETION_SELF_OPTIONS }, createAccountDeletionSelfHandler({ db, FieldValue, FieldPath, HttpsError, logger, now: () => Date.now(), randomBytes: crypto.randomBytes, randomInt: crypto.randomInt }));
 const { ACCOUNT_DELETION_TICK_OPTIONS, createAccountDeletionTickHandler } = require("./account-deletion-tick");
 exports.accountDeletionTick = onSchedule({ ...ACCOUNT_DELETION_TICK_OPTIONS }, createAccountDeletionTickHandler({ db, FieldPath, FieldValue, authAdmin, logger, now: () => Date.now() }));
-exports.accountDeletionAdmin = onCall({ ...ACCOUNT_DELETION_ADMIN_OPTIONS }, createAccountDeletionAdminHandler({ db, FieldPath, HttpsError, logger, getStorage: getStorageAdmin, getAuth: () => authAdmin, getCallerRole: getCallerRoleWithFallback, getUserRole: getUserRoleFromFirestore }));
+exports.accountDeletionAdmin = onCall({ ...ACCOUNT_DELETION_ADMIN_OPTIONS }, createAccountDeletionAdminHandler({ db, FieldPath, FieldValue, HttpsError, logger, getStorage: getStorageAdmin, getAuth: () => authAdmin, getCallerRole: getCallerRoleWithFallback, getUserRole: getUserRoleFromFirestore, writeAudit: writeAuditEntryInternal }));
 
 Object.assign(exports, createSportsApiProScoreboardExports({
   db,

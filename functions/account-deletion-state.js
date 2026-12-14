@@ -36,6 +36,9 @@
  *      從 pending_duties 進入的 manual_review 都可 WITHDRAW → withdrawn（self），並清掉摘要與 manualFrom。
  *      7 天冷靜期的意義是「這段期間站方不會開始處理」，不是撤回期限。站長取消可用的狀態與本人撤回相同。
  *      （取代第一版「冷靜期滿即不能自助撤回」。）
+ *      執行中的站長取消（顧問 §3.1761 甲）：只在 executing、游標還在 step1_lockout／step2_wait，且呼叫端已照步驟 ①
+ *      的快照還原完畢（event.restored === true、event.execCursor）時可取消 → withdrawn（owner），清掉 executionStartedAt。
+ *      游標到 step3_ready 以後一律拒絕。本人撤回不適用（執行開始後仍不能自助撤回）。
  *      需人工之後能做什麼：
  *        - 從執行中進入（步驟失敗、殘留不為零）：**只能續跑**（MANUAL_RESUME 回 executing），不能撤回或取消。
  *        - 從待處理職務進入（14 天寬限逾期）：職務清零後可續跑回 awaiting_confirmation；可由站長取消；可由本人撤回。
@@ -319,8 +322,12 @@ function toWithdrawn(record, by, outcome) {
     manualFrom: null,
     summaryHash: null,
     summaryIssuedAt: null,
+    executionStartedAt: null,
   }));
 }
+
+// 顧問 §3.1761 甲：執行中、游標還沒到 step3_ready（只做過步驟 ① 登入鎖定）且呼叫端已照快照還原完畢，站長可取消。
+const OWNER_CANCELLABLE_EXEC_CURSORS = Object.freeze(["step1_lockout", "step2_wait"]);
 
 function handleWithdraw(record) {
   if (isExecutionStarted(record)) return reject(REASONS.DELETION_IN_PROGRESS, record.state);
@@ -328,7 +335,11 @@ function handleWithdraw(record) {
   return reject(REASONS.TRANSITION_NOT_ALLOWED, record.state);
 }
 
-function handleOwnerCancel(record) {
+function handleOwnerCancel(record, event) {
+  if (record.state === STATES.EXECUTING && event.restored === true
+    && OWNER_CANCELLABLE_EXEC_CURSORS.includes(event.execCursor)) {
+    return toWithdrawn(record, WITHDRAWN_BY.OWNER, OUTCOMES.CANCELLED_BY_OWNER);
+  }
   if (isExecutionStarted(record)) return reject(REASONS.DELETION_IN_PROGRESS, record.state);
   if (isWithdrawable(record)) return toWithdrawn(record, WITHDRAWN_BY.OWNER, OUTCOMES.CANCELLED_BY_OWNER);
   return reject(REASONS.TRANSITION_NOT_ALLOWED, record.state);
@@ -473,7 +484,7 @@ function transition(input) {
   const deadlines = getDeadlines(record);
   switch (event.type) {
     case EVENTS.WITHDRAW: return handleWithdraw(record);
-    case EVENTS.OWNER_CANCEL: return handleOwnerCancel(record);
+    case EVENTS.OWNER_CANCEL: return handleOwnerCancel(record, event);
     case EVENTS.TICK: return handleTick(record, event, nowMs, deadlines);
     case EVENTS.SUMMARY_ISSUED: return handleSummaryIssued(record, event, nowMs);
     case EVENTS.OWNER_CONFIRM: return handleOwnerConfirm(record, event, nowMs, deadlines);
