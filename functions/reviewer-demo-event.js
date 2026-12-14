@@ -11,7 +11,7 @@
  * 判斷以**文件路徑**為準（活動讀取有「where id ==」退路，別的文件 `id` 欄位寫成同字串也過不了路徑比對）。
  */
 
-const { QA_UID_RE } = require("./qa-test-mode-core");
+const { QA_UID_RE, REVIEWER_DEMO_HOST_UID } = require("./qa-test-mode-core");
 const { REVIEWER_DENIED_MESSAGE } = require("./reviewer-call-guard");
 
 const REVIEWER_DEMO_EVENT_ID = "rv-demo-event-0001";
@@ -147,6 +147,7 @@ function assertReviewerCancelPayload(data, deps) {
 module.exports = {
   REVIEWER_DEMO_EVENT_ID,
   REVIEWER_DEMO_EVENT_PATH,
+  REVIEWER_DEMO_HOST_UID,
   REVIEWER_DEMO_MAX_REGISTRATIONS,
   REVIEWER_DEMO_MIN_LEAD_MS,
   REVIEWER_DEMO_RESET_NEEDED,

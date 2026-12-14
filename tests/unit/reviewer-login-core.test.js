@@ -18,7 +18,7 @@ function snap(exists, data) {
 
 describe('reviewer-login-core：保留區', () => {
   test('只接受 009x', () => {
-    for (let i = 0; i <= 9; i += 1) expect(core.isReviewerUid(uid(`009${i}`))).toBe(true);
+    for (let i = 0; i <= 9; i += 1) expect(core.isReviewerUid(uid(`009${i}`))).toBe(i !== 8);
     for (const tail of ['0001', '0011', '0012', '0089', '0100', '0990']) {
       expect(core.isReviewerUid(uid(tail))).toBe(false);
     }
@@ -214,5 +214,63 @@ describe('reviewer-login-core：到期與標記', () => {
     expect(core.REVIEWER_PUBLIC_ERROR_MESSAGE).toBe('Unable to sign in');
     expect(core.REVIEWER_SECRET_NAME).toBe('REVIEWER_LOGIN_PASSWORD');
     expect(core.REVIEWER_DISPLAY_NAME).toBe('Demo Reviewer');
+  });
+});
+
+describe('reviewer-login-core：示範主辦 uid（顧問 §3.1756）', () => {
+  const HOST = require('../../functions/qa-test-mode-core').REVIEWER_DEMO_HOST_UID;
+
+  test('全 repo 唯一定義且與示範活動模組同一值', () => {
+    expect(HOST).toBe('U' + '0'.repeat(28) + '0098');
+    expect(require('../../functions/reviewer-demo-event').REVIEWER_DEMO_HOST_UID).toBe(HOST);
+  });
+
+  test('isReviewerUid 排除 HOST', () => {
+    expect(core.isReviewerUid(HOST)).toBe(false);
+    expect(core.isReviewerUid(uid('0091'))).toBe(true);
+  });
+
+  test('HOST 被設成審查帳號 → 整個通道關閉', () => {
+    const config = core.normalizeReviewerConfig({
+      enabled: true,
+      accounts: {
+        reviewer: { uid: uid('0091'), enabled: true },
+        demo: { uid: HOST, enabled: true },
+      },
+    });
+    expect(config.enabled).toBe(false);
+    expect(config.demoHostUidConfigured).toBe(true);
+    expect(Object.keys(config.accounts)).toEqual(['reviewer']);
+  });
+
+  test('HOST 掛在不合格鍵或停用帳號也關閉通道', () => {
+    for (const accounts of [
+      { 'Bad Key': { uid: HOST, enabled: true } },
+      { demo: { uid: HOST, enabled: false } },
+    ]) {
+      const config = core.normalizeReviewerConfig({ enabled: true, accounts });
+      expect(config.enabled).toBe(false);
+      expect(config.demoHostUidConfigured).toBe(true);
+    }
+  });
+
+  test('沒有 HOST 時通道照常', () => {
+    const config = core.normalizeReviewerConfig({
+      enabled: true,
+      accounts: { reviewer: { uid: uid('0091'), enabled: true } },
+    });
+    expect(config.demoHostUidConfigured).toBe(false);
+    expect(config.enabled).toBe(true);
+  });
+
+  test('不變量檢查以 HOST 為 uid → reviewer_uid_out_of_range', () => {
+    const result = core.checkReviewerInvariants({
+      uid: HOST,
+      userSnap: snap(true, { uid: HOST, role: 'reviewer' }),
+      rolePermissionsSnap: snap(false),
+      customRoleSnap: snap(false),
+      grantSnap: snap(false),
+    });
+    expect(result).toEqual({ ok: false, reasonCode: 'reviewer_uid_out_of_range' });
   });
 });
