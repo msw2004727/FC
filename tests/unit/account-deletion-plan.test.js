@@ -21,6 +21,7 @@ const {
   stableSerialize,
   computePlanDigest,
   deriveAnonymousId,
+  deriveEventScopedAnonymousId,
   computeSeedCommitment,
   verifySeedCommitment,
 } = require("../../functions/account-deletion-plan");
@@ -648,5 +649,67 @@ describe("純函式與未接線", () => {
     const before = JSON.stringify({ table, snapshot });
     buildDeletionPlan({ locationTable: table, snapshot, seedCommitment: COMMIT });
     expect(JSON.stringify({ table, snapshot })).toBe(before);
+  });
+});
+
+describe("每人每場匿名值（T2，deriveEventScopedAnonymousId）", () => {
+  const deriveEvt = (eventId, seed = SEED) => deriveEventScopedAnonymousId({ seed, eventId, hashFn: sha256 });
+
+  test("同 seed＋同 eventId 同值、格式固定、不含 eventId 原文", () => {
+    const value = deriveEvt("ce_TEST_0");
+    expect(value).toBe(deriveEvt("ce_TEST_0"));
+    expect(value).toMatch(/^anon_[0-9a-f]{32}$/);
+    expect(value).not.toContain("ce_TEST_0");
+  });
+
+  test("同 seed、不同 eventId 互不相同；換種子後同 eventId 不同", () => {
+    const values = [];
+    for (let i = 0; i < 50; i += 1) values.push(deriveEvt(`ce_TEST_${i}`));
+    expect(new Set(values).size).toBe(50);
+    expect(deriveEvt("ce_TEST_0", SEED2)).not.toBe(deriveEvt("ce_TEST_0"));
+  });
+
+  test("與逐筆 deriveAnonymousId 不撞", () => {
+    const recordValues = [];
+    for (const locationId of ["main.registrations.closed", "main.attendance-records"]) {
+      for (let index = 0; index <= 20; index += 1) {
+        recordValues.push(deriveAnonymousId({ seed: SEED, locationId, index, hashFn: sha256 }));
+      }
+    }
+    const eventValues = [];
+    for (let index = 0; index <= 20; index += 1) eventValues.push(deriveEvt(`ce_TEST_${index}`));
+    const eventSet = new Set(eventValues);
+    expect(recordValues.filter((value) => eventSet.has(value))).toEqual([]);
+  });
+
+  test("長度前綴避免邊界混淆", () => {
+    expect(deriveEvt("a1")).not.toBe(deriveEvt("a12"));
+    const seedA = "seed_TEST_aaaaaaaaaaaa";
+    expect(deriveEventScopedAnonymousId({ seed: `${seedA}b`, eventId: "cx", hashFn: sha256 }))
+      .not.toBe(deriveEventScopedAnonymousId({ seed: seedA, eventId: "bcx", hashFn: sha256 }));
+  });
+
+  test("參數型別錯一律丟 TypeError", () => {
+    const ok = { seed: SEED, eventId: "ce_TEST_0", hashFn: sha256 };
+    const bads = [
+      undefined,
+      null,
+      [],
+      { ...ok, seed: undefined },
+      { ...ok, seed: "short" },
+      { ...ok, seed: 123 },
+      { ...ok, eventId: "" },
+      { ...ok, eventId: " ce_1" },
+      { ...ok, eventId: "ce 1" },
+      { ...ok, eventId: "a/b" },
+      { ...ok, eventId: "a\u200bb" },
+      { ...ok, eventId: "a\u0000b" },
+      { ...ok, eventId: "x".repeat(201) },
+      { ...ok, eventId: 123 },
+      { ...ok, hashFn: undefined },
+      { ...ok, hashFn: () => "ABC" },
+      { ...ok, hashFn: (text) => sha256(text).toUpperCase() },
+    ];
+    for (const bad of bads) expect(() => deriveEventScopedAnonymousId(bad)).toThrow(TypeError);
   });
 });

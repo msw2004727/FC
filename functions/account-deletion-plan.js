@@ -66,6 +66,9 @@
  *      - deriveAnonymousId／verifySeedCommitment 參數型別錯一律丟 TypeError（同 computePlanDigest）；
  *        verifySeedCommitment 只有「參數合法但不相符」時回 false。
  *      計畫本身不含 uid 原文，以申請案號 caseId 綁定這一筆申請（13.2）。
+ *      - （顧問 §3.1736 T2）位置表 anonScope=event 的位置改用 deriveEventScopedAnonymousId({ seed, eventId, hashFn })
+ *        以 evt:<public eventId> 為範圍導出，同一人同一場共用一值（主辦統計 hostKey 與出席 join 才能對上）；
+ *        anonScope=record（作者類）維持 deriveAnonymousId 每筆不同。
  *   C7 摘要列出 activePenaltyCount（16.1：站長確認時要看得到該帳號是否有進行中處分），由快照提供，不影響可執行與否。
  *      待辦：「進行中處分」的定義留給接線卡，現在只顯示呼叫端給的筆數。
  *   C8 待定題號清單改為可注入：buildDeletionPlan 的選用參數 openDecisions（省略時用模組常數 OPEN_DECISIONS，目前為空）。
@@ -75,6 +78,7 @@
  *   C9 manual_out_of_scope（站長決定不自動處理、屆時人工，D6 庫存 inv_*）：basis 只能是 owner_decision、不能放 Storage；
  *      不產生寫入步驟、不擋執行、不進殘留掃描，但不論筆數都列進 summary.manualOutOfScope（含 0 筆），
  *      讓站長確認時看得到；筆數進入雜湊。
+ *      （顧問 §3.1736 T6）庫存不加索引、不計數：試算該位置筆數固定 0，摘要另標「人工處理、未計數」。
  *   C10 D3 舊友誼賽「比照活動」——站長 2026-12-14 選項原文的說明是「還在進行的要先結束或取消才能刪帳號；已結束的
  *      保留內容，主辦與裁判換匿名值；代價：他手上有進行中的友誼賽時，刪帳號會被擋住」（card-2-result.md 第十節題 5）。
  *      所以**進行中的舊友誼賽主辦用 blocking_duty**（會卡住、不可執行；舊友誼賽沒有移交功能，不自動取消），
@@ -214,11 +218,13 @@ const HASH_RE = /^[0-9a-f]{64}$/;
 
 // 匿名值導出（C6）
 const ANON_DERIVE_PREFIX = "fc-anon-v1";
+const ANON_EVENT_DERIVE_PREFIX = "fc-anon-evt-v1";
 const SEED_COMMIT_PREFIX = "fc-anon-seed-v1";
 const ANON_ID_PREFIX = "anon_";
 const ANON_ID_HEX_LENGTH = 32;
 const SEED_MIN_LENGTH = 16;
 const SEED_MAX_LENGTH = 256;
+const EVENT_ID_MAX_LENGTH = 200;
 
 function hasOwn(obj, key) {
   return Object.prototype.hasOwnProperty.call(obj, key);
@@ -521,6 +527,25 @@ function deriveAnonymousId(params) {
   return ANON_ID_PREFIX + callHash(hashFn, text, name).slice(0, ANON_ID_HEX_LENGTH);
 }
 
+/**
+ * 每人每場一個匿名值（T2）：同一人在同一場活動的報名、簽到簽退、活動紀錄、名單快照與 creatorUid 共用同一值，
+ * 跨活動不同；eventId 一律用 public eventId（R-ID-009）；前綴與 deriveAnonymousId 不同，兩者輸入字串不會相同。
+ * 參數型別錯丟 TypeError。
+ */
+function deriveEventScopedAnonymousId(params) {
+  const name = "deriveEventScopedAnonymousId";
+  if (!isPlainObject(params)) throw new TypeError(`${name}: params required`);
+  const { seed, eventId, hashFn } = params;
+  assertSeed(seed, name);
+  if (typeof eventId !== "string" || eventId.length < 1 || eventId.length > EVENT_ID_MAX_LENGTH
+    || eventId.trim() !== eventId
+    || /[\s\/\u0000-\u001f\u007f\u200b-\u200d\u2028\u2029\ufeff]/.test(eventId)) {
+    throw new TypeError(`${name}: invalid eventId`);
+  }
+  const text = `${ANON_EVENT_DERIVE_PREFIX}|${seed.length}:${seed}|evt:${eventId.length}:${eventId}`;
+  return ANON_ID_PREFIX + callHash(hashFn, text, name).slice(0, ANON_ID_HEX_LENGTH);
+}
+
 /** 種子的承諾值（C6）：hashFn("fc-anon-seed-v1|" + 種子)。參數型別錯丟 TypeError。 */
 function computeSeedCommitment(params) {
   const name = "computeSeedCommitment";
@@ -559,6 +584,7 @@ module.exports = {
   stableSerialize,
   computePlanDigest,
   deriveAnonymousId,
+  deriveEventScopedAnonymousId,
   computeSeedCommitment,
   verifySeedCommitment,
 };

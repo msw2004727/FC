@@ -1,0 +1,359 @@
+"use strict";
+
+// 刪除帳號資料位置表載入、Rules 對帳與匿名值範圍單元測試。
+
+const fs = require("fs");
+const path = require("path");
+const {
+  validateLocationTableMeta,
+  toPlanTable,
+  loadLocationTable,
+  isExcludedUid,
+} = require("../../functions/account-deletion-locations");
+const { buildDeletionPlan, STEP_TYPES } = require("../../functions/account-deletion-plan");
+const json = require("../../functions/account-deletion-locations.json");
+
+const RULES_PATHS = {
+  main: path.join(__dirname, "../../firestore.rules"),
+  cp: path.join(__dirname, "../../firestore.asia-main.rules"),
+  storage: path.join(__dirname, "../../storage.rules"),
+};
+const RULES_ROOTS = {
+  main: "databases/{database}/documents",
+  cp: "databases/{database}/documents",
+  storage: "b/{bucket}/o",
+};
+
+function parseRules(text) {
+  const matches = [];
+  const stack = [];
+  let depth = 0;
+  const lines = text.split(/\r?\n/);
+  const matchRe = /^\s*match\s+(\S+)\s*\{/;
+
+  const processBraces = (part) => {
+    for (const ch of part) {
+      if (ch === "{") {
+        depth += 1;
+      } else if (ch === "}") {
+        depth -= 1;
+        while (stack.length > 0 && stack[stack.length - 1].depth >= depth) stack.pop();
+      }
+    }
+  };
+
+  lines.forEach((rawLine, index) => {
+    let line = rawLine.replace(/'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"/g, '""');
+    line = line.replace(/\/\/.*$/, "");
+    const match = matchRe.exec(line);
+    if (match) {
+      const segment = match[1].replace(/^\/+/, "");
+      const parent = stack.length > 0 ? stack[stack.length - 1].path : "";
+      const fullPath = parent ? `${parent}/${segment}` : segment;
+      matches.push({ line: index + 1, path: fullPath });
+      stack.push({ path: fullPath, depth });
+      const rest = line.slice(match[0].length - 1);
+      processBraces(rest);
+    } else {
+      processBraces(line);
+    }
+  });
+
+  return matches;
+}
+
+function findEntry(id, table = json) {
+  return table.entries.find((entry) => entry.id === id);
+}
+
+function mustEntry(table, id) {
+  const entry = findEntry(id, table);
+  if (!entry) throw new Error(`找不到位置：${id}`);
+  return entry;
+}
+
+describe("Rules 對帳", () => {
+  for (const file of ["main", "cp", "storage"]) {
+    test(`${file} 的 Rules match 與位置表一致`, () => {
+      const expected = new Set();
+      for (const entry of json.entries) {
+        for (const rule of entry.rules) {
+          if (rule.file === file) expected.add(rule.match);
+        }
+      }
+      for (const item of json.nonDataRulesMatches) {
+        if (item.file === file) expected.add(item.match);
+      }
+
+      const parsed = parseRules(fs.readFileSync(RULES_PATHS[file], "utf8"));
+      const root = RULES_ROOTS[file];
+      const rootMatches = parsed.filter((item) => item.path === root);
+      expect(rootMatches).toHaveLength(1);
+
+      const nonRoot = parsed.filter((item) => item.path !== root);
+      const prefix = `${root}/`;
+      const actualPaths = nonRoot.map((item) => (
+        item.path.startsWith(prefix) ? item.path.slice(prefix.length) : item.path
+      ));
+      const actualSet = new Set(actualPaths);
+      const missing = [...expected].filter((item) => !actualSet.has(item)).sort();
+      const extra = [...actualSet].filter((item) => !expected.has(item)).sort();
+
+      expect(missing).toEqual([]);
+      expect(extra).toEqual([]);
+      expect(nonRoot.length).toBe(actualSet.size);
+    });
+  }
+});
+
+describe("位置表 meta 與載入", () => {
+  test("meta 驗證通過、載入結果深凍結且快取同一物件、計畫表只留六欄", () => {
+    expect(validateLocationTableMeta(json)).toBeNull();
+    const result = loadLocationTable();
+    expect(Object.isFrozen(result.entries[0])).toBe(true);
+    expect(loadLocationTable()).toBe(result);
+
+    const planTable = toPlanTable(json);
+    expect(planTable.entries).toHaveLength(json.entries.length);
+    for (const entry of planTable.entries) {
+      expect(Object.keys(entry).sort()).toEqual(["action", "basis", "db", "decisionRef", "id", "path"]);
+    }
+  });
+
+  test("計畫層：未查證列擋執行、殘留掃描涵蓋所有非排除位置", () => {
+    const planTable = toPlanTable(json);
+    const counts = {};
+    for (const entry of planTable.entries) counts[entry.id] = 0;
+    const result = buildDeletionPlan({
+      locationTable: planTable,
+      snapshot: {
+        caseId: "DR-0000-AAAA",
+        uid: "load-check",
+        counts,
+        activePenaltyCount: 0,
+      },
+      seedCommitment: "0".repeat(64),
+    });
+
+    expect(result.ok).toBe(true);
+    expect(result.plan.blockingReasons).toEqual(["pending_decision"]);
+    const pendingIds = result.plan.summary.pendingDecisions.map((item) => item.locationId).sort();
+    expect(pendingIds).toEqual([
+      "cp.clubs.members",
+      "cp.summary",
+      "main.ops-monitor",
+      "main.teams.groups",
+      "main.tournaments.entries",
+    ]);
+
+    const scanStep = result.plan.steps.find((step) => step.type === STEP_TYPES.RESIDUAL_SCAN);
+    expect(scanStep).toBeDefined();
+    const targetIds = scanStep.targets.map((target) => target.locationId).sort();
+    const expectedIds = json.entries
+      .filter((entry) => !["none", "auto_expire", "manual_out_of_scope"].includes(entry.action))
+      .map((entry) => entry.id)
+      .sort();
+    expect(targetIds).toEqual(expectedIds);
+  });
+
+  test("meta 驗證 fail-closed：單點竄改各自回傳對應 reason", () => {
+    const reasonFor = (mutator) => {
+      const table = JSON.parse(JSON.stringify(json));
+      mutator(table);
+      const result = validateLocationTableMeta(table);
+      expect(result).not.toBeNull();
+      return result.reason;
+    };
+
+    expect(reasonFor((table) => {
+      mustEntry(table, "main.events.host-active").query.kind = "mystery";
+    })).toBe("query_invalid");
+
+    expect(reasonFor((table) => {
+      mustEntry(table, "main.events.host-active").extra = true;
+    })).toBe("entry_keys");
+
+    expect(reasonFor((table) => {
+      mustEntry(table, "main.events.host-active").rules[0].file = "cp";
+    })).toBe("rules_invalid");
+
+    expect(reasonFor((table) => {
+      mustEntry(table, "main.account-deletion-receipts").query = { kind: "scan" };
+    })).toBe("query_action_mismatch");
+
+    expect(reasonFor((table) => {
+      delete mustEntry(table, "main.reports.reporter").anonScope;
+    })).toBe("anon_scope_invalid");
+
+    expect(reasonFor((table) => {
+      mustEntry(table, "main.block-edges.blocker").anonScope = "record";
+    })).toBe("anon_scope_invalid");
+
+    expect(reasonFor((table) => {
+      mustEntry(table, "main.block-lists.others").query.from = "missing.location";
+    })).toBe("query_invalid");
+
+    expect(reasonFor((table) => {
+      mustEntry(table, "main.block-edges.blocked").query = {
+        kind: "derived",
+        from: "main.pm-groups.member",
+      };
+    })).toBe("query_invalid");
+
+    expect(reasonFor((table) => {
+      mustEntry(table, "storage.identity-avatar").query = { kind: "scan" };
+    })).toBe("query_action_mismatch");
+
+    expect(reasonFor((table) => {
+      const where = mustEntry(table, "main.events.host-active").query.where;
+      const clause = where.find((item) => item.op === "==" && item.value === "{uid}");
+      if (!clause) throw new Error("找不到 uid 子句");
+      clause.value = "abc";
+    })).toBe("query_invalid");
+
+    expect(reasonFor((table) => {
+      const where = mustEntry(table, "main.events.host-active").query.where;
+      const clause = where.find((item) => item.op === "in");
+      if (!clause) throw new Error("找不到 in 子句");
+      clause.value = Array.from({ length: 11 }, (_, index) => `v${index}`);
+    })).toBe("query_invalid");
+
+    expect(reasonFor((table) => {
+      table.exclusions.reservedUidPatterns.push("[");
+    })).toBe("exclusions_invalid");
+
+    expect(reasonFor((table) => {
+      table.storageBuckets.push("bucket");
+    })).toBe("buckets_invalid");
+
+    expect(reasonFor((table) => {
+      table.nonDataRulesMatches[0].seeLocations.push("missing.location");
+    })).toBe("non_data_invalid");
+
+    expect(reasonFor((table) => {
+      mustEntry(table, "main.events.host-active").note = "";
+    })).toBe("note_invalid");
+
+    expect(reasonFor((table) => {
+      table.entries[1].id = table.entries[0].id;
+    })).toBe("entry_duplicate");
+  });
+});
+
+describe("位置表內容約定", () => {
+  test("3c 交集：封鎖、檢舉與賽事庫檢舉人位置存在且處理方式相符", () => {
+    const expected = [
+      ["main.block-edges.blocker", "delete_owned_docs"],
+      ["main.block-edges.blocked", "remove_reference"],
+      ["main.block-lists.others", "remove_reference"],
+      ["main.reports.reporter", "anonymize_author"],
+      ["main.reports.reported", "delete_owned_docs"],
+      ["main.report-targets.reported", "delete_owned_docs"],
+      ["main.report-throttle", "delete_uid_keyed"],
+    ];
+    for (const [id, action] of expected) {
+      const entry = findEntry(id);
+      expect(entry).toBeDefined();
+      expect(entry.action).toBe(action);
+    }
+    const others = findEntry("main.block-lists.others");
+    expect(others.query).toEqual({ kind: "derived", from: "main.block-edges.blocked" });
+    expect(others.rules).toContainEqual({ file: "main", match: "users/{userId}/pmMeta/{metaId}" });
+  });
+
+  test("保留 uid 與示範活動前綴", () => {
+    const table = loadLocationTable();
+    for (let i = 90; i <= 99; i += 1) {
+      const uid = "U" + "0".repeat(28) + String(i).padStart(4, "0");
+      expect(isExcludedUid(uid, table)).toBe(true);
+    }
+    expect(isExcludedUid("U" + "0".repeat(28) + "0001", table)).toBe(true);
+    const falses = [
+      "Uabcdef0123456789abcdef01234567",
+      "U" + "0".repeat(27) + "10090",
+      "",
+      null,
+      123,
+    ];
+    for (const uid of falses) expect(isExcludedUid(uid, table)).toBe(false);
+    expect(json.exclusions.demoEventIdPrefix).toBe("rv-demo-event-");
+  });
+
+  test("刪除帳號自身集合不刪且有保留期限註記", () => {
+    const ids = [
+      "main.account-deletion-requests",
+      "main.account-deletion-limits",
+      "main.account-deletion-receipts",
+      "main.account-deletion-config",
+    ];
+    for (const id of ids) {
+      const entry = findEntry(id);
+      expect(entry).toBeDefined();
+      expect(entry.action).toBe("none");
+    }
+    expect(findEntry("main.account-deletion-receipts").note).toContain("365");
+  });
+
+  test("匿名值範圍（T2）：anonScope=event 的位置清單", () => {
+    const ids = json.entries
+      .filter((entry) => entry.anonScope === "event")
+      .map((entry) => entry.id)
+      .sort();
+    expect(ids).toEqual([
+      "main.activity-records",
+      "main.attendance-records",
+      "main.events.host-closed",
+      "main.events.owner-captain",
+      "main.events.roster-snapshot-closed",
+      "main.registrations.closed",
+    ]);
+  });
+
+  test("庫存（T6）：不計數且列為人工處理", () => {
+    const entry = findEntry("main.inventory");
+    expect(entry).toBeDefined();
+    expect(entry.action).toBe("manual_out_of_scope");
+    expect(entry.query).toEqual({ kind: "uncounted" });
+  });
+});
+
+describe("集合群組查詢索引（W2）", () => {
+  test("位置表每個 collectionGroup 查詢欄位在 firestore.indexes.json 都有 COLLECTION_GROUP 單欄位索引", () => {
+    const overrides = JSON.parse(fs.readFileSync(path.join(__dirname, "../../firestore.indexes.json"), "utf8")).fieldOverrides;
+    const has = (group, field, wantContains) => overrides.some((item) => item.collectionGroup === group
+      && item.fieldPath === field && item.indexes.some((idx) => idx.queryScope === "COLLECTION_GROUP"
+        && (wantContains ? idx.arrayConfig === "CONTAINS" : idx.order === "ASCENDING")));
+    const missing = [];
+    for (const entry of json.entries) {
+      const q = entry.query;
+      const subs = q.kind === "query" ? [q] : (q.kind === "query_sum" || q.kind === "query_empty_field") ? q.queries : [];
+      for (const sub of subs.filter((item) => item.group)) {
+        for (const clause of sub.where) {
+          if (!has(sub.collection, clause.field, clause.op === "array-contains")) missing.push(`${entry.id}:${sub.collection}.${clause.field}`);
+        }
+      }
+      if (q.kind === "split_by_parent_event" && !has(q.collection, q.field, false)) missing.push(`${entry.id}:${q.collection}.${q.field}`);
+    }
+    expect(missing).toEqual([]);
+  });
+});
+
+describe("檔案格式與純模組", () => {
+  test("JSON 檔無 BOM 且無替換字元", () => {
+    const jsonPath = path.join(__dirname, "../../functions/account-deletion-locations.json");
+    const raw = fs.readFileSync(jsonPath);
+    expect(raw.slice(0, 3).equals(Buffer.from([0xEF, 0xBB, 0xBF]))).toBe(false);
+    expect(raw.toString("utf8")).not.toContain("\uFFFD");
+  });
+
+  test("account-deletion-locations.js 無時間、亂數、環境變數與 log", () => {
+    const modulePath = path.join(__dirname, "../../functions/account-deletion-locations.js");
+    const src = fs.readFileSync(modulePath, "utf8");
+    const code = src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+    expect(code).not.toMatch(/\bDate\b/);
+    expect(code).not.toMatch(/Math\.random/);
+    expect(code).not.toMatch(/process\.env/);
+    expect(code).not.toMatch(/console\./);
+    expect(code).not.toMatch(/logger/);
+  });
+});
