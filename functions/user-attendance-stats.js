@@ -157,8 +157,13 @@ async function rebuildUserAttendanceSummary({ db, Timestamp, uid }) {
   return payload;
 }
 
+// 3a 刪除帳號 W6（顧問 T3）：去識別後的匿名值不是真實使用者，不排統計重算，避免產生 userAttendanceStats/anon_… 文件。
+// 前綴與 account-deletion-plan.js 的 ANON_ID_PREFIX 同值（測試對照）。
+const ACCOUNT_DELETION_ANON_PREFIX = "anon_";
+
 async function enqueueUserAttendanceStats({ db, FieldValue, uids, reason }) {
-  const targets = [...new Set((uids || []).map(safeUid).filter(Boolean))];
+  const targets = [...new Set((uids || []).map(safeUid)
+    .filter((uid) => uid && !uid.startsWith(ACCOUNT_DELETION_ANON_PREFIX)))];
   for (const group of chunks(targets, WRITE_BATCH_SIZE)) {
     const batch = db.batch();
     group.forEach((uid) => {
@@ -516,6 +521,7 @@ function createUserAttendanceStatsExports({
 }
 
 module.exports = {
+  ACCOUNT_DELETION_ANON_PREFIX,
   ATTENDANCE_FLAG_COLLECTION,
   MAX_RETRY_EVENT_AGE_MS,
   QUEUE_COLLECTION,
