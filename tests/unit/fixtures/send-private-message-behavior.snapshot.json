@@ -1,0 +1,4637 @@
+{
+  "no-config": [
+    {
+      "step": 1,
+      "label": "A→B 新對話",
+      "caller": "A",
+      "data": {
+        "toUid": "B",
+        "body": "hi"
+      },
+      "result": {
+        "ok": true,
+        "conversationId": "pm_A_B",
+        "messageId": "pmmsg_1797213600000_ghn235lt"
+      },
+      "changed": {
+        "pmAuditConversations/pm_A_B": {
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageId": "pmmsg_1797213600000_ghn235lt",
+          "participantNames": {
+            "A": "A",
+            "B": "B"
+          },
+          "participants": [
+            "A",
+            "B"
+          ],
+          "retentionDeleteAfter": {
+            "millis": 1812765600000
+          },
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "pmAuditConversations/pm_A_B/messages/pmmsg_1797213600000_ghn235lt": {
+          "body": "hi",
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "editedAt": null,
+          "editHistory": [],
+          "editVersion": 0,
+          "fromUid": "A",
+          "id": "pmmsg_1797213600000_ghn235lt",
+          "messageId": "pmmsg_1797213600000_ghn235lt",
+          "peerRead": false,
+          "peerReadAt": null,
+          "preview": "hi",
+          "readBy": {
+            "A": {
+              "millis": 1797213600000
+            }
+          },
+          "recalledAt": null,
+          "recalledByUid": null,
+          "recipientAvatar": "https://example.test/b.png",
+          "recipientName": "B",
+          "retentionDeleteAfter": {
+            "millis": 1812765600000
+          },
+          "senderAvatar": "https://example.test/a.png",
+          "senderName": "A",
+          "status": "active",
+          "toUid": "B",
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "pmAuditLogs/pmlog_1797213600000_suron0": {
+          "action": "send",
+          "actorUid": "A",
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "createdAtIso": "2026-12-14T02:00:00.000Z",
+          "messageId": "pmmsg_1797213600000_ghn235lt",
+          "result": "success",
+          "retentionDeleteAfter": {
+            "millis": 1812765600000
+          },
+          "source": "cloud_function",
+          "targetUid": "B"
+        },
+        "users/A/pmMeta/rateLimit_2026-12-14": {
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "dateKey": "2026-12-14",
+          "perPeer": {
+            "B": 1
+          },
+          "totalSent": 1,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/A/pmMeta/state": {
+          "threadCount": 1,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/A/pmThreads/pm_A_B": {
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageBody": "hi",
+          "lastMessageId": "pmmsg_1797213600000_ghn235lt",
+          "lastMessageStatus": "active",
+          "participants": [
+            "A",
+            "B"
+          ],
+          "peerAvatar": "https://example.test/b.png",
+          "peerName": "B",
+          "peerUid": "B",
+          "unreadCount": 0,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/A/pmThreads/pm_A_B/messages/pmmsg_1797213600000_ghn235lt": {
+          "body": "hi",
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "direction": "out",
+          "editedAt": null,
+          "editVersion": 0,
+          "fromUid": "A",
+          "id": "pmmsg_1797213600000_ghn235lt",
+          "messageId": "pmmsg_1797213600000_ghn235lt",
+          "peerRead": false,
+          "peerReadAt": null,
+          "preview": "hi",
+          "read": true,
+          "readAt": {
+            "millis": 1797213600000
+          },
+          "recalledAt": null,
+          "recalledByUid": null,
+          "recipientAvatar": "https://example.test/b.png",
+          "recipientName": "B",
+          "senderAvatar": "https://example.test/a.png",
+          "senderName": "A",
+          "status": "active",
+          "toUid": "B",
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/B/pmMeta/state": {
+          "threadCount": 1,
+          "unreadTotal": 1,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/B/pmThreads/pm_A_B": {
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageBody": "hi",
+          "lastMessageId": "pmmsg_1797213600000_ghn235lt",
+          "lastMessageStatus": "active",
+          "participants": [
+            "A",
+            "B"
+          ],
+          "peerAvatar": "https://example.test/a.png",
+          "peerName": "A",
+          "peerUid": "A",
+          "unreadCount": 1,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/B/pmThreads/pm_A_B/messages/pmmsg_1797213600000_ghn235lt": {
+          "body": "hi",
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "direction": "in",
+          "editedAt": null,
+          "editVersion": 0,
+          "fromUid": "A",
+          "id": "pmmsg_1797213600000_ghn235lt",
+          "messageId": "pmmsg_1797213600000_ghn235lt",
+          "peerRead": false,
+          "peerReadAt": null,
+          "preview": "hi",
+          "read": false,
+          "readAt": null,
+          "recalledAt": null,
+          "recalledByUid": null,
+          "recipientAvatar": "https://example.test/b.png",
+          "recipientName": "B",
+          "senderAvatar": "https://example.test/a.png",
+          "senderName": "A",
+          "status": "active",
+          "toUid": "B",
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        }
+      },
+      "writeCount": 10,
+      "commits": 1
+    },
+    {
+      "step": 2,
+      "label": "B→A 既有對話",
+      "caller": "B",
+      "data": {
+        "toUid": "A",
+        "body": "回覆"
+      },
+      "result": {
+        "ok": true,
+        "conversationId": "pm_A_B",
+        "messageId": "pmmsg_1797213600000_5bnuu136"
+      },
+      "changed": {
+        "pmAuditConversations/pm_A_B": {
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageId": "pmmsg_1797213600000_5bnuu136",
+          "participantNames": {
+            "A": "A",
+            "B": "B"
+          },
+          "participants": [
+            "B",
+            "A"
+          ],
+          "retentionDeleteAfter": {
+            "millis": 1812765600000
+          },
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "pmAuditConversations/pm_A_B/messages/pmmsg_1797213600000_5bnuu136": {
+          "body": "回覆",
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "editedAt": null,
+          "editHistory": [],
+          "editVersion": 0,
+          "fromUid": "B",
+          "id": "pmmsg_1797213600000_5bnuu136",
+          "messageId": "pmmsg_1797213600000_5bnuu136",
+          "peerRead": false,
+          "peerReadAt": null,
+          "preview": "回覆",
+          "readBy": {
+            "B": {
+              "millis": 1797213600000
+            }
+          },
+          "recalledAt": null,
+          "recalledByUid": null,
+          "recipientAvatar": "https://example.test/a.png",
+          "recipientName": "A",
+          "retentionDeleteAfter": {
+            "millis": 1812765600000
+          },
+          "senderAvatar": "https://example.test/b.png",
+          "senderName": "B",
+          "status": "active",
+          "toUid": "A",
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "pmAuditLogs/pmlog_1797213600000_alinsk": {
+          "action": "send",
+          "actorUid": "B",
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "createdAtIso": "2026-12-14T02:00:00.000Z",
+          "messageId": "pmmsg_1797213600000_5bnuu136",
+          "result": "success",
+          "retentionDeleteAfter": {
+            "millis": 1812765600000
+          },
+          "source": "cloud_function",
+          "targetUid": "A"
+        },
+        "users/A/pmMeta/state": {
+          "threadCount": 1,
+          "unreadTotal": 1,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/A/pmThreads/pm_A_B": {
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageBody": "回覆",
+          "lastMessageId": "pmmsg_1797213600000_5bnuu136",
+          "lastMessageStatus": "active",
+          "participants": [
+            "B",
+            "A"
+          ],
+          "peerAvatar": "https://example.test/b.png",
+          "peerName": "B",
+          "peerUid": "B",
+          "unreadCount": 1,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/A/pmThreads/pm_A_B/messages/pmmsg_1797213600000_5bnuu136": {
+          "body": "回覆",
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "direction": "in",
+          "editedAt": null,
+          "editVersion": 0,
+          "fromUid": "B",
+          "id": "pmmsg_1797213600000_5bnuu136",
+          "messageId": "pmmsg_1797213600000_5bnuu136",
+          "peerRead": false,
+          "peerReadAt": null,
+          "preview": "回覆",
+          "read": false,
+          "readAt": null,
+          "recalledAt": null,
+          "recalledByUid": null,
+          "recipientAvatar": "https://example.test/a.png",
+          "recipientName": "A",
+          "senderAvatar": "https://example.test/b.png",
+          "senderName": "B",
+          "status": "active",
+          "toUid": "A",
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/B/pmMeta/rateLimit_2026-12-14": {
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "dateKey": "2026-12-14",
+          "perPeer": {
+            "A": 1
+          },
+          "totalSent": 1,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/B/pmThreads/pm_A_B": {
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageBody": "回覆",
+          "lastMessageId": "pmmsg_1797213600000_5bnuu136",
+          "lastMessageStatus": "active",
+          "participants": [
+            "B",
+            "A"
+          ],
+          "peerAvatar": "https://example.test/a.png",
+          "peerName": "A",
+          "peerUid": "A",
+          "unreadCount": 1,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/B/pmThreads/pm_A_B/messages/pmmsg_1797213600000_5bnuu136": {
+          "body": "回覆",
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "direction": "out",
+          "editedAt": null,
+          "editVersion": 0,
+          "fromUid": "B",
+          "id": "pmmsg_1797213600000_5bnuu136",
+          "messageId": "pmmsg_1797213600000_5bnuu136",
+          "peerRead": false,
+          "peerReadAt": null,
+          "preview": "回覆",
+          "read": true,
+          "readAt": {
+            "millis": 1797213600000
+          },
+          "recalledAt": null,
+          "recalledByUid": null,
+          "recipientAvatar": "https://example.test/a.png",
+          "recipientName": "A",
+          "senderAvatar": "https://example.test/b.png",
+          "senderName": "B",
+          "status": "active",
+          "toUid": "A",
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        }
+      },
+      "writeCount": 9,
+      "commits": 1
+    },
+    {
+      "step": 3,
+      "label": "B→C user→user 無對話被拒",
+      "caller": "B",
+      "data": {
+        "toUid": "C",
+        "body": "hi C"
+      },
+      "error": {
+        "code": "permission-denied",
+        "message": "pm permission denied",
+        "details": null
+      },
+      "changed": {},
+      "writeCount": 0,
+      "commits": 0
+    },
+    {
+      "step": 4,
+      "label": "C→A user→admin 允許",
+      "caller": "C",
+      "data": {
+        "toUid": "A",
+        "body": "hi A"
+      },
+      "result": {
+        "ok": true,
+        "conversationId": "pm_A_C",
+        "messageId": "pmmsg_1797213600000_vvhug8vk"
+      },
+      "changed": {
+        "pmAuditConversations/pm_A_C": {
+          "conversationId": "pm_A_C",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageId": "pmmsg_1797213600000_vvhug8vk",
+          "participantNames": {
+            "A": "A",
+            "C": "C"
+          },
+          "participants": [
+            "C",
+            "A"
+          ],
+          "retentionDeleteAfter": {
+            "millis": 1812765600000
+          },
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "pmAuditConversations/pm_A_C/messages/pmmsg_1797213600000_vvhug8vk": {
+          "body": "hi A",
+          "conversationId": "pm_A_C",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "editedAt": null,
+          "editHistory": [],
+          "editVersion": 0,
+          "fromUid": "C",
+          "id": "pmmsg_1797213600000_vvhug8vk",
+          "messageId": "pmmsg_1797213600000_vvhug8vk",
+          "peerRead": false,
+          "peerReadAt": null,
+          "preview": "hi A",
+          "readBy": {
+            "C": {
+              "millis": 1797213600000
+            }
+          },
+          "recalledAt": null,
+          "recalledByUid": null,
+          "recipientAvatar": "https://example.test/a.png",
+          "recipientName": "A",
+          "retentionDeleteAfter": {
+            "millis": 1812765600000
+          },
+          "senderAvatar": "https://example.test/c.png",
+          "senderName": "C",
+          "status": "active",
+          "toUid": "A",
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "pmAuditLogs/pmlog_1797213600000_wwxjee": {
+          "action": "send",
+          "actorUid": "C",
+          "conversationId": "pm_A_C",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "createdAtIso": "2026-12-14T02:00:00.000Z",
+          "messageId": "pmmsg_1797213600000_vvhug8vk",
+          "result": "success",
+          "retentionDeleteAfter": {
+            "millis": 1812765600000
+          },
+          "source": "cloud_function",
+          "targetUid": "A"
+        },
+        "users/A/pmMeta/state": {
+          "threadCount": 2,
+          "unreadTotal": 2,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/A/pmThreads/pm_A_C": {
+          "conversationId": "pm_A_C",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageBody": "hi A",
+          "lastMessageId": "pmmsg_1797213600000_vvhug8vk",
+          "lastMessageStatus": "active",
+          "participants": [
+            "C",
+            "A"
+          ],
+          "peerAvatar": "https://example.test/c.png",
+          "peerName": "C",
+          "peerUid": "C",
+          "unreadCount": 1,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/A/pmThreads/pm_A_C/messages/pmmsg_1797213600000_vvhug8vk": {
+          "body": "hi A",
+          "conversationId": "pm_A_C",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "direction": "in",
+          "editedAt": null,
+          "editVersion": 0,
+          "fromUid": "C",
+          "id": "pmmsg_1797213600000_vvhug8vk",
+          "messageId": "pmmsg_1797213600000_vvhug8vk",
+          "peerRead": false,
+          "peerReadAt": null,
+          "preview": "hi A",
+          "read": false,
+          "readAt": null,
+          "recalledAt": null,
+          "recalledByUid": null,
+          "recipientAvatar": "https://example.test/a.png",
+          "recipientName": "A",
+          "senderAvatar": "https://example.test/c.png",
+          "senderName": "C",
+          "status": "active",
+          "toUid": "A",
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/C/pmMeta/rateLimit_2026-12-14": {
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "dateKey": "2026-12-14",
+          "perPeer": {
+            "A": 1
+          },
+          "totalSent": 1,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/C/pmMeta/state": {
+          "threadCount": 1,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/C/pmThreads/pm_A_C": {
+          "conversationId": "pm_A_C",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageBody": "hi A",
+          "lastMessageId": "pmmsg_1797213600000_vvhug8vk",
+          "lastMessageStatus": "active",
+          "participants": [
+            "C",
+            "A"
+          ],
+          "peerAvatar": "https://example.test/a.png",
+          "peerName": "A",
+          "peerUid": "A",
+          "unreadCount": 0,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/C/pmThreads/pm_A_C/messages/pmmsg_1797213600000_vvhug8vk": {
+          "body": "hi A",
+          "conversationId": "pm_A_C",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "direction": "out",
+          "editedAt": null,
+          "editVersion": 0,
+          "fromUid": "C",
+          "id": "pmmsg_1797213600000_vvhug8vk",
+          "messageId": "pmmsg_1797213600000_vvhug8vk",
+          "peerRead": false,
+          "peerReadAt": null,
+          "preview": "hi A",
+          "read": true,
+          "readAt": {
+            "millis": 1797213600000
+          },
+          "recalledAt": null,
+          "recalledByUid": null,
+          "recipientAvatar": "https://example.test/a.png",
+          "recipientName": "A",
+          "senderAvatar": "https://example.test/c.png",
+          "senderName": "C",
+          "status": "active",
+          "toUid": "A",
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        }
+      },
+      "writeCount": 10,
+      "commits": 1
+    },
+    {
+      "step": 5,
+      "label": "A→B clientMsgId 首次",
+      "caller": "A",
+      "data": {
+        "toUid": "B",
+        "body": "hi",
+        "clientMsgId": "abcDEF12_-"
+      },
+      "result": {
+        "ok": true,
+        "conversationId": "pm_A_B",
+        "messageId": "pmmsg_c_d1ebf62b20ec1a97070efedf56a93990"
+      },
+      "changed": {
+        "pmAuditConversations/pm_A_B": {
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageId": "pmmsg_c_d1ebf62b20ec1a97070efedf56a93990",
+          "participantNames": {
+            "A": "A",
+            "B": "B"
+          },
+          "participants": [
+            "A",
+            "B"
+          ],
+          "retentionDeleteAfter": {
+            "millis": 1812765600000
+          },
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "pmAuditConversations/pm_A_B/messages/pmmsg_c_d1ebf62b20ec1a97070efedf56a93990": {
+          "body": "hi",
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "editedAt": null,
+          "editHistory": [],
+          "editVersion": 0,
+          "fromUid": "A",
+          "id": "pmmsg_c_d1ebf62b20ec1a97070efedf56a93990",
+          "messageId": "pmmsg_c_d1ebf62b20ec1a97070efedf56a93990",
+          "peerRead": false,
+          "peerReadAt": null,
+          "preview": "hi",
+          "readBy": {
+            "A": {
+              "millis": 1797213600000
+            }
+          },
+          "recalledAt": null,
+          "recalledByUid": null,
+          "recipientAvatar": "https://example.test/b.png",
+          "recipientName": "B",
+          "retentionDeleteAfter": {
+            "millis": 1812765600000
+          },
+          "senderAvatar": "https://example.test/a.png",
+          "senderName": "A",
+          "status": "active",
+          "toUid": "B",
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "pmAuditLogs/pmlog_1797213600000_y58y51": {
+          "action": "send",
+          "actorUid": "A",
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "createdAtIso": "2026-12-14T02:00:00.000Z",
+          "messageId": "pmmsg_c_d1ebf62b20ec1a97070efedf56a93990",
+          "result": "success",
+          "retentionDeleteAfter": {
+            "millis": 1812765600000
+          },
+          "source": "cloud_function",
+          "targetUid": "B"
+        },
+        "users/A/pmMeta/rateLimit_2026-12-14": {
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "dateKey": "2026-12-14",
+          "perPeer": {
+            "B": 2
+          },
+          "totalSent": 2,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/A/pmThreads/pm_A_B": {
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageBody": "hi",
+          "lastMessageId": "pmmsg_c_d1ebf62b20ec1a97070efedf56a93990",
+          "lastMessageStatus": "active",
+          "participants": [
+            "A",
+            "B"
+          ],
+          "peerAvatar": "https://example.test/b.png",
+          "peerName": "B",
+          "peerUid": "B",
+          "unreadCount": 1,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/A/pmThreads/pm_A_B/messages/pmmsg_c_d1ebf62b20ec1a97070efedf56a93990": {
+          "body": "hi",
+          "clientMsgId": "abcDEF12_-",
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "direction": "out",
+          "editedAt": null,
+          "editVersion": 0,
+          "fromUid": "A",
+          "id": "pmmsg_c_d1ebf62b20ec1a97070efedf56a93990",
+          "messageId": "pmmsg_c_d1ebf62b20ec1a97070efedf56a93990",
+          "peerRead": false,
+          "peerReadAt": null,
+          "preview": "hi",
+          "read": true,
+          "readAt": {
+            "millis": 1797213600000
+          },
+          "recalledAt": null,
+          "recalledByUid": null,
+          "recipientAvatar": "https://example.test/b.png",
+          "recipientName": "B",
+          "senderAvatar": "https://example.test/a.png",
+          "senderName": "A",
+          "status": "active",
+          "toUid": "B",
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/B/pmMeta/state": {
+          "threadCount": 1,
+          "unreadTotal": 2,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/B/pmThreads/pm_A_B": {
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageBody": "hi",
+          "lastMessageId": "pmmsg_c_d1ebf62b20ec1a97070efedf56a93990",
+          "lastMessageStatus": "active",
+          "participants": [
+            "A",
+            "B"
+          ],
+          "peerAvatar": "https://example.test/a.png",
+          "peerName": "A",
+          "peerUid": "A",
+          "unreadCount": 2,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/B/pmThreads/pm_A_B/messages/pmmsg_c_d1ebf62b20ec1a97070efedf56a93990": {
+          "body": "hi",
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "direction": "in",
+          "editedAt": null,
+          "editVersion": 0,
+          "fromUid": "A",
+          "id": "pmmsg_c_d1ebf62b20ec1a97070efedf56a93990",
+          "messageId": "pmmsg_c_d1ebf62b20ec1a97070efedf56a93990",
+          "peerRead": false,
+          "peerReadAt": null,
+          "preview": "hi",
+          "read": false,
+          "readAt": null,
+          "recalledAt": null,
+          "recalledByUid": null,
+          "recipientAvatar": "https://example.test/b.png",
+          "recipientName": "B",
+          "senderAvatar": "https://example.test/a.png",
+          "senderName": "A",
+          "status": "active",
+          "toUid": "B",
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        }
+      },
+      "writeCount": 9,
+      "commits": 1
+    },
+    {
+      "step": 6,
+      "label": "A→B clientMsgId 同內容重送",
+      "caller": "A",
+      "data": {
+        "toUid": "B",
+        "body": "hi",
+        "clientMsgId": "abcDEF12_-"
+      },
+      "result": {
+        "ok": true,
+        "conversationId": "pm_A_B",
+        "messageId": "pmmsg_c_d1ebf62b20ec1a97070efedf56a93990",
+        "deduped": true
+      },
+      "changed": {},
+      "writeCount": 0,
+      "commits": 1
+    },
+    {
+      "step": 7,
+      "label": "A→B clientMsgId 同 id 不同內容",
+      "caller": "A",
+      "data": {
+        "toUid": "B",
+        "body": "other",
+        "clientMsgId": "abcDEF12_-"
+      },
+      "error": {
+        "code": "failed-precondition",
+        "message": "clientMsgId reused",
+        "details": null
+      },
+      "changed": {},
+      "writeCount": 0,
+      "commits": 0
+    },
+    {
+      "step": 8,
+      "label": "A→B clientMsgId 格式錯誤",
+      "caller": "A",
+      "data": {
+        "toUid": "B",
+        "body": "hi",
+        "clientMsgId": "short"
+      },
+      "error": {
+        "code": "invalid-argument",
+        "message": "invalid clientMsgId",
+        "details": null
+      },
+      "changed": {},
+      "writeCount": 0,
+      "commits": 0
+    },
+    {
+      "step": 9,
+      "label": "B→A 當日額度用完",
+      "caller": "B",
+      "data": {
+        "toUid": "A",
+        "body": "quota"
+      },
+      "error": {
+        "code": "resource-exhausted",
+        "message": "pm rate limit exceeded",
+        "details": null
+      },
+      "changed": {},
+      "writeCount": 0,
+      "commits": 0
+    },
+    {
+      "step": 10,
+      "label": "A→D restricted user",
+      "caller": "A",
+      "data": {
+        "toUid": "D",
+        "body": "hi D"
+      },
+      "error": {
+        "code": "failed-precondition",
+        "message": "restricted user",
+        "details": null
+      },
+      "changed": {},
+      "writeCount": 0,
+      "commits": 0
+    },
+    {
+      "step": 11,
+      "label": "A→E user not found",
+      "caller": "A",
+      "data": {
+        "toUid": "E",
+        "body": "hi E"
+      },
+      "error": {
+        "code": "not-found",
+        "message": "user not found",
+        "details": null
+      },
+      "changed": {},
+      "writeCount": 0,
+      "commits": 0
+    },
+    {
+      "step": 12,
+      "label": "未登入",
+      "caller": null,
+      "data": {
+        "toUid": "B",
+        "body": "hi"
+      },
+      "error": {
+        "code": "unauthenticated",
+        "message": "auth required",
+        "details": null
+      },
+      "changed": {},
+      "writeCount": 0,
+      "commits": 0
+    },
+    {
+      "step": 13,
+      "label": "A→A",
+      "caller": "A",
+      "data": {
+        "toUid": "A",
+        "body": "hi"
+      },
+      "error": {
+        "code": "invalid-argument",
+        "message": "不能傳訊息給自己",
+        "details": null
+      },
+      "changed": {},
+      "writeCount": 0,
+      "commits": 0
+    },
+    {
+      "step": 14,
+      "label": "空內容",
+      "caller": "A",
+      "data": {
+        "toUid": "B",
+        "body": ""
+      },
+      "error": {
+        "code": "invalid-argument",
+        "message": "message body required",
+        "details": null
+      },
+      "changed": {},
+      "writeCount": 0,
+      "commits": 0
+    },
+    {
+      "step": 15,
+      "label": "301 字內容",
+      "caller": "A",
+      "data": {
+        "toUid": "B",
+        "body": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      },
+      "error": {
+        "code": "invalid-argument",
+        "message": "message body too long",
+        "details": null
+      },
+      "changed": {},
+      "writeCount": 0,
+      "commits": 0
+    },
+    {
+      "step": 16,
+      "label": "toUid 格式錯誤",
+      "caller": "A",
+      "data": {
+        "toUid": "bad",
+        "body": "hi"
+      },
+      "error": {
+        "code": "invalid-argument",
+        "message": "toUid invalid",
+        "details": null
+      },
+      "changed": {},
+      "writeCount": 0,
+      "commits": 0
+    },
+    {
+      "step": 17,
+      "label": "allowUserToUserPm 開啟後 B→C 允許",
+      "caller": "B",
+      "data": {
+        "toUid": "C",
+        "body": "hi C again"
+      },
+      "result": {
+        "ok": true,
+        "conversationId": "pm_B_C",
+        "messageId": "pmmsg_1797213600000_ej3za0rb"
+      },
+      "changed": {
+        "pmAuditConversations/pm_B_C": {
+          "conversationId": "pm_B_C",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageId": "pmmsg_1797213600000_ej3za0rb",
+          "participantNames": {
+            "B": "B",
+            "C": "C"
+          },
+          "participants": [
+            "B",
+            "C"
+          ],
+          "retentionDeleteAfter": {
+            "millis": 1812765600000
+          },
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "pmAuditConversations/pm_B_C/messages/pmmsg_1797213600000_ej3za0rb": {
+          "body": "hi C again",
+          "conversationId": "pm_B_C",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "editedAt": null,
+          "editHistory": [],
+          "editVersion": 0,
+          "fromUid": "B",
+          "id": "pmmsg_1797213600000_ej3za0rb",
+          "messageId": "pmmsg_1797213600000_ej3za0rb",
+          "peerRead": false,
+          "peerReadAt": null,
+          "preview": "hi C again",
+          "readBy": {
+            "B": {
+              "millis": 1797213600000
+            }
+          },
+          "recalledAt": null,
+          "recalledByUid": null,
+          "recipientAvatar": "https://example.test/c.png",
+          "recipientName": "C",
+          "retentionDeleteAfter": {
+            "millis": 1812765600000
+          },
+          "senderAvatar": "https://example.test/b.png",
+          "senderName": "B",
+          "status": "active",
+          "toUid": "C",
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "pmAuditLogs/pmlog_1797213600000_9hbthq": {
+          "action": "send",
+          "actorUid": "B",
+          "conversationId": "pm_B_C",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "createdAtIso": "2026-12-14T02:00:00.000Z",
+          "messageId": "pmmsg_1797213600000_ej3za0rb",
+          "result": "success",
+          "retentionDeleteAfter": {
+            "millis": 1812765600000
+          },
+          "source": "cloud_function",
+          "targetUid": "C"
+        },
+        "users/B/pmMeta/rateLimit_2026-12-14": {
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "dateKey": "2026-12-14",
+          "perPeer": {
+            "C": 1
+          },
+          "totalSent": 1,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/B/pmMeta/state": {
+          "threadCount": 2,
+          "unreadTotal": 2,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/B/pmThreads/pm_B_C": {
+          "conversationId": "pm_B_C",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageBody": "hi C again",
+          "lastMessageId": "pmmsg_1797213600000_ej3za0rb",
+          "lastMessageStatus": "active",
+          "participants": [
+            "B",
+            "C"
+          ],
+          "peerAvatar": "https://example.test/c.png",
+          "peerName": "C",
+          "peerUid": "C",
+          "unreadCount": 0,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/B/pmThreads/pm_B_C/messages/pmmsg_1797213600000_ej3za0rb": {
+          "body": "hi C again",
+          "conversationId": "pm_B_C",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "direction": "out",
+          "editedAt": null,
+          "editVersion": 0,
+          "fromUid": "B",
+          "id": "pmmsg_1797213600000_ej3za0rb",
+          "messageId": "pmmsg_1797213600000_ej3za0rb",
+          "peerRead": false,
+          "peerReadAt": null,
+          "preview": "hi C again",
+          "read": true,
+          "readAt": {
+            "millis": 1797213600000
+          },
+          "recalledAt": null,
+          "recalledByUid": null,
+          "recipientAvatar": "https://example.test/c.png",
+          "recipientName": "C",
+          "senderAvatar": "https://example.test/b.png",
+          "senderName": "B",
+          "status": "active",
+          "toUid": "C",
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/C/pmMeta/state": {
+          "threadCount": 2,
+          "unreadTotal": 1,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/C/pmThreads/pm_B_C": {
+          "conversationId": "pm_B_C",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageBody": "hi C again",
+          "lastMessageId": "pmmsg_1797213600000_ej3za0rb",
+          "lastMessageStatus": "active",
+          "participants": [
+            "B",
+            "C"
+          ],
+          "peerAvatar": "https://example.test/b.png",
+          "peerName": "B",
+          "peerUid": "B",
+          "unreadCount": 1,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/C/pmThreads/pm_B_C/messages/pmmsg_1797213600000_ej3za0rb": {
+          "body": "hi C again",
+          "conversationId": "pm_B_C",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "direction": "in",
+          "editedAt": null,
+          "editVersion": 0,
+          "fromUid": "B",
+          "id": "pmmsg_1797213600000_ej3za0rb",
+          "messageId": "pmmsg_1797213600000_ej3za0rb",
+          "peerRead": false,
+          "peerReadAt": null,
+          "preview": "hi C again",
+          "read": false,
+          "readAt": null,
+          "recalledAt": null,
+          "recalledByUid": null,
+          "recipientAvatar": "https://example.test/c.png",
+          "recipientName": "C",
+          "senderAvatar": "https://example.test/b.png",
+          "senderName": "B",
+          "status": "active",
+          "toUid": "C",
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        }
+      },
+      "writeCount": 10,
+      "commits": 1
+    },
+    {
+      "step": 18,
+      "label": "隔日 A→B 新當日額度文件",
+      "caller": "A",
+      "data": {
+        "toUid": "B",
+        "body": "next day"
+      },
+      "result": {
+        "ok": true,
+        "conversationId": "pm_A_B",
+        "messageId": "pmmsg_1797300000000_7b95vdf4"
+      },
+      "changed": {
+        "pmAuditConversations/pm_A_B": {
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797300000000
+          },
+          "lastMessageAt": {
+            "millis": 1797300000000
+          },
+          "lastMessageId": "pmmsg_1797300000000_7b95vdf4",
+          "participantNames": {
+            "A": "A",
+            "B": "B"
+          },
+          "participants": [
+            "A",
+            "B"
+          ],
+          "retentionDeleteAfter": {
+            "millis": 1812852000000
+          },
+          "updatedAt": {
+            "millis": 1797300000000
+          }
+        },
+        "pmAuditConversations/pm_A_B/messages/pmmsg_1797300000000_7b95vdf4": {
+          "body": "next day",
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797300000000
+          },
+          "editedAt": null,
+          "editHistory": [],
+          "editVersion": 0,
+          "fromUid": "A",
+          "id": "pmmsg_1797300000000_7b95vdf4",
+          "messageId": "pmmsg_1797300000000_7b95vdf4",
+          "peerRead": false,
+          "peerReadAt": null,
+          "preview": "next day",
+          "readBy": {
+            "A": {
+              "millis": 1797300000000
+            }
+          },
+          "recalledAt": null,
+          "recalledByUid": null,
+          "recipientAvatar": "https://example.test/b.png",
+          "recipientName": "B",
+          "retentionDeleteAfter": {
+            "millis": 1812852000000
+          },
+          "senderAvatar": "https://example.test/a.png",
+          "senderName": "A",
+          "status": "active",
+          "toUid": "B",
+          "updatedAt": {
+            "millis": 1797300000000
+          }
+        },
+        "pmAuditLogs/pmlog_1797300000000_p18tjz": {
+          "action": "send",
+          "actorUid": "A",
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797300000000
+          },
+          "createdAtIso": "2026-12-15T02:00:00.000Z",
+          "messageId": "pmmsg_1797300000000_7b95vdf4",
+          "result": "success",
+          "retentionDeleteAfter": {
+            "millis": 1812852000000
+          },
+          "source": "cloud_function",
+          "targetUid": "B"
+        },
+        "users/A/pmMeta/rateLimit_2026-12-15": {
+          "createdAt": {
+            "millis": 1797300000000
+          },
+          "dateKey": "2026-12-15",
+          "perPeer": {
+            "B": 1
+          },
+          "totalSent": 1,
+          "updatedAt": {
+            "millis": 1797300000000
+          }
+        },
+        "users/A/pmThreads/pm_A_B": {
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageAt": {
+            "millis": 1797300000000
+          },
+          "lastMessageBody": "next day",
+          "lastMessageId": "pmmsg_1797300000000_7b95vdf4",
+          "lastMessageStatus": "active",
+          "participants": [
+            "A",
+            "B"
+          ],
+          "peerAvatar": "https://example.test/b.png",
+          "peerName": "B",
+          "peerUid": "B",
+          "unreadCount": 1,
+          "updatedAt": {
+            "millis": 1797300000000
+          }
+        },
+        "users/A/pmThreads/pm_A_B/messages/pmmsg_1797300000000_7b95vdf4": {
+          "body": "next day",
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797300000000
+          },
+          "direction": "out",
+          "editedAt": null,
+          "editVersion": 0,
+          "fromUid": "A",
+          "id": "pmmsg_1797300000000_7b95vdf4",
+          "messageId": "pmmsg_1797300000000_7b95vdf4",
+          "peerRead": false,
+          "peerReadAt": null,
+          "preview": "next day",
+          "read": true,
+          "readAt": {
+            "millis": 1797300000000
+          },
+          "recalledAt": null,
+          "recalledByUid": null,
+          "recipientAvatar": "https://example.test/b.png",
+          "recipientName": "B",
+          "senderAvatar": "https://example.test/a.png",
+          "senderName": "A",
+          "status": "active",
+          "toUid": "B",
+          "updatedAt": {
+            "millis": 1797300000000
+          }
+        },
+        "users/B/pmMeta/state": {
+          "threadCount": 2,
+          "unreadTotal": 3,
+          "updatedAt": {
+            "millis": 1797300000000
+          }
+        },
+        "users/B/pmThreads/pm_A_B": {
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageAt": {
+            "millis": 1797300000000
+          },
+          "lastMessageBody": "next day",
+          "lastMessageId": "pmmsg_1797300000000_7b95vdf4",
+          "lastMessageStatus": "active",
+          "participants": [
+            "A",
+            "B"
+          ],
+          "peerAvatar": "https://example.test/a.png",
+          "peerName": "A",
+          "peerUid": "A",
+          "unreadCount": 3,
+          "updatedAt": {
+            "millis": 1797300000000
+          }
+        },
+        "users/B/pmThreads/pm_A_B/messages/pmmsg_1797300000000_7b95vdf4": {
+          "body": "next day",
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797300000000
+          },
+          "direction": "in",
+          "editedAt": null,
+          "editVersion": 0,
+          "fromUid": "A",
+          "id": "pmmsg_1797300000000_7b95vdf4",
+          "messageId": "pmmsg_1797300000000_7b95vdf4",
+          "peerRead": false,
+          "peerReadAt": null,
+          "preview": "next day",
+          "read": false,
+          "readAt": null,
+          "recalledAt": null,
+          "recalledByUid": null,
+          "recipientAvatar": "https://example.test/b.png",
+          "recipientName": "B",
+          "senderAvatar": "https://example.test/a.png",
+          "senderName": "A",
+          "status": "active",
+          "toUid": "B",
+          "updatedAt": {
+            "millis": 1797300000000
+          }
+        }
+      },
+      "writeCount": 9,
+      "commits": 1
+    }
+  ],
+  "enforcement-off": [
+    {
+      "step": 1,
+      "label": "A→B 新對話",
+      "caller": "A",
+      "data": {
+        "toUid": "B",
+        "body": "hi"
+      },
+      "result": {
+        "ok": true,
+        "conversationId": "pm_A_B",
+        "messageId": "pmmsg_1797213600000_ghn235lt"
+      },
+      "changed": {
+        "pmAuditConversations/pm_A_B": {
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageId": "pmmsg_1797213600000_ghn235lt",
+          "participantNames": {
+            "A": "A",
+            "B": "B"
+          },
+          "participants": [
+            "A",
+            "B"
+          ],
+          "retentionDeleteAfter": {
+            "millis": 1812765600000
+          },
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "pmAuditConversations/pm_A_B/messages/pmmsg_1797213600000_ghn235lt": {
+          "body": "hi",
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "editedAt": null,
+          "editHistory": [],
+          "editVersion": 0,
+          "fromUid": "A",
+          "id": "pmmsg_1797213600000_ghn235lt",
+          "messageId": "pmmsg_1797213600000_ghn235lt",
+          "peerRead": false,
+          "peerReadAt": null,
+          "preview": "hi",
+          "readBy": {
+            "A": {
+              "millis": 1797213600000
+            }
+          },
+          "recalledAt": null,
+          "recalledByUid": null,
+          "recipientAvatar": "https://example.test/b.png",
+          "recipientName": "B",
+          "retentionDeleteAfter": {
+            "millis": 1812765600000
+          },
+          "senderAvatar": "https://example.test/a.png",
+          "senderName": "A",
+          "status": "active",
+          "toUid": "B",
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "pmAuditLogs/pmlog_1797213600000_suron0": {
+          "action": "send",
+          "actorUid": "A",
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "createdAtIso": "2026-12-14T02:00:00.000Z",
+          "messageId": "pmmsg_1797213600000_ghn235lt",
+          "result": "success",
+          "retentionDeleteAfter": {
+            "millis": 1812765600000
+          },
+          "source": "cloud_function",
+          "targetUid": "B"
+        },
+        "users/A/pmMeta/rateLimit_2026-12-14": {
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "dateKey": "2026-12-14",
+          "perPeer": {
+            "B": 1
+          },
+          "totalSent": 1,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/A/pmMeta/state": {
+          "threadCount": 1,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/A/pmThreads/pm_A_B": {
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageBody": "hi",
+          "lastMessageId": "pmmsg_1797213600000_ghn235lt",
+          "lastMessageStatus": "active",
+          "participants": [
+            "A",
+            "B"
+          ],
+          "peerAvatar": "https://example.test/b.png",
+          "peerName": "B",
+          "peerUid": "B",
+          "unreadCount": 0,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/A/pmThreads/pm_A_B/messages/pmmsg_1797213600000_ghn235lt": {
+          "body": "hi",
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "direction": "out",
+          "editedAt": null,
+          "editVersion": 0,
+          "fromUid": "A",
+          "id": "pmmsg_1797213600000_ghn235lt",
+          "messageId": "pmmsg_1797213600000_ghn235lt",
+          "peerRead": false,
+          "peerReadAt": null,
+          "preview": "hi",
+          "read": true,
+          "readAt": {
+            "millis": 1797213600000
+          },
+          "recalledAt": null,
+          "recalledByUid": null,
+          "recipientAvatar": "https://example.test/b.png",
+          "recipientName": "B",
+          "senderAvatar": "https://example.test/a.png",
+          "senderName": "A",
+          "status": "active",
+          "toUid": "B",
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/B/pmMeta/state": {
+          "threadCount": 1,
+          "unreadTotal": 1,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/B/pmThreads/pm_A_B": {
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageBody": "hi",
+          "lastMessageId": "pmmsg_1797213600000_ghn235lt",
+          "lastMessageStatus": "active",
+          "participants": [
+            "A",
+            "B"
+          ],
+          "peerAvatar": "https://example.test/a.png",
+          "peerName": "A",
+          "peerUid": "A",
+          "unreadCount": 1,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/B/pmThreads/pm_A_B/messages/pmmsg_1797213600000_ghn235lt": {
+          "body": "hi",
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "direction": "in",
+          "editedAt": null,
+          "editVersion": 0,
+          "fromUid": "A",
+          "id": "pmmsg_1797213600000_ghn235lt",
+          "messageId": "pmmsg_1797213600000_ghn235lt",
+          "peerRead": false,
+          "peerReadAt": null,
+          "preview": "hi",
+          "read": false,
+          "readAt": null,
+          "recalledAt": null,
+          "recalledByUid": null,
+          "recipientAvatar": "https://example.test/b.png",
+          "recipientName": "B",
+          "senderAvatar": "https://example.test/a.png",
+          "senderName": "A",
+          "status": "active",
+          "toUid": "B",
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        }
+      },
+      "writeCount": 10,
+      "commits": 1
+    },
+    {
+      "step": 2,
+      "label": "B→A 既有對話",
+      "caller": "B",
+      "data": {
+        "toUid": "A",
+        "body": "回覆"
+      },
+      "result": {
+        "ok": true,
+        "conversationId": "pm_A_B",
+        "messageId": "pmmsg_1797213600000_5bnuu136"
+      },
+      "changed": {
+        "pmAuditConversations/pm_A_B": {
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageId": "pmmsg_1797213600000_5bnuu136",
+          "participantNames": {
+            "A": "A",
+            "B": "B"
+          },
+          "participants": [
+            "B",
+            "A"
+          ],
+          "retentionDeleteAfter": {
+            "millis": 1812765600000
+          },
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "pmAuditConversations/pm_A_B/messages/pmmsg_1797213600000_5bnuu136": {
+          "body": "回覆",
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "editedAt": null,
+          "editHistory": [],
+          "editVersion": 0,
+          "fromUid": "B",
+          "id": "pmmsg_1797213600000_5bnuu136",
+          "messageId": "pmmsg_1797213600000_5bnuu136",
+          "peerRead": false,
+          "peerReadAt": null,
+          "preview": "回覆",
+          "readBy": {
+            "B": {
+              "millis": 1797213600000
+            }
+          },
+          "recalledAt": null,
+          "recalledByUid": null,
+          "recipientAvatar": "https://example.test/a.png",
+          "recipientName": "A",
+          "retentionDeleteAfter": {
+            "millis": 1812765600000
+          },
+          "senderAvatar": "https://example.test/b.png",
+          "senderName": "B",
+          "status": "active",
+          "toUid": "A",
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "pmAuditLogs/pmlog_1797213600000_alinsk": {
+          "action": "send",
+          "actorUid": "B",
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "createdAtIso": "2026-12-14T02:00:00.000Z",
+          "messageId": "pmmsg_1797213600000_5bnuu136",
+          "result": "success",
+          "retentionDeleteAfter": {
+            "millis": 1812765600000
+          },
+          "source": "cloud_function",
+          "targetUid": "A"
+        },
+        "users/A/pmMeta/state": {
+          "threadCount": 1,
+          "unreadTotal": 1,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/A/pmThreads/pm_A_B": {
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageBody": "回覆",
+          "lastMessageId": "pmmsg_1797213600000_5bnuu136",
+          "lastMessageStatus": "active",
+          "participants": [
+            "B",
+            "A"
+          ],
+          "peerAvatar": "https://example.test/b.png",
+          "peerName": "B",
+          "peerUid": "B",
+          "unreadCount": 1,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/A/pmThreads/pm_A_B/messages/pmmsg_1797213600000_5bnuu136": {
+          "body": "回覆",
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "direction": "in",
+          "editedAt": null,
+          "editVersion": 0,
+          "fromUid": "B",
+          "id": "pmmsg_1797213600000_5bnuu136",
+          "messageId": "pmmsg_1797213600000_5bnuu136",
+          "peerRead": false,
+          "peerReadAt": null,
+          "preview": "回覆",
+          "read": false,
+          "readAt": null,
+          "recalledAt": null,
+          "recalledByUid": null,
+          "recipientAvatar": "https://example.test/a.png",
+          "recipientName": "A",
+          "senderAvatar": "https://example.test/b.png",
+          "senderName": "B",
+          "status": "active",
+          "toUid": "A",
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/B/pmMeta/rateLimit_2026-12-14": {
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "dateKey": "2026-12-14",
+          "perPeer": {
+            "A": 1
+          },
+          "totalSent": 1,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/B/pmThreads/pm_A_B": {
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageBody": "回覆",
+          "lastMessageId": "pmmsg_1797213600000_5bnuu136",
+          "lastMessageStatus": "active",
+          "participants": [
+            "B",
+            "A"
+          ],
+          "peerAvatar": "https://example.test/a.png",
+          "peerName": "A",
+          "peerUid": "A",
+          "unreadCount": 1,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/B/pmThreads/pm_A_B/messages/pmmsg_1797213600000_5bnuu136": {
+          "body": "回覆",
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "direction": "out",
+          "editedAt": null,
+          "editVersion": 0,
+          "fromUid": "B",
+          "id": "pmmsg_1797213600000_5bnuu136",
+          "messageId": "pmmsg_1797213600000_5bnuu136",
+          "peerRead": false,
+          "peerReadAt": null,
+          "preview": "回覆",
+          "read": true,
+          "readAt": {
+            "millis": 1797213600000
+          },
+          "recalledAt": null,
+          "recalledByUid": null,
+          "recipientAvatar": "https://example.test/a.png",
+          "recipientName": "A",
+          "senderAvatar": "https://example.test/b.png",
+          "senderName": "B",
+          "status": "active",
+          "toUid": "A",
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        }
+      },
+      "writeCount": 9,
+      "commits": 1
+    },
+    {
+      "step": 3,
+      "label": "B→C user→user 無對話被拒",
+      "caller": "B",
+      "data": {
+        "toUid": "C",
+        "body": "hi C"
+      },
+      "error": {
+        "code": "permission-denied",
+        "message": "pm permission denied",
+        "details": null
+      },
+      "changed": {},
+      "writeCount": 0,
+      "commits": 0
+    },
+    {
+      "step": 4,
+      "label": "C→A user→admin 允許",
+      "caller": "C",
+      "data": {
+        "toUid": "A",
+        "body": "hi A"
+      },
+      "result": {
+        "ok": true,
+        "conversationId": "pm_A_C",
+        "messageId": "pmmsg_1797213600000_vvhug8vk"
+      },
+      "changed": {
+        "pmAuditConversations/pm_A_C": {
+          "conversationId": "pm_A_C",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageId": "pmmsg_1797213600000_vvhug8vk",
+          "participantNames": {
+            "A": "A",
+            "C": "C"
+          },
+          "participants": [
+            "C",
+            "A"
+          ],
+          "retentionDeleteAfter": {
+            "millis": 1812765600000
+          },
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "pmAuditConversations/pm_A_C/messages/pmmsg_1797213600000_vvhug8vk": {
+          "body": "hi A",
+          "conversationId": "pm_A_C",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "editedAt": null,
+          "editHistory": [],
+          "editVersion": 0,
+          "fromUid": "C",
+          "id": "pmmsg_1797213600000_vvhug8vk",
+          "messageId": "pmmsg_1797213600000_vvhug8vk",
+          "peerRead": false,
+          "peerReadAt": null,
+          "preview": "hi A",
+          "readBy": {
+            "C": {
+              "millis": 1797213600000
+            }
+          },
+          "recalledAt": null,
+          "recalledByUid": null,
+          "recipientAvatar": "https://example.test/a.png",
+          "recipientName": "A",
+          "retentionDeleteAfter": {
+            "millis": 1812765600000
+          },
+          "senderAvatar": "https://example.test/c.png",
+          "senderName": "C",
+          "status": "active",
+          "toUid": "A",
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "pmAuditLogs/pmlog_1797213600000_wwxjee": {
+          "action": "send",
+          "actorUid": "C",
+          "conversationId": "pm_A_C",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "createdAtIso": "2026-12-14T02:00:00.000Z",
+          "messageId": "pmmsg_1797213600000_vvhug8vk",
+          "result": "success",
+          "retentionDeleteAfter": {
+            "millis": 1812765600000
+          },
+          "source": "cloud_function",
+          "targetUid": "A"
+        },
+        "users/A/pmMeta/state": {
+          "threadCount": 2,
+          "unreadTotal": 2,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/A/pmThreads/pm_A_C": {
+          "conversationId": "pm_A_C",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageBody": "hi A",
+          "lastMessageId": "pmmsg_1797213600000_vvhug8vk",
+          "lastMessageStatus": "active",
+          "participants": [
+            "C",
+            "A"
+          ],
+          "peerAvatar": "https://example.test/c.png",
+          "peerName": "C",
+          "peerUid": "C",
+          "unreadCount": 1,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/A/pmThreads/pm_A_C/messages/pmmsg_1797213600000_vvhug8vk": {
+          "body": "hi A",
+          "conversationId": "pm_A_C",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "direction": "in",
+          "editedAt": null,
+          "editVersion": 0,
+          "fromUid": "C",
+          "id": "pmmsg_1797213600000_vvhug8vk",
+          "messageId": "pmmsg_1797213600000_vvhug8vk",
+          "peerRead": false,
+          "peerReadAt": null,
+          "preview": "hi A",
+          "read": false,
+          "readAt": null,
+          "recalledAt": null,
+          "recalledByUid": null,
+          "recipientAvatar": "https://example.test/a.png",
+          "recipientName": "A",
+          "senderAvatar": "https://example.test/c.png",
+          "senderName": "C",
+          "status": "active",
+          "toUid": "A",
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/C/pmMeta/rateLimit_2026-12-14": {
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "dateKey": "2026-12-14",
+          "perPeer": {
+            "A": 1
+          },
+          "totalSent": 1,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/C/pmMeta/state": {
+          "threadCount": 1,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/C/pmThreads/pm_A_C": {
+          "conversationId": "pm_A_C",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageBody": "hi A",
+          "lastMessageId": "pmmsg_1797213600000_vvhug8vk",
+          "lastMessageStatus": "active",
+          "participants": [
+            "C",
+            "A"
+          ],
+          "peerAvatar": "https://example.test/a.png",
+          "peerName": "A",
+          "peerUid": "A",
+          "unreadCount": 0,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/C/pmThreads/pm_A_C/messages/pmmsg_1797213600000_vvhug8vk": {
+          "body": "hi A",
+          "conversationId": "pm_A_C",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "direction": "out",
+          "editedAt": null,
+          "editVersion": 0,
+          "fromUid": "C",
+          "id": "pmmsg_1797213600000_vvhug8vk",
+          "messageId": "pmmsg_1797213600000_vvhug8vk",
+          "peerRead": false,
+          "peerReadAt": null,
+          "preview": "hi A",
+          "read": true,
+          "readAt": {
+            "millis": 1797213600000
+          },
+          "recalledAt": null,
+          "recalledByUid": null,
+          "recipientAvatar": "https://example.test/a.png",
+          "recipientName": "A",
+          "senderAvatar": "https://example.test/c.png",
+          "senderName": "C",
+          "status": "active",
+          "toUid": "A",
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        }
+      },
+      "writeCount": 10,
+      "commits": 1
+    },
+    {
+      "step": 5,
+      "label": "A→B clientMsgId 首次",
+      "caller": "A",
+      "data": {
+        "toUid": "B",
+        "body": "hi",
+        "clientMsgId": "abcDEF12_-"
+      },
+      "result": {
+        "ok": true,
+        "conversationId": "pm_A_B",
+        "messageId": "pmmsg_c_d1ebf62b20ec1a97070efedf56a93990"
+      },
+      "changed": {
+        "pmAuditConversations/pm_A_B": {
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageId": "pmmsg_c_d1ebf62b20ec1a97070efedf56a93990",
+          "participantNames": {
+            "A": "A",
+            "B": "B"
+          },
+          "participants": [
+            "A",
+            "B"
+          ],
+          "retentionDeleteAfter": {
+            "millis": 1812765600000
+          },
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "pmAuditConversations/pm_A_B/messages/pmmsg_c_d1ebf62b20ec1a97070efedf56a93990": {
+          "body": "hi",
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "editedAt": null,
+          "editHistory": [],
+          "editVersion": 0,
+          "fromUid": "A",
+          "id": "pmmsg_c_d1ebf62b20ec1a97070efedf56a93990",
+          "messageId": "pmmsg_c_d1ebf62b20ec1a97070efedf56a93990",
+          "peerRead": false,
+          "peerReadAt": null,
+          "preview": "hi",
+          "readBy": {
+            "A": {
+              "millis": 1797213600000
+            }
+          },
+          "recalledAt": null,
+          "recalledByUid": null,
+          "recipientAvatar": "https://example.test/b.png",
+          "recipientName": "B",
+          "retentionDeleteAfter": {
+            "millis": 1812765600000
+          },
+          "senderAvatar": "https://example.test/a.png",
+          "senderName": "A",
+          "status": "active",
+          "toUid": "B",
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "pmAuditLogs/pmlog_1797213600000_y58y51": {
+          "action": "send",
+          "actorUid": "A",
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "createdAtIso": "2026-12-14T02:00:00.000Z",
+          "messageId": "pmmsg_c_d1ebf62b20ec1a97070efedf56a93990",
+          "result": "success",
+          "retentionDeleteAfter": {
+            "millis": 1812765600000
+          },
+          "source": "cloud_function",
+          "targetUid": "B"
+        },
+        "users/A/pmMeta/rateLimit_2026-12-14": {
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "dateKey": "2026-12-14",
+          "perPeer": {
+            "B": 2
+          },
+          "totalSent": 2,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/A/pmThreads/pm_A_B": {
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageBody": "hi",
+          "lastMessageId": "pmmsg_c_d1ebf62b20ec1a97070efedf56a93990",
+          "lastMessageStatus": "active",
+          "participants": [
+            "A",
+            "B"
+          ],
+          "peerAvatar": "https://example.test/b.png",
+          "peerName": "B",
+          "peerUid": "B",
+          "unreadCount": 1,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/A/pmThreads/pm_A_B/messages/pmmsg_c_d1ebf62b20ec1a97070efedf56a93990": {
+          "body": "hi",
+          "clientMsgId": "abcDEF12_-",
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "direction": "out",
+          "editedAt": null,
+          "editVersion": 0,
+          "fromUid": "A",
+          "id": "pmmsg_c_d1ebf62b20ec1a97070efedf56a93990",
+          "messageId": "pmmsg_c_d1ebf62b20ec1a97070efedf56a93990",
+          "peerRead": false,
+          "peerReadAt": null,
+          "preview": "hi",
+          "read": true,
+          "readAt": {
+            "millis": 1797213600000
+          },
+          "recalledAt": null,
+          "recalledByUid": null,
+          "recipientAvatar": "https://example.test/b.png",
+          "recipientName": "B",
+          "senderAvatar": "https://example.test/a.png",
+          "senderName": "A",
+          "status": "active",
+          "toUid": "B",
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/B/pmMeta/state": {
+          "threadCount": 1,
+          "unreadTotal": 2,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/B/pmThreads/pm_A_B": {
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageBody": "hi",
+          "lastMessageId": "pmmsg_c_d1ebf62b20ec1a97070efedf56a93990",
+          "lastMessageStatus": "active",
+          "participants": [
+            "A",
+            "B"
+          ],
+          "peerAvatar": "https://example.test/a.png",
+          "peerName": "A",
+          "peerUid": "A",
+          "unreadCount": 2,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/B/pmThreads/pm_A_B/messages/pmmsg_c_d1ebf62b20ec1a97070efedf56a93990": {
+          "body": "hi",
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "direction": "in",
+          "editedAt": null,
+          "editVersion": 0,
+          "fromUid": "A",
+          "id": "pmmsg_c_d1ebf62b20ec1a97070efedf56a93990",
+          "messageId": "pmmsg_c_d1ebf62b20ec1a97070efedf56a93990",
+          "peerRead": false,
+          "peerReadAt": null,
+          "preview": "hi",
+          "read": false,
+          "readAt": null,
+          "recalledAt": null,
+          "recalledByUid": null,
+          "recipientAvatar": "https://example.test/b.png",
+          "recipientName": "B",
+          "senderAvatar": "https://example.test/a.png",
+          "senderName": "A",
+          "status": "active",
+          "toUid": "B",
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        }
+      },
+      "writeCount": 9,
+      "commits": 1
+    },
+    {
+      "step": 6,
+      "label": "A→B clientMsgId 同內容重送",
+      "caller": "A",
+      "data": {
+        "toUid": "B",
+        "body": "hi",
+        "clientMsgId": "abcDEF12_-"
+      },
+      "result": {
+        "ok": true,
+        "conversationId": "pm_A_B",
+        "messageId": "pmmsg_c_d1ebf62b20ec1a97070efedf56a93990",
+        "deduped": true
+      },
+      "changed": {},
+      "writeCount": 0,
+      "commits": 1
+    },
+    {
+      "step": 7,
+      "label": "A→B clientMsgId 同 id 不同內容",
+      "caller": "A",
+      "data": {
+        "toUid": "B",
+        "body": "other",
+        "clientMsgId": "abcDEF12_-"
+      },
+      "error": {
+        "code": "failed-precondition",
+        "message": "clientMsgId reused",
+        "details": null
+      },
+      "changed": {},
+      "writeCount": 0,
+      "commits": 0
+    },
+    {
+      "step": 8,
+      "label": "A→B clientMsgId 格式錯誤",
+      "caller": "A",
+      "data": {
+        "toUid": "B",
+        "body": "hi",
+        "clientMsgId": "short"
+      },
+      "error": {
+        "code": "invalid-argument",
+        "message": "invalid clientMsgId",
+        "details": null
+      },
+      "changed": {},
+      "writeCount": 0,
+      "commits": 0
+    },
+    {
+      "step": 9,
+      "label": "B→A 當日額度用完",
+      "caller": "B",
+      "data": {
+        "toUid": "A",
+        "body": "quota"
+      },
+      "error": {
+        "code": "resource-exhausted",
+        "message": "pm rate limit exceeded",
+        "details": null
+      },
+      "changed": {},
+      "writeCount": 0,
+      "commits": 0
+    },
+    {
+      "step": 10,
+      "label": "A→D restricted user",
+      "caller": "A",
+      "data": {
+        "toUid": "D",
+        "body": "hi D"
+      },
+      "error": {
+        "code": "failed-precondition",
+        "message": "restricted user",
+        "details": null
+      },
+      "changed": {},
+      "writeCount": 0,
+      "commits": 0
+    },
+    {
+      "step": 11,
+      "label": "A→E user not found",
+      "caller": "A",
+      "data": {
+        "toUid": "E",
+        "body": "hi E"
+      },
+      "error": {
+        "code": "not-found",
+        "message": "user not found",
+        "details": null
+      },
+      "changed": {},
+      "writeCount": 0,
+      "commits": 0
+    },
+    {
+      "step": 12,
+      "label": "未登入",
+      "caller": null,
+      "data": {
+        "toUid": "B",
+        "body": "hi"
+      },
+      "error": {
+        "code": "unauthenticated",
+        "message": "auth required",
+        "details": null
+      },
+      "changed": {},
+      "writeCount": 0,
+      "commits": 0
+    },
+    {
+      "step": 13,
+      "label": "A→A",
+      "caller": "A",
+      "data": {
+        "toUid": "A",
+        "body": "hi"
+      },
+      "error": {
+        "code": "invalid-argument",
+        "message": "不能傳訊息給自己",
+        "details": null
+      },
+      "changed": {},
+      "writeCount": 0,
+      "commits": 0
+    },
+    {
+      "step": 14,
+      "label": "空內容",
+      "caller": "A",
+      "data": {
+        "toUid": "B",
+        "body": ""
+      },
+      "error": {
+        "code": "invalid-argument",
+        "message": "message body required",
+        "details": null
+      },
+      "changed": {},
+      "writeCount": 0,
+      "commits": 0
+    },
+    {
+      "step": 15,
+      "label": "301 字內容",
+      "caller": "A",
+      "data": {
+        "toUid": "B",
+        "body": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      },
+      "error": {
+        "code": "invalid-argument",
+        "message": "message body too long",
+        "details": null
+      },
+      "changed": {},
+      "writeCount": 0,
+      "commits": 0
+    },
+    {
+      "step": 16,
+      "label": "toUid 格式錯誤",
+      "caller": "A",
+      "data": {
+        "toUid": "bad",
+        "body": "hi"
+      },
+      "error": {
+        "code": "invalid-argument",
+        "message": "toUid invalid",
+        "details": null
+      },
+      "changed": {},
+      "writeCount": 0,
+      "commits": 0
+    },
+    {
+      "step": 17,
+      "label": "allowUserToUserPm 開啟後 B→C 允許",
+      "caller": "B",
+      "data": {
+        "toUid": "C",
+        "body": "hi C again"
+      },
+      "result": {
+        "ok": true,
+        "conversationId": "pm_B_C",
+        "messageId": "pmmsg_1797213600000_ej3za0rb"
+      },
+      "changed": {
+        "pmAuditConversations/pm_B_C": {
+          "conversationId": "pm_B_C",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageId": "pmmsg_1797213600000_ej3za0rb",
+          "participantNames": {
+            "B": "B",
+            "C": "C"
+          },
+          "participants": [
+            "B",
+            "C"
+          ],
+          "retentionDeleteAfter": {
+            "millis": 1812765600000
+          },
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "pmAuditConversations/pm_B_C/messages/pmmsg_1797213600000_ej3za0rb": {
+          "body": "hi C again",
+          "conversationId": "pm_B_C",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "editedAt": null,
+          "editHistory": [],
+          "editVersion": 0,
+          "fromUid": "B",
+          "id": "pmmsg_1797213600000_ej3za0rb",
+          "messageId": "pmmsg_1797213600000_ej3za0rb",
+          "peerRead": false,
+          "peerReadAt": null,
+          "preview": "hi C again",
+          "readBy": {
+            "B": {
+              "millis": 1797213600000
+            }
+          },
+          "recalledAt": null,
+          "recalledByUid": null,
+          "recipientAvatar": "https://example.test/c.png",
+          "recipientName": "C",
+          "retentionDeleteAfter": {
+            "millis": 1812765600000
+          },
+          "senderAvatar": "https://example.test/b.png",
+          "senderName": "B",
+          "status": "active",
+          "toUid": "C",
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "pmAuditLogs/pmlog_1797213600000_9hbthq": {
+          "action": "send",
+          "actorUid": "B",
+          "conversationId": "pm_B_C",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "createdAtIso": "2026-12-14T02:00:00.000Z",
+          "messageId": "pmmsg_1797213600000_ej3za0rb",
+          "result": "success",
+          "retentionDeleteAfter": {
+            "millis": 1812765600000
+          },
+          "source": "cloud_function",
+          "targetUid": "C"
+        },
+        "users/B/pmMeta/rateLimit_2026-12-14": {
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "dateKey": "2026-12-14",
+          "perPeer": {
+            "C": 1
+          },
+          "totalSent": 1,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/B/pmMeta/state": {
+          "threadCount": 2,
+          "unreadTotal": 2,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/B/pmThreads/pm_B_C": {
+          "conversationId": "pm_B_C",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageBody": "hi C again",
+          "lastMessageId": "pmmsg_1797213600000_ej3za0rb",
+          "lastMessageStatus": "active",
+          "participants": [
+            "B",
+            "C"
+          ],
+          "peerAvatar": "https://example.test/c.png",
+          "peerName": "C",
+          "peerUid": "C",
+          "unreadCount": 0,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/B/pmThreads/pm_B_C/messages/pmmsg_1797213600000_ej3za0rb": {
+          "body": "hi C again",
+          "conversationId": "pm_B_C",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "direction": "out",
+          "editedAt": null,
+          "editVersion": 0,
+          "fromUid": "B",
+          "id": "pmmsg_1797213600000_ej3za0rb",
+          "messageId": "pmmsg_1797213600000_ej3za0rb",
+          "peerRead": false,
+          "peerReadAt": null,
+          "preview": "hi C again",
+          "read": true,
+          "readAt": {
+            "millis": 1797213600000
+          },
+          "recalledAt": null,
+          "recalledByUid": null,
+          "recipientAvatar": "https://example.test/c.png",
+          "recipientName": "C",
+          "senderAvatar": "https://example.test/b.png",
+          "senderName": "B",
+          "status": "active",
+          "toUid": "C",
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/C/pmMeta/state": {
+          "threadCount": 2,
+          "unreadTotal": 1,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/C/pmThreads/pm_B_C": {
+          "conversationId": "pm_B_C",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageBody": "hi C again",
+          "lastMessageId": "pmmsg_1797213600000_ej3za0rb",
+          "lastMessageStatus": "active",
+          "participants": [
+            "B",
+            "C"
+          ],
+          "peerAvatar": "https://example.test/b.png",
+          "peerName": "B",
+          "peerUid": "B",
+          "unreadCount": 1,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/C/pmThreads/pm_B_C/messages/pmmsg_1797213600000_ej3za0rb": {
+          "body": "hi C again",
+          "conversationId": "pm_B_C",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "direction": "in",
+          "editedAt": null,
+          "editVersion": 0,
+          "fromUid": "B",
+          "id": "pmmsg_1797213600000_ej3za0rb",
+          "messageId": "pmmsg_1797213600000_ej3za0rb",
+          "peerRead": false,
+          "peerReadAt": null,
+          "preview": "hi C again",
+          "read": false,
+          "readAt": null,
+          "recalledAt": null,
+          "recalledByUid": null,
+          "recipientAvatar": "https://example.test/c.png",
+          "recipientName": "C",
+          "senderAvatar": "https://example.test/b.png",
+          "senderName": "B",
+          "status": "active",
+          "toUid": "C",
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        }
+      },
+      "writeCount": 10,
+      "commits": 1
+    },
+    {
+      "step": 18,
+      "label": "隔日 A→B 新當日額度文件",
+      "caller": "A",
+      "data": {
+        "toUid": "B",
+        "body": "next day"
+      },
+      "result": {
+        "ok": true,
+        "conversationId": "pm_A_B",
+        "messageId": "pmmsg_1797300000000_7b95vdf4"
+      },
+      "changed": {
+        "pmAuditConversations/pm_A_B": {
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797300000000
+          },
+          "lastMessageAt": {
+            "millis": 1797300000000
+          },
+          "lastMessageId": "pmmsg_1797300000000_7b95vdf4",
+          "participantNames": {
+            "A": "A",
+            "B": "B"
+          },
+          "participants": [
+            "A",
+            "B"
+          ],
+          "retentionDeleteAfter": {
+            "millis": 1812852000000
+          },
+          "updatedAt": {
+            "millis": 1797300000000
+          }
+        },
+        "pmAuditConversations/pm_A_B/messages/pmmsg_1797300000000_7b95vdf4": {
+          "body": "next day",
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797300000000
+          },
+          "editedAt": null,
+          "editHistory": [],
+          "editVersion": 0,
+          "fromUid": "A",
+          "id": "pmmsg_1797300000000_7b95vdf4",
+          "messageId": "pmmsg_1797300000000_7b95vdf4",
+          "peerRead": false,
+          "peerReadAt": null,
+          "preview": "next day",
+          "readBy": {
+            "A": {
+              "millis": 1797300000000
+            }
+          },
+          "recalledAt": null,
+          "recalledByUid": null,
+          "recipientAvatar": "https://example.test/b.png",
+          "recipientName": "B",
+          "retentionDeleteAfter": {
+            "millis": 1812852000000
+          },
+          "senderAvatar": "https://example.test/a.png",
+          "senderName": "A",
+          "status": "active",
+          "toUid": "B",
+          "updatedAt": {
+            "millis": 1797300000000
+          }
+        },
+        "pmAuditLogs/pmlog_1797300000000_p18tjz": {
+          "action": "send",
+          "actorUid": "A",
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797300000000
+          },
+          "createdAtIso": "2026-12-15T02:00:00.000Z",
+          "messageId": "pmmsg_1797300000000_7b95vdf4",
+          "result": "success",
+          "retentionDeleteAfter": {
+            "millis": 1812852000000
+          },
+          "source": "cloud_function",
+          "targetUid": "B"
+        },
+        "users/A/pmMeta/rateLimit_2026-12-15": {
+          "createdAt": {
+            "millis": 1797300000000
+          },
+          "dateKey": "2026-12-15",
+          "perPeer": {
+            "B": 1
+          },
+          "totalSent": 1,
+          "updatedAt": {
+            "millis": 1797300000000
+          }
+        },
+        "users/A/pmThreads/pm_A_B": {
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageAt": {
+            "millis": 1797300000000
+          },
+          "lastMessageBody": "next day",
+          "lastMessageId": "pmmsg_1797300000000_7b95vdf4",
+          "lastMessageStatus": "active",
+          "participants": [
+            "A",
+            "B"
+          ],
+          "peerAvatar": "https://example.test/b.png",
+          "peerName": "B",
+          "peerUid": "B",
+          "unreadCount": 1,
+          "updatedAt": {
+            "millis": 1797300000000
+          }
+        },
+        "users/A/pmThreads/pm_A_B/messages/pmmsg_1797300000000_7b95vdf4": {
+          "body": "next day",
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797300000000
+          },
+          "direction": "out",
+          "editedAt": null,
+          "editVersion": 0,
+          "fromUid": "A",
+          "id": "pmmsg_1797300000000_7b95vdf4",
+          "messageId": "pmmsg_1797300000000_7b95vdf4",
+          "peerRead": false,
+          "peerReadAt": null,
+          "preview": "next day",
+          "read": true,
+          "readAt": {
+            "millis": 1797300000000
+          },
+          "recalledAt": null,
+          "recalledByUid": null,
+          "recipientAvatar": "https://example.test/b.png",
+          "recipientName": "B",
+          "senderAvatar": "https://example.test/a.png",
+          "senderName": "A",
+          "status": "active",
+          "toUid": "B",
+          "updatedAt": {
+            "millis": 1797300000000
+          }
+        },
+        "users/B/pmMeta/state": {
+          "threadCount": 2,
+          "unreadTotal": 3,
+          "updatedAt": {
+            "millis": 1797300000000
+          }
+        },
+        "users/B/pmThreads/pm_A_B": {
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageAt": {
+            "millis": 1797300000000
+          },
+          "lastMessageBody": "next day",
+          "lastMessageId": "pmmsg_1797300000000_7b95vdf4",
+          "lastMessageStatus": "active",
+          "participants": [
+            "A",
+            "B"
+          ],
+          "peerAvatar": "https://example.test/a.png",
+          "peerName": "A",
+          "peerUid": "A",
+          "unreadCount": 3,
+          "updatedAt": {
+            "millis": 1797300000000
+          }
+        },
+        "users/B/pmThreads/pm_A_B/messages/pmmsg_1797300000000_7b95vdf4": {
+          "body": "next day",
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797300000000
+          },
+          "direction": "in",
+          "editedAt": null,
+          "editVersion": 0,
+          "fromUid": "A",
+          "id": "pmmsg_1797300000000_7b95vdf4",
+          "messageId": "pmmsg_1797300000000_7b95vdf4",
+          "peerRead": false,
+          "peerReadAt": null,
+          "preview": "next day",
+          "read": false,
+          "readAt": null,
+          "recalledAt": null,
+          "recalledByUid": null,
+          "recipientAvatar": "https://example.test/b.png",
+          "recipientName": "B",
+          "senderAvatar": "https://example.test/a.png",
+          "senderName": "A",
+          "status": "active",
+          "toUid": "B",
+          "updatedAt": {
+            "millis": 1797300000000
+          }
+        }
+      },
+      "writeCount": 9,
+      "commits": 1
+    }
+  ],
+  "enforcement-bad-type-unrelated-edge": [
+    {
+      "step": 1,
+      "label": "A→B 新對話",
+      "caller": "A",
+      "data": {
+        "toUid": "B",
+        "body": "hi"
+      },
+      "result": {
+        "ok": true,
+        "conversationId": "pm_A_B",
+        "messageId": "pmmsg_1797213600000_ghn235lt"
+      },
+      "changed": {
+        "pmAuditConversations/pm_A_B": {
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageId": "pmmsg_1797213600000_ghn235lt",
+          "participantNames": {
+            "A": "A",
+            "B": "B"
+          },
+          "participants": [
+            "A",
+            "B"
+          ],
+          "retentionDeleteAfter": {
+            "millis": 1812765600000
+          },
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "pmAuditConversations/pm_A_B/messages/pmmsg_1797213600000_ghn235lt": {
+          "body": "hi",
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "editedAt": null,
+          "editHistory": [],
+          "editVersion": 0,
+          "fromUid": "A",
+          "id": "pmmsg_1797213600000_ghn235lt",
+          "messageId": "pmmsg_1797213600000_ghn235lt",
+          "peerRead": false,
+          "peerReadAt": null,
+          "preview": "hi",
+          "readBy": {
+            "A": {
+              "millis": 1797213600000
+            }
+          },
+          "recalledAt": null,
+          "recalledByUid": null,
+          "recipientAvatar": "https://example.test/b.png",
+          "recipientName": "B",
+          "retentionDeleteAfter": {
+            "millis": 1812765600000
+          },
+          "senderAvatar": "https://example.test/a.png",
+          "senderName": "A",
+          "status": "active",
+          "toUid": "B",
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "pmAuditLogs/pmlog_1797213600000_suron0": {
+          "action": "send",
+          "actorUid": "A",
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "createdAtIso": "2026-12-14T02:00:00.000Z",
+          "messageId": "pmmsg_1797213600000_ghn235lt",
+          "result": "success",
+          "retentionDeleteAfter": {
+            "millis": 1812765600000
+          },
+          "source": "cloud_function",
+          "targetUid": "B"
+        },
+        "users/A/pmMeta/rateLimit_2026-12-14": {
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "dateKey": "2026-12-14",
+          "perPeer": {
+            "B": 1
+          },
+          "totalSent": 1,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/A/pmMeta/state": {
+          "threadCount": 1,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/A/pmThreads/pm_A_B": {
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageBody": "hi",
+          "lastMessageId": "pmmsg_1797213600000_ghn235lt",
+          "lastMessageStatus": "active",
+          "participants": [
+            "A",
+            "B"
+          ],
+          "peerAvatar": "https://example.test/b.png",
+          "peerName": "B",
+          "peerUid": "B",
+          "unreadCount": 0,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/A/pmThreads/pm_A_B/messages/pmmsg_1797213600000_ghn235lt": {
+          "body": "hi",
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "direction": "out",
+          "editedAt": null,
+          "editVersion": 0,
+          "fromUid": "A",
+          "id": "pmmsg_1797213600000_ghn235lt",
+          "messageId": "pmmsg_1797213600000_ghn235lt",
+          "peerRead": false,
+          "peerReadAt": null,
+          "preview": "hi",
+          "read": true,
+          "readAt": {
+            "millis": 1797213600000
+          },
+          "recalledAt": null,
+          "recalledByUid": null,
+          "recipientAvatar": "https://example.test/b.png",
+          "recipientName": "B",
+          "senderAvatar": "https://example.test/a.png",
+          "senderName": "A",
+          "status": "active",
+          "toUid": "B",
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/B/pmMeta/state": {
+          "threadCount": 1,
+          "unreadTotal": 1,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/B/pmThreads/pm_A_B": {
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageBody": "hi",
+          "lastMessageId": "pmmsg_1797213600000_ghn235lt",
+          "lastMessageStatus": "active",
+          "participants": [
+            "A",
+            "B"
+          ],
+          "peerAvatar": "https://example.test/a.png",
+          "peerName": "A",
+          "peerUid": "A",
+          "unreadCount": 1,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/B/pmThreads/pm_A_B/messages/pmmsg_1797213600000_ghn235lt": {
+          "body": "hi",
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "direction": "in",
+          "editedAt": null,
+          "editVersion": 0,
+          "fromUid": "A",
+          "id": "pmmsg_1797213600000_ghn235lt",
+          "messageId": "pmmsg_1797213600000_ghn235lt",
+          "peerRead": false,
+          "peerReadAt": null,
+          "preview": "hi",
+          "read": false,
+          "readAt": null,
+          "recalledAt": null,
+          "recalledByUid": null,
+          "recipientAvatar": "https://example.test/b.png",
+          "recipientName": "B",
+          "senderAvatar": "https://example.test/a.png",
+          "senderName": "A",
+          "status": "active",
+          "toUid": "B",
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        }
+      },
+      "writeCount": 10,
+      "commits": 1
+    },
+    {
+      "step": 2,
+      "label": "B→A 既有對話",
+      "caller": "B",
+      "data": {
+        "toUid": "A",
+        "body": "回覆"
+      },
+      "result": {
+        "ok": true,
+        "conversationId": "pm_A_B",
+        "messageId": "pmmsg_1797213600000_5bnuu136"
+      },
+      "changed": {
+        "pmAuditConversations/pm_A_B": {
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageId": "pmmsg_1797213600000_5bnuu136",
+          "participantNames": {
+            "A": "A",
+            "B": "B"
+          },
+          "participants": [
+            "B",
+            "A"
+          ],
+          "retentionDeleteAfter": {
+            "millis": 1812765600000
+          },
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "pmAuditConversations/pm_A_B/messages/pmmsg_1797213600000_5bnuu136": {
+          "body": "回覆",
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "editedAt": null,
+          "editHistory": [],
+          "editVersion": 0,
+          "fromUid": "B",
+          "id": "pmmsg_1797213600000_5bnuu136",
+          "messageId": "pmmsg_1797213600000_5bnuu136",
+          "peerRead": false,
+          "peerReadAt": null,
+          "preview": "回覆",
+          "readBy": {
+            "B": {
+              "millis": 1797213600000
+            }
+          },
+          "recalledAt": null,
+          "recalledByUid": null,
+          "recipientAvatar": "https://example.test/a.png",
+          "recipientName": "A",
+          "retentionDeleteAfter": {
+            "millis": 1812765600000
+          },
+          "senderAvatar": "https://example.test/b.png",
+          "senderName": "B",
+          "status": "active",
+          "toUid": "A",
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "pmAuditLogs/pmlog_1797213600000_alinsk": {
+          "action": "send",
+          "actorUid": "B",
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "createdAtIso": "2026-12-14T02:00:00.000Z",
+          "messageId": "pmmsg_1797213600000_5bnuu136",
+          "result": "success",
+          "retentionDeleteAfter": {
+            "millis": 1812765600000
+          },
+          "source": "cloud_function",
+          "targetUid": "A"
+        },
+        "users/A/pmMeta/state": {
+          "threadCount": 1,
+          "unreadTotal": 1,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/A/pmThreads/pm_A_B": {
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageBody": "回覆",
+          "lastMessageId": "pmmsg_1797213600000_5bnuu136",
+          "lastMessageStatus": "active",
+          "participants": [
+            "B",
+            "A"
+          ],
+          "peerAvatar": "https://example.test/b.png",
+          "peerName": "B",
+          "peerUid": "B",
+          "unreadCount": 1,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/A/pmThreads/pm_A_B/messages/pmmsg_1797213600000_5bnuu136": {
+          "body": "回覆",
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "direction": "in",
+          "editedAt": null,
+          "editVersion": 0,
+          "fromUid": "B",
+          "id": "pmmsg_1797213600000_5bnuu136",
+          "messageId": "pmmsg_1797213600000_5bnuu136",
+          "peerRead": false,
+          "peerReadAt": null,
+          "preview": "回覆",
+          "read": false,
+          "readAt": null,
+          "recalledAt": null,
+          "recalledByUid": null,
+          "recipientAvatar": "https://example.test/a.png",
+          "recipientName": "A",
+          "senderAvatar": "https://example.test/b.png",
+          "senderName": "B",
+          "status": "active",
+          "toUid": "A",
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/B/pmMeta/rateLimit_2026-12-14": {
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "dateKey": "2026-12-14",
+          "perPeer": {
+            "A": 1
+          },
+          "totalSent": 1,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/B/pmThreads/pm_A_B": {
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageBody": "回覆",
+          "lastMessageId": "pmmsg_1797213600000_5bnuu136",
+          "lastMessageStatus": "active",
+          "participants": [
+            "B",
+            "A"
+          ],
+          "peerAvatar": "https://example.test/a.png",
+          "peerName": "A",
+          "peerUid": "A",
+          "unreadCount": 1,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/B/pmThreads/pm_A_B/messages/pmmsg_1797213600000_5bnuu136": {
+          "body": "回覆",
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "direction": "out",
+          "editedAt": null,
+          "editVersion": 0,
+          "fromUid": "B",
+          "id": "pmmsg_1797213600000_5bnuu136",
+          "messageId": "pmmsg_1797213600000_5bnuu136",
+          "peerRead": false,
+          "peerReadAt": null,
+          "preview": "回覆",
+          "read": true,
+          "readAt": {
+            "millis": 1797213600000
+          },
+          "recalledAt": null,
+          "recalledByUid": null,
+          "recipientAvatar": "https://example.test/a.png",
+          "recipientName": "A",
+          "senderAvatar": "https://example.test/b.png",
+          "senderName": "B",
+          "status": "active",
+          "toUid": "A",
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        }
+      },
+      "writeCount": 9,
+      "commits": 1
+    },
+    {
+      "step": 3,
+      "label": "B→C user→user 無對話被拒",
+      "caller": "B",
+      "data": {
+        "toUid": "C",
+        "body": "hi C"
+      },
+      "error": {
+        "code": "permission-denied",
+        "message": "pm permission denied",
+        "details": null
+      },
+      "changed": {},
+      "writeCount": 0,
+      "commits": 0
+    },
+    {
+      "step": 4,
+      "label": "C→A user→admin 允許",
+      "caller": "C",
+      "data": {
+        "toUid": "A",
+        "body": "hi A"
+      },
+      "result": {
+        "ok": true,
+        "conversationId": "pm_A_C",
+        "messageId": "pmmsg_1797213600000_vvhug8vk"
+      },
+      "changed": {
+        "pmAuditConversations/pm_A_C": {
+          "conversationId": "pm_A_C",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageId": "pmmsg_1797213600000_vvhug8vk",
+          "participantNames": {
+            "A": "A",
+            "C": "C"
+          },
+          "participants": [
+            "C",
+            "A"
+          ],
+          "retentionDeleteAfter": {
+            "millis": 1812765600000
+          },
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "pmAuditConversations/pm_A_C/messages/pmmsg_1797213600000_vvhug8vk": {
+          "body": "hi A",
+          "conversationId": "pm_A_C",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "editedAt": null,
+          "editHistory": [],
+          "editVersion": 0,
+          "fromUid": "C",
+          "id": "pmmsg_1797213600000_vvhug8vk",
+          "messageId": "pmmsg_1797213600000_vvhug8vk",
+          "peerRead": false,
+          "peerReadAt": null,
+          "preview": "hi A",
+          "readBy": {
+            "C": {
+              "millis": 1797213600000
+            }
+          },
+          "recalledAt": null,
+          "recalledByUid": null,
+          "recipientAvatar": "https://example.test/a.png",
+          "recipientName": "A",
+          "retentionDeleteAfter": {
+            "millis": 1812765600000
+          },
+          "senderAvatar": "https://example.test/c.png",
+          "senderName": "C",
+          "status": "active",
+          "toUid": "A",
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "pmAuditLogs/pmlog_1797213600000_wwxjee": {
+          "action": "send",
+          "actorUid": "C",
+          "conversationId": "pm_A_C",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "createdAtIso": "2026-12-14T02:00:00.000Z",
+          "messageId": "pmmsg_1797213600000_vvhug8vk",
+          "result": "success",
+          "retentionDeleteAfter": {
+            "millis": 1812765600000
+          },
+          "source": "cloud_function",
+          "targetUid": "A"
+        },
+        "users/A/pmMeta/state": {
+          "threadCount": 2,
+          "unreadTotal": 2,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/A/pmThreads/pm_A_C": {
+          "conversationId": "pm_A_C",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageBody": "hi A",
+          "lastMessageId": "pmmsg_1797213600000_vvhug8vk",
+          "lastMessageStatus": "active",
+          "participants": [
+            "C",
+            "A"
+          ],
+          "peerAvatar": "https://example.test/c.png",
+          "peerName": "C",
+          "peerUid": "C",
+          "unreadCount": 1,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/A/pmThreads/pm_A_C/messages/pmmsg_1797213600000_vvhug8vk": {
+          "body": "hi A",
+          "conversationId": "pm_A_C",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "direction": "in",
+          "editedAt": null,
+          "editVersion": 0,
+          "fromUid": "C",
+          "id": "pmmsg_1797213600000_vvhug8vk",
+          "messageId": "pmmsg_1797213600000_vvhug8vk",
+          "peerRead": false,
+          "peerReadAt": null,
+          "preview": "hi A",
+          "read": false,
+          "readAt": null,
+          "recalledAt": null,
+          "recalledByUid": null,
+          "recipientAvatar": "https://example.test/a.png",
+          "recipientName": "A",
+          "senderAvatar": "https://example.test/c.png",
+          "senderName": "C",
+          "status": "active",
+          "toUid": "A",
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/C/pmMeta/rateLimit_2026-12-14": {
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "dateKey": "2026-12-14",
+          "perPeer": {
+            "A": 1
+          },
+          "totalSent": 1,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/C/pmMeta/state": {
+          "threadCount": 1,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/C/pmThreads/pm_A_C": {
+          "conversationId": "pm_A_C",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageBody": "hi A",
+          "lastMessageId": "pmmsg_1797213600000_vvhug8vk",
+          "lastMessageStatus": "active",
+          "participants": [
+            "C",
+            "A"
+          ],
+          "peerAvatar": "https://example.test/a.png",
+          "peerName": "A",
+          "peerUid": "A",
+          "unreadCount": 0,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/C/pmThreads/pm_A_C/messages/pmmsg_1797213600000_vvhug8vk": {
+          "body": "hi A",
+          "conversationId": "pm_A_C",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "direction": "out",
+          "editedAt": null,
+          "editVersion": 0,
+          "fromUid": "C",
+          "id": "pmmsg_1797213600000_vvhug8vk",
+          "messageId": "pmmsg_1797213600000_vvhug8vk",
+          "peerRead": false,
+          "peerReadAt": null,
+          "preview": "hi A",
+          "read": true,
+          "readAt": {
+            "millis": 1797213600000
+          },
+          "recalledAt": null,
+          "recalledByUid": null,
+          "recipientAvatar": "https://example.test/a.png",
+          "recipientName": "A",
+          "senderAvatar": "https://example.test/c.png",
+          "senderName": "C",
+          "status": "active",
+          "toUid": "A",
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        }
+      },
+      "writeCount": 10,
+      "commits": 1
+    },
+    {
+      "step": 5,
+      "label": "A→B clientMsgId 首次",
+      "caller": "A",
+      "data": {
+        "toUid": "B",
+        "body": "hi",
+        "clientMsgId": "abcDEF12_-"
+      },
+      "result": {
+        "ok": true,
+        "conversationId": "pm_A_B",
+        "messageId": "pmmsg_c_d1ebf62b20ec1a97070efedf56a93990"
+      },
+      "changed": {
+        "pmAuditConversations/pm_A_B": {
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageId": "pmmsg_c_d1ebf62b20ec1a97070efedf56a93990",
+          "participantNames": {
+            "A": "A",
+            "B": "B"
+          },
+          "participants": [
+            "A",
+            "B"
+          ],
+          "retentionDeleteAfter": {
+            "millis": 1812765600000
+          },
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "pmAuditConversations/pm_A_B/messages/pmmsg_c_d1ebf62b20ec1a97070efedf56a93990": {
+          "body": "hi",
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "editedAt": null,
+          "editHistory": [],
+          "editVersion": 0,
+          "fromUid": "A",
+          "id": "pmmsg_c_d1ebf62b20ec1a97070efedf56a93990",
+          "messageId": "pmmsg_c_d1ebf62b20ec1a97070efedf56a93990",
+          "peerRead": false,
+          "peerReadAt": null,
+          "preview": "hi",
+          "readBy": {
+            "A": {
+              "millis": 1797213600000
+            }
+          },
+          "recalledAt": null,
+          "recalledByUid": null,
+          "recipientAvatar": "https://example.test/b.png",
+          "recipientName": "B",
+          "retentionDeleteAfter": {
+            "millis": 1812765600000
+          },
+          "senderAvatar": "https://example.test/a.png",
+          "senderName": "A",
+          "status": "active",
+          "toUid": "B",
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "pmAuditLogs/pmlog_1797213600000_y58y51": {
+          "action": "send",
+          "actorUid": "A",
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "createdAtIso": "2026-12-14T02:00:00.000Z",
+          "messageId": "pmmsg_c_d1ebf62b20ec1a97070efedf56a93990",
+          "result": "success",
+          "retentionDeleteAfter": {
+            "millis": 1812765600000
+          },
+          "source": "cloud_function",
+          "targetUid": "B"
+        },
+        "users/A/pmMeta/rateLimit_2026-12-14": {
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "dateKey": "2026-12-14",
+          "perPeer": {
+            "B": 2
+          },
+          "totalSent": 2,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/A/pmThreads/pm_A_B": {
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageBody": "hi",
+          "lastMessageId": "pmmsg_c_d1ebf62b20ec1a97070efedf56a93990",
+          "lastMessageStatus": "active",
+          "participants": [
+            "A",
+            "B"
+          ],
+          "peerAvatar": "https://example.test/b.png",
+          "peerName": "B",
+          "peerUid": "B",
+          "unreadCount": 1,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/A/pmThreads/pm_A_B/messages/pmmsg_c_d1ebf62b20ec1a97070efedf56a93990": {
+          "body": "hi",
+          "clientMsgId": "abcDEF12_-",
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "direction": "out",
+          "editedAt": null,
+          "editVersion": 0,
+          "fromUid": "A",
+          "id": "pmmsg_c_d1ebf62b20ec1a97070efedf56a93990",
+          "messageId": "pmmsg_c_d1ebf62b20ec1a97070efedf56a93990",
+          "peerRead": false,
+          "peerReadAt": null,
+          "preview": "hi",
+          "read": true,
+          "readAt": {
+            "millis": 1797213600000
+          },
+          "recalledAt": null,
+          "recalledByUid": null,
+          "recipientAvatar": "https://example.test/b.png",
+          "recipientName": "B",
+          "senderAvatar": "https://example.test/a.png",
+          "senderName": "A",
+          "status": "active",
+          "toUid": "B",
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/B/pmMeta/state": {
+          "threadCount": 1,
+          "unreadTotal": 2,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/B/pmThreads/pm_A_B": {
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageBody": "hi",
+          "lastMessageId": "pmmsg_c_d1ebf62b20ec1a97070efedf56a93990",
+          "lastMessageStatus": "active",
+          "participants": [
+            "A",
+            "B"
+          ],
+          "peerAvatar": "https://example.test/a.png",
+          "peerName": "A",
+          "peerUid": "A",
+          "unreadCount": 2,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/B/pmThreads/pm_A_B/messages/pmmsg_c_d1ebf62b20ec1a97070efedf56a93990": {
+          "body": "hi",
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "direction": "in",
+          "editedAt": null,
+          "editVersion": 0,
+          "fromUid": "A",
+          "id": "pmmsg_c_d1ebf62b20ec1a97070efedf56a93990",
+          "messageId": "pmmsg_c_d1ebf62b20ec1a97070efedf56a93990",
+          "peerRead": false,
+          "peerReadAt": null,
+          "preview": "hi",
+          "read": false,
+          "readAt": null,
+          "recalledAt": null,
+          "recalledByUid": null,
+          "recipientAvatar": "https://example.test/b.png",
+          "recipientName": "B",
+          "senderAvatar": "https://example.test/a.png",
+          "senderName": "A",
+          "status": "active",
+          "toUid": "B",
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        }
+      },
+      "writeCount": 9,
+      "commits": 1
+    },
+    {
+      "step": 6,
+      "label": "A→B clientMsgId 同內容重送",
+      "caller": "A",
+      "data": {
+        "toUid": "B",
+        "body": "hi",
+        "clientMsgId": "abcDEF12_-"
+      },
+      "result": {
+        "ok": true,
+        "conversationId": "pm_A_B",
+        "messageId": "pmmsg_c_d1ebf62b20ec1a97070efedf56a93990",
+        "deduped": true
+      },
+      "changed": {},
+      "writeCount": 0,
+      "commits": 1
+    },
+    {
+      "step": 7,
+      "label": "A→B clientMsgId 同 id 不同內容",
+      "caller": "A",
+      "data": {
+        "toUid": "B",
+        "body": "other",
+        "clientMsgId": "abcDEF12_-"
+      },
+      "error": {
+        "code": "failed-precondition",
+        "message": "clientMsgId reused",
+        "details": null
+      },
+      "changed": {},
+      "writeCount": 0,
+      "commits": 0
+    },
+    {
+      "step": 8,
+      "label": "A→B clientMsgId 格式錯誤",
+      "caller": "A",
+      "data": {
+        "toUid": "B",
+        "body": "hi",
+        "clientMsgId": "short"
+      },
+      "error": {
+        "code": "invalid-argument",
+        "message": "invalid clientMsgId",
+        "details": null
+      },
+      "changed": {},
+      "writeCount": 0,
+      "commits": 0
+    },
+    {
+      "step": 9,
+      "label": "B→A 當日額度用完",
+      "caller": "B",
+      "data": {
+        "toUid": "A",
+        "body": "quota"
+      },
+      "error": {
+        "code": "resource-exhausted",
+        "message": "pm rate limit exceeded",
+        "details": null
+      },
+      "changed": {},
+      "writeCount": 0,
+      "commits": 0
+    },
+    {
+      "step": 10,
+      "label": "A→D restricted user",
+      "caller": "A",
+      "data": {
+        "toUid": "D",
+        "body": "hi D"
+      },
+      "error": {
+        "code": "failed-precondition",
+        "message": "restricted user",
+        "details": null
+      },
+      "changed": {},
+      "writeCount": 0,
+      "commits": 0
+    },
+    {
+      "step": 11,
+      "label": "A→E user not found",
+      "caller": "A",
+      "data": {
+        "toUid": "E",
+        "body": "hi E"
+      },
+      "error": {
+        "code": "not-found",
+        "message": "user not found",
+        "details": null
+      },
+      "changed": {},
+      "writeCount": 0,
+      "commits": 0
+    },
+    {
+      "step": 12,
+      "label": "未登入",
+      "caller": null,
+      "data": {
+        "toUid": "B",
+        "body": "hi"
+      },
+      "error": {
+        "code": "unauthenticated",
+        "message": "auth required",
+        "details": null
+      },
+      "changed": {},
+      "writeCount": 0,
+      "commits": 0
+    },
+    {
+      "step": 13,
+      "label": "A→A",
+      "caller": "A",
+      "data": {
+        "toUid": "A",
+        "body": "hi"
+      },
+      "error": {
+        "code": "invalid-argument",
+        "message": "不能傳訊息給自己",
+        "details": null
+      },
+      "changed": {},
+      "writeCount": 0,
+      "commits": 0
+    },
+    {
+      "step": 14,
+      "label": "空內容",
+      "caller": "A",
+      "data": {
+        "toUid": "B",
+        "body": ""
+      },
+      "error": {
+        "code": "invalid-argument",
+        "message": "message body required",
+        "details": null
+      },
+      "changed": {},
+      "writeCount": 0,
+      "commits": 0
+    },
+    {
+      "step": 15,
+      "label": "301 字內容",
+      "caller": "A",
+      "data": {
+        "toUid": "B",
+        "body": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      },
+      "error": {
+        "code": "invalid-argument",
+        "message": "message body too long",
+        "details": null
+      },
+      "changed": {},
+      "writeCount": 0,
+      "commits": 0
+    },
+    {
+      "step": 16,
+      "label": "toUid 格式錯誤",
+      "caller": "A",
+      "data": {
+        "toUid": "bad",
+        "body": "hi"
+      },
+      "error": {
+        "code": "invalid-argument",
+        "message": "toUid invalid",
+        "details": null
+      },
+      "changed": {},
+      "writeCount": 0,
+      "commits": 0
+    },
+    {
+      "step": 17,
+      "label": "allowUserToUserPm 開啟後 B→C 允許",
+      "caller": "B",
+      "data": {
+        "toUid": "C",
+        "body": "hi C again"
+      },
+      "result": {
+        "ok": true,
+        "conversationId": "pm_B_C",
+        "messageId": "pmmsg_1797213600000_ej3za0rb"
+      },
+      "changed": {
+        "pmAuditConversations/pm_B_C": {
+          "conversationId": "pm_B_C",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageId": "pmmsg_1797213600000_ej3za0rb",
+          "participantNames": {
+            "B": "B",
+            "C": "C"
+          },
+          "participants": [
+            "B",
+            "C"
+          ],
+          "retentionDeleteAfter": {
+            "millis": 1812765600000
+          },
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "pmAuditConversations/pm_B_C/messages/pmmsg_1797213600000_ej3za0rb": {
+          "body": "hi C again",
+          "conversationId": "pm_B_C",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "editedAt": null,
+          "editHistory": [],
+          "editVersion": 0,
+          "fromUid": "B",
+          "id": "pmmsg_1797213600000_ej3za0rb",
+          "messageId": "pmmsg_1797213600000_ej3za0rb",
+          "peerRead": false,
+          "peerReadAt": null,
+          "preview": "hi C again",
+          "readBy": {
+            "B": {
+              "millis": 1797213600000
+            }
+          },
+          "recalledAt": null,
+          "recalledByUid": null,
+          "recipientAvatar": "https://example.test/c.png",
+          "recipientName": "C",
+          "retentionDeleteAfter": {
+            "millis": 1812765600000
+          },
+          "senderAvatar": "https://example.test/b.png",
+          "senderName": "B",
+          "status": "active",
+          "toUid": "C",
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "pmAuditLogs/pmlog_1797213600000_9hbthq": {
+          "action": "send",
+          "actorUid": "B",
+          "conversationId": "pm_B_C",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "createdAtIso": "2026-12-14T02:00:00.000Z",
+          "messageId": "pmmsg_1797213600000_ej3za0rb",
+          "result": "success",
+          "retentionDeleteAfter": {
+            "millis": 1812765600000
+          },
+          "source": "cloud_function",
+          "targetUid": "C"
+        },
+        "users/B/pmMeta/rateLimit_2026-12-14": {
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "dateKey": "2026-12-14",
+          "perPeer": {
+            "C": 1
+          },
+          "totalSent": 1,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/B/pmMeta/state": {
+          "threadCount": 2,
+          "unreadTotal": 2,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/B/pmThreads/pm_B_C": {
+          "conversationId": "pm_B_C",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageBody": "hi C again",
+          "lastMessageId": "pmmsg_1797213600000_ej3za0rb",
+          "lastMessageStatus": "active",
+          "participants": [
+            "B",
+            "C"
+          ],
+          "peerAvatar": "https://example.test/c.png",
+          "peerName": "C",
+          "peerUid": "C",
+          "unreadCount": 0,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/B/pmThreads/pm_B_C/messages/pmmsg_1797213600000_ej3za0rb": {
+          "body": "hi C again",
+          "conversationId": "pm_B_C",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "direction": "out",
+          "editedAt": null,
+          "editVersion": 0,
+          "fromUid": "B",
+          "id": "pmmsg_1797213600000_ej3za0rb",
+          "messageId": "pmmsg_1797213600000_ej3za0rb",
+          "peerRead": false,
+          "peerReadAt": null,
+          "preview": "hi C again",
+          "read": true,
+          "readAt": {
+            "millis": 1797213600000
+          },
+          "recalledAt": null,
+          "recalledByUid": null,
+          "recipientAvatar": "https://example.test/c.png",
+          "recipientName": "C",
+          "senderAvatar": "https://example.test/b.png",
+          "senderName": "B",
+          "status": "active",
+          "toUid": "C",
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/C/pmMeta/state": {
+          "threadCount": 2,
+          "unreadTotal": 1,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/C/pmThreads/pm_B_C": {
+          "conversationId": "pm_B_C",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageBody": "hi C again",
+          "lastMessageId": "pmmsg_1797213600000_ej3za0rb",
+          "lastMessageStatus": "active",
+          "participants": [
+            "B",
+            "C"
+          ],
+          "peerAvatar": "https://example.test/b.png",
+          "peerName": "B",
+          "peerUid": "B",
+          "unreadCount": 1,
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        },
+        "users/C/pmThreads/pm_B_C/messages/pmmsg_1797213600000_ej3za0rb": {
+          "body": "hi C again",
+          "conversationId": "pm_B_C",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "direction": "in",
+          "editedAt": null,
+          "editVersion": 0,
+          "fromUid": "B",
+          "id": "pmmsg_1797213600000_ej3za0rb",
+          "messageId": "pmmsg_1797213600000_ej3za0rb",
+          "peerRead": false,
+          "peerReadAt": null,
+          "preview": "hi C again",
+          "read": false,
+          "readAt": null,
+          "recalledAt": null,
+          "recalledByUid": null,
+          "recipientAvatar": "https://example.test/c.png",
+          "recipientName": "C",
+          "senderAvatar": "https://example.test/b.png",
+          "senderName": "B",
+          "status": "active",
+          "toUid": "C",
+          "updatedAt": {
+            "millis": 1797213600000
+          }
+        }
+      },
+      "writeCount": 10,
+      "commits": 1
+    },
+    {
+      "step": 18,
+      "label": "隔日 A→B 新當日額度文件",
+      "caller": "A",
+      "data": {
+        "toUid": "B",
+        "body": "next day"
+      },
+      "result": {
+        "ok": true,
+        "conversationId": "pm_A_B",
+        "messageId": "pmmsg_1797300000000_7b95vdf4"
+      },
+      "changed": {
+        "pmAuditConversations/pm_A_B": {
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797300000000
+          },
+          "lastMessageAt": {
+            "millis": 1797300000000
+          },
+          "lastMessageId": "pmmsg_1797300000000_7b95vdf4",
+          "participantNames": {
+            "A": "A",
+            "B": "B"
+          },
+          "participants": [
+            "A",
+            "B"
+          ],
+          "retentionDeleteAfter": {
+            "millis": 1812852000000
+          },
+          "updatedAt": {
+            "millis": 1797300000000
+          }
+        },
+        "pmAuditConversations/pm_A_B/messages/pmmsg_1797300000000_7b95vdf4": {
+          "body": "next day",
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797300000000
+          },
+          "editedAt": null,
+          "editHistory": [],
+          "editVersion": 0,
+          "fromUid": "A",
+          "id": "pmmsg_1797300000000_7b95vdf4",
+          "messageId": "pmmsg_1797300000000_7b95vdf4",
+          "peerRead": false,
+          "peerReadAt": null,
+          "preview": "next day",
+          "readBy": {
+            "A": {
+              "millis": 1797300000000
+            }
+          },
+          "recalledAt": null,
+          "recalledByUid": null,
+          "recipientAvatar": "https://example.test/b.png",
+          "recipientName": "B",
+          "retentionDeleteAfter": {
+            "millis": 1812852000000
+          },
+          "senderAvatar": "https://example.test/a.png",
+          "senderName": "A",
+          "status": "active",
+          "toUid": "B",
+          "updatedAt": {
+            "millis": 1797300000000
+          }
+        },
+        "pmAuditLogs/pmlog_1797300000000_p18tjz": {
+          "action": "send",
+          "actorUid": "A",
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797300000000
+          },
+          "createdAtIso": "2026-12-15T02:00:00.000Z",
+          "messageId": "pmmsg_1797300000000_7b95vdf4",
+          "result": "success",
+          "retentionDeleteAfter": {
+            "millis": 1812852000000
+          },
+          "source": "cloud_function",
+          "targetUid": "B"
+        },
+        "users/A/pmMeta/rateLimit_2026-12-15": {
+          "createdAt": {
+            "millis": 1797300000000
+          },
+          "dateKey": "2026-12-15",
+          "perPeer": {
+            "B": 1
+          },
+          "totalSent": 1,
+          "updatedAt": {
+            "millis": 1797300000000
+          }
+        },
+        "users/A/pmThreads/pm_A_B": {
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageAt": {
+            "millis": 1797300000000
+          },
+          "lastMessageBody": "next day",
+          "lastMessageId": "pmmsg_1797300000000_7b95vdf4",
+          "lastMessageStatus": "active",
+          "participants": [
+            "A",
+            "B"
+          ],
+          "peerAvatar": "https://example.test/b.png",
+          "peerName": "B",
+          "peerUid": "B",
+          "unreadCount": 1,
+          "updatedAt": {
+            "millis": 1797300000000
+          }
+        },
+        "users/A/pmThreads/pm_A_B/messages/pmmsg_1797300000000_7b95vdf4": {
+          "body": "next day",
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797300000000
+          },
+          "direction": "out",
+          "editedAt": null,
+          "editVersion": 0,
+          "fromUid": "A",
+          "id": "pmmsg_1797300000000_7b95vdf4",
+          "messageId": "pmmsg_1797300000000_7b95vdf4",
+          "peerRead": false,
+          "peerReadAt": null,
+          "preview": "next day",
+          "read": true,
+          "readAt": {
+            "millis": 1797300000000
+          },
+          "recalledAt": null,
+          "recalledByUid": null,
+          "recipientAvatar": "https://example.test/b.png",
+          "recipientName": "B",
+          "senderAvatar": "https://example.test/a.png",
+          "senderName": "A",
+          "status": "active",
+          "toUid": "B",
+          "updatedAt": {
+            "millis": 1797300000000
+          }
+        },
+        "users/B/pmMeta/state": {
+          "threadCount": 2,
+          "unreadTotal": 3,
+          "updatedAt": {
+            "millis": 1797300000000
+          }
+        },
+        "users/B/pmThreads/pm_A_B": {
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797213600000
+          },
+          "lastMessageAt": {
+            "millis": 1797300000000
+          },
+          "lastMessageBody": "next day",
+          "lastMessageId": "pmmsg_1797300000000_7b95vdf4",
+          "lastMessageStatus": "active",
+          "participants": [
+            "A",
+            "B"
+          ],
+          "peerAvatar": "https://example.test/a.png",
+          "peerName": "A",
+          "peerUid": "A",
+          "unreadCount": 3,
+          "updatedAt": {
+            "millis": 1797300000000
+          }
+        },
+        "users/B/pmThreads/pm_A_B/messages/pmmsg_1797300000000_7b95vdf4": {
+          "body": "next day",
+          "conversationId": "pm_A_B",
+          "createdAt": {
+            "millis": 1797300000000
+          },
+          "direction": "in",
+          "editedAt": null,
+          "editVersion": 0,
+          "fromUid": "A",
+          "id": "pmmsg_1797300000000_7b95vdf4",
+          "messageId": "pmmsg_1797300000000_7b95vdf4",
+          "peerRead": false,
+          "peerReadAt": null,
+          "preview": "next day",
+          "read": false,
+          "readAt": null,
+          "recalledAt": null,
+          "recalledByUid": null,
+          "recipientAvatar": "https://example.test/b.png",
+          "recipientName": "B",
+          "senderAvatar": "https://example.test/a.png",
+          "senderName": "A",
+          "status": "active",
+          "toUid": "B",
+          "updatedAt": {
+            "millis": 1797300000000
+          }
+        }
+      },
+      "writeCount": 9,
+      "commits": 1
+    }
+  ]
+}
