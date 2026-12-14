@@ -146,7 +146,7 @@ describe("reviewer demo scripts 原始碼釘住", () => {
   });
 
   test("指定檔案不含 0098", () => {
-    for (const name of [...NEW_SCRIPTS, "lib.js", "provision.js"]) {
+    for (const name of [...NEW_SCRIPTS, "lib.js", "provision.js", "teardown-reviewer-account.js"]) {
       expect(readScript(name)).not.toContain("0098");
     }
   });
@@ -170,12 +170,16 @@ describe("reviewer demo scripts 原始碼釘住", () => {
   });
 
   test("腳本都有範圍、rollback、dry-run 字樣且不碰密碼", () => {
-    for (const name of [...NEW_SCRIPTS, "provision.js"]) {
+    for (const name of [...NEW_SCRIPTS, "provision.js", "teardown-reviewer-account.js"]) {
       const source = readScript(name);
       expect(source).toContain("範圍上限：");
       expect(source).toContain("rollback：");
       expect(source).toContain("DRY-RUN：未寫入");
       expect(source).not.toMatch(/secretmanager|accessSecretVersion|\.value\(\)|password\s*[:=]/i);
     }
+    const teardownSource = readScript("teardown-reviewer-account.js");
+    expect(teardownSource).not.toContain("disabled: true");
+    expect(teardownSource).not.toContain("updateUser(");
+    expect(teardownSource).not.toContain('collection("events")');
   });
 });

@@ -11,12 +11,13 @@
 | `roll-demo-event.js` | 把示範活動日期滾動到約一年後的台北 10:00～12:00，只改 `date`、`startTimestamp`、`endTimestamp`、`updatedAt` |
 | `reset-demo-event.js` | 重置示範活動：刪取消／移除的報名、無效的報名鎖、取消／移除的活動紀錄與全部留言樹，並把 `viewCount` 歸零；保留未取消的報名，只能指定示範活動 |
 | `teardown-demo-event.js` | 拆除示範活動：`--stage event` 先刪活動與子集合（有 `attendanceRecords` 就停），等觸發器跑完後再 `--stage stats` 刪兩筆統計 |
+| `teardown-reviewer-account.js` | 刪 `reviewerLogin/config`、`users/U0…0091`、該帳號的每日限流文件與 Auth 使用者；審查通道未關、示範活動未拆、示範主辦有帳號時停；`changeWatchEntries`、統計只列不刪；稽核不刪 |
 
 ## 示範活動
 
 - 示範主辦 uid 不建 users 文件也不建 Auth 使用者，`provision` 與拆除都會檢查。
 - 重置只能動示範活動這一個路徑。
-- 拆除順序：`revoke.js` → `teardown --stage event` → 等觸發器 → `--stage stats`。
+- 拆除順序：`revoke.js` → `teardown --stage event` → 等觸發器 → `--stage stats` → `teardown-reviewer-account.js`。
 
 ## 密碼
 

@@ -14,7 +14,7 @@ const path = require("path");
 const FUNCTIONS_DIR = path.resolve(__dirname, "..", "..", "functions");
 const fromFunctions = (id) => require(require.resolve(id, { paths: [FUNCTIONS_DIR] }));
 const { initializeApp, deleteApp } = fromFunctions("firebase-admin/app");
-const { getFirestore, FieldValue, Timestamp } = fromFunctions("firebase-admin/firestore");
+const { getFirestore, FieldValue, Timestamp, FieldPath } = fromFunctions("firebase-admin/firestore");
 
 const HOST = require("../../functions/qa-test-mode-core").REVIEWER_DEMO_HOST_UID;
 const { REVIEWER_DEMO_EVENT_PATH } = require("../../functions/reviewer-demo-event");
@@ -24,6 +24,7 @@ const provisionDemo = require("../../scripts/reviewer-login/provision-demo-event
 const rollDemo = require("../../scripts/reviewer-login/roll-demo-event");
 const resetDemo = require("../../scripts/reviewer-login/reset-demo-event");
 const teardownDemo = require("../../scripts/reviewer-login/teardown-demo-event");
+const teardownAccount = require("../../scripts/reviewer-login/teardown-reviewer-account");
 
 const EMULATOR_HOST = process.env.FIRESTORE_EMULATOR_HOST || "";
 const PROJECT_ID = process.env.GCLOUD_PROJECT || process.env.GOOGLE_CLOUD_PROJECT || "demo-reviewer-demo";
@@ -50,6 +51,28 @@ function fakeAuth(existing = []) {
   };
 }
 
+function fakeAuthWithDelete(existing = []) {
+  const set = new Set(existing);
+  return {
+    deleted: [],
+    async getUser(uid) {
+      if (set.has(uid)) return { uid };
+      const err = new Error("no user");
+      err.code = "auth/user-not-found";
+      throw err;
+    },
+    async deleteUser(uid) {
+      if (!set.has(uid)) {
+        const e = new Error("no user");
+        e.code = "auth/user-not-found";
+        throw e;
+      }
+      set.delete(uid);
+      this.deleted.push(uid);
+    },
+  };
+}
+
 function makeLog() {
   const logs = [];
   return {
@@ -65,6 +88,8 @@ async function clearAll() {
     "reviewerLogin",
     "userAttendanceStats",
     "userAttendanceStatsQueue",
+    "reviewerLoginThrottle",
+    "changeWatchByDay",
   ]) {
     await db.recursiveDelete(db.collection(name));
   }
@@ -115,6 +140,116 @@ beforeAll(() => {
   if (!PROJECT_ID.startsWith("demo-")) throw new Error("project 必須是 demo- 開頭");
   app = initializeApp({ projectId: PROJECT_ID }, "reviewer-demo-scripts-emulator");
   db = getFirestore(app);
+});
+
+describe("teardown-reviewer-account", () => {
+  async function seedBaseline() {
+    await db.doc("reviewerLogin/config").set({
+      enabled: false,
+      accounts: {
+        reviewer: { uid: REVIEWER_UID, enabled: true },
+      },
+    });
+    await db.doc("users/" + REVIEWER_UID).set({
+      uid: REVIEWER_UID,
+      role: "reviewer",
+      displayName: "Demo Reviewer",
+    });
+    await db.doc("reviewerLoginThrottle/daily_reviewer_20261214").set({ count: 1 });
+    await db.doc("reviewerLoginThrottle/daily_reviewer_20261215").set({ count: 1 });
+    await db.doc("reviewerLoginThrottle/ip_abc").set({ count: 1 });
+    await db.doc("reviewerLoginThrottle/global").set({ count: 1 });
+    await db.doc("reviewerLoginThrottle/daily_other_20261214").set({ count: 1 });
+    // Opus 審後補：名稱以 reviewer_ 開頭的其他帳號不得被一起刪
+    await db.doc("reviewerLoginThrottle/daily_reviewer_x_20261214").set({ count: 1 });
+    await db.doc("changeWatchByDay/20261214/changeWatchEntries/w1").set({
+      documentId: REVIEWER_UID,
+    });
+  }
+
+  beforeEach(async () => {
+    await clearAll();
+    await seedBaseline();
+  });
+
+  test("DRY-RUN 回 planned 且不刪", async () => {
+    const auth = fakeAuthWithDelete([REVIEWER_UID]);
+    const { logs, log } = makeLog();
+    const result = await teardownAccount.run({ db, auth, FieldPath, target: DRY, log });
+    expect(result.action).toBe("planned");
+    expect(result.counts).toEqual({ config: 1, user: 1, throttle: 2, authUser: 1 });
+    expect((await db.doc("reviewerLogin/config").get()).exists).toBe(true);
+    expect((await db.doc("users/" + REVIEWER_UID).get()).exists).toBe(true);
+    expect((await db.doc("reviewerLoginThrottle/daily_reviewer_20261214").get()).exists).toBe(true);
+    expect((await db.doc("reviewerLoginThrottle/daily_reviewer_20261215").get()).exists).toBe(true);
+    expect(auth.deleted).toEqual([]);
+    const output = logs.join("\n");
+    expect(output).toContain("範圍上限：");
+    expect(output).toContain("rollback：");
+    expect(output).toContain("DRY-RUN：未寫入");
+    expect(output).toContain("changeWatchEntries");
+    expect(result.residuals).toContain("changeWatchEntries:1");
+  });
+
+  test("WRITE 刪 config、users、兩筆每日限流、Auth", async () => {
+    const auth = fakeAuthWithDelete([REVIEWER_UID]);
+    const result = await teardownAccount.run({ db, auth, FieldPath, target: W, log: () => {} });
+    expect(result.action).toBe("deleted");
+    expect(result.counts).toEqual({ config: 1, user: 1, throttle: 2, authUser: 1 });
+    expect((await db.doc("reviewerLogin/config").get()).exists).toBe(false);
+    expect((await db.doc("users/" + REVIEWER_UID).get()).exists).toBe(false);
+    expect((await db.doc("reviewerLoginThrottle/daily_reviewer_20261214").get()).exists).toBe(false);
+    expect((await db.doc("reviewerLoginThrottle/daily_reviewer_20261215").get()).exists).toBe(false);
+    expect((await db.doc("reviewerLoginThrottle/ip_abc").get()).exists).toBe(true);
+    expect((await db.doc("reviewerLoginThrottle/global").get()).exists).toBe(true);
+    expect((await db.doc("reviewerLoginThrottle/daily_other_20261214").get()).exists).toBe(true);
+    expect((await db.doc("reviewerLoginThrottle/daily_reviewer_x_20261214").get()).exists).toBe(true);
+    expect((await db.doc("changeWatchByDay/20261214/changeWatchEntries/w1").get()).exists).toBe(true);
+    expect(auth.deleted).toEqual([REVIEWER_UID]);
+
+    const result2 = await teardownAccount.run({ db, auth, FieldPath, target: W, log: () => {} });
+    expect(result2.counts).toEqual({ config: 0, user: 0, throttle: 0, authUser: 0 });
+  });
+
+  test("config enabled: true 拒絕", async () => {
+    await db.doc("reviewerLogin/config").set({
+      enabled: true,
+      accounts: { reviewer: { uid: REVIEWER_UID, enabled: true } },
+    });
+    const auth = fakeAuthWithDelete([REVIEWER_UID]);
+    await expect(teardownAccount.run({ db, auth, FieldPath, target: W, log: () => {} }))
+      .rejects.toThrow(/revoke\.js/);
+    expect((await db.doc("reviewerLogin/config").get()).exists).toBe(true);
+    expect((await db.doc("users/" + REVIEWER_UID).get()).exists).toBe(true);
+    expect(auth.deleted).toEqual([]);
+  });
+
+  test("示範活動存在時拒絕", async () => {
+    await provisionDemo.run({ db, auth: fakeAuth(), FieldValue, target: W, log: () => {} });
+    const auth = fakeAuthWithDelete([REVIEWER_UID]);
+    await expect(teardownAccount.run({ db, auth, FieldPath, target: W, log: () => {} }))
+      .rejects.toThrow(/teardown-demo-event/);
+    expect((await db.doc("users/" + REVIEWER_UID).get()).exists).toBe(true);
+    expect(auth.deleted).toEqual([]);
+  });
+
+  test("示範主辦有 users 文件時拒絕", async () => {
+    await db.doc("users/" + HOST).set({ uid: HOST });
+    const auth = fakeAuthWithDelete([REVIEWER_UID]);
+    await expect(teardownAccount.run({ db, auth, FieldPath, target: W, log: () => {} }))
+      .rejects.toThrow(/示範主辦不得/);
+    expect((await db.doc("users/" + REVIEWER_UID).get()).exists).toBe(true);
+    expect(auth.deleted).toEqual([]);
+  });
+
+  test("users 不是審查帳號時拒絕", async () => {
+    await db.doc("users/" + REVIEWER_UID).set({ uid: REVIEWER_UID, role: "user" });
+    const auth = fakeAuthWithDelete([REVIEWER_UID]);
+    await expect(teardownAccount.run({ db, auth, FieldPath, target: W, log: () => {} }))
+      .rejects.toThrow(/不是審查帳號/);
+    expect((await db.doc("reviewerLogin/config").get()).exists).toBe(true);
+    expect(auth.deleted).toEqual([]);
+  });
 });
 
 afterAll(async () => {
