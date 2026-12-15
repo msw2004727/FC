@@ -18621,7 +18621,7 @@ exports.repairActivityRecordsManual = onCall(
 );
 
 exports.runUidHealthCheck = onCall(
-  { region: "asia-east1", timeoutSeconds: 300, memory: "512MiB" },
+  { region: "asia-east1", timeoutSeconds: 300, memory: "512MiB", secrets: [DATA_SYNC_SETTINGS_PASSWORD] },
   async (request) => {
     if (!request.auth) throw new HttpsError("unauthenticated", "auth required");
     const access = await getCallerAccessContext(request);
@@ -18659,7 +18659,7 @@ exports.runUidHealthCheck = onCall(
 );
 
 exports.repairCompanionAttendanceRecords = onCall(
-  { region: "asia-east1", timeoutSeconds: 300, memory: "512MiB" },
+  { region: "asia-east1", timeoutSeconds: 300, memory: "512MiB", secrets: [DATA_SYNC_SETTINGS_PASSWORD] },
   async (request) => {
     if (!request.auth) throw new HttpsError("unauthenticated", "auth required");
     const access = await getCallerAccessContext(request);
@@ -18925,7 +18925,7 @@ exports.calcNoShowCounts = onSchedule(
 );
 
 exports.calcNoShowCountsManual = onCall(
-  { region: "asia-east1", timeoutSeconds: 120 },
+  { region: "asia-east1", timeoutSeconds: 120, secrets: [DATA_SYNC_SETTINGS_PASSWORD] },
   async (request) => {
     if (!request.auth) throw new HttpsError("unauthenticated", "未登入");
     const access = await getCallerAccessContext(request);
