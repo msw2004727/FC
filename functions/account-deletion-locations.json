@@ -3345,7 +3345,7 @@
       "id": "main.migration-backups",
       "db": "main",
       "path": "_migrationBackups.callerUid",
-      "action": "auto_expire",
+      "action": "delete_owned_docs",
       "basis": "owner_decision",
       "decisionRef": null,
       "rules": [],
@@ -3361,7 +3361,7 @@
           }
         ]
       },
-      "note": "Rules 外；D1；repo 未見 TTL，待另案"
+      "note": "Rules 外；W9（§3.1832）：本人操作的備份整份刪（頂層單欄自動索引）；別人備份 changes[] 內含本人舊／新 uid 無法按人查，整集合處置另裁"
     },
     {
       "id": "main.reg-dedupe",

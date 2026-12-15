@@ -251,3 +251,36 @@ describe("W9 main.user-permission-grant-audit：對象側刪除、操作者側�
     expect(byStep.delete_uid_keyed).toContain("main.user-permission-grant-audit");
   });
 });
+describe("W9 main.migration-backups：本人操作的備份刪除", () => {
+  const table = loadLocationTable();
+
+  test("位置表：delete_owned_docs、callerUid 單一集合查詢，由刪除處理函式認領，排在 delete_in_shared", () => {
+    const entry = table.entries.find((e) => e.id === "main.migration-backups");
+    expect(entry.action).toBe("delete_owned_docs");
+    expect(entry.query).toEqual({
+      kind: "query", collection: "_migrationBackups", group: false,
+      where: [{ field: "callerUid", op: "==", value: "{uid}" }],
+    });
+    expect(del.canHandleDelete(entry)).toBe(true);
+    expect(ref.canHandleRef(entry)).toBe(false);
+    const { buildExecutionLocations } = require("../../functions/account-deletion-phases");
+    expect(buildExecutionLocations(table).delete_in_shared).toContain("main.migration-backups");
+  });
+
+  test("只刪本人操作的；別人操作（changes 內含本人 uid）與相近 uid 保留；重跑零寫", async () => {
+    const db = createFakeFirestore({
+      "_migrationBackups/m1": { callerUid: UID, changes: [{ oldUid: "x", newUid: "y" }] },
+      "_migrationBackups/m2": { callerUid: UID },
+      "_migrationBackups/m3": { callerUid: BOB, changes: [{ oldUid: UID, newUid: "z" }] },
+      "_migrationBackups/m4": { callerUid: NEAR },
+    });
+    const res = await runDelete(db, table, "main.migration-backups");
+    expect(res).toMatchObject({ done: true, writes: 2 });
+    const dump = db.dump();
+    expect(dump["_migrationBackups/m1"]).toBeUndefined();
+    expect(dump["_migrationBackups/m2"]).toBeUndefined();
+    expect(dump["_migrationBackups/m3"]).toEqual({ callerUid: BOB, changes: [{ oldUid: UID, newUid: "z" }] });
+    expect(dump["_migrationBackups/m4"]).toEqual({ callerUid: NEAR });
+    expect((await runDelete(db, table, "main.migration-backups")).writes).toBe(0);
+  });
+});
