@@ -28,6 +28,8 @@ const PM_GROUP_DAILY_SEND = 300;
 const PM_GROUP_DAILY_CREATE = 5;
 const PM_GROUP_DAILY_ADD = 50;
 const PM_GROUP_DAILY_RENAME = 20;
+// 3b3c（顧問 §3.1870）：建群／加人被回 CANNOT_JOIN 的每日次數上限；達到後當天建群與加人一律回 RATE 錯誤。
+const PM_GROUP_DAILY_REJECTED = 20;
 const PM_DAILY_REACTIONS = 500;
 const PM_GROUP_PURGE_DAYS = 180;
 const PM_GROUP_PURGE_MS = PM_GROUP_PURGE_DAYS * 24 * 60 * 60 * 1000;
@@ -194,6 +196,14 @@ function cannotJoinError(deps) {
   return toHttpsError(deps, "failed-precondition", "無法加入", { code: "CANNOT_JOIN" });
 }
 
+function isCannotJoin(err) {
+  return !!(err && err.details && err.details.code === "CANNOT_JOIN");
+}
+
+function rejectedLimitReached(rateData) {
+  return Number(rateData.groupRejected || 0) >= PM_GROUP_DAILY_REJECTED;
+}
+
 function getMillis(ts) {
   if (!ts) return 0;
   if (typeof ts.toMillis === "function") return ts.toMillis();
@@ -256,6 +266,8 @@ function createPmGroupActionHandler(deps) {
     let callerUid = "";
     let gidHash = "";
     let parsedAction = "";
+    let rejectDateKey = "";
+    let rejectNowTs = null;
     try {
       const parsed = parseRequest(deps, request, allowed);
       callerUid = parsed.callerUid;
@@ -264,6 +276,8 @@ function createPmGroupActionHandler(deps) {
       const now = new Date();
       const nowTs = nowTimestamp(deps, now);
       const dateKey = deps.pmTaipeiDateKey(now);
+      rejectDateKey = dateKey;
+      rejectNowTs = nowTs;
 
       const result = await db.runTransaction(async (tx) => {
         const get = (ref) => tx.get(ref);
@@ -316,7 +330,7 @@ function createPmGroupActionHandler(deps) {
           }
           const callerRateSnap = await get(rateRef(db, callerUid, dateKey));
           const callerRate = getData(callerRateSnap);
-          if (Number(callerRate.groupCreated || 0) >= PM_GROUP_DAILY_CREATE) {
+          if (Number(callerRate.groupCreated || 0) >= PM_GROUP_DAILY_CREATE || rejectedLimitReached(callerRate)) {
             throw toHttpsError(deps, "resource-exhausted", "今天建立群組次數已達上限", { code: "RATE_CREATE" });
           }
 
@@ -865,6 +879,9 @@ function createPmGroupActionHandler(deps) {
           const callerGraph = getData(callerGraphSnap);
           const callerRateSnap = await get(rateRef(db, callerUid, dateKey));
           const callerRate = getData(callerRateSnap);
+          if (rejectedLimitReached(callerRate)) {
+            throw toHttpsError(deps, "resource-exhausted", "今天邀請成員次數已達上限", { code: "RATE_ADD" });
+          }
 
           const existingMemberUids = Array.isArray(group.memberUids) ? group.memberUids : [];
           // 只算「不在群內且是好友」的人；非好友稍後整筆回 CANNOT_JOIN，不佔名額（PM 終審 P3-1）。
@@ -1186,7 +1203,23 @@ function createPmGroupActionHandler(deps) {
       await runAudits(deps, result.audits);
       return result.response;
     } catch (err) {
-      if (err instanceof deps.HttpsError) throw err;
+      if (err instanceof deps.HttpsError) {
+        // 3b3c（顧問 §3.1870）：交易已結束、確定回 CANNOT_JOIN 後才記一筆拒絕次數；記錄失敗只寫日誌，不改變回應。
+        if (isCannotJoin(err) && rejectDateKey) {
+          try {
+            await rateRef(db, callerUid, rejectDateKey).set({
+              dateKey: rejectDateKey,
+              groupRejected: FieldValue.increment(1),
+              updatedAt: rejectNowTs,
+            }, { merge: true });
+          } catch (countErr) {
+            safeLog(deps, "warn", "[pmGroupAction] reject count failed", {
+              uid: idHash(callerUid), action: parsedAction, error: String((countErr && countErr.message) || countErr).slice(0, 80),
+            });
+          }
+        }
+        throw err;
+      }
       const fields = { uid: idHash(callerUid), gid: gidHash, action: parsedAction, error: String((err && err.message) || err).slice(0, 120) };
       if (err && err.code === "invalid-argument") {
         safeLog(deps, "warn", "[pmGroupAction] invalid input", fields);

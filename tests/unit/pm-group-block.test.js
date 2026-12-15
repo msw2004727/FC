@@ -404,7 +404,10 @@ describe("群組成員彼此封鎖檢查（3b3c 方案 A）", () => {
       expect(error).toEqual(CANNOT_JOIN);
       expect(mentionsAnyUid(error, [owner, b, c, d])).toBe(false);
       expect(db.paths("pmGroups/")).toEqual([]);
-      expect(db.paths(`users/${owner}/pmMeta/`)).toEqual([]);
+      // 只多一筆拒絕計數（§3.1870），沒有其他寫入。
+      const rateKey = `users/${owner}/pmMeta/rateLimit_${pmTaipeiDateKey(new Date())}`;
+      expect(db.paths(`users/${owner}/pmMeta/`)).toEqual([rateKey]);
+      expect(db.data(rateKey).groupRejected).toBe(1);
     }
   );
 
@@ -532,6 +535,80 @@ describe("群組成員彼此封鎖檢查（3b3c 方案 A）", () => {
     expect(db.data(groupPath(gid)).memberUids).toEqual([owner, e1, e2, b]);
     expect(readPaths).not.toContain(`blockEdges/${e1}__${e2}`);
     expect(readPaths).not.toContain(`blockEdges/${e2}__${e1}`);
+  });
+});
+
+describe("CANNOT_JOIN 每日次數上限（3b3c §3.1870）", () => {
+  const rateKey = (u) => `users/${u}/pmMeta/rateLimit_${pmTaipeiDateKey(new Date())}`;
+  const edge = (blocker, blocked) => ({ blockerUid: blocker, blockedUid: blocked, createdAt: 0 });
+
+  test("前 20 次回 CANNOT_JOIN 並計數；第 21 次起建群與加人都回 RATE 錯誤（即使本來會成功）", async () => {
+    const owner = uid(1);
+    const b = uid(2);
+    const c = uid(3);
+    const d = uid(4);
+    const seed = seedGroupBase({ owner, members: [b, c, d] });
+    seed[`blockEdges/${b}__${c}`] = edge(b, c);
+    const { handler, db } = setup(seed);
+    const gid = await createGroup(handler, owner, [d], { clientOpId: "op_ok000001" });
+    for (let i = 1; i <= 20; i += 1) {
+      const err = await captureError(createGroup(handler, owner, [b, c], { clientOpId: clientId("op_rj", i) }));
+      expect(err.details).toEqual({ code: "CANNOT_JOIN" });
+      expect(db.data(rateKey(owner)).groupRejected).toBe(i);
+    }
+    const create21 = await captureError(createGroup(handler, owner, [b], { clientOpId: "op_ok000002" }));
+    expect(create21.code).toBe("resource-exhausted");
+    expect(create21.details).toEqual({ code: "RATE_CREATE" });
+    const add21 = await captureError(handler(req(owner, { action: "addMembers", groupId: gid, memberUids: [b] })));
+    expect(add21.code).toBe("resource-exhausted");
+    expect(add21.details).toEqual({ code: "RATE_ADD" });
+    expect(db.data(rateKey(owner)).groupRejected).toBe(20);
+    expect(db.data(rateKey(owner)).groupCreated).toBe(1);
+    expect(db.data(groupPath(gid)).memberUids).toEqual([owner, d]);
+  });
+
+  test("成功的建群與加人不計入拒絕次數", async () => {
+    const owner = uid(1);
+    const b = uid(2);
+    const c = uid(3);
+    const seed = seedGroupBase({ owner, members: [b, c] });
+    const { handler, db } = setup(seed);
+    const gid = await createGroup(handler, owner, [b]);
+    await handler(req(owner, { action: "addMembers", groupId: gid, memberUids: [c] }));
+    const rate = db.data(rateKey(owner));
+    expect(rate.groupCreated).toBe(1);
+    expect(rate.groupAdded).toBe(1);
+    expect(rate.groupRejected).toBeUndefined();
+  });
+
+  test("其他錯誤（例如人數上限）不計入拒絕次數", async () => {
+    const owner = uid(1);
+    const many = [];
+    for (let i = 0; i < 20; i += 1) many.push(uid(10 + i));
+    const { handler, db } = setup(seedGroupBase({ owner, members: many }));
+    const err = await captureError(createGroup(handler, owner, many));
+    expect(err.details).toEqual({ code: "GROUP_FULL" });
+    expect(db.data(rateKey(owner))).toBeUndefined();
+  });
+
+  test("計數寫入失敗仍回 CANNOT_JOIN，只記一筆警告", async () => {
+    const owner = uid(1);
+    const b = uid(2);
+    const c = uid(3);
+    const seed = seedGroupBase({ owner, members: [b, c] });
+    seed[`blockEdges/${c}__${b}`] = edge(c, b);
+    const { handler, db, logger } = setup(seed);
+    const proto = Object.getPrototypeOf(db.doc(rateKey(owner)));
+    const spy = jest.spyOn(proto, "set").mockRejectedValueOnce(new Error("write down"));
+    try {
+      const err = await captureError(createGroup(handler, owner, [b, c]));
+      expect(err).toEqual({ code: "failed-precondition", message: "無法加入", details: { code: "CANNOT_JOIN" } });
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(logger.warn).toHaveBeenCalledWith("[pmGroupAction] reject count failed", expect.any(Object));
+      expect(db.data(rateKey(owner))).toBeUndefined();
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
 
