@@ -4597,14 +4597,14 @@
       "id": "main.ops-monitor",
       "db": "main",
       "path": "opsMonitorState／opsMonitorConfig",
-      "action": "auto_expire",
+      "action": "remove_reference",
       "basis": "auto",
       "decisionRef": null,
       "rules": [],
       "query": {
         "kind": "uncounted"
       },
-      "note": "3a W3 查證：opsMonitorState.recentErrors[].uid 是最近一個監看視窗的錯誤樣本，每次檢查整欄重寫（functions/index.js recentErrors: errors.slice(0, 10)），自然汰換；config.smokeUid 是站方設定的測試帳號；opsMonitorConfig 無程式寫入"
+      "note": "W9（§3.1832）：固定三份文件；recentErrors 拿掉本人樣本、smokeUid 與狀態文件 config.smokeUid 是本人就清空並記 warn（監看帳號需重設）；排在 main.error-logs 之後"
     },
     {
       "id": "storage.identity-avatar",

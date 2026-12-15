@@ -281,7 +281,7 @@ describe("來源依賴先後建表檢查（§3.1818 第 1 項、§3.1822）", ()
     return order;
   };
 
-  test("已知五條依賴都在表上，且真位置表的執行順序 before 都早於 after", () => {
+  test("已知六條依賴都在表上，且真位置表的執行順序 before 都早於 after", () => {
     assert.deepEqual(
       LOCATION_SEQUENCE_CONSTRAINTS.map((r) => [r.before, [...r.after]]),
       [
@@ -290,6 +290,7 @@ describe("來源依賴先後建表檢查（§3.1818 第 1 項、§3.1822）", ()
         ["main.events.team-reservation-summaries", ["main.events.team-reservations"]],
         ["main.comments.recent-likers", ["main.likes"]],
         ["main.users.pm-thread-messages", ["main.users.pm-threads"]],
+        ["main.error-logs", ["main.ops-monitor"]], // W9 §3.1832
       ]
     );
     assert.ok(Object.isFrozen(LOCATION_SEQUENCE_CONSTRAINTS));
@@ -309,6 +310,7 @@ describe("來源依賴先後建表檢查（§3.1818 第 1 項、§3.1822）", ()
     ["保留名額摘要 → team-reservations", "main.events.team-reservation-summaries", "delete_user_doc"],
     ["recentLikers → 刪讚", "main.comments.recent-likers", "delete_user_doc"],
     ["私訊訊息 → 會話文件", "main.users.pm-thread-messages", "delete_user_doc"],
+    ["本人錯誤紀錄 → 監看樣本", "main.error-logs", "delete_user_doc"],
   ];
   for (const [label, beforeId, laterStep] of moveCases) {
     test(`順序錯就丟錯：${label}`, () => {

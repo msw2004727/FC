@@ -1259,6 +1259,40 @@ function transformManualIfAny() {
   return { manual: "unverified_writer_rows" };
 }
 
+// W9（顧問 §3.1832 第 5 題）：監看帳號 smokeUid 是本人時清空，處理函式回報這個 notice，由執行框架記 warn（不含 uid）
+const OPS_MONITOR_SMOKE_RESET_NOTICE = "ops_monitor_smoke_reset";
+
+// 監看狀態與設定固定三份文件（functions/index.js opsMonitorState／opsMonitorConfig；免索引）。
+// 設定文件排最後：notice 只會在這一輪內產生並回報。
+const OPS_MONITOR_DOC_PATHS = Object.freeze([
+  "opsMonitorState/registrationCallableHealth",
+  "opsMonitorState/registrationSyntheticSmoke",
+  "opsMonitorConfig/registrationSyntheticSmoke",
+]);
+
+// recentErrors 拿掉 uid＝本人的樣本（樣本 id 指向已刪的 errorLogs）；頂層 smokeUid 與狀態文件 config.smokeUid 是本人就清空
+function transformOpsMonitor(data, env) {
+  const d = data || {};
+  const patch = {};
+  let notice = null;
+  if (Array.isArray(d.recentErrors)) {
+    const kept = d.recentErrors.filter(
+      (item) => !(isPlainObject(item) && item.uid === env.uid)
+    );
+    if (kept.length !== d.recentErrors.length) patch.recentErrors = kept;
+  }
+  if (d.smokeUid === env.uid) {
+    patch.smokeUid = "";
+    notice = OPS_MONITOR_SMOKE_RESET_NOTICE;
+  }
+  if (isPlainObject(d.config) && d.config.smokeUid === env.uid) {
+    patch.config = { ...d.config, smokeUid: "" };
+    notice = OPS_MONITOR_SMOKE_RESET_NOTICE;
+  }
+  if (Object.keys(patch).length === 0) return { skip: true };
+  return notice ? { patch, notice } : { patch };
+}
+
 function childrenMessagesToPeer(sourceKeyInfo, uid) {
   return {
     collectionRef: sourceKeyInfo.ref.collection("messages"),
@@ -1601,6 +1635,12 @@ const REF_LOCATIONS = Object.freeze({
     clears: false,
     transform: transformManualIfAny,
   }),
+  // W9：固定文件（不走查詢）；每份一筆交易重讀，重跑冪等
+  "main.ops-monitor": Object.freeze({
+    source: "fixed-docs",
+    docs: OPS_MONITOR_DOC_PATHS,
+    transform: transformOpsMonitor,
+  }),
 });
 
 function canHandleRef(entry) {
@@ -1757,6 +1797,46 @@ function createRefLocationHandler(deps) {
     }
   }
 
+  // 固定文件位置（W9 main.ops-monitor）：份數固定且少，開頭檢查一次預算後逐份交易重讀、改寫，一輪做完；
+  // 中途不切輪，transform 回報的 notice 才不會因續跑而遺失。
+  async function runFixedDocs(config, uid, ctx) {
+    const limits = ctx.limits || {};
+    const maxReads = typeof limits.maxReads === "number" ? limits.maxReads : 0;
+    const maxWrites = typeof limits.maxWrites === "number" ? limits.maxWrites : 0;
+    if (
+      now() + REF_PAGE_RESERVE_MS >= ctx.deadlineMs ||
+      maxReads < config.docs.length ||
+      maxWrites < config.docs.length
+    ) {
+      return { done: false, reads: 0, writes: 0, scanCursor: null };
+    }
+    let reads = 0;
+    let writes = 0;
+    let notice = null;
+    for (const docPath of config.docs) {
+      const targetRef = db.doc(docPath);
+      let txReads = 0;
+      const out = await db.runTransaction(async (tx) => {
+        txReads = 0;
+        const snap = await tx.get(targetRef);
+        txReads += 1;
+        if (!snap || snap.exists !== true) return { patched: false };
+        const t = config.transform(snap.data() || {}, { uid, P }, docPath);
+        if (!t || !t.patch) return { patched: false };
+        tx.update(targetRef, t.patch);
+        return { patched: true, notice: t.notice || null };
+      });
+      reads += txReads;
+      if (out.patched) {
+        writes += 1;
+        if (out.notice) notice = out.notice;
+      }
+    }
+    const result = { done: true, reads, writes };
+    if (notice) result.notice = notice;
+    return result;
+  }
+
   async function runHandle(ctx) {
     if (!ctx || typeof ctx !== "object") throw makeError("invalid_uid");
     if (!isValidUid(ctx.uid)) throw makeError("invalid_uid");
@@ -1772,6 +1852,10 @@ function createRefLocationHandler(deps) {
     const uid = ctx.uid;
     const seed = ctx.seed;
     const locationId = ctx.locationId;
+
+    if (config.source === "fixed-docs") {
+      return runFixedDocs(config, uid, ctx);
+    }
 
     let cursor = normalizeCursor(ctx.scanCursor);
     let querySpecs = [];
@@ -2544,6 +2628,9 @@ module.exports = {
   transformCallerUid,
   transformCheckedInBy,
   transformManualIfAny,
+  transformOpsMonitor,
+  OPS_MONITOR_DOC_PATHS,
+  OPS_MONITOR_SMOKE_RESET_NOTICE,
   UNVERIFIED_WRITER_LOCATIONS,
   createRefLocationHandler,
 };
