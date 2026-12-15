@@ -88,7 +88,11 @@ function fakeDb({ events = {}, users = {}, registrations = {}, fail = {}, failCr
 
   function usersQuery(state) {
     return {
-      select() { return usersQuery(state); },
+      select(...fields) {
+        reads.userSelects = reads.userSelects || [];
+        reads.userSelects.push(fields);
+        return usersQuery({ ...state, fields });
+      },
       limit(n) { return usersQuery({ ...state, limit: n }); },
       async get() {
         if (fail.users) throw Object.assign(new Error("boom"), { code: 14 });
@@ -100,11 +104,18 @@ function fakeDb({ events = {}, users = {}, registrations = {}, fail = {}, failCr
         return {
           docs: limited.map(([uid, data]) => ({
             id: uid,
-            data: () => ({
-              favSports: data.favSports,
-              newEventNotify: data.newEventNotify,
-              region: data.region,
-            }),
+            data: () => {
+              const out = {
+                favSports: data.favSports,
+                newEventNotify: data.newEventNotify,
+                region: data.region,
+              };
+              if ((state.fields || []).includes("accountDeletionExecuting")
+                && data.accountDeletionExecuting !== undefined) {
+                out.accountDeletionExecuting = data.accountDeletionExecuting;
+              }
+              return out;
+            },
           })),
         };
       },
@@ -338,6 +349,40 @@ describe("new-event-inbox-digest v2", () => {
     });
     expect(selected).toContain(QA_UID);
     expect(selected).toContain(REVIEWER_UID);
+  });
+
+  test("刪除帳號執行中（accountDeletionExecuting true）的人不寄，計 skippedDeleting（§3.1850 A）", async () => {
+    const world = fakeDb({
+      events: { e1: ev() },
+      users: {
+        [uidOf(0)]: user({ accountDeletionExecuting: true }),
+        [uidOf(1)]: user(),
+      },
+    });
+    const log = await run(world);
+    expect(world.inbox.has(`${uidOf(0)}/ned_${DAY_KEY}`)).toBe(false);
+    expect(world.inbox.has(`${uidOf(1)}/ned_${DAY_KEY}`)).toBe(true);
+    expect(world.reads.userSelects[0]).toEqual(
+      ["favSports", "newEventNotify", "region", "accountDeletionExecuting"]);
+    expect(log.info).toHaveBeenCalledWith("[newEventInboxDigest] run", expect.objectContaining({
+      skippedDeleting: 1, recipients: 1, written: 1,
+    }));
+  });
+
+  test("冷靜期（只有 accountDeletionPending）照常收到；Executing 不是 true 也照常收到（§3.1850 A）", async () => {
+    const world = fakeDb({
+      events: { e1: ev() },
+      users: {
+        [uidOf(0)]: user({ accountDeletionPending: true }),
+        [uidOf(1)]: user({ accountDeletionExecuting: false }),
+        [uidOf(2)]: user({ accountDeletionExecuting: "true" }),
+      },
+    });
+    const log = await run(world);
+    expect(world.inbox.size).toBe(3);
+    expect(log.info).toHaveBeenCalledWith("[newEventInboxDigest] run", expect.objectContaining({
+      skippedDeleting: 0, recipients: 3,
+    }));
   });
 
   test("同人多件合併一封、依開始時間排序；12 件 → 10 行＋還有 2 項＋頁尾", async () => {

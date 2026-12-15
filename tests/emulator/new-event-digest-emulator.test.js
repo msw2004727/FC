@@ -272,4 +272,52 @@ describe("new-event digest × Firestore Emulator", () => {
     expect(runLogs[0].fields.skippedBlocked).toBe(1);
     expect(runLogs[0].fields.registrationsReads).toBe(1);
   });
+
+  async function seedDigestEvent() {
+    await db.collection("events").doc("del").set(eventData("del", {
+      creatorUid: "creator_del",
+      startTimestamp: Timestamp.fromMillis(T_2305 + 2 * DAY),
+      createdAt: Timestamp.fromMillis(DAY_START + 9 * HOUR),
+    }));
+  }
+
+  async function runDigest() {
+    const { logs, logger } = makeLogger();
+    const handler = digest.createNewEventInboxDigestHandler({ db, FieldValue, logger, now: () => T_2305 });
+    await handler({ scheduleTime: new Date(T_2305).toISOString() });
+    return logs.filter((l) => l.tag === DIGEST_RUN_TAG);
+  }
+
+  test("T-EMU-D4 摘要：刪除帳號執行中的人收不到（§3.1850 A，真 SDK select）", async () => {
+    await seedDigestEvent();
+    await db.collection("users").doc(U1).set({
+      favSports: ["football"], region: "台北市", accountDeletionExecuting: true, accountDeletionPending: true,
+    });
+    await db.collection("users").doc(U2).set({ favSports: ["football"], region: "台北市" });
+
+    const runLogs = await runDigest();
+    const inboxId = "ned_" + DAY_KEY;
+    expect((await db.collection("users").doc(U1).collection("inbox").get()).size).toBe(0);
+    expect((await db.collection("users").doc(U2).collection("inbox").doc(inboxId).get()).exists).toBe(true);
+    expect(runLogs).toHaveLength(1);
+    expect(runLogs[0].fields.skippedDeleting).toBe(1);
+    expect(runLogs[0].fields.written).toBe(1);
+  });
+
+  test("T-EMU-D5 摘要：冷靜期（只有 Pending）照常收到（§3.1850 A）", async () => {
+    await seedDigestEvent();
+    await db.collection("users").doc(U1).set({
+      favSports: ["football"], region: "台北市", accountDeletionPending: true,
+    });
+    await db.collection("users").doc(U2).set({
+      favSports: ["football"], region: "台北市", accountDeletionExecuting: false,
+    });
+
+    const runLogs = await runDigest();
+    const inboxId = "ned_" + DAY_KEY;
+    expect((await db.collection("users").doc(U1).collection("inbox").doc(inboxId).get()).exists).toBe(true);
+    expect((await db.collection("users").doc(U2).collection("inbox").doc(inboxId).get()).exists).toBe(true);
+    expect(runLogs[0].fields.skippedDeleting).toBe(0);
+    expect(runLogs[0].fields.written).toBe(2);
+  });
 });
