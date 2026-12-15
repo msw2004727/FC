@@ -185,22 +185,6 @@ function parseAfterCursor(cursor) {
   return null;
 }
 
-function parseHostCursor(cursor) {
-  const after = parseAfterCursor(cursor);
-  let cleanup = null;
-  if (
-    cursor &&
-    typeof cursor === "object" &&
-    cursor.v === 1 &&
-    typeof cursor.cleanup === "string" &&
-    cursor.cleanup.length > 0 &&
-    !cursor.cleanup.includes("/")
-  ) {
-    cleanup = cursor.cleanup;
-  }
-  return { after, cleanup };
-}
-
 function renderEventCancelledTemplate(template, title, date, location) {
   // 一次替換，避免標題內含 {date} 等字樣時被二次代入（Opus 審 P3）
   const values = { eventName: title, date, location };
@@ -435,87 +419,16 @@ function createDutyHandler(deps) {
   async function handleTransferHost(uid, caseId, ctx) {
     let reads = 0;
     let writes = 0;
-    const parsedCursor = parseHostCursor(ctx.scanCursor);
-    let after = parsedCursor.after;
-    let cleanup = parsedCursor.cleanup;
-    let cursor = cleanup
-      ? { v: 1, after: after || null, cleanup }
-      : after
-        ? { v: 1, after }
-        : null;
-
-    function currentCursor() {
-      if (cleanup) {
-        return { v: 1, after: after || null, cleanup };
-      }
-      return after ? { v: 1, after } : null;
-    }
-
-    async function runCleanup() {
-      while (cleanup) {
-        if (
-          deps.now() + DUTY_PAGE_RESERVE_MS >= ctx.deadlineMs ||
-          ctx.limits.maxReads - reads < 1 ||
-          ctx.limits.maxWrites - writes < 1
-        ) {
-          return false;
-        }
-        const pageSize = Math.min(
-          DUTY_PAGE_SIZE,
-          ctx.limits.maxReads - reads,
-          ctx.limits.maxWrites - writes
-        );
-        if (pageSize < 1) return false;
-
-        const cleanupSnap = await deps.db
-          .collection("events")
-          .doc(cleanup)
-          .collection("activityRecords")
-          .where("status", "==", "cancelled")
-          .limit(pageSize)
-          .get();
-        const cleanupDocs =
-          cleanupSnap && Array.isArray(cleanupSnap.docs)
-            ? cleanupSnap.docs
-            : [];
-        reads += Math.max(1, cleanupDocs.length);
-
-        if (cleanupDocs.length > 0) {
-          const batch = deps.db.batch();
-          for (const doc of cleanupDocs) {
-            batch.delete(doc.ref);
-          }
-          await batch.commit();
-          writes += cleanupDocs.length;
-        }
-
-        if (cleanupDocs.length < pageSize) {
-          cleanup = null;
-          cursor = after ? { v: 1, after } : null;
-          return true;
-        }
-      }
-      return true;
-    }
+    // 不刪 activityRecords：FC-B cancelEvent 取消活動不刪個人取消紀錄（Rules 只允許 admin 刪），伺服器端對齊前端（顧問 §3.1807；取代原「取消後分頁刪 status==cancelled」）
+    let after = parseAfterCursor(ctx.scanCursor);
+    let cursor = after ? { v: 1, after } : null;
 
     while (true) {
-      if (cleanup) {
-        const cleaned = await runCleanup();
-        if (!cleaned) {
-          return {
-            done: false,
-            reads,
-            writes,
-            scanCursor: currentCursor(),
-          };
-        }
-      }
-
       if (
         deps.now() + DUTY_PAGE_RESERVE_MS >= ctx.deadlineMs ||
         ctx.limits.maxReads - reads < 2
       ) {
-        return { done: false, reads, writes, scanCursor: currentCursor() };
+        return { done: false, reads, writes, scanCursor: cursor };
       }
 
       const remaining = ctx.limits.maxReads - reads;
@@ -651,7 +564,7 @@ function createDutyHandler(deps) {
               typeof eventData.title === "string" ? eventData.title : "";
             const date =
               typeof eventData.date === "string" ? eventData.date : "";
-            // 資料欄位存 public eventId（R-ID-009；FC-B 操作紀錄以 eventId 查詢）；文件 id 與清除路徑仍用 _docId
+            // 資料欄位存 public eventId（R-ID-009；FC-B 操作紀錄以 eventId 查詢）；文件 id 仍用 _docId
             const publicEventId =
               typeof eventData.id === "string" && eventData.id.trim() !== ""
                 ? eventData.id
@@ -836,19 +749,6 @@ function createDutyHandler(deps) {
           } catch (_) {
             // 稽核為 best-effort，失敗不影響取消結果
           }
-          after = eventId;
-          cleanup = eventId;
-          cursor = { v: 1, after, cleanup };
-          const cleaned = await runCleanup();
-          if (!cleaned) {
-            return {
-              done: false,
-              reads,
-              writes,
-              scanCursor: currentCursor(),
-            };
-          }
-          continue;
         }
 
         after = eventId;
@@ -1298,6 +1198,5 @@ module.exports = {
   canHandleDuty,
   pickFirstValidDelegate,
   buildHostTransferPatch,
-  parseHostCursor,
   createDutyHandler,
 };

@@ -19,7 +19,6 @@ const {
   canHandleDuty,
   pickFirstValidDelegate,
   buildHostTransferPatch,
-  parseHostCursor,
   createDutyHandler,
   isCourseLinkedEventForCancel,
 } = require("../../functions/account-deletion-duty-handlers");
@@ -324,7 +323,7 @@ describe("account-deletion-duty-handlers", () => {
     expect(inboxCountAfter).toBe(inboxCountBefore);
   });
 
-  test("舊活動（_docId 與 data.id 不同）：資料欄位寫 public eventId，文件 id 與清除路徑用 _docId", async () => {
+  test("舊活動（_docId 與 data.id 不同）：資料欄位寫 public eventId，文件 id 用 _docId", async () => {
     const db = createFakeFirestore({
       "events/rnd_host": {
         id: "pub_host",
@@ -356,7 +355,7 @@ describe("account-deletion-duty-handlers", () => {
     const cancelInbox = dump[`users/BOB/inbox/acctdel_${CASE_ID}_evc_rnd_cancel`];
     expect(cancelInbox.meta).toEqual({ eventId: "pub_cancel" });
     expect(dump[`operationLogs/acctdel_${CASE_ID}_evc_rnd_cancel`].eventId).toBe("pub_cancel");
-    expect(dump["events/rnd_cancel/activityRecords/a1"]).toBeUndefined();
+    expect(dump["events/rnd_cancel/activityRecords/a1"]).toEqual({ uid: "CAROL", status: "cancelled" });
     const audits = writeAudit.mock.calls.map((call) => [call[0].action, call[0].targetId, call[0].meta.eventId]);
     expect(audits).toEqual([
       ["event_cancel", "pub_cancel", "pub_cancel"],
@@ -658,34 +657,7 @@ describe("account-deletion-duty-handlers", () => {
     expect(dump[bobKey].body).toBe(expectedBody);
   });
 
-  test("取消成功後清除該活動 cancelled 的個人取消紀錄", async () => {
-    const db = createFakeFirestore({
-      "events/e2": {
-        creatorUid: UID,
-        status: "upcoming",
-        title: "T",
-        date: "2026/12/20",
-        location: "L",
-      },
-      "events/e2/registrations/r1": { userId: "BOB", status: "confirmed" },
-      "events/e2/activityRecords/a1": { status: "cancelled" },
-      "events/e2/activityRecords/a2": { status: "cancelled" },
-      "events/e2/activityRecords/a3": { status: "registered" },
-      "events/x/activityRecords/b1": { status: "cancelled" },
-    });
-    const { deps, writeAudit } = makeDeps(db);
-    const result = await createDutyHandler(deps)(makeCtx());
-
-    expect(result.done).toBe(true);
-    const dump = db.dump();
-    expect(dump["events/e2/activityRecords/a1"]).toBeUndefined();
-    expect(dump["events/e2/activityRecords/a2"]).toBeUndefined();
-    expect(dump["events/e2/activityRecords/a3"]).toBeTruthy();
-    expect(dump["events/x/activityRecords/b1"]).toBeTruthy();
-    expect(writeAudit).toHaveBeenCalledTimes(1);
-  });
-
-  test("個人取消紀錄清除跨輪：每輪 reads 不超限、只取消一次且不重發", async () => {
+  test("取消活動不刪任何個人取消紀錄（對齊 FC-B cancelEvent，§3.1807）", async () => {
     const initial = {
       "events/e2": {
         creatorUid: UID,
@@ -695,55 +667,34 @@ describe("account-deletion-duty-handlers", () => {
         location: "L",
       },
       "events/e2/registrations/r1": { userId: "BOB", status: "confirmed" },
+      "events/e2/activityRecords/a3": { status: "registered" },
+      "events/x/activityRecords/b1": { status: "cancelled" },
     };
     for (let i = 0; i < 150; i += 1) {
-      initial[`events/e2/activityRecords/a${i}`] = { status: "cancelled" };
+      initial[`events/e2/activityRecords/a${i}x`] = { uid: `U${i}`, status: "cancelled" };
     }
     const db = createFakeFirestore(initial);
+    const before = db.dump();
     const { deps, writeAudit } = makeDeps(db);
-    const handler = createDutyHandler(deps);
+    const ctx = makeCtx({ limits: { maxReads: 220, maxWrites: 400 } });
+    const result = await createDutyHandler(deps)(ctx);
 
-    let cursor = null;
-    let rounds = 0;
-    while (true) {
-      const result = await handler(
-        makeCtx({
-          scanCursor: cursor,
-          limits: { maxReads: 220, maxWrites: 400 },
-        })
-      );
-      expect(result.reads).toBeLessThanOrEqual(220);
-      rounds += 1;
-      if (result.done) break;
-      cursor = result.scanCursor;
-      expect(rounds).toBeLessThan(10);
-    }
-
+    expect(result.done).toBe(true);
+    // 寫數＝活動 1＋站內信 1＋操作紀錄 1，沒有 activityRecords 刪除
+    expect(result.writes).toBe(3);
+    expect(result.reads).toBeLessThanOrEqual(220);
+    expect(result.scanCursor).toBeUndefined();
     const dump = db.dump();
-    for (let i = 0; i < 150; i += 1) {
-      expect(dump[`events/e2/activityRecords/a${i}`]).toBeUndefined();
+    expect(dump["events/e2"].status).toBe("cancelled");
+    for (const key of Object.keys(before)) {
+      if (key.includes("/activityRecords/")) {
+        expect(dump[key]).toEqual(before[key]);
+      }
     }
     expect(writeAudit).toHaveBeenCalledTimes(1);
-    expect(
-      Object.keys(dump).filter((key) => key.includes("/inbox/"))
-    ).toHaveLength(1);
   });
 
-  test("舊格式游標可用；cleanup 不合法時忽略", async () => {
-    expect(parseHostCursor({ v: 1, after: "e1" })).toEqual({
-      after: "e1",
-      cleanup: null,
-    });
-    expect(
-      parseHostCursor({ v: 1, after: "e1", cleanup: "bad/id" }).cleanup
-    ).toBeNull();
-    expect(
-      parseHostCursor({ v: 1, after: "e1", cleanup: "" }).cleanup
-    ).toBeNull();
-    expect(
-      parseHostCursor({ v: 1, after: "e1", cleanup: 123 }).cleanup
-    ).toBeNull();
-
+  test("舊格式游標（含 cleanup 欄位）只認 after，cleanup 一律忽略", async () => {
     const db = createFakeFirestore({
       "events/e1": {
         creatorUid: UID,
@@ -752,6 +703,7 @@ describe("account-deletion-duty-handlers", () => {
         date: "D1",
         location: "L1",
       },
+      "events/e1/activityRecords/a1": { status: "cancelled" },
       "events/e2": {
         creatorUid: UID,
         status: "upcoming",
@@ -763,13 +715,14 @@ describe("account-deletion-duty-handlers", () => {
     const { deps, writeAudit } = makeDeps(db);
     const result = await createDutyHandler(deps)(
       makeCtx({
-        scanCursor: { v: 1, after: "e1", cleanup: "bad/id" },
+        scanCursor: { v: 1, after: "e1", cleanup: "e1" },
       })
     );
 
     expect(result.done).toBe(true);
     const dump = db.dump();
     expect(dump["events/e1"].status).toBe("upcoming");
+    expect(dump["events/e1/activityRecords/a1"]).toBeTruthy();
     expect(dump["events/e2"].status).toBe("cancelled");
     expect(writeAudit).toHaveBeenCalledTimes(1);
   });
