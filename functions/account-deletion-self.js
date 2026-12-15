@@ -197,6 +197,7 @@ function loadModules() {
   const push = require("./web-push-config");
   lazyModules = {
     RECORD_KEYS: state.RECORD_KEYS,
+    COOLING_OFF_DAYS: state.COOLING_OFF_DAYS,
     validateRecord: state.validateRecord,
     transition: state.transition,
     computeSeedCommitment: plan.computeSeedCommitment,
@@ -237,6 +238,25 @@ function createAccountDeletionSelfHandler(deps = {}) {
 
   function httpsError(kind, code) {
     return new HttpsError(kind, code, { code });
+  }
+
+  // 送出申請 LINE 通知（§3.1886 第一點）：選填 pushText（測試）或 getMessagingApi＋getChannelAccessToken（index.js），
+  // 第一次用到才載入 line-notice 模組；兩者都沒注入時不發，只記 not_configured。
+  let submitLineNotifier = null;
+  function getSubmitLineNotifier() {
+    if (submitLineNotifier !== null) return submitLineNotifier;
+    const lineNotice = require("./account-deletion-line-notice");
+    let pushText = typeof deps.pushText === "function" ? deps.pushText : null;
+    if (pushText === null && typeof deps.getMessagingApi === "function"
+      && typeof deps.getChannelAccessToken === "function") {
+      pushText = lineNotice.createLinePushText({
+        getMessagingApi: deps.getMessagingApi,
+        getChannelAccessToken: deps.getChannelAccessToken,
+      });
+    }
+    if (pushText === null) return null;
+    submitLineNotifier = lineNotice.createDeletionSubmittedLineNotifier({ db, logger, pushText });
+    return submitLineNotifier;
   }
 
   function warnSideEffect(message, uid, caseId, error) {
@@ -421,6 +441,19 @@ function createAccountDeletionSelfHandler(deps = {}) {
         await writeInbox(uid, caseId, "submitted", "已收到刪除帳號申請", body, nowMs, mods);
       } catch (error) {
         warnSideEffect("[accountDeletionSelf] inbox write failed", uid, caseId, error);
+      }
+
+      // 排在清除待送 linePushQueue 之後，且直接推播不入佇列：不會被上面的清除刪掉，也不經收件人解析的
+      // accountDeletionPending 守衛；冷靜期照常送達。失敗只記 warn，不影響申請成立。
+      try {
+        const notifier = getSubmitLineNotifier();
+        if (notifier === null) {
+          logger.info("[accountDeletionSelf] submit line notice", { caseId, outcome: "not_configured" });
+        } else {
+          await notifier({ uid, caseId, coolingOffDays: mods.COOLING_OFF_DAYS });
+        }
+      } catch (error) {
+        warnSideEffect("[accountDeletionSelf] submit line notice failed", uid, caseId, error);
       }
     }
 

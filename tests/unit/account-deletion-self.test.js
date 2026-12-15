@@ -1064,7 +1064,10 @@ describe("刪除帳號本人 Callable", () => {
         "firebase-functions/v2/scheduler": { onSchedule: (options, handler) => Object.assign(handler, { __options: options }) },
       },
     });
-    expect(loaded.exports.accountDeletionSelf.__options).toEqual(ACCOUNT_DELETION_SELF_OPTIONS);
+    // §3.1886 第一點起本人 Callable 另帶 LINE secret（送出申請通知），其餘選項不變
+    const { secrets: selfSecrets, ...selfOptions } = loaded.exports.accountDeletionSelf.__options;
+    expect(selfOptions).toEqual(ACCOUNT_DELETION_SELF_OPTIONS);
+    expect(selfSecrets).toHaveLength(1);
     // 組裝批起 tick 另帶 LINE secret（完成通知），其餘選項不變
     const { secrets: tickSecrets, ...tickOptions } = loaded.exports.accountDeletionTick.__options;
     expect(tickOptions).toEqual(ACCOUNT_DELETION_TICK_OPTIONS);
@@ -1073,6 +1076,236 @@ describe("刪除帳號本人 Callable", () => {
     const fnStart = src.indexOf("async function resolveLineNotificationRecipient(");
     const fnBody = src.slice(fnStart, src.indexOf("\n}\n", fnStart));
     expect(fnBody).toMatch(/accountDeletionPending === true\) return \{ skipped: "account_deletion_pending" \}/);
+    const selfLine = src.split("\n").find((line) => line.startsWith("exports.accountDeletionSelf ="));
+    expect(selfLine).toContain("secrets: [LINE_CHANNEL_ACCESS_TOKEN]");
+    expect(selfLine).toContain("getMessagingApi,");
+    expect(selfLine).toContain("getChannelAccessToken: () => LINE_CHANNEL_ACCESS_TOKEN.value()");
+  });
+});
+
+// 送出申請 LINE 通知（顧問 §3.1886 第一點）
+describe("送出申請 LINE 通知", () => {
+  const {
+    SUBMITTED_NOTICE_TEMPLATE,
+    buildSubmittedNoticeText,
+    createDeletionSubmittedLineNotifier,
+  } = require("../../functions/account-deletion-line-notice");
+  const { readSubmitLineNoticeEnabled, SUBMIT_LINE_NOTICE_FLAG } = require("../../functions/account-deletion-config");
+  const { COOLING_OFF_DAYS } = require("../../functions/account-deletion-state");
+
+  const LINE_UID = `U${"a1b2c3d4".repeat(4)}`;
+  const SUBMIT = { action: "submit", confirm: true, noticeVersion: "v1-20261215" };
+
+  function lineHarness({ config = { enabled: true }, extra = {}, pushImpl, omitPush = false } = {}) {
+    const pushed = [];
+    const pushText = jest.fn(async (msg) => {
+      pushed.push({ ...msg, queueAtSend: [...db.store.keys()].filter((k) => k.startsWith("linePushQueue/")) });
+      if (pushImpl) await pushImpl(msg);
+    });
+    const db = createFakeFirestore({
+      "accountDeletionConfig/runtime": config,
+      [`users/${LINE_UID}`]: { displayName: "Alice" },
+      ...extra,
+    });
+    const logger = createLogger();
+    const handler = createAccountDeletionSelfHandler({
+      db,
+      FieldValue,
+      FieldPath: { documentId: () => "__name__" },
+      HttpsError: FakeHttpsError,
+      logger,
+      now: () => NOW,
+      randomBytes: () => Buffer.alloc(32, 0xab),
+      randomInt: () => 0,
+      loadTable: () => loadLocationTable(),
+      ...(omitPush ? {} : { pushText }),
+    });
+    return { db, logger, handler, pushText, pushed };
+  }
+
+  function expectLogsWithoutUid(logger) {
+    const text = JSON.stringify(logger.records);
+    expect(text).not.toContain(LINE_UID);
+    expect(text).not.toContain(LINE_UID.slice(1));
+  }
+
+  test("文字集中在常數、冷靜期天數讀設定不寫死", () => {
+    expect(SUBMITTED_NOTICE_TEMPLATE).toContain("{days}");
+    expect(SUBMITTED_NOTICE_TEMPLATE).not.toMatch(/[0-9]/);
+    expect(buildSubmittedNoticeText("DR-1215-2345", COOLING_OFF_DAYS)).toBe(
+      `已收到你的刪除帳號申請，${COOLING_OFF_DAYS} 天後開始處理；如果不是你本人操作，請立刻到 App 撤回，並私訊 @toosterx\n案號 DR-1215-2345`,
+    );
+    expect(buildSubmittedNoticeText("DR-1215-2345", 9)).toContain("9 天後開始處理");
+  });
+
+  test("新建案件時發一則給本人，在清除待送佇列之後送出，佇列清除不影響它", async () => {
+    const h = lineHarness({
+      extra: {
+        "linePushQueue/q1": { uid: LINE_UID, status: "pending" },
+        "linePushQueue/q2": { uid: OTHER_UID, status: "pending" },
+      },
+    });
+    const r = await call(h, requestWith(LINE_UID, SUBMIT));
+    expect(r.error).toBeNull();
+    expect(r.result.created).toBe(true);
+    expect(h.pushText).toHaveBeenCalledTimes(1);
+    const caseId = h.db.store.get(`accountDeletionRequests/${LINE_UID}`).caseId;
+    expect(h.pushed[0].to).toBe(LINE_UID);
+    expect(h.pushed[0].text).toBe(buildSubmittedNoticeText(caseId, COOLING_OFF_DAYS));
+    // 送出當下本人待送佇列已清（只剩別人的），且通知本身不寫進 linePushQueue
+    expect(h.pushed[0].queueAtSend).toEqual(["linePushQueue/q2"]);
+    expect(h.db.writes.some((w) => w.path.startsWith("linePushQueue/") && w.type !== "delete")).toBe(false);
+    expect(h.logger.records).toContainEqual({
+      level: "info",
+      message: "[accountDeletionSubmitLineNotice] result",
+      meta: { caseId, outcome: "sent" },
+    });
+    expectLogsWithoutUid(h.logger);
+  });
+
+  test("冷靜期狀態（accountDeletionPending 已設）下守衛不擋：直接推播、不經收件人解析", async () => {
+    const h = lineHarness();
+    const r = await call(h, requestWith(LINE_UID, SUBMIT));
+    expect(r.result.created).toBe(true);
+    expect(h.db.store.get(`accountDeletionRequests/${LINE_UID}`).state).toBe("cooling_off");
+    expect(h.db.store.get(`users/${LINE_UID}`).accountDeletionPending).toBe(true);
+    expect(h.pushText).toHaveBeenCalledTimes(1);
+    // 守衛只存在於 index.js 收件人解析（resolveLineNotificationRecipient）；送出通知路徑完全不碰它與佇列
+    const srcSelf = fs.readFileSync(path.join(__dirname, "..", "..", "functions", "account-deletion-self.js"), "utf8");
+    expect(srcSelf).not.toMatch(/resolveLineNotificationRecipient|enqueuePrivilegedLineNotification|queueLineNotification/);
+
+    // 執行中旗標（accountDeletionExecuting）已存在時通知器本身也不讀 users、照常推播
+    const pushText = jest.fn(async () => {});
+    const db = createFakeFirestore({
+      "accountDeletionConfig/runtime": { enabled: true },
+      [`users/${LINE_UID}`]: { accountDeletionPending: true, accountDeletionExecuting: true },
+    });
+    const notify = createDeletionSubmittedLineNotifier({ db, logger: createLogger(), pushText });
+    await expect(notify({ uid: LINE_UID, caseId: "DR-1215-2345", coolingOffDays: COOLING_OFF_DAYS }))
+      .resolves.toEqual({ outcome: "sent", delivered: true });
+    expect(db.calls.some((c) => c.path && c.path.startsWith("users/"))).toBe(false);
+  });
+
+  test("重複送出（created:false）不發", async () => {
+    const h = lineHarness({
+      extra: {
+        [`accountDeletionRequests/${LINE_UID}`]: {
+          ...makeRecord(), caseId: "DR-1115-2222", submitStamps: [NOW - 100000],
+        },
+      },
+    });
+    const r = await call(h, requestWith(LINE_UID, SUBMIT));
+    expect(r.result.created).toBe(false);
+    expect(h.pushText).not.toHaveBeenCalled();
+  });
+
+  test("開關設成 false 不發；欄位不存在視為開；字串 \"false\" 不算關；讀取失敗視為關", async () => {
+    const off = lineHarness({ config: { enabled: true, [SUBMIT_LINE_NOTICE_FLAG]: false } });
+    const r = await call(off, requestWith(LINE_UID, SUBMIT));
+    expect(r.result.created).toBe(true);
+    expect(off.pushText).not.toHaveBeenCalled();
+    expect(off.logger.records.some((x) => x.meta && x.meta.outcome === "disabled")).toBe(true);
+
+    const strFalse = lineHarness({ config: { enabled: true, [SUBMIT_LINE_NOTICE_FLAG]: "false" } });
+    await call(strFalse, requestWith(LINE_UID, SUBMIT));
+    expect(strFalse.pushText).toHaveBeenCalledTimes(1);
+
+    const dbErr = { collection: () => ({ doc: () => ({ get: async () => { throw new Error("boom"); } }) }) };
+    await expect(readSubmitLineNoticeEnabled(dbErr)).resolves.toBe(false);
+    const dbMissing = { collection: () => ({ doc: () => ({ get: async () => ({ exists: false }) }) }) };
+    await expect(readSubmitLineNoticeEnabled(dbMissing)).resolves.toBe(true);
+    expect(SUBMIT_LINE_NOTICE_FLAG).toBe("submitLineNoticeEnabled");
+  });
+
+  test("發送失敗（LINE 500、400 未加好友、開關讀取丟錯）申請仍成立，log 不含 uid", async () => {
+    for (const err of [
+      Object.assign(new Error(`boom ${LINE_UID}`), { statusCode: 500 }),
+      Object.assign(new Error(`not friend ${LINE_UID}`), { status: 400 }),
+    ]) {
+      const h = lineHarness({ pushImpl: async () => { throw err; } });
+      const r = await call(h, requestWith(LINE_UID, SUBMIT));
+      expect(r.error).toBeNull();
+      expect(r.result.created).toBe(true);
+      expect(h.db.store.get(`accountDeletionRequests/${LINE_UID}`).state).toBe("cooling_off");
+      expect(h.db.store.has(`users/${LINE_UID}/inbox/acctdel_${r.result.case.caseId}_submitted`)).toBe(true);
+      expectLogsWithoutUid(h.logger);
+    }
+
+    // 開關讀取丟錯（錯誤訊息帶 uid）：視為關、不推，申請照常成立，log 不帶 uid
+    const h = lineHarness();
+    const original = h.db.collection;
+    h.db.collection = (name) => {
+      if (name === "accountDeletionConfig" && h.db.store.has(`accountDeletionRequests/${LINE_UID}`)) {
+        throw new Error(`config read ${LINE_UID}`);
+      }
+      return original(name);
+    };
+    const r = await call(h, requestWith(LINE_UID, SUBMIT));
+    expect(r.error).toBeNull();
+    expect(r.result.created).toBe(true);
+    expect(h.pushText).not.toHaveBeenCalled();
+    expectLogsWithoutUid(h.logger);
+  });
+
+  test("未注入推播依賴時不發、只記 not_configured；uid 非 LINE 格式時不推", async () => {
+    const h = lineHarness({ omitPush: true });
+    const r = await call(h, requestWith(LINE_UID, SUBMIT));
+    expect(r.result.created).toBe(true);
+    expect(h.logger.records.some((x) => x.meta && x.meta.outcome === "not_configured")).toBe(true);
+    expectLogsWithoutUid(h.logger);
+
+    // 通知區塊內意外丟錯：由 warnSideEffect 接住，uid 以遮罩值記錄
+    const h2 = lineHarness({ omitPush: true });
+    const info = h2.logger.info;
+    h2.logger.info = (message, meta) => {
+      if (message === "[accountDeletionSelf] submit line notice") throw new Error(`x ${LINE_UID}`);
+      info(message, meta);
+    };
+    const r2 = await call(h2, requestWith(LINE_UID, SUBMIT));
+    expect(r2.result.created).toBe(true);
+    const warn = h2.logger.records.find((x) => x.message === "[accountDeletionSelf] submit line notice failed");
+    expect(warn.level).toBe("warn");
+    expect(warn.meta.caseId).toBe(r2.result.case.caseId);
+    expectLogsWithoutUid(h2.logger);
+
+    const pushText = jest.fn();
+    const notify = createDeletionSubmittedLineNotifier({ db: createFakeFirestore({}), logger: createLogger(), pushText });
+    await expect(notify({ uid: UID, caseId: "DR-1215-2345", coolingOffDays: 7 }))
+      .resolves.toEqual({ outcome: "invalid_target", delivered: false });
+    await expect(notify({ uid: LINE_UID, caseId: LINE_UID, coolingOffDays: 7 }))
+      .resolves.toEqual({ outcome: "invalid_target", delivered: false });
+    await expect(notify({ uid: LINE_UID, caseId: "DR-1215-2345", coolingOffDays: 0 }))
+      .resolves.toEqual({ outcome: "failed", delivered: false });
+    expect(pushText).not.toHaveBeenCalled();
+    for (const key of ["db", "logger", "pushText"]) {
+      const deps = { db: {}, logger: createLogger(), pushText };
+      delete deps[key];
+      expect(() => createDeletionSubmittedLineNotifier(deps)).toThrow(TypeError);
+    }
+  });
+
+  test("getMessagingApi＋getChannelAccessToken 注入時用 LINE SDK 推播（第一次用到才建）", async () => {
+    const pushMessage = jest.fn(async () => ({}));
+    const getChannelAccessToken = jest.fn(() => "token-value");
+    const getMessagingApi = jest.fn(() => ({
+      MessagingApiClient: class { constructor(opts) { this.opts = opts; } pushMessage(body) { return pushMessage(body, this.opts); } },
+    }));
+    const db = createFakeFirestore({
+      "accountDeletionConfig/runtime": { enabled: true },
+      [`users/${LINE_UID}`]: { displayName: "Alice" },
+    });
+    const handler = createAccountDeletionSelfHandler({
+      db, FieldValue, FieldPath: { documentId: () => "__name__" }, HttpsError: FakeHttpsError,
+      logger: createLogger(), now: () => NOW, randomBytes: () => Buffer.alloc(32, 0xab), randomInt: () => 0,
+      loadTable: () => loadLocationTable(), getMessagingApi, getChannelAccessToken,
+    });
+    expect(getMessagingApi).not.toHaveBeenCalled();
+    const result = await handler(requestWith(LINE_UID, SUBMIT));
+    expect(result.created).toBe(true);
+    expect(pushMessage).toHaveBeenCalledTimes(1);
+    expect(pushMessage.mock.calls[0][0].to).toBe(LINE_UID);
+    expect(pushMessage.mock.calls[0][0].messages[0].type).toBe("text");
+    expect(pushMessage.mock.calls[0][1]).toEqual({ channelAccessToken: "token-value" });
   });
 });
 

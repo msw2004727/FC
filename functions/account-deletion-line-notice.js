@@ -5,7 +5,11 @@
  * 本站 Firebase uid 即 LINE userId，收件人直接使用申請文件 id，不經既有收件人解析與佇列。
  */
 
-const { CASE_ID_RE, readCompletionLineNoticeEnabled } = require("./account-deletion-config");
+const {
+  CASE_ID_RE,
+  readCompletionLineNoticeEnabled,
+  readSubmitLineNoticeEnabled,
+} = require("./account-deletion-config");
 const { taipeiDayKey } = require("./notification-fields");
 
 const LINE_NOTICE_DAILY_CAP = 50;
@@ -26,6 +30,18 @@ function buildCompletionNoticeText(caseId) {
     "刪除帳號已完成",
     `案號 ${caseId}`,
     "進行中賽事的資料會在賽事結束後自動處理，不再另外通知。",
+  ].join("\n");
+}
+
+// 送出申請通知文字（顧問 §3.1886 第一點）：草稿，站長按鈕同意後才算定稿，定稿時只換這個常數。
+// {days} 由冷靜期天數（account-deletion-state COOLING_OFF_DAYS）代入，不寫死。
+const SUBMITTED_NOTICE_TEMPLATE = "已收到你的刪除帳號申請，{days} 天後開始處理；"
+  + "如果不是你本人操作，請立刻到 App 撤回，並私訊 @toosterx";
+
+function buildSubmittedNoticeText(caseId, coolingOffDays) {
+  return [
+    SUBMITTED_NOTICE_TEMPLATE.replace("{days}", String(coolingOffDays)),
+    `案號 ${caseId}`,
   ].join("\n");
 }
 
@@ -203,12 +219,82 @@ function createDeletionCompletedLineNotifier(deps) {
   };
 }
 
+/**
+ * 送出申請 LINE 通知（顧問 §3.1886 第一點）：同完成通知直接推播給本人（uid 即 LINE userId），不經 linePushQueue 與收件人解析，
+ * 所以送出時清除本人待送佇列、以及收件人解析遇 accountDeletionPending 略過的守衛都不會攔到它。
+ * 不另設每日計數：只在新建案件時發，次數已受送出的每人限流與每日上限約束。永不丟錯；log 只記 caseId 與結果。
+ */
+function createDeletionSubmittedLineNotifier(deps) {
+  for (const key of ["db", "logger", "pushText"]) {
+    if (deps == null || deps[key] === undefined || deps[key] === null) {
+      throw new TypeError(`createDeletionSubmittedLineNotifier: missing ${key}`);
+    }
+  }
+  const { db, logger, pushText } = deps;
+  const { SENT, DISABLED, INVALID_TARGET, NOT_REACHABLE, FAILED } = LINE_NOTICE_OUTCOMES;
+  const LABEL = "[accountDeletionSubmitLineNotice]";
+
+  function logSafely(method, ...args) {
+    try {
+      if (logger && typeof logger[method] === "function") logger[method](...args);
+    } catch (err) {
+      // logger 自身失敗不得影響通知流程
+    }
+  }
+
+  return async function notify(input) {
+    const payload = input && typeof input === "object" ? input : {};
+    const { uid, caseId, coolingOffDays } = payload;
+    try {
+      if (typeof caseId !== "string" || !CASE_ID_RE.test(caseId)) {
+        logSafely("info", `${LABEL} result`, { caseId: null, outcome: INVALID_TARGET });
+        return { outcome: INVALID_TARGET, delivered: false };
+      }
+      const enabled = await readSubmitLineNoticeEnabled(db);
+      if (enabled !== true) {
+        logSafely("info", `${LABEL} result`, { caseId, outcome: DISABLED });
+        return { outcome: DISABLED, delivered: false };
+      }
+      if (typeof uid !== "string" || !LINE_USER_ID_RE.test(uid)) {
+        logSafely("info", `${LABEL} result`, { caseId, outcome: INVALID_TARGET });
+        return { outcome: INVALID_TARGET, delivered: false };
+      }
+      if (!Number.isSafeInteger(coolingOffDays) || coolingOffDays <= 0) {
+        logSafely("error", `${LABEL} push failed`, { caseId, status: null });
+        return { outcome: FAILED, delivered: false };
+      }
+      try {
+        await pushText({ to: uid, text: buildSubmittedNoticeText(caseId, coolingOffDays) });
+      } catch (err) {
+        const outcome = classifyPushError(err);
+        if (outcome === NOT_REACHABLE) {
+          logSafely("info", `${LABEL} result`, { caseId, outcome });
+        } else {
+          logSafely("error", `${LABEL} push failed`, { caseId, status: getPushErrorStatus(err) });
+        }
+        return { outcome, delivered: false };
+      }
+      logSafely("info", `${LABEL} result`, { caseId, outcome: SENT });
+      return { outcome: SENT, delivered: true };
+    } catch (err) {
+      logSafely("error", `${LABEL} push failed`, {
+        caseId: typeof caseId === "string" && CASE_ID_RE.test(caseId) ? caseId : null,
+        status: getPushErrorStatus(err),
+      });
+      return { outcome: FAILED, delivered: false };
+    }
+  };
+}
+
 module.exports = {
   LINE_NOTICE_DAILY_CAP,
   LINE_USER_ID_RE,
   LINE_NOTICE_OUTCOMES,
   LINE_NOTICE_COUNTER_PREFIX,
+  SUBMITTED_NOTICE_TEMPLATE,
   buildCompletionNoticeText,
+  buildSubmittedNoticeText,
+  createDeletionSubmittedLineNotifier,
   getPushErrorStatus,
   classifyPushError,
   createLinePushText,

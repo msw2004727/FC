@@ -11,6 +11,8 @@ const ACCOUNT_DELETION_CONFIG_DOC = "runtime";
 const CASE_ID_RE = /^DR-[0-9]{4}-[2-9A-HJ-NP-Z]{4}$/;
 // 完成通知 LINE 推播的獨立開關（顧問 §3.1759）：只管這一種事件，與 enabled 無關；讀不到即關。其他 LINE 通知不受影響。
 const COMPLETION_LINE_NOTICE_FLAG = "completionLineNoticeEnabled";
+// 送出申請 LINE 通知的獨立開關（顧問 §3.1886 第一點，站長已同意）：預設開，只有明確設成 false 才關；讀取失敗視為關。
+const SUBMIT_LINE_NOTICE_FLAG = "submitLineNoticeEnabled";
 
 async function readAccountDeletionEnabled(db) {
   try {
@@ -34,12 +36,25 @@ async function readCompletionLineNoticeEnabled(db) {
   }
 }
 
+async function readSubmitLineNoticeEnabled(db) {
+  try {
+    const snap = await db.collection(ACCOUNT_DELETION_CONFIG_COLLECTION).doc(ACCOUNT_DELETION_CONFIG_DOC).get();
+    if (!snap || snap.exists !== true) return true;
+    const data = snap.data();
+    return !(data && data[SUBMIT_LINE_NOTICE_FLAG] === false);
+  } catch (err) {
+    return false;
+  }
+}
+
 module.exports = {
   ACCOUNT_DELETION_REQUESTS,
   ACCOUNT_DELETION_CONFIG_COLLECTION,
   ACCOUNT_DELETION_CONFIG_DOC,
   CASE_ID_RE,
   COMPLETION_LINE_NOTICE_FLAG,
+  SUBMIT_LINE_NOTICE_FLAG,
   readAccountDeletionEnabled,
   readCompletionLineNoticeEnabled,
+  readSubmitLineNoticeEnabled,
 };
