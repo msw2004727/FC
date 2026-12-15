@@ -4,6 +4,7 @@
  * 刪除帳號執行器：只能全掃位置的處理函式（W7-6）。
  * W7-6b 補完 4 個位置與讀數上限。
  * §3.1802 第 4 項新增 applications、coursePlans 代點名兩個全掃位置（不建 collectionGroup 索引）。
+ * §3.1802 第 6 項 entry-members 未結束移除、已結束匿名化（判定用 classifyEventTiming 賽事分支）。
  *
  * 本檔不 require 任何 firebase 套件；db、FieldPath、FieldValue、now、hashFn 全部由 deps 注入。
  * 契約：
@@ -15,7 +16,11 @@
  */
 
 const { deriveAnonymousId } = require("./account-deletion-plan");
-const { DELETED_USER_DISPLAY_NAME } = require("./account-deletion-deidentify");
+const {
+  DELETED_USER_DISPLAY_NAME,
+  classifyEventTiming,
+  EVENT_TIMING,
+} = require("./account-deletion-deidentify");
 const {
   recordAnonIndex,
   transformTournamentApplication,
@@ -28,7 +33,7 @@ const SCAN_READS_PER_DOC = Object.freeze({
   transform: 2,
   delete_doc_if_contains_uid: 2,
   delete_child_uid_doc: 3,
-  move_child_uid_doc_to_anon: 3,
+  move_child_uid_doc_to_anon: 4,
   manual_if_contains: 1,
 });
 
@@ -834,40 +839,60 @@ function createScanLocationHandler(deps) {
               }
 
               const oldChildPath = childSnap.ref.path;
-              let didMove = false;
-
+              // 未結束／已結束以交易內重讀的上層賽事判定（每份最壞讀數：頁 1＋隊員 1＋交易內隊員與賽事 2）。
+              const tournamentRef = parentDoc.ref.parent.parent;
+              let txWrites = 0;
               let txReads = 0;
               await db.runTransaction(async (tx) => {
                 txReads = 0;
+                txWrites = 0;
                 const freshChild = await tx.get(childSnap.ref);
                 txReads += 1;
+                let freshTourn = null;
+                if (tournamentRef) {
+                  freshTourn = await tx.get(tournamentRef);
+                  txReads += 1;
+                }
                 if (!freshChild || freshChild.exists !== true) return;
 
-                const oldData = freshChild.data() || {};
-                const anon = deriveAnonymousId({
-                  seed: ctx.seed,
-                  locationId,
-                  index: recordAnonIndex(ctx.seed, oldChildPath, hashFn),
-                  hashFn,
+                const freshTournData =
+                  freshTourn && freshTourn.exists === true
+                    ? freshTourn.data() || {}
+                    : {};
+                const timing = classifyEventTiming(freshTournData, now(), {
+                  kind: "tournament",
                 });
 
-                const newContent = { ...oldData };
-                delete newContent.note;
-                newContent.uid = anon;
-                if (Object.prototype.hasOwnProperty.call(oldData, "name")) {
-                  newContent.name = DELETED_USER_DISPLAY_NAME;
-                }
+                if (timing.phase === EVENT_TIMING.ENDED) {
+                  const oldData = freshChild.data() || {};
+                  const anon = deriveAnonymousId({
+                    seed: ctx.seed,
+                    locationId,
+                    index: recordAnonIndex(ctx.seed, oldChildPath, hashFn),
+                    hashFn,
+                  });
 
-                const newRef = db.doc(
-                  `${parentDoc.ref.path}/${def.child}/${anon}`
-                );
-                tx.set(newRef, newContent);
-                tx.delete(childSnap.ref);
-                didMove = true;
+                  const newContent = { ...oldData };
+                  delete newContent.note;
+                  newContent.uid = anon;
+                  if (Object.prototype.hasOwnProperty.call(oldData, "name")) {
+                    newContent.name = DELETED_USER_DISPLAY_NAME;
+                  }
+
+                  const newRef = db.doc(
+                    `${parentDoc.ref.path}/${def.child}/${anon}`
+                  );
+                  tx.set(newRef, newContent);
+                  tx.delete(childSnap.ref);
+                  txWrites = 2;
+                } else {
+                  tx.delete(childSnap.ref);
+                  txWrites = 1;
+                }
               });
 
               reads += txReads;
-              if (didMove) writes += 2;
+              if (txWrites > 0) writes += txWrites;
             }
 
             lastProcessed = parentDoc.ref.path;

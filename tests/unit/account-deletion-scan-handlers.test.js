@@ -669,6 +669,7 @@ describe("account-deletion-scan-handlers", () => {
       {
         locationId: "main.tournaments.entry-members",
         initial: {
+          "tournaments/t1": { ended: true },
           "tournaments/t1/entries/e1": {},
           [`tournaments/t1/entries/e1/members/${UID}`]: {
             uid: UID,
@@ -737,6 +738,7 @@ describe("account-deletion-scan-handlers", () => {
 
   test("18. entry-members 逐 parent 搬移 uid doc 到匿名 id", async () => {
     const db = createFakeFirestore({
+      "tournaments/t1": { ended: true },
       "tournaments/t1/entries/e1": {},
       [`tournaments/t1/entries/e1/members/${UID}`]: {
         uid: UID,
@@ -933,6 +935,7 @@ describe("account-deletion-scan-handlers", () => {
         build: () => {
           const initial = {};
           for (let i = 1; i <= 9; i += 1) {
+            initial[`tournaments/t${i}`] = { ended: true };
             initial[`tournaments/t${i}/entries/e${i}`] = {};
             initial[`tournaments/t${i}/entries/e${i}/members/${UID}`] = {
               uid: UID,
@@ -1002,5 +1005,194 @@ describe("account-deletion-scan-handlers", () => {
         }
       }
     }
+  });
+
+  test("22. entry-members 依賽事狀態分流：已結束匿名化、未結束移除", async () => {
+    const db = createFakeFirestore({
+      "tournaments/t1": { ended: true },
+      "tournaments/t1/entries/e1": {},
+      [`tournaments/t1/entries/e1/members/${UID}`]: {
+        uid: UID,
+        name: "A",
+        note: "n",
+        jerseyNumber: "7",
+      },
+      [`tournaments/t1/entries/e1/members/${BOB}`]: { uid: BOB, name: "B" },
+      "tournaments/t2": { ended: false, matchDates: ["2099-01-01"] },
+      "tournaments/t2/entries/e1": {},
+      [`tournaments/t2/entries/e1/members/${UID}`]: {
+        uid: UID,
+        name: "A",
+        note: "n",
+        jerseyNumber: "7",
+      },
+      [`tournaments/t2/entries/e1/members/${BOB}`]: { uid: BOB, name: "B" },
+    });
+
+    const handler = makeHandler(db);
+    const result = await handler(baseCtx("main.tournaments.entry-members"));
+    expect(result.done).toBe(true);
+
+    const dump = db.dump();
+
+    // t1 已結束 → 匿名化搬移
+    expect(dump[`tournaments/t1/entries/e1/members/${UID}`]).toBeUndefined();
+    expect(dump[`tournaments/t1/entries/e1/members/${BOB}`]).toEqual({
+      uid: BOB,
+      name: "B",
+    });
+    const t1AnonKeys = Object.keys(dump).filter(
+      (p) =>
+        p.startsWith("tournaments/t1/entries/e1/members/") &&
+        p !== `tournaments/t1/entries/e1/members/${BOB}`
+    );
+    expect(t1AnonKeys).toHaveLength(1);
+    const t1AnonId = t1AnonKeys[0].split("/").pop();
+    expect(t1AnonId).toMatch(/^anon_/);
+    expect(dump[t1AnonKeys[0]].uid).toBe(t1AnonId);
+    expect(dump[t1AnonKeys[0]].name).toBe(DELETED_USER_DISPLAY_NAME);
+    expect(dump[t1AnonKeys[0]]).not.toHaveProperty("note");
+    expect(dump[t1AnonKeys[0]].jerseyNumber).toBe("7");
+
+    // t2 未結束 → 移除，不新增文件
+    expect(dump[`tournaments/t2/entries/e1/members/${UID}`]).toBeUndefined();
+    expect(dump[`tournaments/t2/entries/e1/members/${BOB}`]).toEqual({
+      uid: BOB,
+      name: "B",
+    });
+    const t2AnonKeys = Object.keys(dump).filter(
+      (p) =>
+        p.startsWith("tournaments/t2/entries/e1/members/") &&
+        p !== `tournaments/t2/entries/e1/members/${BOB}`
+    );
+    expect(t2AnonKeys).toHaveLength(0);
+  });
+
+  test("23. entry-members matchDates 超過 24 小時當已結束匿名化", async () => {
+    const nowMs = new Date("2020-01-03T00:00:00.000Z").getTime();
+    const db = createFakeFirestore({
+      "tournaments/t3": { matchDates: ["2020-01-01"] },
+      "tournaments/t3/entries/e1": {},
+      [`tournaments/t3/entries/e1/members/${UID}`]: {
+        uid: UID,
+        name: "A",
+        note: "n",
+        jerseyNumber: "9",
+      },
+    });
+
+    const handler = makeHandler(db, () => nowMs);
+    const result = await handler(
+      baseCtx("main.tournaments.entry-members", { deadlineMs: nowMs + 1000000 })
+    );
+    expect(result.done).toBe(true);
+
+    const dump = db.dump();
+    expect(dump[`tournaments/t3/entries/e1/members/${UID}`]).toBeUndefined();
+    const anonKeys = Object.keys(dump).filter((p) =>
+      p.startsWith("tournaments/t3/entries/e1/members/")
+    );
+    expect(anonKeys).toHaveLength(1);
+    const anonId = anonKeys[0].split("/").pop();
+    expect(anonId).toMatch(/^anon_/);
+    expect(dump[anonKeys[0]].uid).toBe(anonId);
+    expect(dump[anonKeys[0]].name).toBe(DELETED_USER_DISPLAY_NAME);
+    expect(dump[anonKeys[0]]).not.toHaveProperty("note");
+    expect(dump[anonKeys[0]].jerseyNumber).toBe("9");
+  });
+
+  test("24. entry-members 賽事文件不存在當未結束移除", async () => {
+    const db = createFakeFirestore({
+      "tournaments/t4/entries/e1": {},
+      [`tournaments/t4/entries/e1/members/${UID}`]: {
+        uid: UID,
+        name: "A",
+        note: "n",
+      },
+      [`tournaments/t4/entries/e1/members/${BOB}`]: { uid: BOB, name: "B" },
+    });
+
+    const handler = makeHandler(db);
+    const result = await handler(baseCtx("main.tournaments.entry-members"));
+    expect(result.done).toBe(true);
+
+    const dump = db.dump();
+    expect(dump[`tournaments/t4/entries/e1/members/${UID}`]).toBeUndefined();
+    expect(dump[`tournaments/t4/entries/e1/members/${BOB}`]).toEqual({
+      uid: BOB,
+      name: "B",
+    });
+    const anonKeys = Object.keys(dump).filter(
+      (p) =>
+        p.startsWith("tournaments/t4/entries/e1/members/") &&
+        p !== `tournaments/t4/entries/e1/members/${BOB}`
+    );
+    expect(anonKeys).toHaveLength(0);
+  });
+
+  test("25. entry-members 120 賽事在 maxReads 300 下分批且每批有進度", async () => {
+    const initial = {};
+    for (let i = 1; i <= 120; i += 1) {
+      initial[`tournaments/t${i}/entries/e${i}`] = {};
+      initial[`tournaments/t${i}/entries/e${i}/members/${UID}`] = {
+        uid: UID,
+        name: "A",
+      };
+    }
+    const db = createFakeFirestore(initial);
+    const handler = makeHandler(db);
+
+    let cursor = null;
+    let result = null;
+    let calls = 0;
+    let prevCursor = null;
+    do {
+      result = await handler(
+        baseCtx("main.tournaments.entry-members", {
+          limits: { maxReads: 300, maxWrites: 400 },
+          scanCursor: cursor,
+        })
+      );
+      expect(result.reads).toBeLessThanOrEqual(300);
+      cursor = result.scanCursor;
+      if (!result.done) {
+        expect(cursor).not.toBe(null);
+        if (prevCursor !== null) {
+          expect(cursor).not.toEqual(prevCursor);
+        }
+      }
+      prevCursor = cursor;
+      calls += 1;
+    } while (!result.done && calls < 50);
+
+    expect(result.done).toBe(true);
+
+    const dump = db.dump();
+    for (let i = 1; i <= 120; i += 1) {
+      expect(
+        dump[`tournaments/t${i}/entries/e${i}/members/${UID}`]
+      ).toBeUndefined();
+    }
+  });
+
+  test("26. entry-members 完成後重跑冪等", async () => {
+    const db = createFakeFirestore({
+      "tournaments/t1": { ended: true },
+      "tournaments/t1/entries/e1": {},
+      [`tournaments/t1/entries/e1/members/${UID}`]: {
+        uid: UID,
+        name: "A",
+      },
+    });
+    const handler = makeHandler(db);
+    const first = await handler(baseCtx("main.tournaments.entry-members"));
+    expect(first.done).toBe(true);
+    expect(first.writes).toBeGreaterThan(0);
+
+    const second = await handler(
+      baseCtx("main.tournaments.entry-members", { scanCursor: null })
+    );
+    expect(second.done).toBe(true);
+    expect(second.writes).toBe(0);
   });
 });
