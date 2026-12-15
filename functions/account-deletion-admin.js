@@ -1174,6 +1174,8 @@ function createAccountDeletionAdminHandler(deps = {}) {
 
     let issued = false;
     let notIssuedReason = null;
+    let summaryIssuedAtMs = null;
+    let summaryExpiresAtMs = null;
     // 有位置筆數到達查詢上限（cappedLocationIds）時筆數只是下限，不簽發摘要，避免站長確認的數字偏低。
     const countCapped = snapshot.cappedLocationIds.length > 0;
 
@@ -1301,11 +1303,19 @@ function createAccountDeletionAdminHandler(deps = {}) {
             summaryTableVersion: plan.tableVersion,
             summaryEstimatedWrites: estimatedWrites,
           });
-          return { issued: true, reason: null };
+          // 到期時間與 confirm 判斷過期同一個來源（state.getDeadlines）
+          return {
+            issued: true,
+            reason: null,
+            issuedAtMs: tr.record.summaryIssuedAt,
+            expiresAtMs: mods.getDeadlines(tr.record).summaryExpiresAt,
+          };
         });
 
         if (result && result.issued === true) {
           issued = true;
+          summaryIssuedAtMs = result.issuedAtMs;
+          summaryExpiresAtMs = result.expiresAtMs;
         } else {
           issued = false;
           notIssuedReason = result && result.reason ? result.reason : "request_changed";
@@ -1334,6 +1344,9 @@ function createAccountDeletionAdminHandler(deps = {}) {
       blockingReasons: plan.blockingReasons,
       issued,
       summaryHash: issued ? planDigest : null,
+      // 伺服器時間（epoch 毫秒，§3.1827 題 1）：只在回應、不進摘要雜湊；未簽發為 null
+      summaryIssuedAtMs: issued ? summaryIssuedAtMs : null,
+      summaryExpiresAtMs: issued ? summaryExpiresAtMs : null,
       planDigest,
       notIssuedReason: issued ? null : notIssuedReason,
       estimatedWrites,

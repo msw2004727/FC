@@ -9,6 +9,9 @@ const {
   createAccountDeletionAdminHandler,
 } = require("../../functions/account-deletion-admin");
 const { toPlanTable, loadLocationTable } = require("../../functions/account-deletion-locations");
+const { CONFIRMATION_VALID_HOURS, HOUR_MS, getDeadlines } = require("../../functions/account-deletion-state");
+// 本次加回應時間欄位前（HEAD 15ffd97cf）以同一組測試資料算出的 planDigest；欄位不進摘要雜湊，值必須不變
+const GOLDEN_PLAN_DIGEST = "746f4c36abca8d2363d20b01dd271665d6db2ede4a63fbc828ff825953562a81";
 
 const UID = "U_TEST_alice001";
 const CASE_ID = "DR-1214-ABCD";
@@ -354,7 +357,7 @@ function makeHarness(options = {}) {
     getCallerRole: async () => state.callerRole,
     getUserRole: async () => state.userRole,
     getFirestore: () => createFakeFirestore({ "cpOwnerConfig/removal": { uids: ["admin-caller"] } }),
-    now: () => NOW,
+    now: typeof options.now === "function" ? options.now : () => NOW,
     projectId: PROJECT_ID,
     loadTable: () => SMALL_TABLE,
   });
@@ -589,6 +592,41 @@ describe("站長後台 Callable：dryRun", () => {
     const r2 = await call(h, makeRequest({ action: "dryRun", caseId: CASE_ID }));
     expect(r2.error).toBeNull();
     expect(r2.result.planDigest).toBe(r.result.planDigest);
+  });
+
+  test("簽發時回應帶伺服器時間（§3.1827 題 1）：與寫入文件一致、到期與 confirm 同算法、不進摘要雜湊", async () => {
+    const issuedAt = NOW + 12345;
+    const h = makeHarness({ now: () => issuedAt });
+    const reqPath = "accountDeletionRequests/" + UID;
+    const r = await call(h, makeRequest({ action: "dryRun", caseId: CASE_ID }));
+
+    expect(r.error).toBeNull();
+    expect(r.result.issued).toBe(true);
+    // 雜湊與舊版相同：注入的時鐘不同也不影響 planDigest
+    expect(r.result.planDigest).toBe(GOLDEN_PLAN_DIGEST);
+    expect(r.result.summaryHash).toBe(GOLDEN_PLAN_DIGEST);
+
+    expect(typeof r.result.summaryIssuedAtMs).toBe("number");
+    expect(typeof r.result.summaryExpiresAtMs).toBe("number");
+    expect(r.result.summaryExpiresAtMs - r.result.summaryIssuedAtMs)
+      .toBe(CONFIRMATION_VALID_HOURS * HOUR_MS);
+
+    const after = h.db.store.get(reqPath);
+    expect(r.result.summaryIssuedAtMs).toBe(issuedAt);
+    expect(after.summaryIssuedAt).toBe(r.result.summaryIssuedAtMs);
+    expect(after.summaryHash).toBe(GOLDEN_PLAN_DIGEST);
+    expect(r.result.summaryExpiresAtMs).toBe(getDeadlines(after).summaryExpiresAt);
+    // 兩個欄位只在回應，不寫進申請文件
+    expect(after.summaryIssuedAtMs).toBeUndefined();
+    expect(after.summaryExpiresAtMs).toBeUndefined();
+
+    // 未簽發時兩個欄位為 null
+    const h2 = makeHarness();
+    h2.db.store.set(reqPath, baseRequestRecord({ state: "cooling_off" }));
+    const r2 = await call(h2, makeRequest({ action: "dryRun", caseId: CASE_ID }));
+    expect(r2.result.issued).toBe(false);
+    expect(r2.result.summaryIssuedAtMs).toBeNull();
+    expect(r2.result.summaryExpiresAtMs).toBeNull();
   });
 
   test("不簽發：狀態不對、計畫不可執行、預估寫入超量", async () => {
