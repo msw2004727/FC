@@ -1,0 +1,709 @@
+"use strict";
+
+/**
+ * 刪除帳號執行器步驟 ③④ 的處理函式（W7-7，仍未接線）。
+ * 設計裁定出處：顧問 §3.1788 第 1、2、4 點、§3.1789（轉給第一位有效委託人）、§3.1793（新主辦同一筆寫入移出委託人名單）；設計書 3a-wiring-design 3.2 ③④。
+ * 取消報名只呼叫注入的既有外殼（functions/index.js cancelEventRegistrationsForAccountDeletion，R-REG 鎖定域不在本檔重寫）；外殼交易內讀數不計入本檔 reads，以每輪呼叫次數上限限制。
+ * 錯誤只帶 code，不含 uid、路徑或文件 id；本檔不寫 log。
+ */
+
+const { readCpRemovalJobStatus } = require("./account-deletion-cleanup");
+const { buildInboxMessageDoc } = require("./inbox-message-doc");
+
+const DUTY_LOCATIONS = Object.freeze({
+  "main.registrations.active": "cancel_registrations",
+  "main.events.host-active": "transfer_host",
+  "cp.removal-job": "cp_removal_wait",
+});
+
+const ACTIVE_EVENT_STATUSES = Object.freeze(["upcoming", "open", "full"]);
+const DUTY_PAGE_SIZE = 100;
+const DUTY_PAGE_RESERVE_MS = 15 * 1000;
+const MAX_CANCEL_EVENTS_PER_ROUND = 10;
+const MAX_DELEGATE_CANDIDATES = 30;
+const MAX_CANCEL_NOTICE_RECIPIENTS = 200;
+const CP_REMOVAL_WAIT_LIMIT_MS = 24 * 60 * 60 * 1000;
+const ACCOUNT_DELETION_ACTOR = "system_account_deletion";
+
+function canHandleDuty(entry) {
+  if (!entry || typeof entry !== "object") return false;
+  if (typeof entry.id !== "string") return false;
+  if (!Object.prototype.hasOwnProperty.call(DUTY_LOCATIONS, entry.id)) return false;
+  if (entry.id.startsWith("main.")) return entry.db === "main";
+  if (entry.id.startsWith("cp.")) return entry.db === "cp";
+  return false;
+}
+
+function normalizeDelegateCandidates(delegateUids, uid) {
+  if (!Array.isArray(delegateUids)) return [];
+  const self = typeof uid === "string" ? uid : "";
+  const seen = new Set();
+  const out = [];
+  for (const item of delegateUids) {
+    if (typeof item !== "string") continue;
+    const candidate = item.trim();
+    if (!candidate) continue;
+    if (candidate === self) continue;
+    if (seen.has(candidate)) continue;
+    seen.add(candidate);
+    out.push(candidate);
+  }
+  return out;
+}
+
+function pickFirstValidDelegate({ uid, delegateUids, usersByUid }) {
+  const candidates = normalizeDelegateCandidates(delegateUids, uid);
+  const candidateCount = candidates.length;
+  const limit = Math.min(candidateCount, MAX_DELEGATE_CANDIDATES);
+
+  for (let i = 0; i < limit; i += 1) {
+    const candidate = candidates[i];
+    const user =
+      usersByUid && Object.prototype.hasOwnProperty.call(usersByUid, candidate)
+        ? usersByUid[candidate]
+        : undefined;
+    if (user === undefined || user === null) continue;
+    if (user.isRestricted === true || user.restricted === true) continue;
+    if (
+      user.accountDeletionPending === true ||
+      user.accountDeletionExecuting === true
+    ) {
+      continue;
+    }
+    const name = String(user.displayName || "").trim();
+    return {
+      picked: { uid: candidate, name },
+      candidateCount,
+    };
+  }
+
+  return { picked: null, candidateCount };
+}
+
+function buildHostTransferPatch(eventData, uid, newHost) {
+  const data = eventData && typeof eventData === "object" ? eventData : {};
+  const newUid = newHost && newHost.uid;
+  const newName = newHost && newHost.name;
+  const patch = {};
+
+  patch.creatorUid = newUid;
+  if (data.ownerUid === uid) patch.ownerUid = newUid;
+  if (data.captainUid === uid) patch.captainUid = newUid;
+
+  patch.creator = newName;
+  if (Object.prototype.hasOwnProperty.call(data, "creatorName")) {
+    patch.creatorName = newName;
+  }
+  if (typeof data.contact === "string" && data.contact !== "") {
+    patch.contact = "";
+  }
+
+  if (Array.isArray(data.delegateUids)) {
+    patch.delegateUids = data.delegateUids.filter((item) => {
+      const text =
+        typeof item === "string"
+          ? item.trim()
+          : String(item === null || item === undefined ? "" : item).trim();
+      return text !== newUid && text !== uid;
+    });
+  }
+
+  if (Array.isArray(data.delegates)) {
+    patch.delegates = data.delegates.filter((item) => {
+      if (!item || typeof item !== "object") return true;
+      const text =
+        typeof item.uid === "string"
+          ? item.uid.trim()
+          : String(item.uid === null || item.uid === undefined ? "" : item.uid).trim();
+      return text !== newUid && text !== uid;
+    });
+  }
+
+  return patch;
+}
+
+function makeHandlerError(code) {
+  const error = new Error("duty handler failed");
+  error.code = code;
+  return error;
+}
+
+function sanitizeHandlerError(error, uid) {
+  let code = "internal";
+  if (
+    error &&
+    (typeof error.code === "string" || typeof error.code === "number")
+  ) {
+    code = error.code;
+  }
+  if (typeof code === "string" && uid && code.includes(uid)) {
+    code = "internal";
+  }
+  if (typeof code === "string" && (code.includes("/") || code.includes("\\"))) {
+    code = "internal";
+  }
+  const sanitized = new Error("duty handler failed");
+  sanitized.code = code;
+  return sanitized;
+}
+
+function parseAfterCursor(cursor) {
+  if (
+    cursor &&
+    typeof cursor === "object" &&
+    cursor.v === 1 &&
+    typeof cursor.after === "string" &&
+    cursor.after.length > 0
+  ) {
+    return cursor.after;
+  }
+  return null;
+}
+
+function getSnapshotData(snapshot) {
+  if (!snapshot || snapshot.exists !== true) return null;
+  if (typeof snapshot.data !== "function") return null;
+  const data = snapshot.data();
+  return data && typeof data === "object" ? data : {};
+}
+
+function createDutyHandler(deps) {
+  if (!deps || typeof deps !== "object" || Array.isArray(deps)) {
+    throw new TypeError("createDutyHandler: deps must be an object");
+  }
+  const required = [
+    "db",
+    "FieldPath",
+    "FieldValue",
+    "now",
+    "cpDb",
+    "cancelRegistrationsForEvent",
+    "writeAudit",
+    "formatTime",
+  ];
+  for (const key of required) {
+    if (deps[key] === undefined || deps[key] === null) {
+      throw new TypeError(`createDutyHandler: missing ${key}`);
+    }
+  }
+
+  async function handleCancelRegistrations(uid, ctx) {
+    let reads = 0;
+    let writes = 0;
+    let after = parseAfterCursor(ctx.scanCursor);
+    let cursor = after ? { v: 1, after } : null;
+    const calledEvents = new Set();
+    let cancelCalls = 0;
+
+    while (true) {
+      if (
+        deps.now() + DUTY_PAGE_RESERVE_MS >= ctx.deadlineMs ||
+        ctx.limits.maxReads - reads < 2
+      ) {
+        return { done: false, reads, writes, scanCursor: cursor };
+      }
+
+      const remaining = ctx.limits.maxReads - reads;
+      const pageSize = Math.max(
+        1,
+        Math.min(DUTY_PAGE_SIZE, Math.floor(remaining / 2))
+      );
+
+      let query = deps.db
+        .collectionGroup("registrations")
+        .where("userId", "==", uid)
+        .orderBy(deps.FieldPath.documentId());
+      if (after) query = query.startAfter(after);
+      query = query.limit(pageSize);
+
+      const snap = await query.get();
+      const docs = snap && Array.isArray(snap.docs) ? snap.docs : [];
+      reads += Math.max(1, docs.length);
+
+      const parentRefByPath = new Map();
+      const parentRefsForDocs = [];
+      for (const doc of docs) {
+        const parentRef =
+          doc && doc.ref && doc.ref.parent && doc.ref.parent.parent
+            ? doc.ref.parent.parent
+            : null;
+        parentRefsForDocs.push(parentRef);
+        if (
+          parentRef &&
+          typeof parentRef.path === "string" &&
+          !parentRefByPath.has(parentRef.path)
+        ) {
+          parentRefByPath.set(parentRef.path, parentRef);
+        }
+      }
+
+      const parentSnapByPath = new Map();
+      const parentRefs = Array.from(parentRefByPath.values());
+      if (parentRefs.length > 0) {
+        const parentSnaps = await deps.db.getAll(...parentRefs);
+        reads += parentRefs.length;
+        for (let i = 0; i < parentRefs.length; i += 1) {
+          parentSnapByPath.set(parentRefs[i].path, parentSnaps[i]);
+        }
+      }
+
+      for (let i = 0; i < docs.length; i += 1) {
+        const doc = docs[i];
+        const docPath = doc && doc.ref && typeof doc.ref.path === "string"
+          ? doc.ref.path
+          : null;
+        const regData = getSnapshotData(doc) || {};
+        const parentRef = parentRefsForDocs[i];
+        const parentSnap = parentRef
+          ? parentSnapByPath.get(parentRef.path)
+          : null;
+        const parentData = getSnapshotData(parentSnap);
+        const parentActive =
+          parentData !== null &&
+          ACTIVE_EVENT_STATUSES.includes(parentData.status);
+
+        if (
+          regData.status === "cancelled" ||
+          regData.status === "removed" ||
+          !parentActive
+        ) {
+          if (docPath) {
+            after = docPath;
+            cursor = { v: 1, after };
+          }
+          continue;
+        }
+
+        const eventId = parentRef && typeof parentRef.id === "string"
+          ? parentRef.id
+          : "";
+
+        if (!calledEvents.has(eventId)) {
+          if (cancelCalls >= MAX_CANCEL_EVENTS_PER_ROUND) {
+            return { done: false, reads, writes, scanCursor: cursor };
+          }
+
+          let result;
+          try {
+            result = await deps.cancelRegistrationsForEvent({ uid, eventId });
+          } catch (error) {
+            const code =
+              error && typeof error.code === "string"
+                ? error.code
+                : "cancel_core_failed";
+            throw makeHandlerError(code);
+          }
+
+          if (result && typeof result === "object") {
+            if (
+              Number.isInteger(result.cancelledCount) &&
+              result.cancelledCount >= 0
+            ) {
+              writes += result.cancelledCount;
+            }
+            if (
+              Number.isInteger(result.promotedCount) &&
+              result.promotedCount >= 0
+            ) {
+              writes += result.promotedCount;
+            }
+          }
+
+          calledEvents.add(eventId);
+          cancelCalls += 1;
+        }
+
+        if (docPath) {
+          after = docPath;
+          cursor = { v: 1, after };
+        }
+      }
+
+      if (docs.length < pageSize) {
+        return { done: true, reads, writes };
+      }
+    }
+  }
+
+  async function handleTransferHost(uid, caseId, ctx) {
+    let reads = 0;
+    let writes = 0;
+    let after = parseAfterCursor(ctx.scanCursor);
+    let cursor = after ? { v: 1, after } : null;
+
+    while (true) {
+      if (
+        deps.now() + DUTY_PAGE_RESERVE_MS >= ctx.deadlineMs ||
+        ctx.limits.maxReads - reads < 2
+      ) {
+        return { done: false, reads, writes, scanCursor: cursor };
+      }
+
+      const remaining = ctx.limits.maxReads - reads;
+      const pageSize = Math.max(
+        1,
+        Math.min(DUTY_PAGE_SIZE, Math.floor(remaining / 4))
+      );
+
+      let query = deps.db
+        .collection("events")
+        .where("creatorUid", "==", uid)
+        .orderBy(deps.FieldPath.documentId());
+      if (after) query = query.startAfter(after);
+      query = query.limit(pageSize);
+
+      const snap = await query.get();
+      const docs = snap && Array.isArray(snap.docs) ? snap.docs : [];
+      reads += Math.max(1, docs.length);
+
+      for (const doc of docs) {
+        const pageData = getSnapshotData(doc) || {};
+        const eventId =
+          doc && typeof doc.id === "string" && doc.id
+            ? doc.id
+            : doc && doc.ref && typeof doc.ref.id === "string"
+              ? doc.ref.id
+              : "";
+
+        if (!ACTIVE_EVENT_STATUSES.includes(pageData.status)) {
+          after = eventId;
+          cursor = { v: 1, after };
+          continue;
+        }
+
+        const pageCandidates = normalizeDelegateCandidates(
+          pageData.delegateUids,
+          uid
+        );
+        const need =
+          pageCandidates.length > 0
+            ? 1 + Math.min(pageCandidates.length, MAX_DELEGATE_CANDIDATES)
+            : 1 + MAX_CANCEL_NOTICE_RECIPIENTS + 1;
+
+        if (
+          reads + need > ctx.limits.maxReads ||
+          deps.now() + DUTY_PAGE_RESERVE_MS >= ctx.deadlineMs
+        ) {
+          return { done: false, reads, writes, scanCursor: cursor };
+        }
+
+        const worstWrites =
+          pageCandidates.length > 0
+            ? 2
+            : 1 + MAX_CANCEL_NOTICE_RECIPIENTS;
+        if (writes + worstWrites > ctx.limits.maxWrites) {
+          return { done: false, reads, writes, scanCursor: cursor };
+        }
+
+        const eventRef = doc && doc.ref ? doc.ref : null;
+        const outcome = await deps.db.runTransaction(async (tx) => {
+            const freshSnap = await tx.get(eventRef);
+            reads += 1;
+            const eventData = getSnapshotData(freshSnap);
+
+            if (
+              !eventData ||
+              eventData.creatorUid !== uid ||
+              !ACTIVE_EVENT_STATUSES.includes(eventData.status)
+            ) {
+              return { result: "skipped" };
+            }
+
+            const actualCandidates = normalizeDelegateCandidates(
+              eventData.delegateUids,
+              uid
+            );
+            const candidatesToRead = actualCandidates.slice(
+              0,
+              MAX_DELEGATE_CANDIDATES
+            );
+            const usersByUid = {};
+            for (const candidate of candidatesToRead) {
+              const userRef = deps.db.collection("users").doc(candidate);
+              const userSnap = await tx.get(userRef);
+              reads += 1;
+              usersByUid[candidate] = getSnapshotData(userSnap);
+            }
+
+            const pickedInfo = pickFirstValidDelegate({
+              uid,
+              delegateUids: actualCandidates,
+              usersByUid,
+            });
+
+            const title =
+              typeof eventData.title === "string" ? eventData.title : "";
+            const date =
+              typeof eventData.date === "string" ? eventData.date : "";
+
+            if (pickedInfo.picked) {
+              const newHost = pickedInfo.picked;
+              tx.update(
+                eventRef,
+                buildHostTransferPatch(eventData, uid, newHost)
+              );
+
+              const inboxId = `acctdel_${caseId}_host_${eventId}`;
+              const inboxRef = deps.db
+                .collection("users")
+                .doc(newHost.uid)
+                .collection("inbox")
+                .doc(inboxId);
+              tx.set(
+                inboxRef,
+                buildInboxMessageDoc(
+                  {
+                    id: inboxId,
+                    title: "活動主辦已移交給你",
+                    body: `活動「${title}」（${date}）的原主辦人帳號已刪除，活動已改由你主辦。`,
+                    type: "system",
+                    typeName: "系統",
+                    time: deps.formatTime(deps.now()),
+                    senderName: "系統",
+                    fromUid: "system",
+                    actionStatus: null,
+                    meta: { eventId },
+                  },
+                  { createdAt: deps.FieldValue.serverTimestamp() }
+                )
+              );
+
+              return { result: "transferred", title };
+            }
+
+            if (pickedInfo.candidateCount > 0) {
+              throw makeHandlerError("host_transfer_no_valid_delegate");
+            }
+
+            const regsQuery = eventRef
+              .collection("registrations")
+              .where("status", "in", ["confirmed", "waitlisted"])
+              .limit(MAX_CANCEL_NOTICE_RECIPIENTS + 1);
+            const regsSnap = await tx.get(regsQuery);
+            const regDocs =
+              regsSnap && Array.isArray(regsSnap.docs) ? regsSnap.docs : [];
+            reads += Math.max(1, regDocs.length);
+
+            if (regDocs.length > MAX_CANCEL_NOTICE_RECIPIENTS) {
+              throw makeHandlerError("event_cancel_too_many_recipients");
+            }
+
+            const recipientSet = new Set();
+            for (const reg of regDocs) {
+              const data = getSnapshotData(reg) || {};
+              const raw = data.userId;
+              const recipient = typeof raw === "string" ? raw.trim() : "";
+              if (recipient && recipient !== uid) {
+                recipientSet.add(recipient);
+              }
+            }
+            const recipients = Array.from(recipientSet);
+
+            tx.update(eventRef, { status: "cancelled" });
+
+            const location =
+              typeof eventData.location === "string" ? eventData.location : "";
+            const body =
+              `很抱歉通知您，以下活動因故取消：\n\n` +
+              `活動名稱：${title}\n` +
+              `原定時間：${date}\n` +
+              `原定地點：${location}\n\n` +
+              `如您已繳費，費用將於 3 個工作天內退還。造成不便深感抱歉。`;
+
+            for (const recipient of recipients) {
+              const inboxId = `acctdel_${caseId}_evc_${eventId}`;
+              const inboxRef = deps.db
+                .collection("users")
+                .doc(recipient)
+                .collection("inbox")
+                .doc(inboxId);
+              tx.set(
+                inboxRef,
+                buildInboxMessageDoc(
+                  {
+                    id: inboxId,
+                    title: "活動取消通知",
+                    body,
+                    type: "system",
+                    typeName: "系統",
+                    time: deps.formatTime(deps.now()),
+                    senderName: "系統",
+                    fromUid: "system",
+                    actionStatus: null,
+                    meta: { eventId },
+                  },
+                  { createdAt: deps.FieldValue.serverTimestamp() }
+                )
+              );
+            }
+
+            return {
+              result: "cancelled",
+              title,
+              recipientCount: recipients.length,
+            };
+          });
+
+        if (outcome && outcome.result === "transferred") {
+          writes += 2;
+          try {
+            await deps.writeAudit({
+              action: "event_host_transfer",
+              targetType: "event",
+              targetId: eventId,
+              targetLabel: outcome.title,
+              result: "success",
+              source: "cloud_function",
+              meta: {
+                caseId,
+                eventId,
+                reason: "account_deleted",
+              },
+              actorUid: ACCOUNT_DELETION_ACTOR,
+            });
+          } catch (_) {
+            // 稽核為 best-effort，失敗不影響移交結果
+          }
+        } else if (outcome && outcome.result === "cancelled") {
+          writes += 1 + (outcome.recipientCount || 0);
+          try {
+            await deps.writeAudit({
+              action: "event_cancel",
+              targetType: "event",
+              targetId: eventId,
+              targetLabel: outcome.title,
+              result: "success",
+              source: "cloud_function",
+              meta: {
+                caseId,
+                eventId,
+                reason: "account_deleted",
+              },
+              actorUid: ACCOUNT_DELETION_ACTOR,
+            });
+          } catch (_) {
+            // 稽核為 best-effort，失敗不影響取消結果
+          }
+        }
+
+        after = eventId;
+        cursor = { v: 1, after };
+      }
+
+      if (docs.length < pageSize) {
+        return { done: true, reads, writes };
+      }
+    }
+  }
+
+  async function handleCpRemovalWait(uid, ctx) {
+    let jobStatus;
+    try {
+      jobStatus = await readCpRemovalJobStatus({ cpDb: deps.cpDb, uid });
+    } catch (error) {
+      const code =
+        error && typeof error.code === "string"
+          ? error.code
+          : "cp_job_read_failed";
+      throw makeHandlerError(code);
+    }
+
+    const outcome = jobStatus && jobStatus.outcome;
+    if (outcome === "ready") {
+      return { done: true, reads: 1, writes: 0 };
+    }
+
+    if (outcome === "missing" || outcome === "pending") {
+      const nowMs = deps.now();
+      let waitingSince = nowMs;
+      const cursor = ctx.scanCursor;
+      if (
+        cursor &&
+        typeof cursor === "object" &&
+        cursor.v === 1 &&
+        typeof cursor.waitingSince === "number" &&
+        Number.isFinite(cursor.waitingSince) &&
+        cursor.waitingSince >= 0 &&
+        cursor.waitingSince <= nowMs
+      ) {
+        waitingSince = cursor.waitingSince;
+      }
+
+      if (nowMs - waitingSince >= CP_REMOVAL_WAIT_LIMIT_MS) {
+        throw makeHandlerError("cp_removal_timeout");
+      }
+
+      return {
+        done: false,
+        reads: 1,
+        writes: 0,
+        scanCursor: { v: 1, waitingSince },
+      };
+    }
+
+    throw makeHandlerError("cp_removal_job_error");
+  }
+
+  return async function handle(ctx) {
+    const uidForSanitize = ctx && typeof ctx.uid === "string" ? ctx.uid : null;
+    try {
+      const uid = ctx && ctx.uid;
+      if (
+        typeof uid !== "string" ||
+        uid.length < 1 ||
+        uid.length > 128 ||
+        uid.includes("/") ||
+        uid.trim() !== uid
+      ) {
+        throw makeHandlerError("invalid_uid");
+      }
+
+      const caseId = ctx && ctx.caseId;
+      if (
+        typeof caseId !== "string" ||
+        !/^[A-Za-z0-9_-]{1,64}$/.test(caseId)
+      ) {
+        throw makeHandlerError("invalid_case_id");
+      }
+
+      const locationId = ctx && ctx.locationId;
+      if (
+        typeof locationId !== "string" ||
+        !Object.prototype.hasOwnProperty.call(DUTY_LOCATIONS, locationId)
+      ) {
+        throw makeHandlerError("not_duty_location");
+      }
+
+      const kind = DUTY_LOCATIONS[locationId];
+      if (kind === "cancel_registrations") {
+        return await handleCancelRegistrations(uid, ctx);
+      }
+      if (kind === "transfer_host") {
+        return await handleTransferHost(uid, caseId, ctx);
+      }
+      if (kind === "cp_removal_wait") {
+        return await handleCpRemovalWait(uid, ctx);
+      }
+
+      throw makeHandlerError("not_duty_location");
+    } catch (error) {
+      throw sanitizeHandlerError(error, uidForSanitize);
+    }
+  };
+}
+
+module.exports = {
+  DUTY_LOCATIONS,
+  ACTIVE_EVENT_STATUSES,
+  DUTY_PAGE_SIZE,
+  DUTY_PAGE_RESERVE_MS,
+  MAX_CANCEL_EVENTS_PER_ROUND,
+  MAX_DELEGATE_CANDIDATES,
+  MAX_CANCEL_NOTICE_RECIPIENTS,
+  CP_REMOVAL_WAIT_LIMIT_MS,
+  ACCOUNT_DELETION_ACTOR,
+  canHandleDuty,
+  pickFirstValidDelegate,
+  buildHostTransferPatch,
+  createDutyHandler,
+};
