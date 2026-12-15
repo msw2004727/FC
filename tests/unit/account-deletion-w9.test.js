@@ -5,7 +5,7 @@ const crypto = require("crypto");
 const { createFakeFirestore, FieldValue, FieldPath } = require("./account-deletion-fake-db");
 const ref = require("../../functions/account-deletion-ref-handlers");
 const { loadLocationTable } = require("../../functions/account-deletion-locations");
-const { createPhaseRunner, PHASE_NOTICES } = require("../../functions/account-deletion-phases");
+const { createPhaseRunner } = require("../../functions/account-deletion-phases");
 
 const UID = "U_TEST_alice001";
 const BOB = "U_TEST_bob00002";
@@ -60,7 +60,7 @@ describe("W9 main.ops-monitor：監看狀態移除本人", () => {
     ]);
   });
 
-  test("只拿掉本人樣本、他人與相近 uid 保留；smokeUid 是本人清空並回報 notice；重跑零寫", async () => {
+  test("只拿掉本人樣本、他人與相近 uid 保留；smokeUid 是本人：三份都改完才轉需人工；續跑零寫直接過", async () => {
     const db = createFakeFirestore({
       "opsMonitorState/registrationCallableHealth": {
         status: "ok",
@@ -74,8 +74,16 @@ describe("W9 main.ops-monitor：監看狀態移除本人", () => {
       "opsMonitorConfig/registrationSyntheticSmoke": { enabled: true, eventId: "ev1", smokeUid: UID },
       "opsMonitorState/other": { recentErrors: [{ uid: UID }] },
     });
-    const first = await runRef(db, table, "main.ops-monitor");
-    expect(first).toMatchObject({ done: true, writes: 3, notice: "ops_monitor_smoke_reset" });
+    let err = null;
+    try {
+      await runRef(db, table, "main.ops-monitor");
+    } catch (e) {
+      err = e;
+    }
+    // §3.1836 B：監看帳號需重設 → 轉需人工；錯誤不帶 uid
+    expect(err).toBeTruthy();
+    expect(err.code).toBe("ops_monitor_smoke_reset");
+    expect(JSON.stringify(err)).not.toContain(UID);
     const dump = db.dump();
     expect(dump["opsMonitorState/registrationCallableHealth"].recentErrors).toEqual([
       { id: "e2", uid: BOB },
@@ -89,19 +97,20 @@ describe("W9 main.ops-monitor：監看狀態移除本人", () => {
     // 固定三份以外的文件不碰
     expect(dump["opsMonitorState/other"]).toEqual({ recentErrors: [{ uid: UID }] });
 
+    // 站長續跑：資料已改完，零寫、不再轉人工
     const second = await runRef(db, table, "main.ops-monitor");
-    expect(second.writes).toBe(0);
-    expect(second.notice).toBeUndefined();
+    expect(second).toMatchObject({ done: true, writes: 0 });
+    expect(db.dump()).toEqual(dump);
   });
 
-  test("smokeUid 是別人：不清、不回報 notice；文件不存在略過", async () => {
+  test("只有樣本、監看帳號不是本人：改完直接過，不轉人工", async () => {
     const db = createFakeFirestore({
+      "opsMonitorState/registrationCallableHealth": { recentErrors: [{ uid: UID }, { uid: BOB }] },
       "opsMonitorConfig/registrationSyntheticSmoke": { smokeUid: BOB },
     });
     const res = await runRef(db, table, "main.ops-monitor");
-    expect(res).toMatchObject({ done: true, writes: 0, reads: 3 });
-    expect(res.notice).toBeUndefined();
-    expect(db.dump()["opsMonitorConfig/registrationSyntheticSmoke"]).toEqual({ smokeUid: BOB });
+    expect(res).toMatchObject({ done: true, writes: 1, reads: 3 });
+    expect(db.dump()["opsMonitorState/registrationCallableHealth"].recentErrors).toEqual([{ uid: BOB }]);
   });
 
   test("預算不足三份：不動任何文件、回 done:false", async () => {
@@ -125,38 +134,33 @@ describe("W9 main.ops-monitor：監看狀態移除本人", () => {
     expect(ref.transformOpsMonitor({ smokeUid: "" }, { uid: UID })).toEqual({ skip: true });
   });
 
-  test("執行框架：notice 記 warn（不含 uid），白名單外的 notice 轉需人工", async () => {
-    expect(PHASE_NOTICES).toEqual(["ops_monitor_smoke_reset"]);
+  test("執行框架：轉需人工時失敗位置記 main.ops-monitor、warn 不含 uid；續跑同一件直接完成", async () => {
     const caseRef = "accountDeletionRequests/c1";
-    const makeDb = () => createFakeFirestore({
+    const db = createFakeFirestore({
       [caseRef]: { state: "executing", execCursor: "step3_ready", leaseUntil: 5, execDone: [] },
+      "opsMonitorConfig/registrationSyntheticSmoke": { smokeUid: UID },
     });
-    const run = async (notice) => {
-      const db = makeDb();
-      const warns = [];
-      const logger = { warn: (...a) => warns.push(a), info: () => {}, error: () => {} };
-      // 順序約束要求 error-logs 同表出現
-      const entries = table.entries.filter((e) => e.id === "main.ops-monitor" || e.id === "main.error-logs");
-      const handle = async (ctx) => (ctx.locationId === "main.ops-monitor"
-        ? { done: true, reads: 3, writes: 1, notice }
-        : { done: true, reads: 1, writes: 0 });
-      const runner = createPhaseRunner({
-        db, FieldValue, logger, now: () => NOW,
-        table: { entries },
-        handlers: new Proxy({}, { get: () => handle }),
-      });
-      const out = await runner({ ref: db.doc(caseRef), uid: UID, caseId: "DR-0001-AAAA", myLease: 5, startedAtMs: NOW });
-      return { out, warns, db };
-    };
-    const ok = await run("ops_monitor_smoke_reset");
-    expect(ok.out.outcome).toBe("phases_done");
-    const noticeLogs = ok.warns.filter((w) => w[0] === "[accountDeletionPhases] location notice");
-    expect(noticeLogs).toHaveLength(1);
-    expect(noticeLogs[0][1]).toMatchObject({ caseId: "DR-0001-AAAA", locationId: "main.ops-monitor", notice: "ops_monitor_smoke_reset" });
-    expect(JSON.stringify(ok.warns)).not.toContain(UID);
+    const warns = [];
+    const logger = { warn: (...a) => warns.push(a), info: () => {}, error: () => {} };
+    // 順序約束要求 error-logs 同表出現
+    const entries = table.entries.filter((e) => e.id === "main.ops-monitor" || e.id === "main.error-logs");
+    const refHandler = makeRefHandler(db, table);
+    const handle = async (ctx) => (ctx.locationId === "main.ops-monitor"
+      ? refHandler({ ...ctx, seed: SEED })
+      : { done: true, reads: 1, writes: 0 });
+    const runner = createPhaseRunner({
+      db, FieldValue, logger, now: () => NOW,
+      table: { entries },
+      handlers: new Proxy({}, { get: () => handle }),
+    });
+    const args = { ref: db.doc(caseRef), uid: UID, caseId: "DR-0001-AAAA", myLease: 5, startedAtMs: NOW };
+    const first = await runner(args);
+    expect(first).toMatchObject({ outcome: "failed", code: "ops_monitor_smoke_reset", failedLocation: "main.ops-monitor" });
+    expect(JSON.stringify(warns)).not.toContain(UID);
+    expect(db.dump()["opsMonitorConfig/registrationSyntheticSmoke"]).toEqual({ smokeUid: "" });
 
-    const bad = await run("other_notice");
-    expect(bad.out).toMatchObject({ outcome: "failed", code: "bad_handler_result", failedLocation: "main.ops-monitor" });
+    const second = await runner(args);
+    expect(second.outcome).toBe("phases_done");
   });
 });
 

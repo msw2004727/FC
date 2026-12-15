@@ -1327,7 +1327,7 @@ function transformManualIfAny() {
   return { manual: "unverified_writer_rows" };
 }
 
-// W9（顧問 §3.1832 第 5 題）：監看帳號 smokeUid 是本人時清空，處理函式回報這個 notice，由執行框架記 warn（不含 uid）
+// W9（顧問 §3.1832 第 5 題；§3.1836 B）：監看帳號 smokeUid 是本人時清空，處理函式以這個代碼轉需人工（監看帳號需重設）
 const OPS_MONITOR_SMOKE_RESET_NOTICE = "ops_monitor_smoke_reset";
 
 // 監看狀態與設定固定三份文件（functions/index.js opsMonitorState／opsMonitorConfig；免索引）。
@@ -1875,8 +1875,9 @@ function createRefLocationHandler(deps) {
     }
   }
 
-  // 固定文件位置（W9 main.ops-monitor）：份數固定且少，開頭檢查一次預算後逐份交易重讀、改寫，一輪做完；
-  // 中途不切輪，transform 回報的 notice 才不會因續跑而遺失。
+  // 固定文件位置（W9 main.ops-monitor）：份數固定且少，開頭檢查一次預算後逐份交易重讀、改寫，一輪做完。
+  // transform 回報 notice（監看帳號是本人、已清空）時，三份都改完才丟該代碼轉需人工（§3.1836 B：取代原「只記 warn」），
+  // 執行器把 manualLocation 記成目前位置 main.ops-monitor；站長重設監看帳號後續跑，資料已改完、不再有 notice，直接過（冪等）。
   async function runFixedDocs(config, uid, ctx) {
     const limits = ctx.limits || {};
     const maxReads = typeof limits.maxReads === "number" ? limits.maxReads : 0;
@@ -1910,9 +1911,8 @@ function createRefLocationHandler(deps) {
         if (out.notice) notice = out.notice;
       }
     }
-    const result = { done: true, reads, writes };
-    if (notice) result.notice = notice;
-    return result;
+    if (notice) throw makeError(notice);
+    return { done: true, reads, writes };
   }
 
   async function runHandle(ctx) {

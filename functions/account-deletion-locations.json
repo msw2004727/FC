@@ -4632,7 +4632,7 @@
       "query": {
         "kind": "uncounted"
       },
-      "note": "W9（§3.1832）：固定三份文件；recentErrors 拿掉本人樣本、smokeUid 與狀態文件 config.smokeUid 是本人就清空並記 warn（監看帳號需重設）；排在 main.error-logs 之後"
+      "note": "W9（§3.1832）：固定三份文件；recentErrors 拿掉本人樣本、smokeUid 與狀態文件 config.smokeUid 是本人就清空後轉需人工（監看帳號需重設，§3.1836 B；續跑冪等）；排在 main.error-logs 之後"
     },
     {
       "id": "storage.identity-avatar",

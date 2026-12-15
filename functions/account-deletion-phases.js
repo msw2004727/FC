@@ -53,9 +53,6 @@ const LOCATION_SEQUENCE_CONSTRAINTS = Object.freeze([
   Object.freeze({ before: "main.error-logs", after: Object.freeze(["main.ops-monitor"]) }),
 ]);
 
-// 處理函式可回報的提示代碼（白名單）：框架記 warn（只帶案號、位置代碼與提示代碼，不帶 uid）
-const PHASE_NOTICES = Object.freeze(["ops_monitor_smoke_reset"]);
-
 const PHASE_LIMITS = Object.freeze({
   maxReadsPerLocationRound: 300, // §3.1788 第 4 點
   maxWritesPerLocationRound: 400, // 設計書 2.1「每批 ≤ 400 寫入」
@@ -274,19 +271,6 @@ function createPhaseRunner(deps = {}) {
         return fail(next.step, "reads_over_limit", next.locationId);
       }
 
-      // W9：提示代碼在寫進度之前就記，交易競爭後重跑時資料已改完、不會再回報
-      if (handlerResult.notice !== undefined) {
-        if (!PHASE_NOTICES.includes(handlerResult.notice)) {
-          return fail(next.step, "bad_handler_result", next.locationId);
-        }
-        logger.warn("[accountDeletionPhases] location notice", {
-          caseId,
-          step: next.step,
-          locationId: next.locationId,
-          notice: handlerResult.notice,
-        });
-      }
-
       let txResult;
       try {
         txResult = await db.runTransaction(async (tx) => {
@@ -349,7 +333,6 @@ module.exports = {
   FINALIZE_ONLY_LOCATIONS,
   LOCATION_ORDER_CONSTRAINTS,
   LOCATION_SEQUENCE_CONSTRAINTS,
-  PHASE_NOTICES,
   PHASE_LIMITS,
   buildExecutionLocations,
   pickNext,
