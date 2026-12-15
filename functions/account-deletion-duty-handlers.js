@@ -138,6 +138,15 @@ function buildHostTransferPatch(eventData, uid, newHost) {
   return patch;
 }
 
+function isCourseLinkedEventForCancel(eventData) {
+  const d = eventData && typeof eventData === "object" ? eventData : {};
+  return (
+    d.courseLinked === true
+    || String(d.courseLinkId || "").trim() !== ""
+    || String(d.courseLinkSource || d.source || "").trim() === "eduCourseLesson"
+  );
+}
+
 function makeHandlerError(code) {
   const error = new Error("duty handler failed");
   error.code = code;
@@ -661,6 +670,10 @@ function createDutyHandler(deps) {
 
             if (pickedInfo.candidateCount > 0) {
               throw makeHandlerError("host_transfer_no_valid_delegate");
+            }
+
+            if (isCourseLinkedEventForCancel(eventData)) {
+              throw makeHandlerError("host_cancel_course_linked");
             }
 
             if (reads + txReads + MAX_CANCEL_NOTICE_RECIPIENTS + 1 > ctx.limits.maxReads) {
@@ -1243,6 +1256,7 @@ function createDutyHandler(deps) {
 }
 
 module.exports = {
+  isCourseLinkedEventForCancel,
   DUTY_LOCATIONS,
   ACTIVE_EVENT_STATUSES,
   DUTY_PAGE_SIZE,

@@ -21,6 +21,7 @@ const {
   buildHostTransferPatch,
   parseHostCursor,
   createDutyHandler,
+  isCourseLinkedEventForCancel,
 } = require("../../functions/account-deletion-duty-handlers");
 
 const { exports: fnExports } = loadFunctionsIndex({
@@ -449,6 +450,79 @@ describe("account-deletion-duty-handlers", () => {
     expect(JSON.stringify(tooManyError)).not.toContain(UID);
     expect(JSON.stringify(tooManyError)).not.toContain("e3");
     expect(tooManyDb.dump()["events/e3"].status).toBe("open");
+  });
+
+  test.each([
+    ["courseLinked", { courseLinked: true }],
+    ["courseLinkId", { courseLinkId: "L1" }],
+    ["source", { source: "eduCourseLesson" }],
+  ])(
+    "沒有委託人且課程轉化活動（%s）→ 需人工且零寫入",
+    async (_name, extra) => {
+      const db = createFakeFirestore({
+        "events/e1": {
+          creatorUid: UID,
+          status: "upcoming",
+          title: "T",
+          date: "D",
+          location: "L",
+          ...extra,
+        },
+      });
+      const { deps, writeAudit } = makeDeps(db);
+      const handler = createDutyHandler(deps);
+      let error = null;
+      try {
+        await handler(makeCtx());
+      } catch (caught) {
+        error = caught;
+      }
+      expect(error).toBeTruthy();
+      expect(error.code).toBe("host_cancel_course_linked");
+      expect(JSON.stringify(error)).not.toContain(UID);
+
+      const dump = db.dump();
+      expect(dump["events/e1"].status).toBe("upcoming");
+      expect(Object.keys(dump).some((key) => key.includes("/inbox/"))).toBe(false);
+      expect(
+        Object.keys(dump).some((key) => key.startsWith("operationLogs/"))
+      ).toBe(false);
+      expect(writeAudit).not.toHaveBeenCalled();
+    }
+  );
+
+  test("課程轉化活動但有有效委託人：照常移交", async () => {
+    const db = createFakeFirestore({
+      "events/e1": {
+        creatorUid: UID,
+        status: "upcoming",
+        title: "T",
+        date: "D",
+        location: "L",
+        courseLinked: true,
+        delegateUids: [D1],
+      },
+      [`users/${D1}`]: {
+        uid: D1,
+        name: "D1",
+        displayName: "D1",
+        deleted: false,
+      },
+    });
+    const { deps, writeAudit } = makeDeps(db);
+    const handler = createDutyHandler(deps);
+    const result = await handler(makeCtx());
+    expect(result.done).toBe(true);
+    const dump = db.dump();
+    expect(dump["events/e1"].creatorUid).toBe(D1);
+    expect(dump[`users/${D1}/inbox/acctdel_${CASE_ID}_host_e1`]).toBeTruthy();
+    expect(writeAudit).toHaveBeenCalledTimes(1);
+  });
+
+  test("isCourseLinkedEventForCancel 判定", () => {
+    expect(isCourseLinkedEventForCancel({})).toBe(false);
+    expect(isCourseLinkedEventForCancel({ courseLinkId: "  " })).toBe(false);
+    expect(isCourseLinkedEventForCancel({ courseLinked: "true" })).toBe(false);
   });
 
   test("取消通知包含 registered 狀態；removed、cancelled 不收", async () => {
