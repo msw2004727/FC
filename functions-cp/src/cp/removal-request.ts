@@ -122,12 +122,22 @@ function isJobForThisCase(job: Record<string, unknown> | undefined, confirmedMs:
   return isTs(at) && at.toMillis() > confirmedMs;
 }
 
+/** 工作租約被占（別人正在跑）：可重試，觸發器往外丟讓平台重送。 */
+export class RemovalJobBusyError extends Error {
+  constructor() {
+    super('REMOVAL_JOB_BUSY');
+    this.name = 'RemovalJobBusyError';
+  }
+}
+
 /**
  * 跑一輪；還沒完成（工作仍 queued）且 round 未達上限就把 round 加 1，再觸發下一輪。
  * 續跑交易讀排入文件與工作文件各 1；交易失敗往外丟（平台重試，重跑一輪無害：租約擋並行）。
  */
 async function runRound(deps: CpDeps, reqId: string, jobId: string): Promise<{ status: 'done' | 'partial' | 'waiting'; continued: boolean }> {
   const res = await runRemovalJob(deps, jobId, { maxComps: CALLABLE_MAX_COMPS, budgetMs: AUTO_BUDGET_MS });
+  // 取不到租約＝這輪沒跑：不消耗輪數，丟可重試錯誤讓平台稍後重送同一事件（顧問 §3.1854 P1）
+  if (res.busy) throw new RemovalJobBusyError();
   if (res.status !== 'partial') return { status: res.status, continued: false };
   const reqRef = deps.db.doc(`cpRemovalRequests/${reqId}`);
   const jobRef = deps.db.doc(`cpRemovalJobs/${jobId}`);
@@ -155,8 +165,9 @@ export async function handleRemovalRequest(
   if (!after) return { outcome: 'ignored' };
 
   if (before) {
+    // 只認 round 從數字增加：排入那筆 requested→queued（before 沒有 round）不算，否則會和第一輪搶租約空轉（顧問 §3.1854 P1）
     const roundUp = after.status === 'queued' && typeof after.round === 'number'
-      && (typeof before.round !== 'number' || after.round > before.round);
+      && typeof before.round === 'number' && after.round > before.round;
     if (!roundUp) return { outcome: 'ignored' };
     const jobId = after.jobId;
     if (typeof jobId !== 'string' || !JOB_ID_RE.test(jobId)) return { outcome: 'ignored' };

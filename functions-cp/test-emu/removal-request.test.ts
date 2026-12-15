@@ -7,12 +7,13 @@ import { Timestamp } from 'firebase-admin/firestore';
 import { adminDb } from '../test-rules/_harness.js';
 import { ADMIN, DAY, MAIN, call, fails, makeDeps, ok, resetAll } from './_cp.js';
 import { removalJobId } from '../src/cp/removal-plan.js';
-import { actorHash } from '../src/cp/context.js';
+import { ReadMeter, actorHash } from '../src/cp/context.js';
 import { adminRemoveUserData } from '../src/cp/removal-actions.js';
 import { type Handler } from '../src/cp/callable.js';
 import {
   AUTO_ACTOR_PLACEHOLDER,
   AUTO_MAX_ROUNDS,
+  RemovalJobBusyError,
   caseHashOf,
   handleRemovalRequest,
   requestIdOf,
@@ -343,6 +344,50 @@ describe('cpOnRemovalRequest（自動觸發）', () => {
     await expect(handleRemovalRequest(makeDeps(), id3, null, data3)).resolves.toEqual({ outcome: 'rejected', reason: 'version' });
     await expect(handleRemovalRequest(makeDeps(), id3, null, data3)).resolves.toEqual({ outcome: 'rejected', reason: 'version' });
     expect((await reqRef(id3).get()).get('status')).toBe('rejected');
+  });
+
+  it('P1①：排入那筆更新（requested→queued、round 1，before 沒有 round）不算續跑，回 ignored', async () => {
+    const confirmedMs = await seedMainCase();
+    const [id, data] = await seedRequest(confirmedMs);
+    const meter = new ReadMeter();
+    const after = { ...data, status: 'queued', jobId: removalJobId(UID), round: 1, queuedAt: Timestamp.now() };
+    delete (after as Record<string, unknown>).uid;
+    expect(await handleRemovalRequest(makeDeps(0, meter), id, data, after)).toEqual({ outcome: 'ignored' });
+    expect(meter.reads).toBe(0);
+    expect((await jobRef().get()).exists).toBe(false);
+  });
+
+  it('P1②：租約被占時不消耗輪數，丟可重試錯誤；租約放掉後重送同一事件照常續跑', async () => {
+    const jobId = removalJobId(UID);
+    const lease = Timestamp.fromMillis(Date.now() + 5 * 60_000);
+    await jobRef().set({
+      kind: 'admin', uid: UID, reasonCode: 'account_deleted', status: 'queued', pending: [cidOf('a')],
+      waiting: {}, failed: {}, leaseUntil: lease, leaseHolder: 'other-holder', requestedAt: Timestamp.now()
+    });
+    const id = requestIdOf(caseHashOf(CASE_ID, UID));
+    const queued = (round: number) => ({ v: 1, status: 'queued', jobId, round });
+    await reqRef(id).set(queued(3));
+    await expect(handleRemovalRequest(makeDeps(), id, queued(2), queued(3))).rejects.toBeInstanceOf(RemovalJobBusyError);
+    expect((await reqRef(id).get()).get('round')).toBe(3);
+    const job = await jobRef().get();
+    expect(job.get('leaseHolder')).toBe('other-holder');
+    expect(job.get('pending')).toEqual([cidOf('a')]);
+
+    // 平台重送同一事件時租約已放掉：照常跑完
+    await jobRef().update({ leaseUntil: null });
+    const r = await handleRemovalRequest(makeDeps(), id, queued(2), queued(3));
+    expect(r).toEqual({ outcome: 'ran', queuedNow: false, status: 'done', continued: false });
+  });
+
+  it('P1②-2：Callable 回傳不帶 busy（對外形狀不變）', async () => {
+    await jobRef().set({
+      kind: 'admin', status: 'queued', pending: [], leaseUntil: Timestamp.fromMillis(Date.now() + 5 * 60_000), leaseHolder: 'x'
+    });
+    const dr = await ok<{ confirmToken: string }>(call(adminHandler, ADMIN, { uid: UID, reasonCode: 'account_deleted', dryRun: true }));
+    const r = await ok<Record<string, unknown>>(call(adminHandler, SUPER_ADMIN, {
+      uid: UID, reasonCode: 'account_deleted', dryRun: false, confirmToken: dr.confirmToken
+    }));
+    expect(r).toEqual({ status: 'partial', processed: 0, waiting: [] });
   });
 
   it('刪除事件與 uid 刪除等無關寫入：0 讀直接回', async () => {

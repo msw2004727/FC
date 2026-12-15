@@ -429,17 +429,19 @@ async function finalizeJob(
  */
 export async function runRemovalJob(
   deps: CpDeps, jobId: string, opts: { maxComps: number; budgetMs: number }
-): Promise<{ status: 'done' | 'partial' | 'waiting'; processed: number; waiting: Array<{ cid: string; reason: WaitReason }> }> {
+): Promise<{ status: 'done' | 'partial' | 'waiting'; processed: number; waiting: Array<{ cid: string; reason: WaitReason }>; busy?: true }> {
   const jobRef = deps.db.doc(`cpRemovalJobs/${jobId}`);
   const startMs = deps.now().getTime();
 
+  // busy：只在取不到租約（別人正在跑，或取租約失敗）時設，讓自動續跑分辨「沒跑」和「跑了沒完」（顧問 §3.1854 P1）。
+  // Callable 回傳前會拿掉這個欄位，對外形狀不變；cpDaily 只用 processed。
   let holder: string | null;
   try {
     holder = await acquireLease(deps, jobId, deps.now().getTime());
   } catch {
-    return { status: 'partial', processed: 0, waiting: [] };
+    return { status: 'partial', processed: 0, waiting: [], busy: true };
   }
-  if (!holder) return { status: 'partial', processed: 0, waiting: [] };
+  if (!holder) return { status: 'partial', processed: 0, waiting: [], busy: true };
 
   let processed = 0;
 
@@ -582,7 +584,13 @@ export async function requestMyDataRemoval(
     });
   }
 
-  return runRemovalJob(deps, jobId, { maxComps: CALLABLE_MAX_COMPS, budgetMs: CALLABLE_BUDGET_MS });
+  return withoutBusy(await runRemovalJob(deps, jobId, { maxComps: CALLABLE_MAX_COMPS, budgetMs: CALLABLE_BUDGET_MS }));
+}
+
+/** Callable 對外回傳不帶 busy（內部欄位，給自動續跑用），形狀與改前相同。 */
+function withoutBusy<T extends { busy?: true }>(r: T): Omit<T, 'busy'> {
+  const { busy: _busy, ...rest } = r;
+  return rest;
 }
 
 // ── 5. removeProxyPlayerData ────────────────────────────────────────
@@ -1035,5 +1043,5 @@ export async function adminRemoveUserData(
   // 摘要重算已用掉一部分 Callable 時間（上限 60 秒），處理預算要扣掉（至少給 5 秒，做不完的交排程續跑；Opus 複審 P3-a）
   const usedMs = deps.now().getTime() - nowMs;
   const budgetMs = Math.max(5_000, CALLABLE_BUDGET_MS - usedMs);
-  return runRemovalJob(deps, jobId, { maxComps: CALLABLE_MAX_COMPS, budgetMs });
+  return withoutBusy(await runRemovalJob(deps, jobId, { maxComps: CALLABLE_MAX_COMPS, budgetMs }));
 }
