@@ -35,6 +35,7 @@ const {
 
 const PROJECT_ID = "demo-rules-test";
 const RULES_PATH = path.resolve(__dirname, "..", "firestore.rules");
+const [EMULATOR_HOST, EMULATOR_PORT] = (process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8080").split(":");
 
 let testEnv;
 
@@ -115,11 +116,11 @@ beforeAll(async () => {
     projectId: PROJECT_ID,
     firestore: {
       rules: fs.readFileSync(RULES_PATH, "utf8"),
-      host: "127.0.0.1",
-      port: 8080,
+      host: EMULATOR_HOST,
+      port: Number(EMULATOR_PORT),
     },
   });
-});
+}, 30000);
 
 beforeEach(async () => {
   await testEnv.clearFirestore();
