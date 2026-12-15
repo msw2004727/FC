@@ -41,6 +41,7 @@ import {
   type CompCounts,
   type CompResult
 } from './removal.js';
+import { GLOBAL_KEY, purgeGlobals } from './removal-globals.js';
 import {
   ANON_PLAYER,
   CALLABLE_BUDGET_MS,
@@ -478,6 +479,15 @@ export async function runRemovalJob(
       if (!renewed) break;
 
       try {
+        if (cid === GLOBAL_KEY) {
+          // 刪除帳號的全站收尾（W9）：不是賽事，不寫 pseudo／ccKey；結果照單場套用（more → 尾端續跑）
+          const g = await purgeGlobals(deps, jobId, uid, { deadlineMs: startMs + opts.budgetMs });
+          await applyCompResult(deps, jobId, cid, {
+            cid, skipped: false, roles: [], phase: 'ended', counts: emptyCompCounts(), waiting: [], more: g.more
+          });
+          processed += 1;
+          continue;
+        }
         const ctx = await ensurePseudoAndCcKey(deps, jobId, cid);
         if (!ctx) throw pre('JOB_GONE');
         const res: CompResult = await processCompetition(deps, uid, cid, {
@@ -931,8 +941,10 @@ export async function adminRemoveUserData(
       status: 'queued',
       requestedAt: FieldValue.serverTimestamp()
     };
-    if (targets.cids.length > 0) {
-      updates.pending = FieldValue.arrayUnion(...targets.cids);
+    // 刪除帳號才在尾端加全站收尾鍵（W9，顧問 §3.1832）；self／subject_request 照舊只加賽事
+    const toQueue = reasonCode === 'account_deleted' ? [...targets.cids, GLOBAL_KEY] : targets.cids;
+    if (toQueue.length > 0) {
+      updates.pending = FieldValue.arrayUnion(...toQueue);
     }
     tx.update(jobRef, updates);
   });
