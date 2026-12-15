@@ -359,6 +359,13 @@ function createCompletionFinalizer(options = {}) {
           return { transitionRejected: true };
         }
 
+        // 顧問 §3.1809 第 2 項：收據只建立不覆寫；已存在就整筆不寫（申請文件不刪），轉需人工
+        const receiptRef = db.collection(RECEIPTS_COLLECTION).doc(caseId);
+        const receiptSnap = await tx.get(receiptRef);
+        if (receiptSnap && receiptSnap.exists === true) {
+          return { receiptExists: true };
+        }
+
         const receipt = buildReceipt({
           caseId,
           data: fresh,
@@ -367,15 +374,23 @@ function createCompletionFinalizer(options = {}) {
           lineNoticeDelivered: delivered,
           Timestamp,
         });
-        tx.set(db.collection(RECEIPTS_COLLECTION).doc(caseId), receipt);
+        // create()：交易讀完到提交之間若有人先建了收據，提交以 ALREADY_EXISTS 失敗、刪除一併不生效
+        tx.create(receiptRef, receipt);
         tx.delete(ref);
         return { completed: true };
       });
     } catch (error) {
+      const code = error && error.code;
+      if (code === 6 || code === "already-exists" || code === "ALREADY_EXISTS") {
+        throw makeFinalizeError("finalize_receipt_exists");
+      }
       throw makeFinalizeError("finalize_transaction_failed");
     }
 
     if (txCResult.raced === true) return { outcome: "raced" };
+    if (txCResult.receiptExists === true) {
+      throw makeFinalizeError("finalize_receipt_exists");
+    }
     if (txCResult.transitionRejected === true) {
       throw makeFinalizeError("finalize_transition_rejected");
     }

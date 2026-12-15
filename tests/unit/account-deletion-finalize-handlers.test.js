@@ -469,6 +469,69 @@ test("Finalizer：caseId 不合法 → receipt_case_invalid、零寫入", async 
   assert.equal(JSON.stringify(db.dump()), snapshot);
 });
 
+test("Finalizer：收據已存在 → finalize_receipt_exists、不覆寫收據、不刪申請文件（§3.1809 第 2 項）", async () => {
+  const { db, finalize, ref } = makeFinalizerSetup();
+  await db.collection(RECEIPTS_COLLECTION).doc(CASE_ID).set({ marker: "existing" });
+  let err;
+  try {
+    await finalize({ ref, uid: UID, caseId: CASE_ID, myLease: 555 });
+  } catch (e) { err = e; }
+  assert.ok(err);
+  assert.equal(err.code, "finalize_receipt_exists");
+  const dump = db.dump();
+  assert.deepEqual(dump[`${RECEIPTS_COLLECTION}/${CASE_ID}`], { marker: "existing" });
+  assert.ok(`accountDeletionRequests/${UID}` in dump);
+});
+
+test("Finalizer：交易讀完後收據才被建立 → create 提交失敗、整筆回滾、申請文件仍在（§3.1809 第 2 項）", async () => {
+  const { db, finalize, ref } = makeFinalizerSetup();
+  const receiptPath = `${RECEIPTS_COLLECTION}/${CASE_ID}`;
+  const originalRun = db.runTransaction.bind(db);
+  let txCount = 0;
+  db.runTransaction = async (fn) => originalRun(async (tx) => {
+    txCount += 1;
+    const out = await fn(tx);
+    // 第三個交易（交易 C）回傳前，模擬另一處先建立了收據
+    if (txCount === 3) await db.doc(receiptPath).set({ marker: "raced-in" });
+    return out;
+  });
+  let err;
+  try {
+    await finalize({ ref, uid: UID, caseId: CASE_ID, myLease: 555 });
+  } catch (e) { err = e; }
+  assert.ok(err);
+  assert.equal(err.code, "finalize_receipt_exists");
+  const dump = db.dump();
+  assert.deepEqual(dump[receiptPath], { marker: "raced-in" });
+  assert.ok(`accountDeletionRequests/${UID}` in dump);
+});
+
+test("執行器＋真終結器：收據已存在 → manual_review、manualStep finalize、申請文件不刪、收據不變", async () => {
+  const nowMs = 1700000000000;
+  const db = createFakeFirestore({
+    [`accountDeletionRequests/${UID}`]: makeRequest({ leaseUntil: 0, caseId: CASE_ID }),
+    [`${RECEIPTS_COLLECTION}/${CASE_ID}`]: { marker: "existing" },
+  });
+  const completionFinalizer = createCompletionFinalizer({
+    db, FieldValue, Timestamp, now: () => nowMs, logger: createLogger(),
+    notifyCompletion: async () => ({ delivered: true }),
+  });
+  const execute = createAccountDeletionExecutor({
+    db, authAdmin: {}, FieldValue, logger: createLogger(), now: () => nowMs,
+    phaseHandlers: makeExecutablePhases(),
+    loadTable: () => ({ entries: [] }),
+    completionFinalizer,
+  });
+  const outcome = await execute(db.collection("accountDeletionRequests").doc(UID));
+  assert.equal(outcome, "failed");
+  const dump = db.dump();
+  const doc = dump[`accountDeletionRequests/${UID}`];
+  assert.ok(doc);
+  assert.equal(doc.state, "manual_review");
+  assert.equal(doc.manualStep, "finalize");
+  assert.deepEqual(dump[`${RECEIPTS_COLLECTION}/${CASE_ID}`], { marker: "existing" });
+});
+
 // ───────────────────────────── 執行器串接 ─────────────────────────────
 
 function makeExecutablePhases() {

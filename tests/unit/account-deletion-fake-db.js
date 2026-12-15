@@ -230,6 +230,10 @@ function createFakeFirestore(initial) {
       for (const op of ops) {
         if (op.type === "set") {
           applySet(op.ref.path, op.data, op.options);
+        } else if (op.type === "create") {
+          // 比照 Firestore：文件已存在時整筆交易失敗（ALREADY_EXISTS = 6），其他寫入一併回滾
+          if (docs.has(op.ref.path)) throw makeFakeError(6, "document already exists");
+          applySet(op.ref.path, op.data);
         } else if (op.type === "update") {
           applyUpdate(op.ref.path, op.data);
         } else if (op.type === "delete") {
@@ -564,6 +568,9 @@ function createFakeFirestore(initial) {
         },
         set(ref, data, options) {
           ops.push({ type: "set", ref, data, options });
+        },
+        create(ref, data) {
+          ops.push({ type: "create", ref, data });
         },
         update(ref, data) {
           ops.push({ type: "update", ref, data });
