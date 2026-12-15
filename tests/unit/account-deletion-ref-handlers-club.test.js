@@ -398,6 +398,29 @@ describe("account-deletion-ref-handlers-club", () => {
     expect(result.done).toBe(true);
   });
 
+  test("3b. leader-coach 舊格式只有 leaderUid／leader：本人顯示名不留在 leader／leaders（第 ⑥ 批審查 P2）", () => {
+    for (const input of [
+      { leaderUid: UID, leader: "A" },
+      { leaderUids: [], leaderUid: UID, leader: "A" },
+    ]) {
+      const res = transformTeamLeaderCoach(input, envFor());
+      expect(res.patch).toEqual({
+        leaderUids: [],
+        leaders: [],
+        leaderNames: [],
+        leaderUid: null,
+        leader: "",
+      });
+      expect(JSON.stringify(res.patch)).not.toContain(UID);
+    }
+    // 別人是舊格式隊長、本人只是教練：隊長欄位不動
+    const coachOnly = transformTeamLeaderCoach(
+      { leaderUid: BOB, leader: "B", coachUids: [UID], coaches: ["A"] },
+      envFor()
+    );
+    expect(coachOnly.patch).toEqual({ coachUids: [], coaches: [], coachNames: [] });
+  });
+
   test("3. leader-coach：與 buildStaffRemoval 同語意", () => {
     const original = {
       leaderUids: [BOB, UID, NEAR],

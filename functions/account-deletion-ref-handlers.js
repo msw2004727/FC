@@ -795,7 +795,14 @@ function transformTeamLeaderCoach(data, env) {
       (_, index) => !(Array.isArray(uids) && uids[index] === uid)
     );
 
-  const leaderUids = Array.isArray(d.leaderUids) ? d.leaderUids : [];
+  // 第 ⑥ 批審查 P2：舊格式只有 leaderUid／leader（沒有或空的 leaderUids）時，名字以 [leaderUid] 配對，
+  // 否則本人的顯示名會留在 leader／leaders（取代原本與 buildStaffRemoval 完全同語意的寫法）。
+  const leaderUids =
+    Array.isArray(d.leaderUids) && d.leaderUids.length > 0
+      ? d.leaderUids
+      : typeof d.leaderUid === "string" && d.leaderUid
+        ? [d.leaderUid]
+        : [];
   if (leaderUids.includes(uid) || d.leaderUid === uid) {
     const nextLeaderUids = removeUid(leaderUids);
     const leaderNames = Array.isArray(d.leaders)
