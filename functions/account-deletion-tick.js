@@ -7,6 +7,7 @@
 
 const {
   ACCOUNT_DELETION_REQUESTS,
+  CASE_ID_RE,
   readAccountDeletionEnabled,
 } = require("./account-deletion-config");
 
@@ -23,6 +24,8 @@ const ACCOUNT_DELETION_TICK_OPTIONS = Object.freeze({
 
 // executing（W4）：交給執行器推進步驟 ①②；從 executing 進入的 manual_review 不在此列（只能站長續跑）
 const TICK_STATES = Object.freeze(["cooling_off", "pending_duties", "awaiting_confirmation", "executing"]);
+// manual_review 只為提醒而查，不走 transition、不交執行器（只能站長續跑的規則不變）
+const TICK_QUERY_STATES = Object.freeze([...TICK_STATES, "manual_review"]);
 const TICK_BATCH_LIMIT = 200;
 
 let lazyModules = null;
@@ -32,6 +35,7 @@ function loadModules() {
   const state = require("./account-deletion-state");
   const locations = require("./account-deletion-locations");
   const snapshot = require("./account-deletion-snapshot");
+  const reminders = require("./account-deletion-reminders");
   lazyModules = {
     RECORD_KEYS: state.RECORD_KEYS,
     validateRecord: state.validateRecord,
@@ -39,6 +43,8 @@ function loadModules() {
     getDeadlines: state.getDeadlines,
     loadLocationTable: locations.loadLocationTable,
     collectDeletionSnapshot: snapshot.collectDeletionSnapshot,
+    buildSelfNotice: reminders.buildSelfNotice,
+    isDutyFinalNoticeDue: reminders.isDutyFinalNoticeDue,
   };
   return lazyModules;
 }
@@ -51,6 +57,7 @@ function createAccountDeletionTickHandler(deps = {}) {
   const FieldPath = deps.FieldPath;
   const logger = deps.logger;
   const now = deps.now;
+  const FieldValue = deps.FieldValue || null;
   const loadTable = typeof deps.loadTable === "function"
     ? deps.loadTable
     : () => loadModules().loadLocationTable();
@@ -79,7 +86,7 @@ function createAccountDeletionTickHandler(deps = {}) {
 
     const mods = loadModules();
     const querySnap = await db.collection(ACCOUNT_DELETION_REQUESTS)
-      .where("state", "in", TICK_STATES)
+      .where("state", "in", TICK_QUERY_STATES)
       .limit(TICK_BATCH_LIMIT)
       .get();
     const docs = querySnap && Array.isArray(querySnap.docs) ? querySnap.docs : [];
@@ -95,8 +102,10 @@ function createAccountDeletionTickHandler(deps = {}) {
     let raced = 0;
     let invalid = 0;
     let failed = 0;
+    let manual = 0;
     const outcomes = {};
     const execution = {};
+    const reminders = {};
 
     for (const doc of docs) {
       const data = typeof doc.data === "function" ? (doc.data() || {}) : {};
@@ -104,6 +113,11 @@ function createAccountDeletionTickHandler(deps = {}) {
       for (const key of mods.RECORD_KEYS) record[key] = data[key];
       if (mods.validateRecord(record) !== null) {
         invalid += 1;
+        continue;
+      }
+
+      if (record.state === "manual_review") {
+        manual += 1;
         continue;
       }
 
@@ -182,7 +196,24 @@ function createAccountDeletionTickHandler(deps = {}) {
           const updates = {};
           for (const key of mods.RECORD_KEYS) updates[key] = tr.record[key];
           tx.update(ref, updates);
-          return { raced: false };
+          const result = { raced: false };
+          if (tr.outcome === "duty_grace_expired"
+            && FieldValue !== null
+            && typeof data.caseId === "string"
+            && CASE_ID_RE.test(data.caseId)) {
+            const notice = mods.buildSelfNotice({
+              kind: "duty_manual",
+              caseId: data.caseId,
+              nowMs,
+              FieldValue,
+            });
+            tx.set(
+              db.collection("users").doc(doc.id).collection("inbox").doc(notice.inboxId),
+              notice.doc
+            );
+            result.dutyManualNotice = true;
+          }
+          return result;
         });
       } catch (error) {
         // 單筆寫入失敗只計數，不中斷其他申請（下一輪排程會重試）
@@ -199,10 +230,65 @@ function createAccountDeletionTickHandler(deps = {}) {
       } else {
         advanced += 1;
         outcomes[tr.outcome] = (outcomes[tr.outcome] || 0) + 1;
+        if (txResult && txResult.dutyManualNotice === true) {
+          reminders.duty_manual = (reminders.duty_manual || 0) + 1;
+        }
       }
     }
 
-    const summary = { scanned, advanced, unchanged, rejected, raced, invalid, failed, outcomes, execution };
+    // 第二輪：duty_final 提醒（只在有注入 FieldValue 時執行）
+    if (FieldValue !== null) {
+      for (const doc of docs) {
+        const data = typeof doc.data === "function" ? (doc.data() || {}) : {};
+        const record = {};
+        for (const key of mods.RECORD_KEYS) record[key] = data[key];
+        if (mods.validateRecord(record) !== null) continue;
+
+        const nowMs = Number(now());
+        if (!mods.isDutyFinalNoticeDue(data, record, nowMs)) continue;
+
+        try {
+          const sentResult = await db.runTransaction(async (tx) => {
+            const freshSnap = await tx.get(doc.ref);
+            if (!freshSnap || freshSnap.exists !== true) return { sent: false };
+            const freshData = freshSnap.data() || {};
+            if (freshData.caseId !== data.caseId) return { sent: false };
+            const freshRecord = {};
+            for (const key of mods.RECORD_KEYS) freshRecord[key] = freshData[key];
+            if (!mods.isDutyFinalNoticeDue(freshData, freshRecord, nowMs)) {
+              return { sent: false };
+            }
+            const notice = mods.buildSelfNotice({
+              kind: "duty_final",
+              caseId: freshData.caseId,
+              nowMs,
+              FieldValue,
+            });
+            tx.set(
+              db.collection("users").doc(doc.id).collection("inbox").doc(notice.inboxId),
+              notice.doc
+            );
+            tx.update(doc.ref, {
+              dutyFinalNoticeCaseId: freshData.caseId,
+              dutyFinalNoticeAt: nowMs,
+            });
+            return { sent: true };
+          });
+          if (sentResult && sentResult.sent === true) {
+            reminders.duty_final = (reminders.duty_final || 0) + 1;
+          }
+        } catch (error) {
+          reminders.failed = (reminders.failed || 0) + 1;
+          logger.error("[accountDeletionTick] reminder failed", {
+            caseId: data.caseId !== undefined ? data.caseId : null,
+            kind: "duty_final",
+            code: error && error.code !== undefined ? error.code : null,
+          });
+        }
+      }
+    }
+
+    const summary = { scanned, advanced, unchanged, rejected, raced, invalid, failed, manual, outcomes, execution, reminders };
     logger.info("[accountDeletionTick] run", summary);
     return summary;
   };
@@ -211,6 +297,7 @@ function createAccountDeletionTickHandler(deps = {}) {
 module.exports = {
   ACCOUNT_DELETION_TICK_OPTIONS,
   TICK_STATES,
+  TICK_QUERY_STATES,
   TICK_BATCH_LIMIT,
   createAccountDeletionTickHandler,
 };

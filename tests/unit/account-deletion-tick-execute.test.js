@@ -289,7 +289,8 @@ describe("account-deletion-tick executing", () => {
     expect(() => createAccountDeletionTickHandler(deps)).not.toThrow();
   });
 
-  test("manual_review（manualFrom executing）不在查詢狀態內", async () => {
+  // W7-10（顧問 §3.1804）：manual_review 改為只為提醒而查，仍不交執行器、不走 transition（取代「不在查詢狀態內」）
+  test("manual_review（manualFrom executing）只為提醒而查，不交執行器", async () => {
     const db = new FakeTickDb();
     db.setDoc("accountDeletionRequests", UID_MANUAL, {
       ...makeRecord("manual_review"),
@@ -303,8 +304,10 @@ describe("account-deletion-tick executing", () => {
 
     const summary = await handler();
 
-    expect(db.lastQuery.value).not.toContain("manual_review");
-    expect(summary.scanned).toBe(0);
+    expect(db.lastQuery.value).toContain("manual_review");
+    expect(summary.scanned).toBe(1);
+    expect(summary.manual).toBe(1);
+    expect(summary.advanced).toBe(0);
     expect(executeOne).not.toHaveBeenCalled();
   });
 });

@@ -465,8 +465,7 @@ describe("刪除帳號排程推進", () => {
     expect(query.wheres.length).toBe(1);
     expect(query.wheres[0].field).toBe("state");
     expect(query.wheres[0].op).toBe("in");
-    expect(query.wheres[0].value).toEqual(["cooling_off", "pending_duties", "awaiting_confirmation", "executing"]);
-    expect(query.wheres[0].value).not.toContain("manual_review");
+    expect(query.wheres[0].value).toEqual(["cooling_off", "pending_duties", "awaiting_confirmation", "executing", "manual_review"]);
   });
 
   test("選項正確且凍結，缺依賴丟 TypeError", () => {
