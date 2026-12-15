@@ -402,8 +402,8 @@ describe("檔案格式與純模組", () => {
 
   test("W7-5 補列（§3.1792 漏列 14 處＋私訊每日額度 perPeer）：位置與處理方式釘住", () => {
     const table = loadLocationTable();
-    // W9（§3.1836 C）：本卡改了多列處理方式，版號升 v6
-    expect(table.version).toBe("3a-loc-v6-20261215");
+    // W9（§3.1836 C）：本卡改了多列處理方式，版號升 v6；自動觸發（§3.1840）改 cp.removal-job 備註，升 v7
+    expect(table.version).toBe("3a-loc-v7-20261215");
     const get = (id) => table.entries.find((item) => item.id === id);
     const expected = [
       ["main.comments.recent-likers", "remove_reference", { kind: "derived", from: "main.likes" }],

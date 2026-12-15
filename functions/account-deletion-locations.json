@@ -1,5 +1,5 @@
 {
-  "version": "3a-loc-v6-20261215",
+  "version": "3a-loc-v7-20261215",
   "schemaVersion": 1,
   "notes": [
     "刪除帳號資料位置表單一出處（3a 接線 W1）。每一列對應 buildDeletionPlan 的一個位置；rules 為對應的 Rules match（相對路徑，去掉根），Rules 外的伺服器集合為空陣列。",
@@ -4739,7 +4739,7 @@
         "kind": "constant",
         "value": 1
       },
-      "note": "賽事庫唯一的執行步驟；主庫執行器確認 cpRemovalJobs 完成或只剩等待項才往下走"
+      "note": "賽事庫唯一的執行步驟；主庫執行器先寫 cpRemovalRequests/{reqId}（一件一份，含 uid）由 functions-cp 自動排入移除工作，再確認 cpRemovalJobs 完成或只剩等待項才往下走；排入文件被拒立刻轉人工；完成時盡力刪排入文件的 uid，另有 expireAt 30 天 TTL 保底（顧問 §3.1840）"
     },
     {
       "id": "cp.config",
