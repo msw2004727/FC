@@ -365,15 +365,28 @@ function createFakeFirestore(initial) {
       return true;
     });
 
+    // 真正的 Firestore 對 collectionGroup 查詢 orderBy(documentId()) 是依「完整路徑」排序，
+    // startAfter 也要給完整路徑；collection 來源仍依文件 id。
+    const groupDocIdOrder =
+      querySource.type === "group" && isDocIdField(queryState.orderField);
+
     if (queryState.orderField) {
       if (isDocIdField(queryState.orderField)) {
-        paths.sort((a, b) => {
-          const aId = lastSegment(a);
-          const bId = lastSegment(b);
-          if (aId < bId) return -1;
-          if (aId > bId) return 1;
-          return 0;
-        });
+        if (groupDocIdOrder) {
+          paths.sort((a, b) => {
+            if (a < b) return -1;
+            if (a > b) return 1;
+            return 0;
+          });
+        } else {
+          paths.sort((a, b) => {
+            const aId = lastSegment(a);
+            const bId = lastSegment(b);
+            if (aId < bId) return -1;
+            if (aId > bId) return 1;
+            return 0;
+          });
+        }
       } else {
         const field = queryState.orderField;
         paths.sort((a, b) => {
@@ -390,7 +403,11 @@ function createFakeFirestore(initial) {
 
     if (queryState.afterId !== null && queryState.afterId !== undefined) {
       const afterId = String(queryState.afterId);
-      paths = paths.filter((path) => lastSegment(path) > afterId);
+      if (groupDocIdOrder) {
+        paths = paths.filter((path) => path > afterId);
+      } else {
+        paths = paths.filter((path) => lastSegment(path) > afterId);
+      }
     }
 
     if (typeof queryState.limitN === "number") {

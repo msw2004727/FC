@@ -1,0 +1,711 @@
+"use strict";
+
+/**
+ * 帳號刪除執行器「活動與留言」參照處理器（W7-5b）。
+ *
+ * 依設計裁定 §3.1792（Q1(a) 已結束委託人換匿名、未結束移除；Q3(a) 官方分身留言一樣換成固定顯示名（DELETED_USER_DISPLAY_NAME）、
+ * 徽章拿掉；Q4(a) recentLikers；Q5(a) 內文不改；Q13(a)／Q1(a) 已結束判定用同一個函式）
+ * 與 §3.1788 第 1、4 點（重查為準、冪等、每輪讀上限）實作。
+ *
+ * 本檔不 require firebase；db、FieldValue、FieldPath、now、hashFn、table 全由 deps 注入。
+ * 本檔不寫 log。
+ */
+
+const {
+  deriveAnonymousId,
+  deriveEventScopedAnonymousId,
+} = require("./account-deletion-plan");
+const {
+  DELETED_USER_DISPLAY_NAME,
+  IN_PROGRESS_MANUAL_MS,
+  EVENT_TIMING,
+  classifyEventTiming,
+} = require("./account-deletion-deidentify");
+
+const REF_PAGE_SIZE = 100;
+const REF_PAGE_RESERVE_MS = 15 * 1000;
+const P = DELETED_USER_DISPLAY_NAME;
+
+// 刪欄位哨兵；本卡 transform 目前不需要用到，保留介面供未來擴充。
+const DELETE_SENTINEL = Object.freeze({ __refDeleteSentinel: true });
+
+function hasOwn(obj, key) {
+  return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+function makeError(code) {
+  const error = new Error("ref handler error");
+  error.code = code;
+  return error;
+}
+
+function sanitizeError(error, uid) {
+  let code = "internal";
+  if (
+    error &&
+    (typeof error.code === "string" || typeof error.code === "number")
+  ) {
+    code = error.code;
+  }
+  if (typeof code === "string" && uid && code.includes(uid)) {
+    code = "internal";
+  }
+  const sanitized = new Error("ref handler failed");
+  sanitized.code = code;
+  return sanitized;
+}
+
+function isValidUid(uid) {
+  return (
+    typeof uid === "string" &&
+    uid.length >= 1 &&
+    uid.length <= 128 &&
+    !uid.includes("/") &&
+    uid.trim() === uid
+  );
+}
+
+// ============================================================
+// transform 純函式（全部匯出，供測試）
+// env = { uid, P, anonRecord(), anonEvent(), nowMs, DELETE }
+// 回傳：{ patch: {...} } | { skip: true } | { wait: true } | { manual: "<code>" }
+// 不得修改傳入的 data。
+// ============================================================
+
+function transformManagement(data, env) {
+  const d = data || {};
+  const matchCreated = d.createdByUid === env.uid;
+  const matchRebuilt = d.rebuiltByUid === env.uid;
+  if (!matchCreated && !matchRebuilt) return { skip: true };
+  const anon = env.anonRecord();
+  const patch = {};
+  if (matchCreated) patch.createdByUid = anon;
+  if (matchRebuilt) patch.rebuiltByUid = anon;
+  return { patch };
+}
+
+function transformCourseOwner(data, env) {
+  const d = data || {};
+  let anon = null;
+  let anonReady = false;
+  const getAnon = () => {
+    if (!anonReady) {
+      anon = env.anonRecord();
+      anonReady = true;
+    }
+    return anon;
+  };
+  const patch = {};
+  let changed = false;
+  if (Array.isArray(d.courseOwnerUids)) {
+    let replaced = false;
+    const arr = d.courseOwnerUids.map((x) => {
+      if (x === env.uid) {
+        replaced = true;
+        return getAnon();
+      }
+      return x;
+    });
+    if (replaced) {
+      patch.courseOwnerUids = arr;
+      changed = true;
+    }
+  }
+  if (d.coursePriorityDisplacedBy === env.uid) {
+    patch.coursePriorityDisplacedBy = getAnon();
+    changed = true;
+  }
+  return changed ? { patch } : { skip: true };
+}
+
+function transformTeamReservation(data, env) {
+  const d = data || {};
+  if (d.updatedByUid !== env.uid) return { skip: true };
+  const patch = { updatedByUid: env.anonRecord() };
+  if (hasOwn(d, "updatedByName")) {
+    patch.updatedByName = env.P;
+  }
+  return { patch };
+}
+
+function transformReservationSummaries(data, env) {
+  const d = data || {};
+  if (!Array.isArray(d.teamReservationSummaries)) return { skip: true };
+  let anon = null;
+  let anonReady = false;
+  const getAnon = () => {
+    if (!anonReady) {
+      anon = env.anonRecord();
+      anonReady = true;
+    }
+    return anon;
+  };
+  let changed = false;
+  const arr = d.teamReservationSummaries.map((item) => {
+    if (item && typeof item === "object" && item.updatedByUid === env.uid) {
+      changed = true;
+      const next = { ...item, updatedByUid: getAnon() };
+      if (hasOwn(item, "updatedByName")) {
+        next.updatedByName = env.P;
+      }
+      return next;
+    }
+    return item;
+  });
+  return changed
+    ? { patch: { teamReservationSummaries: arr } }
+    : { skip: true };
+}
+
+function transformCommentAuthor(data, env) {
+  const d = data || {};
+  if (d.authorUid !== env.uid) return { skip: true };
+  const patch = {
+    authorUid: env.anonRecord(),
+    authorName: env.P,
+    authorPhoto: "",
+  };
+  if (hasOwn(d, "identitySnapshot")) {
+    patch.identitySnapshot = {
+      identityId: "main",
+      displayName: env.P,
+      avatarUrl: "",
+    };
+  }
+  return { patch };
+}
+
+function transformDeletedBy(data, env) {
+  const d = data || {};
+  if (d.deletedByUid !== env.uid) return { skip: true };
+  return { patch: { deletedByUid: env.anonRecord() } };
+}
+
+function transformEventDelegates(data, env) {
+  const d = data || {};
+  const t = classifyEventTiming(d, env.nowMs);
+
+  if (t.phase === EVENT_TIMING.UNPARSABLE) {
+    return { manual: "event_date_unparsable" };
+  }
+
+  if (
+    t.phase === EVENT_TIMING.IN_PROGRESS ||
+    t.phase === EVENT_TIMING.POST_END_GRACE
+  ) {
+    if (
+      t.end !== null &&
+      t.end !== undefined &&
+      env.nowMs >= t.end + IN_PROGRESS_MANUAL_MS
+    ) {
+      return { manual: "event_in_progress_overdue" };
+    }
+    return { wait: true };
+  }
+
+  const patch = {};
+  let changed = false;
+
+  if (t.phase === EVENT_TIMING.ENDED) {
+    let anonE = null;
+    const getAnon = () => {
+      if (anonE === null) anonE = env.anonEvent();
+      return anonE;
+    };
+    if (Array.isArray(d.delegateUids)) {
+      let replaced = false;
+      const arr = d.delegateUids.map((x) => {
+        if (x === env.uid) {
+          replaced = true;
+          return getAnon();
+        }
+        return x;
+      });
+      if (replaced) {
+        patch.delegateUids = arr;
+        changed = true;
+      }
+    }
+    if (Array.isArray(d.delegates)) {
+      let replaced = false;
+      const arr = d.delegates.map((item) => {
+        if (item && typeof item === "object" && item.uid === env.uid) {
+          replaced = true;
+          const next = { ...item, uid: getAnon() };
+          if (hasOwn(item, "name")) {
+            next.name = env.P;
+          }
+          return next;
+        }
+        return item;
+      });
+      if (replaced) {
+        patch.delegates = arr;
+        changed = true;
+      }
+    }
+  } else if (t.phase === EVENT_TIMING.BEFORE_START) {
+    if (Array.isArray(d.delegateUids)) {
+      const arr = d.delegateUids.filter((x) => x !== env.uid);
+      if (arr.length !== d.delegateUids.length) {
+        patch.delegateUids = arr;
+        changed = true;
+      }
+    }
+    if (Array.isArray(d.delegates)) {
+      const arr = d.delegates.filter(
+        (item) => !(item && typeof item === "object" && item.uid === env.uid)
+      );
+      if (arr.length !== d.delegates.length) {
+        patch.delegates = arr;
+        changed = true;
+      }
+    }
+  }
+
+  return changed ? { patch } : { skip: true };
+}
+
+function transformEventBlocked(data, env) {
+  const d = data || {};
+  if (!Array.isArray(d.blockedUids)) return { skip: true };
+  const arr = d.blockedUids.filter((x) => x !== env.uid);
+  if (arr.length === d.blockedUids.length) return { skip: true };
+  return { patch: { blockedUids: arr } };
+}
+
+function transformRecentLikers(data, env) {
+  const d = data || {};
+  if (!Array.isArray(d.recentLikers)) return { skip: true };
+  const arr = d.recentLikers.filter(
+    (item) => !(item && typeof item === "object" && item.uid === env.uid)
+  );
+  if (arr.length === d.recentLikers.length) return { skip: true };
+  // 不動 likeCount：扣讚數由 main.likes 的交易負責。
+  return { patch: { recentLikers: arr } };
+}
+
+// ============================================================
+// REF_LOCATIONS：清單寫死，不得由位置表動態產生
+// source: "self" 代表用 ctx.entry.query；字串代表用 table 對應位置 id 的 query
+// target: "self" 代表 source 文件本身；"parent.parent" 代表 source 文件的上兩層
+// ============================================================
+
+const REF_LOCATIONS = Object.freeze({
+  "main.events.management": Object.freeze({
+    source: "self",
+    target: "self",
+    clears: true,
+    transform: transformManagement,
+  }),
+  "main.registrations.course-owner": Object.freeze({
+    source: "self",
+    target: "self",
+    clears: true,
+    transform: transformCourseOwner,
+  }),
+  "main.events.team-reservations": Object.freeze({
+    source: "self",
+    target: "self",
+    clears: true,
+    transform: transformTeamReservation,
+  }),
+  "main.events.team-reservation-summaries": Object.freeze({
+    source: "main.events.team-reservations",
+    target: "parent.parent",
+    clears: false,
+    transform: transformReservationSummaries,
+  }),
+  "main.comments.author": Object.freeze({
+    source: "self",
+    target: "self",
+    clears: true,
+    transform: transformCommentAuthor,
+  }),
+  "main.replies.author": Object.freeze({
+    source: "self",
+    target: "self",
+    clears: true,
+    transform: transformCommentAuthor,
+  }),
+  "main.comments.deleted-by": Object.freeze({
+    source: "self",
+    target: "self",
+    clears: true,
+    transform: transformDeletedBy,
+  }),
+  "main.replies.deleted-by": Object.freeze({
+    source: "self",
+    target: "self",
+    clears: true,
+    transform: transformDeletedBy,
+  }),
+  "main.events.delegates": Object.freeze({
+    source: "self",
+    target: "self",
+    clears: true,
+    transform: transformEventDelegates,
+  }),
+  "main.events.blocked": Object.freeze({
+    source: "self",
+    target: "self",
+    clears: true,
+    transform: transformEventBlocked,
+  }),
+  "main.comments.recent-likers": Object.freeze({
+    source: "main.likes",
+    target: "parent.parent",
+    clears: false,
+    transform: transformRecentLikers,
+  }),
+});
+
+function canHandleRef(entry) {
+  return Boolean(
+    entry &&
+      entry.db === "main" &&
+      Object.prototype.hasOwnProperty.call(REF_LOCATIONS, entry.id)
+  );
+}
+
+// ============================================================
+// 查詢與游標工具
+// ============================================================
+
+function normalizeSingleQuery(q, uid) {
+  if (!q || typeof q !== "object") return null;
+  const whereIn = Array.isArray(q.where) ? q.where : [];
+  const where = whereIn.map((w) => ({
+    field: w.field,
+    op: w.op,
+    value: w.value === "{uid}" ? uid : w.value,
+  }));
+  return {
+    collection: q.collection,
+    group: Boolean(q.group),
+    where,
+  };
+}
+
+function resolveQuerySpecs(query, uid) {
+  if (!query || typeof query !== "object") {
+    throw makeError("unsupported_query");
+  }
+  if (query.kind === "query") {
+    const spec = normalizeSingleQuery(query, uid);
+    if (!spec) throw makeError("unsupported_query");
+    return [spec];
+  }
+  if (query.kind === "query_sum") {
+    if (!Array.isArray(query.queries)) throw makeError("unsupported_query");
+    const out = [];
+    for (const item of query.queries) {
+      const spec = normalizeSingleQuery(item, uid);
+      if (!spec) throw makeError("unsupported_query");
+      out.push(spec);
+    }
+    return out;
+  }
+  throw makeError("unsupported_query");
+}
+
+function buildSourceQuery(db, FieldPath, spec) {
+  let q = spec.group
+    ? db.collectionGroup(spec.collection)
+    : db.collection(spec.collection);
+  for (const w of spec.where) {
+    q = q.where(w.field, w.op, w.value);
+  }
+  q = q.orderBy(FieldPath.documentId());
+  return q;
+}
+
+function normalizeCursor(raw) {
+  if (
+    raw &&
+    typeof raw === "object" &&
+    raw.v === 1 &&
+    Number.isSafeInteger(raw.q) &&
+    raw.q >= 0 &&
+    (raw.after === null || typeof raw.after === "string") &&
+    typeof raw.waited === "boolean"
+  ) {
+    return {
+      v: 1,
+      q: raw.q,
+      after: raw.after,
+      waited: raw.waited,
+    };
+  }
+  return { v: 1, q: 0, after: null, waited: false };
+}
+
+// ============================================================
+// createRefLocationHandler
+// ============================================================
+
+function createRefLocationHandler(deps) {
+  if (!deps || typeof deps !== "object") {
+    throw new TypeError("createRefLocationHandler: missing deps");
+  }
+  for (const key of ["db", "FieldValue", "FieldPath", "now", "hashFn", "table"]) {
+    if (deps[key] === undefined || deps[key] === null) {
+      throw new TypeError(`createRefLocationHandler: missing ${key}`);
+    }
+  }
+  const db = deps.db;
+  const FieldValue = deps.FieldValue;
+  const FieldPath = deps.FieldPath;
+  const now = deps.now;
+  const hashFn = deps.hashFn;
+  const table = deps.table;
+
+  const entriesById = new Map();
+  const tableEntries =
+    table && Array.isArray(table.entries) ? table.entries : [];
+  for (const e of tableEntries) {
+    if (e && typeof e.id === "string" && !entriesById.has(e.id)) {
+      entriesById.set(e.id, e);
+    }
+  }
+
+  async function runHandle(ctx) {
+    if (!ctx || typeof ctx !== "object") throw makeError("invalid_uid");
+    if (!isValidUid(ctx.uid)) throw makeError("invalid_uid");
+    if (typeof ctx.seed !== "string" || ctx.seed.length < 32) {
+      throw makeError("seed_missing");
+    }
+    const config = REF_LOCATIONS[ctx.locationId];
+    if (!config) throw makeError("not_ref_location");
+
+    const uid = ctx.uid;
+    const seed = ctx.seed;
+    const locationId = ctx.locationId;
+
+    let sourceQuery = null;
+    if (config.source === "self") {
+      sourceQuery = ctx.entry ? ctx.entry.query : undefined;
+    } else {
+      const srcEntry = entriesById.get(config.source);
+      sourceQuery = srcEntry ? srcEntry.query : undefined;
+    }
+    const querySpecs = resolveQuerySpecs(sourceQuery, uid);
+    const totalQueries = querySpecs.length;
+
+    let cursor = normalizeCursor(ctx.scanCursor);
+    if (cursor.q >= totalQueries) {
+      cursor = { v: 1, q: 0, after: null, waited: false };
+    }
+
+    const limits = ctx.limits || {};
+    const maxReads =
+      typeof limits.maxReads === "number" ? limits.maxReads : 0;
+    const maxWrites =
+      typeof limits.maxWrites === "number" ? limits.maxWrites : 0;
+    const deadlineMs = ctx.deadlineMs;
+
+    let reads = 0;
+    let writes = 0;
+
+    function overDeadline() {
+      return now() + REF_PAGE_RESERVE_MS >= deadlineMs;
+    }
+
+    while (cursor.q < totalQueries) {
+      if (overDeadline()) {
+        return { done: false, reads, writes, scanCursor: cursor };
+      }
+      if (maxReads - reads < 1) {
+        return { done: false, reads, writes, scanCursor: cursor };
+      }
+      if (writes >= maxWrites) {
+        return { done: false, reads, writes, scanCursor: cursor };
+      }
+
+      const spec = querySpecs[cursor.q];
+      const remainingReads = maxReads - reads;
+      const pageSize = Math.min(REF_PAGE_SIZE, remainingReads);
+
+      let q = buildSourceQuery(db, FieldPath, spec);
+      if (cursor.after !== null) {
+        q = q.startAfter(cursor.after);
+      }
+      q = q.limit(pageSize);
+      const snap = await q.get();
+      const docs = snap && Array.isArray(snap.docs) ? snap.docs : [];
+      reads += Math.max(1, docs.length);
+
+      for (let i = 0; i < docs.length; i += 1) {
+        const doc = docs[i];
+        const docPath = doc && doc.ref ? doc.ref.path : null;
+        if (!docPath) continue;
+        // 游標：collectionGroup 依完整路徑排序、startAfter 給完整路徑；單一集合給文件 id（Opus 審查修正）
+        const cursorKey = spec.group ? docPath : doc.ref.id;
+
+        let targetRef = null;
+        if (config.target === "self") {
+          targetRef = doc.ref;
+        } else if (config.target === "parent.parent") {
+          const p1 = doc.ref.parent;
+          const p2 = p1 && p1.parent;
+          if (p2) targetRef = p2;
+        }
+
+        let txResult = { outcome: "skip-missing" };
+        if (targetRef) {
+          txResult = await db.runTransaction(async (tx) => {
+            const targetSnap = await tx.get(targetRef);
+            reads += 1;
+            if (!targetSnap || targetSnap.exists !== true) {
+              return { outcome: "skip-missing" };
+            }
+            const data = targetSnap.data() || {};
+            const targetPath = targetRef.path;
+            const targetId = targetRef.id;
+            const env = {
+              uid,
+              P,
+              anonRecord: () => {
+                const idx = parseInt(
+                  hashFn("fc-anon-idx-v1|" + targetPath).slice(0, 12),
+                  16
+                );
+                return deriveAnonymousId({
+                  seed,
+                  locationId,
+                  index: idx,
+                  hashFn,
+                });
+              },
+              anonEvent: () => {
+                const eid =
+                  typeof data.id === "string" && data.id.trim() !== ""
+                    ? data.id.trim()
+                    : targetId;
+                return deriveEventScopedAnonymousId({
+                  seed,
+                  eventId: eid,
+                  hashFn,
+                });
+              },
+              nowMs: now(),
+              DELETE: DELETE_SENTINEL,
+            };
+            const t = config.transform(data, env);
+            if (t && t.patch) {
+              const writePatch = {};
+              for (const key of Object.keys(t.patch)) {
+                writePatch[key] =
+                  t.patch[key] === DELETE_SENTINEL
+                    ? FieldValue.delete()
+                    : t.patch[key];
+              }
+              tx.update(targetRef, writePatch);
+              return { outcome: "patched" };
+            }
+            if (t && t.skip) return { outcome: "skip" };
+            if (t && t.wait) return { outcome: "wait" };
+            if (t && t.manual) {
+              return { outcome: "manual", code: t.manual };
+            }
+            return { outcome: "skip" };
+          });
+        }
+
+        if (txResult.outcome === "patched") {
+          writes += 1;
+          cursor = {
+            v: 1,
+            q: cursor.q,
+            after: cursorKey,
+            waited: cursor.waited,
+          };
+        } else if (txResult.outcome === "manual") {
+          throw makeError(txResult.code);
+        } else if (txResult.outcome === "wait") {
+          cursor = { v: 1, q: cursor.q, after: cursorKey, waited: true };
+        } else if (txResult.outcome === "skip") {
+          cursor = {
+            v: 1,
+            q: cursor.q,
+            after: cursorKey,
+            waited: cursor.waited,
+          };
+          if (config.clears === true && config.target === "self") {
+            throw makeError("transform_noop");
+          }
+        } else {
+          // skip-missing：目標文件不存在，視為 skip
+          cursor = {
+            v: 1,
+            q: cursor.q,
+            after: cursorKey,
+            waited: cursor.waited,
+          };
+        }
+
+        if (writes >= maxWrites) {
+          return { done: false, reads, writes, scanCursor: cursor };
+        }
+      }
+
+      if (docs.length < pageSize) {
+        cursor = {
+          v: 1,
+          q: cursor.q + 1,
+          after: null,
+          waited: cursor.waited,
+        };
+      }
+    }
+
+    if (cursor.waited === true) {
+      return { done: false, reads, writes, scanCursor: null };
+    }
+    if (config.clears === true) {
+      for (const spec of querySpecs) {
+        if (overDeadline()) {
+          return { done: false, reads, writes, scanCursor: null };
+        }
+        if (maxReads - reads < 1) {
+          return { done: false, reads, writes, scanCursor: null };
+        }
+        let q = buildSourceQuery(db, FieldPath, spec);
+        q = q.limit(1);
+        const snap = await q.get();
+        const docs = snap && Array.isArray(snap.docs) ? snap.docs : [];
+        reads += Math.max(1, docs.length);
+        if (docs.length > 0) {
+          return { done: false, reads, writes, scanCursor: null };
+        }
+      }
+      return { done: true, reads, writes };
+    }
+    return { done: true, reads, writes };
+  }
+
+  return async function handle(ctx) {
+    try {
+      return await runHandle(ctx);
+    } catch (error) {
+      throw sanitizeError(error, ctx && ctx.uid);
+    }
+  };
+}
+
+module.exports = {
+  REF_PAGE_SIZE,
+  REF_PAGE_RESERVE_MS,
+  REF_LOCATIONS,
+  canHandleRef,
+  transformManagement,
+  transformCourseOwner,
+  transformTeamReservation,
+  transformReservationSummaries,
+  transformCommentAuthor,
+  transformDeletedBy,
+  transformEventDelegates,
+  transformEventBlocked,
+  transformRecentLikers,
+  createRefLocationHandler,
+};
