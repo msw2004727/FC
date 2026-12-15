@@ -277,11 +277,41 @@ describe("account-deletion-index-trim", () => {
       "events/e1/management/courseLink": { ...mapping },
     });
     const r3 = await runRefToDone(db3, table, "main.events.management");
-    expect(r3.writes).toBe(1);
+    expect(r3.writes).toBe(0);
     const d3 = db3.dump();
-    expect(d3["events/e1/management/courseLink"].rebuiltByUid).not.toBe(UID);
+    expect(d3["events/e1/management/courseLink"].rebuiltByUid).toBe(UID);
     expect(
       d3["teams/t1/coursePlans/p1/sessionEventLinks/s1"]
+    ).toBeUndefined();
+  });
+
+  test("c2. courseLink 自訂 teamId 推導不到：只換 createdByUid、保留 rebuiltByUid、不寫 link", async () => {
+    const db = createFakeFirestore({
+      "events/e1/management/courseLink": {
+        teamId: "custom-team",
+        planId: "p1",
+        sessionId: "s1",
+        createdByUid: UID,
+        rebuiltByUid: UID,
+      },
+      "teams/t1/coursePlans/p1/sessionEventLinks/s1": {
+        rebuiltByUid: UID,
+        marker: "other",
+      },
+    });
+    const table = loadLocationTable();
+    const result = await runRefToDone(db, table, "main.events.management");
+    expect(result.done).toBe(true);
+    const dump = db.dump();
+    const management = dump["events/e1/management/courseLink"];
+    expect(management.createdByUid).toMatch(/^anon_/);
+    expect(management.rebuiltByUid).toBe(UID);
+    expect(dump["teams/t1/coursePlans/p1/sessionEventLinks/s1"]).toEqual({
+      rebuiltByUid: UID,
+      marker: "other",
+    });
+    expect(
+      dump["teams/custom-team/coursePlans/p1/sessionEventLinks/s1"]
     ).toBeUndefined();
   });
 

@@ -69,6 +69,14 @@ const RESIDUAL_ITEMS = deepFreeze([
   },
   { key: "registrations", kind: "registrations_manual" },
   { key: "users_legacy", kind: "legacy_users_manual", manualLocation: "main.users.legacy" },
+  {
+    key: "course_link_rebuilt",
+    kind: "query_manual",
+    collection: "management",
+    field: "rebuiltByUid",
+    manualLocation: "main.teams.session-event-links",
+    code: "residual_course_link_unresolved",
+  },
 ]);
 
 const ALLOWED_MANUAL_LOCATIONS = new Set([
@@ -77,6 +85,7 @@ const ALLOWED_MANUAL_LOCATIONS = new Set([
   "main.users.legacy",
   "main.registrations.active",
   "main.registrations.closed",
+  "main.teams.session-event-links",
 ]);
 
 function canHandleResidual(entry) {
@@ -372,7 +381,30 @@ function createResidualScanHandler(deps) {
           continue;
         }
 
+        if (item.kind === "query_manual") {
+          if (maxReads - reads < RESIDUAL_READS_PER_DOC) {
+            return partialResult();
+          }
+
+          const snap = await db
+            .collectionGroup(item.collection)
+            .where(item.field, "==", uid)
+            .limit(1)
+            .get();
+          reads += 1;
+
+          const docs = snap && Array.isArray(snap.docs) ? snap.docs : [];
+          if (docs.length > 0) {
+            throw makeResidualError(item.code, item.manualLocation);
+          }
+
+          cursor.item += 1;
+          cursor.after = null;
+          continue;
+        }
+
         if (item.kind === "registrations_manual") {
+          // 本人課程報名與已取消／已移除報名由 W6 去識別（§3.1804 第 1、2 題）換掉 userId 後，這裡查不到就不再擋。
           if (maxReads - reads < RESIDUAL_READS_PER_DOC) {
             return partialResult();
           }

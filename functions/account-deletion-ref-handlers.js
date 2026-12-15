@@ -269,7 +269,7 @@ function managementCourseLinkPair(targetRef, data, db) {
     .doc(d.sessionId);
 }
 
-function transformManagement(data, env) {
+function transformManagement(data, env, targetPath) {
   const d = data || {};
   const matchCreated = d.createdByUid === env.uid;
   const matchRebuilt = d.rebuiltByUid === env.uid;
@@ -277,10 +277,20 @@ function transformManagement(data, env) {
   const anon = env.anonRecord();
   const patch = {};
   if (matchCreated) patch.createdByUid = anon;
-  if (matchRebuilt) patch.rebuiltByUid = anon;
+  const targetLeaf = String(targetPath || "")
+    .split("/")
+    .filter((segment) => segment.length > 0)
+    .pop();
+  const leaveRebuilt =
+    matchRebuilt &&
+    targetLeaf === "courseLink" &&
+    !(env.pairData && typeof env.pairData === "object");
+  if (matchRebuilt && !leaveRebuilt) patch.rebuiltByUid = anon;
+  if (leaveRebuilt && Object.keys(patch).length === 0) return { leave: true };
   const result = { patch };
   if (
     matchRebuilt &&
+    !leaveRebuilt &&
     env.pairData &&
     typeof env.pairData === "object" &&
     env.pairData.rebuiltByUid === env.uid
@@ -1296,6 +1306,8 @@ const REF_LOCATIONS = Object.freeze({
     source: "self",
     target: "self",
     clears: true,
+    // §3.1804 第 3 題：courseLink 推導不到時刻意保留 rebuiltByUid，結尾確認跳過這個查詢，改由殘留掃描同一查詢轉需人工
+    verifySkipFields: Object.freeze(["rebuiltByUid"]),
     pair: managementCourseLinkPair,
     transform: transformManagement,
   }),
@@ -2355,6 +2367,7 @@ function createRefLocationHandler(deps) {
               }
               return { outcome: "patched", pairUpdated };
             }
+            if (t && t.leave) return { outcome: "leave" };
             if (t && t.skip) return { outcome: "skip" };
             if (t && t.wait) return { outcome: "wait" };
             if (t && t.manual) {
@@ -2385,6 +2398,13 @@ function createRefLocationHandler(deps) {
           throw makeError(txResult.code);
         } else if (txResult.outcome === "wait") {
           cursor = { v: 1, q: cursor.q, after: cursorKey, waited: true };
+        } else if (txResult.outcome === "leave") {
+          cursor = {
+            v: 1,
+            q: cursor.q,
+            after: cursorKey,
+            waited: cursor.waited,
+          };
         } else if (txResult.outcome === "skip") {
           cursor = {
             v: 1,
@@ -2430,6 +2450,12 @@ function createRefLocationHandler(deps) {
     }
     if (config.clears === true) {
       for (const spec of querySpecs) {
+        if (
+          Array.isArray(config.verifySkipFields) &&
+          spec.where.some((w) => config.verifySkipFields.includes(w.field))
+        ) {
+          continue;
+        }
         if (overDeadline()) {
           return { done: false, reads, writes, scanCursor: null };
         }

@@ -340,4 +340,39 @@ describe("account-deletion-residual-handlers", () => {
     const result = await dispatcher(baseCtx({ entry: null }));
     expect(result.done).toBe(true);
   });
+
+  test("management rebuiltByUid 殘留轉需人工（不含 uid）", async () => {
+    const db = createFakeFirestore({
+      "events/e1/management/courseLink": { rebuiltByUid: UID },
+    });
+
+    const error = await expectError(() =>
+      runToDone(makeHandler(db), baseCtx())
+    );
+    expect(error).toBeTruthy();
+    expect(error.code).toBe("residual_course_link_unresolved");
+    expect(error.manualLocation).toBe("main.teams.session-event-links");
+    expect(error.message).not.toContain(UID);
+    expect(error.code).not.toContain(UID);
+    expect(JSON.stringify(error)).not.toContain(UID);
+  });
+
+  test("本人報名已匿名化（含課程與已取消）→ 報名殘留不擋、整體 done", async () => {
+    const db = createFakeFirestore({
+      "events/e1": { status: "open" },
+      "events/e1/registrations/r1": {
+        userId: "anon_other_1",
+        status: "confirmed",
+        courseStudentId: "s1",
+      },
+      "events/e1/registrations/r2": {
+        userId: "anon_other_2",
+        status: "cancelled",
+      },
+    });
+
+    const { result } = await runToDone(makeHandler(db), baseCtx());
+    expect(result.done).toBe(true);
+    expect(result.writes).toBe(0);
+  });
 });
