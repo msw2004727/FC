@@ -5,6 +5,8 @@ const net = require("net");
 
 // ASSUMPTION: 未附專案規則檔，本次以附件規格及修訂為實作依據。
 const QA_UID_RE = /^U0{28}[0-9]{4}$/;
+// 2026-12-14 3b 審查專用登入：QA 保留區內的 009x 子區段留給審查帳號，QA 簽發一律不得使用（顧問 §3.1740 第 5 點）。
+const REVIEWER_RESERVED_UID_RE = /^U0{28}009[0-9]$/;
 const QA_DISPLAY_NAME_PREFIX = "QA測試-";
 // 2026-10-23 T-028 站長決定測試身分補到管理員以下；admin／super_admin 與其以上的自訂角色仍禁止，白名單必須明確列舉。
 const QA_ALLOWED_ROLES = new Set(["user", "coach", "captain", "venue_owner"]);
@@ -51,6 +53,7 @@ function normalizeXffFromRight(value) {
 function hasPersonaInvariants(persona) {
   return isPlainObject(persona) &&
     typeof persona.uid === "string" && QA_UID_RE.test(persona.uid) &&
+    !REVIEWER_RESERVED_UID_RE.test(persona.uid) &&
     typeof persona.displayName === "string" &&
     persona.displayName.startsWith(QA_DISPLAY_NAME_PREFIX) &&
     QA_ALLOWED_ROLES.has(persona.role);
@@ -322,6 +325,7 @@ function resolveQaPersona({ config, agent, requestedPersona }) {
 
 module.exports = {
   QA_UID_RE,
+  REVIEWER_RESERVED_UID_RE,
   QA_DISPLAY_NAME_PREFIX,
   QA_ALLOWED_ROLES,
   QA_PUBLIC_ERROR_MESSAGE,

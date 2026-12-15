@@ -5,7 +5,11 @@ const {
   onDocumentWritten,
   onDocumentWrittenWithAuthContext,
 } = require("firebase-functions/v2/firestore");
-const { onCall, onRequest, HttpsError } = require("firebase-functions/v2/https");
+const { onCall: rawOnCall, onRequest, HttpsError } = require("firebase-functions/v2/https");
+// 3b 審查專用登入：所有 Callable 都經審查帳號入口守門（預設全拒）；登入類四支改用 onCall.authIndependent。
+const onCall = require("./reviewer-call-guard").createReviewerCallGuard({
+  onCall: rawOnCall, HttpsError, logger: require("firebase-functions/logger"),
+});
 const { onSchedule } = require("firebase-functions/v2/scheduler");
 const { defineSecret } = require("firebase-functions/params");
 const { initializeApp } = require("firebase-admin/app");
@@ -25,6 +29,7 @@ const {
 const PM_CLIENT_MSG_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 const { createRecordProfileViewCallable } = require("./profile-view-count");
 const { createIssueQaTestTokenCallable } = require("./qa-test-mode");
+const { createIssueReviewerTokenCallable } = require("./reviewer-login");
 const { createAutoPromoteTeamRoleCallable } = require("./team-role-promotion");
 const { createRoleGraphLoader } = require("./role-hierarchy");
 const { decideAdminManageUser } = require("./admin-user-authz");
@@ -153,6 +158,8 @@ const DATA_SYNC_SETTINGS_PASSWORD = defineSecret("DATA_SYNC_SETTINGS_PASSWORD");
 // T-024：放檔頭避免 Callable 載入時觸發 TDZ；密碼只存 Secret Manager。
 // 多筆密碼格式見 qa-test-mode-core.js。
 const QA_TEST_PASSWORD = defineSecret("QA_TEST_PASSWORD");
+// 3b 審查專用登入：密碼只由站長本人放入 Secret Manager；格式見 reviewer-login-core.js。
+const REVIEWER_LOGIN_PASSWORD = defineSecret("REVIEWER_LOGIN_PASSWORD");
 // 網頁推播 W2-B：VAPID 私鑰只綁 sendWebPushFromQueue（報名核心兩支與訂閱 Callable 都不宣告）
 const WEB_PUSH_VAPID_PRIVATE_KEY = defineSecret("WEB_PUSH_VAPID_PRIVATE_KEY");
 const VALID_ROLES = new Set([
@@ -377,6 +384,8 @@ const ALLOWED_AUDIT_META_KEYS = new Set([
   "qaAgentId",
   "qaPersona",
   "ipHash",
+  // 3b 審查專用登入：稽核要記是哪個審查帳號名（設計書 1.3 第 10 步）
+  "reviewerAgentId",
 ]);
 const AUDIT_RETENTION_DAYS = 180;
 const LOGIN_FAILURE_AUDIT_DEDUPE_WINDOW_MS = 60 * 1000;
@@ -3342,7 +3351,7 @@ exports.deleteTournament = onCall(
   }
 );
 
-exports.createCustomToken = onCall(
+exports.createCustomToken = onCall.authIndependent("createCustomToken",
   { region: "asia-east1", timeoutSeconds: 15, minInstances: 1 },
   async (request) => {
     const { accessToken } = request.data;
@@ -3471,11 +3480,22 @@ exports.createCustomToken = onCall(
 );
 
 exports.issueQaTestToken = createIssueQaTestTokenCallable({
-  onCall,
+  onCall: onCall.authIndependentFor("issueQaTestToken"),
   HttpsError,
   db,
   authAdmin,
   secret: QA_TEST_PASSWORD,
+  writeAuditEntry,
+  writeDedupedAuditEntry,
+});
+
+// 3b 審查專用登入：登入類，不經審查守門（handler 不讀 request 的登入身分）；App Check 未使用。
+exports.issueReviewerToken = createIssueReviewerTokenCallable({
+  onCall: onCall.authIndependentFor("issueReviewerToken"),
+  HttpsError,
+  db,
+  authAdmin,
+  secret: REVIEWER_LOGIN_PASSWORD,
   writeAuditEntry,
   writeDedupedAuditEntry,
 });
@@ -19827,7 +19847,7 @@ exports.submitContactMessage = createSubmitContactMessageCallable({
 
 // LINE 登入交接：瀏覽器暫存授權碼，主畫面 App 憑密鑰取回。
 exports.lineLoginHandoff = createLineLoginHandoffCallable({
-  onCall,
+  onCall: onCall.authIndependentFor("lineLoginHandoff"),
   HttpsError,
   db,
   isLocalRequest: isLocalDevelopmentCreateCustomTokenRequest,
