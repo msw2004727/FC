@@ -32,6 +32,8 @@ const MANUAL_STEP_CODES = Object.freeze([
   "step1_lockout",
   "step2_wait",
   "cursor",
+  // A1（顧問 §3.1856）：步驟 ② 轉 ③ 前、第一次跑步驟 ③ 前重查帳號停用狀態失敗
+  "auth_recheck",
   ...EXEC_STEPS,
   "finalize",
   "unknown",
@@ -48,6 +50,8 @@ function toManualStepCode(step) {
 const TOKEN_DRAIN_MS = 65 * 60 * 1000;
 const EXEC_LEASE_MS = 5 * 60 * 1000;
 const OWNER_CANCEL_LEASE_HOLDER = "owner_cancel";
+// A1（顧問 §3.1856）：站長取消取了租約、還原做到一半就中斷（租約過期、持有者仍是站長取消）時寫進 cancelBlockedReason 的代碼
+const CANCEL_INTERRUPTED_CODE = "cancel_interrupted";
 
 function isPlainObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -237,6 +241,85 @@ function createAccountDeletionExecutor(deps = {}) {
     return { ok: true };
   }
 
+  // A1：帳號是否仍在鎖定狀態（Auth 停用；帳號不存在也算）。讀取失敗回 ok: false，由呼叫端轉人工。
+  async function readAuthLocked(uid) {
+    try {
+      const user = await authAdmin.getUser(uid);
+      return { ok: true, locked: user.disabled === true };
+    } catch (error) {
+      if (isUserNotFound(error)) return { ok: true, locked: true };
+      return { ok: false, code: getErrorCode(error) };
+    }
+  }
+
+  // A1：持有自己租約時把游標改寫回步驟 ② 等待（重新鎖定後要再等滿 65 分鐘讓舊 token 失效）
+  async function resetDrainAfterRelock(ref, myLease, expectCursor, nowMs) {
+    return db.runTransaction(async (tx) => {
+      const snap = await tx.get(ref);
+      if (!snap || snap.exists !== true) return false;
+      const fresh = snap.data() || {};
+      if (fresh.state !== "executing" || fresh.leaseUntil !== myLease
+        || (fresh.execCursor || EXEC_CURSORS.STEP1_LOCKOUT) !== expectCursor) return false;
+      tx.update(ref, {
+        execCursor: EXEC_CURSORS.STEP2_WAIT,
+        lockoutDoneAt: nowMs,
+        drainedAt: FieldValue.delete(),
+        leaseUntil: FieldValue.delete(),
+        lockUncertain: FieldValue.delete(),
+      });
+      return true;
+    });
+  }
+
+  // A1：重查帳號鎖定（步驟 ② 轉 ③ 前、第一次跑步驟 ③ 前）。
+  // 回傳 { proceed: true } 表示確定仍鎖定、可往下；否則回傳本輪的結果（已轉人工或已重新鎖定並重設等待）。
+  async function recheckLockBeforeStep3(ref, nowMs, caseId, myLease, expectCursor) {
+    const check = await readAuthLocked(ref.id);
+    if (check.ok !== true) {
+      return { outcome: await markFailed(ref, nowMs, "auth_recheck", check.code, caseId) };
+    }
+    if (check.locked) return { proceed: true };
+    logger.error("[accountDeletionExecute] account unlocked before step3", { caseId, cursor: expectCursor });
+    const lockout = await performLockout(ref.id);
+    if (lockout.ok !== true) {
+      return {
+        outcome: await markFailed(ref, nowMs, "auth_recheck", lockout.code, caseId, undefined, undefined,
+          { lockUncertain: true }),
+      };
+    }
+    try {
+      const reset = await resetDrainAfterRelock(ref, myLease, expectCursor, nowMs);
+      return { outcome: reset ? EXEC_OUTCOMES.LOCKOUT_DONE : EXEC_OUTCOMES.RACED };
+    } catch (error) {
+      return { outcome: await markFailed(ref, nowMs, "auth_recheck", getErrorCode(error), caseId) };
+    }
+  }
+
+  // A1：站長取消中斷 → 交易 A 已轉需人工並取得租約；這裡重新鎖定帳號，鎖不回就加寫 lockUncertain
+  async function relockAfterCancelInterrupted(ref, nowMs, caseId, myLease) {
+    const lockout = await performLockout(ref.id);
+    const relocked = lockout.ok === true;
+    logger.error("[accountDeletionExecute] cancel interrupted", { caseId, relocked });
+    try {
+      await db.runTransaction(async (tx) => {
+        const snap = await tx.get(ref);
+        if (!snap || snap.exists !== true) return;
+        const fresh = snap.data() || {};
+        if (fresh.leaseUntil !== myLease) return;
+        tx.update(ref, {
+          leaseUntil: FieldValue.delete(),
+          lockUncertain: relocked ? FieldValue.delete() : true,
+        });
+      });
+    } catch (error) {
+      logger.error("[accountDeletionExecute] cancel interrupted release failed", {
+        caseId,
+        code: getErrorCode(error),
+      });
+    }
+    return EXEC_OUTCOMES.FAILED;
+  }
+
   async function restoreAfterCancel(uid, snapshot, caseId, nowMs) {
     if (snapshot === null || snapshot === undefined) {
       logger.error("[accountDeletionExecute] late lockout restore failed", {
@@ -291,7 +374,7 @@ function createAccountDeletionExecutor(deps = {}) {
     logger.warn("[accountDeletionExecute] late lockout restored", { caseId });
   }
 
-  async function markFailed(ref, nowMs, step, code, caseId, lateRestoreSnapshot, failedLocation) {
+  async function markFailed(ref, nowMs, step, code, caseId, lateRestoreSnapshot, failedLocation, extraUpdates) {
     // W7-5e：位置代碼只收位置 id 格式（不含個資）；不符或沒有就刪掉舊值，避免殘留上一次的位置
     const manualLocation = typeof failedLocation === "string" && MANUAL_LOCATION_RE.test(failedLocation)
       ? failedLocation : null;
@@ -321,6 +404,7 @@ function createAccountDeletionExecutor(deps = {}) {
         updates.leaseUntil = FieldValue.delete();
         updates.manualStep = toManualStepCode(step);
         updates.manualLocation = manualLocation || FieldValue.delete();
+        if (extraUpdates) Object.assign(updates, extraUpdates);
         tx.update(ref, updates);
       });
     } catch (error) {
@@ -373,6 +457,28 @@ function createAccountDeletionExecutor(deps = {}) {
             return { failedStep: "cursor", caseId: docCaseId };
           }
 
+          // A1（顧問 §3.1856）：站長取消取了租約後中斷（還原可能已做一半、帳號可能已解鎖）。
+          // 租約過期後不得照常推進：轉需人工（cancel_interrupted），同時取租約，交易外重新鎖定帳號。
+          if ((cursor === EXEC_CURSORS.STEP1_LOCKOUT || cursor === EXEC_CURSORS.STEP2_WAIT)
+            && data.leaseHolder === OWNER_CANCEL_LEASE_HOLDER
+            && !(Number.isSafeInteger(data.leaseUntil) && data.leaseUntil > nowMs)) {
+            const mods = loadModules();
+            const record = {};
+            for (const key of mods.RECORD_KEYS) record[key] = data[key];
+            const tr = mods.transition({ record, event: { type: "step_failed" }, nowMs });
+            if (tr.ok !== true) return { failedStep: cursor, caseId: docCaseId };
+            const leaseUntil = nowMs + EXEC_LEASE_MS;
+            const updates = {};
+            for (const key of mods.RECORD_KEYS) updates[key] = tr.record[key];
+            updates.manualStep = toManualStepCode(cursor);
+            updates.manualLocation = FieldValue.delete();
+            updates.cancelBlockedReason = CANCEL_INTERRUPTED_CODE;
+            updates.leaseUntil = leaseUntil;
+            updates.leaseHolder = FieldValue.delete();
+            tx.update(ref, updates);
+            return { cancelInterrupted: true, caseId: docCaseId, leaseUntil };
+          }
+
           if (cursor === EXEC_CURSORS.STEP3_READY) {
             if (deps.phaseHandlers === undefined) {
               return { outcome: EXEC_OUTCOMES.ALREADY_READY, caseId: docCaseId };
@@ -382,7 +488,12 @@ function createAccountDeletionExecutor(deps = {}) {
             }
             const leaseUntil = nowMs + EXEC_LEASE_MS;
             tx.update(ref, { leaseUntil });
-            return { doPhases: true, caseId: docCaseId, leaseUntil };
+            return {
+              doPhases: true,
+              caseId: docCaseId,
+              leaseUntil,
+              needAuthCheck: !isNonNegativeSafeInteger(data.step3AuthCheckedAt),
+            };
           }
 
           if (cursor === EXEC_CURSORS.STEP2_WAIT) {
@@ -394,11 +505,10 @@ function createAccountDeletionExecutor(deps = {}) {
               return { failedStep: "step2_wait", caseId: docCaseId };
             }
             if (nowMs - data.lockoutDoneAt >= TOKEN_DRAIN_MS) {
-              tx.update(ref, {
-                execCursor: EXEC_CURSORS.STEP3_READY,
-                drainedAt: nowMs,
-              });
-              return { outcome: EXEC_OUTCOMES.DRAINED, caseId: docCaseId };
+              // A1：轉步驟 ③ 前先在交易外重查帳號仍停用；先取租約，重查後才推進游標
+              const leaseUntil = nowMs + EXEC_LEASE_MS;
+              tx.update(ref, { leaseUntil });
+              return { checkDrain: true, caseId: docCaseId, leaseUntil };
             }
             return { outcome: EXEC_OUTCOMES.WAITING, caseId: docCaseId };
           }
@@ -426,8 +536,58 @@ function createAccountDeletionExecutor(deps = {}) {
         return await markFailed(ref, nowMs, txAResult.failedStep, null, caseId);
       }
 
+      if (txAResult && txAResult.cancelInterrupted === true) {
+        return await relockAfterCancelInterrupted(ref, nowMs, caseId, txAResult.leaseUntil);
+      }
+
+      if (txAResult && txAResult.checkDrain === true) {
+        const myLease = txAResult.leaseUntil;
+        const recheck = await recheckLockBeforeStep3(ref, nowMs, caseId, myLease, EXEC_CURSORS.STEP2_WAIT);
+        if (recheck.proceed !== true) return recheck.outcome;
+        try {
+          return await db.runTransaction(async (tx) => {
+            const snap = await tx.get(ref);
+            if (!snap || snap.exists !== true) return EXEC_OUTCOMES.RACED;
+            const fresh = snap.data() || {};
+            if (fresh.state !== "executing" || fresh.leaseUntil !== myLease
+              || (fresh.execCursor || EXEC_CURSORS.STEP1_LOCKOUT) !== EXEC_CURSORS.STEP2_WAIT) {
+              return EXEC_OUTCOMES.RACED;
+            }
+            tx.update(ref, {
+              execCursor: EXEC_CURSORS.STEP3_READY,
+              drainedAt: nowMs,
+              leaseUntil: FieldValue.delete(),
+              lockUncertain: FieldValue.delete(),
+            });
+            return EXEC_OUTCOMES.DRAINED;
+          });
+        } catch (error) {
+          // 只差推進游標：不轉需人工，租約過期後下一輪重查重推
+          logger.error("[accountDeletionExecute] step failed", { caseId, step: "drain", code: getErrorCode(error) });
+          return EXEC_OUTCOMES.FAILED;
+        }
+      }
+
       if (txAResult && txAResult.doPhases === true) {
         const myLease = txAResult.leaseUntil;
+        if (txAResult.needAuthCheck === true) {
+          const recheck = await recheckLockBeforeStep3(ref, nowMs, caseId, myLease, EXEC_CURSORS.STEP3_READY);
+          if (recheck.proceed !== true) return recheck.outcome;
+          try {
+            const marked = await db.runTransaction(async (tx) => {
+              const snap = await tx.get(ref);
+              if (!snap || snap.exists !== true) return false;
+              const fresh = snap.data() || {};
+              if (fresh.state !== "executing" || fresh.leaseUntil !== myLease) return false;
+              tx.update(ref, { step3AuthCheckedAt: nowMs, lockUncertain: FieldValue.delete() });
+              return true;
+            });
+            if (!marked) return EXEC_OUTCOMES.RACED;
+          } catch (error) {
+            logger.error("[accountDeletionExecute] step failed", { caseId, step: "auth_recheck_mark", code: getErrorCode(error) });
+            return EXEC_OUTCOMES.FAILED;
+          }
+        }
         let phaseResult;
         try {
           const loadTable = deps.loadTable || require("./account-deletion-locations").loadLocationTable;
@@ -580,6 +740,7 @@ function createAccountDeletionExecutor(deps = {}) {
             execCursor: EXEC_CURSORS.STEP2_WAIT,
             lockoutDoneAt: nowMs,
             leaseUntil: FieldValue.delete(),
+            lockUncertain: FieldValue.delete(),
           });
           return { outcome: EXEC_OUTCOMES.LOCKOUT_DONE, caseId: freshCaseId };
         });
@@ -629,6 +790,7 @@ module.exports = {
   TOKEN_DRAIN_MS,
   EXEC_LEASE_MS,
   OWNER_CANCEL_LEASE_HOLDER,
+  CANCEL_INTERRUPTED_CODE,
   EXEC_OUTCOMES,
   createAccountDeletionExecutor,
 };

@@ -828,7 +828,7 @@ test("執行器：沒傳 phaseHandlers 時 step3_ready 回 already_ready 且文�
 
   const execute = createAccountDeletionExecutor({
     db,
-    authAdmin: {},
+    authAdmin: { getUser: async () => ({ disabled: true }) },
     FieldValue,
     logger,
     now: () => nowMs,
@@ -858,7 +858,7 @@ test("執行器：有 phaseHandlers 且全部完成，回 phases_done 並釋放�
 
   const execute = createAccountDeletionExecutor({
     db,
-    authAdmin: {},
+    authAdmin: { getUser: async () => ({ disabled: true }) },
     FieldValue,
     logger,
     now: () => nowMs,
@@ -894,7 +894,7 @@ test("執行器：處理函式失敗時轉 manual_review 並寫 manualStep", asy
 
   const execute = createAccountDeletionExecutor({
     db,
-    authAdmin: {},
+    authAdmin: { getUser: async () => ({ disabled: true }) },
     FieldValue,
     logger,
     now: () => nowMs,
@@ -932,7 +932,7 @@ test("W7-5e 執行器：位置處理函式轉需人工時 manualLocation 記位�
 
   const execute = createAccountDeletionExecutor({
     db,
-    authAdmin: {},
+    authAdmin: { getUser: async () => ({ disabled: true }) },
     FieldValue,
     logger,
     now: () => nowMs,
@@ -981,7 +981,7 @@ test("執行器：有效租約中回 leased，處理函式不被呼叫", async (
 
   const execute = createAccountDeletionExecutor({
     db,
-    authAdmin: {},
+    authAdmin: { getUser: async () => ({ disabled: true }) },
     FieldValue,
     logger,
     now: () => nowMs,

@@ -396,6 +396,7 @@ describe("account-deletion-execute", () => {
         execCursor: EXEC_CURSORS.STEP2_WAIT,
         lockoutDoneAt: NOW - TOKEN_DRAIN_MS,
       });
+      authAdmin.getUser.mockResolvedValue({ disabled: true, customClaims: null });
 
       const result = await executeOne(ref);
 
@@ -588,5 +589,211 @@ describe("account-deletion-execute", () => {
     const topRequires = lines.filter((line) => /^\S/.test(line) && line.includes("require("));
     expect(topRequires).toHaveLength(0);
     expect(source).toContain('require("./account-deletion-state")');
+  });
+});
+
+// A1（顧問 §3.1856）：站長取消中斷不得照常推進；轉步驟 ③ 前與第一次跑步驟 ③ 前重查帳號仍停用
+describe("account-deletion-execute：取消中斷與轉步驟 ③ 前重查（A1）", () => {
+  const { EXEC_STEPS, OWNER_CANCEL_LEASE_HOLDER, CANCEL_INTERRUPTED_CODE, MANUAL_STEP_CODES } =
+    require("../../functions/account-deletion-execute");
+  const { loadLocationTable } = require("../../functions/account-deletion-locations");
+  const has = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
+
+  function makePhaseEnv() {
+    const env = makeEnv();
+    const calls = [];
+    const phaseHandlers = {};
+    for (const step of EXEC_STEPS) {
+      phaseHandlers[step] = async () => {
+        calls.push(step);
+        return { done: true, writes: 0, reads: 1 };
+      };
+    }
+    env.executeOne = createAccountDeletionExecutor({
+      db: env.db,
+      authAdmin: env.authAdmin,
+      FieldValue: { delete: () => DELETE_SENTINEL },
+      logger: env.logger,
+      now: () => NOW,
+      phaseHandlers,
+      loadTable: () => loadLocationTable(),
+    });
+    env.phaseCalls = calls;
+    return env;
+  }
+
+  test("新代碼：cancel_interrupted 與 auth_recheck", () => {
+    expect(CANCEL_INTERRUPTED_CODE).toBe("cancel_interrupted");
+    expect(MANUAL_STEP_CODES).toContain("auth_recheck");
+  });
+
+  test.each([EXEC_CURSORS.STEP1_LOCKOUT, EXEC_CURSORS.STEP2_WAIT])(
+    "游標 %s、站長取消的租約已過期：轉需人工 cancel_interrupted、重新鎖定、不推進",
+    async (cursor) => {
+      const { db, authAdmin, executeOne, ref } = makeEnv();
+      setupRequest(db, {
+        execCursor: cursor,
+        lockoutDoneAt: NOW - 2 * TOKEN_DRAIN_MS,
+        leaseUntil: NOW - 1,
+        leaseHolder: OWNER_CANCEL_LEASE_HOLDER,
+      });
+
+      const result = await executeOne(ref);
+
+      expect(result).toBe(EXEC_OUTCOMES.FAILED);
+      const data = db.getDoc(REQUEST_PATH);
+      expect(data.state).toBe("manual_review");
+      expect(data.manualFrom).toBe("executing");
+      expect(data.cancelBlockedReason).toBe("cancel_interrupted");
+      expect(data.manualStep).toBe(cursor);
+      expect(data.execCursor).toBe(cursor);
+      expect(has(data, "leaseUntil")).toBe(false);
+      expect(has(data, "leaseHolder")).toBe(false);
+      expect(has(data, "lockUncertain")).toBe(false);
+      expect(authAdmin.updateUser).toHaveBeenCalledWith(UID, { disabled: true });
+      expect(authAdmin.setCustomUserClaims).toHaveBeenCalledWith(UID, null);
+      expect(db.getDoc(GRANTS_PATH)).toBeUndefined();
+    },
+  );
+
+  test("取消中斷且重新鎖定失敗：仍在人工，加寫 lockUncertain", async () => {
+    const { db, authAdmin, executeOne, ref } = makeEnv();
+    setupRequest(db, {
+      execCursor: EXEC_CURSORS.STEP2_WAIT,
+      lockoutDoneAt: NOW - TOKEN_DRAIN_MS,
+      leaseUntil: NOW - 1,
+      leaseHolder: OWNER_CANCEL_LEASE_HOLDER,
+    });
+    authAdmin.updateUser.mockRejectedValueOnce({ code: "auth/internal-error" });
+
+    await expect(executeOne(ref)).resolves.toBe(EXEC_OUTCOMES.FAILED);
+    const data = db.getDoc(REQUEST_PATH);
+    expect(data.state).toBe("manual_review");
+    expect(data.cancelBlockedReason).toBe("cancel_interrupted");
+    expect(data.lockUncertain).toBe(true);
+    expect(has(data, "leaseUntil")).toBe(false);
+  });
+
+  test("站長取消的租約還沒過期：回 leased、文件不變、不碰 Auth", async () => {
+    const { db, authAdmin, executeOne, ref } = makeEnv();
+    setupRequest(db, {
+      execCursor: EXEC_CURSORS.STEP2_WAIT,
+      lockoutDoneAt: NOW - TOKEN_DRAIN_MS,
+      leaseUntil: NOW + 1,
+      leaseHolder: OWNER_CANCEL_LEASE_HOLDER,
+    });
+    const before = db.getDoc(REQUEST_PATH);
+    await expect(executeOne(ref)).resolves.toBe(EXEC_OUTCOMES.LEASED);
+    expect(db.getDoc(REQUEST_PATH)).toEqual(before);
+    expect(authAdmin.getUser).not.toHaveBeenCalled();
+    expect(authAdmin.updateUser).not.toHaveBeenCalled();
+  });
+
+  test("轉步驟 ③ 前帳號仍停用（或帳號不存在）：推進 step3_ready、清租約", async () => {
+    for (const getUser of [
+      async () => ({ disabled: true, customClaims: null }),
+      async () => { throw { code: "auth/user-not-found" }; },
+    ]) {
+      const { db, authAdmin, executeOne, ref } = makeEnv();
+      setupRequest(db, { execCursor: EXEC_CURSORS.STEP2_WAIT, lockoutDoneAt: NOW - TOKEN_DRAIN_MS, lockUncertain: true });
+      authAdmin.getUser.mockImplementation(getUser);
+      await expect(executeOne(ref)).resolves.toBe(EXEC_OUTCOMES.DRAINED);
+      const data = db.getDoc(REQUEST_PATH);
+      expect(data.execCursor).toBe(EXEC_CURSORS.STEP3_READY);
+      expect(data.drainedAt).toBe(NOW);
+      expect(has(data, "leaseUntil")).toBe(false);
+      expect(has(data, "lockUncertain")).toBe(false);
+      expect(authAdmin.updateUser).not.toHaveBeenCalled();
+    }
+  });
+
+  test("轉步驟 ③ 前帳號已被解除停用：重新鎖定、lockoutDoneAt 重設為現在、留在步驟 ②", async () => {
+    const { db, authAdmin, executeOne, ref } = makeEnv();
+    setupRequest(db, { execCursor: EXEC_CURSORS.STEP2_WAIT, lockoutDoneAt: NOW - TOKEN_DRAIN_MS });
+    authAdmin.getUser.mockResolvedValue({ disabled: false, customClaims: { role: "coach" } });
+
+    await expect(executeOne(ref)).resolves.toBe(EXEC_OUTCOMES.LOCKOUT_DONE);
+    const data = db.getDoc(REQUEST_PATH);
+    expect(data.state).toBe("executing");
+    expect(data.execCursor).toBe(EXEC_CURSORS.STEP2_WAIT);
+    expect(data.lockoutDoneAt).toBe(NOW);
+    expect(has(data, "leaseUntil")).toBe(false);
+    expect(authAdmin.updateUser).toHaveBeenCalledWith(UID, { disabled: true });
+    expect(authAdmin.revokeRefreshTokens).toHaveBeenCalledWith(UID);
+    expect(db.getDoc(GRANTS_PATH)).toBeUndefined();
+  });
+
+  test("轉步驟 ③ 前重查本身失敗：轉需人工 auth_recheck，不推進", async () => {
+    const { db, authAdmin, executeOne, ref } = makeEnv();
+    setupRequest(db, { execCursor: EXEC_CURSORS.STEP2_WAIT, lockoutDoneAt: NOW - TOKEN_DRAIN_MS });
+    authAdmin.getUser.mockRejectedValue({ code: "auth/internal-error" });
+
+    await expect(executeOne(ref)).resolves.toBe(EXEC_OUTCOMES.FAILED);
+    const data = db.getDoc(REQUEST_PATH);
+    expect(data.state).toBe("manual_review");
+    expect(data.manualStep).toBe("auth_recheck");
+    expect(data.execCursor).toBe(EXEC_CURSORS.STEP2_WAIT);
+    expect(has(data, "leaseUntil")).toBe(false);
+  });
+
+  test("轉步驟 ③ 前帳號已解鎖且重新鎖定失敗：轉需人工 auth_recheck＋lockUncertain", async () => {
+    const { db, authAdmin, executeOne, ref } = makeEnv();
+    setupRequest(db, { execCursor: EXEC_CURSORS.STEP2_WAIT, lockoutDoneAt: NOW - TOKEN_DRAIN_MS });
+    authAdmin.getUser.mockResolvedValue({ disabled: false, customClaims: null });
+    authAdmin.updateUser.mockRejectedValueOnce({ code: "auth/internal-error" });
+
+    await expect(executeOne(ref)).resolves.toBe(EXEC_OUTCOMES.FAILED);
+    const data = db.getDoc(REQUEST_PATH);
+    expect(data.state).toBe("manual_review");
+    expect(data.manualStep).toBe("auth_recheck");
+    expect(data.lockUncertain).toBe(true);
+    expect(data.execCursor).toBe(EXEC_CURSORS.STEP2_WAIT);
+  });
+
+  test("第一次跑步驟 ③：帳號仍停用 → 記 step3AuthCheckedAt 後照常進入階段；已記過就不再重查", async () => {
+    const env = makePhaseEnv();
+    setupRequest(env.db, { execCursor: EXEC_CURSORS.STEP3_READY, lockoutDoneAt: NOW - 2 * TOKEN_DRAIN_MS, drainedAt: NOW - 1 });
+    env.authAdmin.getUser.mockResolvedValue({ disabled: true, customClaims: null });
+
+    await env.executeOne(env.ref);
+    expect(env.authAdmin.getUser).toHaveBeenCalledTimes(1);
+    expect(env.db.getDoc(REQUEST_PATH).step3AuthCheckedAt).toBe(NOW);
+    expect(env.phaseCalls[0]).toBe("cancel_future");
+
+    const again = makePhaseEnv();
+    setupRequest(again.db, {
+      execCursor: EXEC_CURSORS.STEP3_READY, lockoutDoneAt: NOW - 2 * TOKEN_DRAIN_MS, drainedAt: NOW - 1, step3AuthCheckedAt: NOW - 1,
+    });
+    await again.executeOne(again.ref);
+    expect(again.authAdmin.getUser).not.toHaveBeenCalled();
+    expect(again.phaseCalls[0]).toBe("cancel_future");
+  });
+
+  test("第一次跑步驟 ③：帳號已被解除停用 → 重新鎖定、游標退回步驟 ② 重新等待，不跑任何階段", async () => {
+    const env = makePhaseEnv();
+    setupRequest(env.db, { execCursor: EXEC_CURSORS.STEP3_READY, lockoutDoneAt: NOW - 2 * TOKEN_DRAIN_MS, drainedAt: NOW - 1 });
+    env.authAdmin.getUser.mockResolvedValue({ disabled: false, customClaims: { role: "coach" } });
+
+    await expect(env.executeOne(env.ref)).resolves.toBe(EXEC_OUTCOMES.LOCKOUT_DONE);
+    expect(env.phaseCalls).toEqual([]);
+    const data = env.db.getDoc(REQUEST_PATH);
+    expect(data.execCursor).toBe(EXEC_CURSORS.STEP2_WAIT);
+    expect(data.lockoutDoneAt).toBe(NOW);
+    expect(has(data, "drainedAt")).toBe(false);
+    expect(has(data, "step3AuthCheckedAt")).toBe(false);
+    expect(has(data, "leaseUntil")).toBe(false);
+    expect(env.authAdmin.updateUser).toHaveBeenCalledWith(UID, { disabled: true });
+  });
+
+  test("第一次跑步驟 ③：重查失敗 → 轉需人工 auth_recheck，不跑任何階段", async () => {
+    const env = makePhaseEnv();
+    setupRequest(env.db, { execCursor: EXEC_CURSORS.STEP3_READY, lockoutDoneAt: NOW - 2 * TOKEN_DRAIN_MS, drainedAt: NOW - 1 });
+    env.authAdmin.getUser.mockRejectedValue({ code: "auth/internal-error" });
+
+    await expect(env.executeOne(env.ref)).resolves.toBe(EXEC_OUTCOMES.FAILED);
+    expect(env.phaseCalls).toEqual([]);
+    const data = env.db.getDoc(REQUEST_PATH);
+    expect(data.state).toBe("manual_review");
+    expect(data.manualStep).toBe("auth_recheck");
   });
 });

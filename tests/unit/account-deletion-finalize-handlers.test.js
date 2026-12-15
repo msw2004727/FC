@@ -525,7 +525,7 @@ test("執行器＋真終結器：收據已存在 → manual_review、manualStep 
     notifyCompletion: async () => ({ delivered: true }),
   });
   const execute = createAccountDeletionExecutor({
-    db, authAdmin: {}, FieldValue, logger: createLogger(), now: () => nowMs,
+    db, authAdmin: { getUser: async () => ({ disabled: true }) }, FieldValue, logger: createLogger(), now: () => nowMs,
     phaseHandlers: makeExecutablePhases(),
     loadTable: () => ({ entries: [] }),
     completionFinalizer,
@@ -620,7 +620,7 @@ test("執行器：注入 completionFinalizer 回 completed → 結果 completed"
   const nowMs = 1700000000000;
   let called = 0;
   const execute = createAccountDeletionExecutor({
-    db, authAdmin: {}, FieldValue, logger: createLogger(), now: () => nowMs,
+    db, authAdmin: { getUser: async () => ({ disabled: true }) }, FieldValue, logger: createLogger(), now: () => nowMs,
     phaseHandlers: makeExecutablePhases(),
     loadTable: () => ({ entries: [] }),
     completionFinalizer: async () => { called += 1; return { outcome: "completed" }; },
@@ -637,7 +637,7 @@ test("執行器：finalizer 丟 {code:'x'} → manual_review 且 manualStep === 
   });
   const nowMs = 1700000000000;
   const execute = createAccountDeletionExecutor({
-    db, authAdmin: {}, FieldValue, logger: createLogger(), now: () => nowMs,
+    db, authAdmin: { getUser: async () => ({ disabled: true }) }, FieldValue, logger: createLogger(), now: () => nowMs,
     phaseHandlers: makeExecutablePhases(),
     loadTable: () => ({ entries: [] }),
     completionFinalizer: async () => { throw { code: "x" }; },
@@ -656,7 +656,7 @@ test("執行器：不注入 finalizer → 仍回 phases_done", async () => {
   });
   const nowMs = 1700000000000;
   const execute = createAccountDeletionExecutor({
-    db, authAdmin: {}, FieldValue, logger: createLogger(), now: () => nowMs,
+    db, authAdmin: { getUser: async () => ({ disabled: true }) }, FieldValue, logger: createLogger(), now: () => nowMs,
     phaseHandlers: makeExecutablePhases(),
     loadTable: () => ({ entries: [] }),
   });
@@ -671,7 +671,7 @@ test("執行器：finalizer 回 raced → 仍走釋放租約並回 raced", async
   });
   const nowMs = 1700000000000;
   const execute = createAccountDeletionExecutor({
-    db, authAdmin: {}, FieldValue, logger: createLogger(), now: () => nowMs,
+    db, authAdmin: { getUser: async () => ({ disabled: true }) }, FieldValue, logger: createLogger(), now: () => nowMs,
     phaseHandlers: makeExecutablePhases(),
     loadTable: () => ({ entries: [] }),
     completionFinalizer: async () => ({ outcome: "raced" }),
@@ -699,7 +699,7 @@ test("順序：_residual_scan → _auth → finalize 才被呼叫", async () => 
     return { done: true, writes: 0, reads: 0 };
   };
   const execute = createAccountDeletionExecutor({
-    db, authAdmin: {}, FieldValue, logger: createLogger(), now: () => nowMs,
+    db, authAdmin: { getUser: async () => ({ disabled: true }) }, FieldValue, logger: createLogger(), now: () => nowMs,
     phaseHandlers,
     loadTable: () => ({ entries: [] }),
     completionFinalizer: async () => {

@@ -235,7 +235,7 @@ test("接線第 ① 批：自行建立執行器時轉交 phaseHandlers", async (
   const auth = jest.fn(async () => ({ done: false, reads: 1, writes: 0, scanCursor: "c1" }));
 
   const handler = createAccountDeletionTickHandler(baseDeps(db, logger, {
-    authAdmin: {},
+    authAdmin: { getUser: async () => ({ disabled: true }) },
     phaseHandlers: { residual_scan: residualScan, auth },
   }));
 
@@ -270,7 +270,7 @@ test("接線第 ① 批：自行建立執行器時轉交 completionFinalizer", a
   const completionFinalizer = jest.fn(async () => ({ outcome: "completed" }));
 
   const handler = createAccountDeletionTickHandler(baseDeps(db, logger, {
-    authAdmin: {},
+    authAdmin: { getUser: async () => ({ disabled: true }) },
     phaseHandlers: { residual_scan: residualScan, auth },
     completionFinalizer,
   }));
@@ -298,7 +298,7 @@ test("接線第 ① 批：沒給 phaseHandlers 時執行器停在 step3_ready", 
   const { logs, logger } = makeLogger();
 
   const handler = createAccountDeletionTickHandler(baseDeps(db, logger, {
-    authAdmin: {},
+    authAdmin: { getUser: async () => ({ disabled: true }) },
   }));
 
   const summary = await handler();

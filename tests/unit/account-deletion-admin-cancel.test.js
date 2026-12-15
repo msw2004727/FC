@@ -2495,3 +2495,80 @@ describe("account-deletion-admin cancel：lockUncertain 與實際狀態（A5、A
     expect(env.db.snapshot(REQUEST_PATH).data().lockUncertain).toBeUndefined();
   });
 });
+// A1（顧問 §3.1856）：站長取消在「還原之後、改成已撤回之前」中斷（程序被砍），排程不得照常推進到步驟 ③
+describe("account-deletion-admin cancel：還原後中斷（A1）", () => {
+  test.each([[5], [65]])("中斷後時鐘往前 %i 分鐘跑排程：不進步驟 ③、帳號最後停用、案件在人工", async (minutes) => {
+    const env = makeEnv({
+      request: makeRecord({
+        execCursor: "step2_wait",
+        lockoutDoneAt: NOW - 64 * MINUTE_MS,
+        lockoutRestore: makeRestoreSnapshot(),
+      }),
+      authUser: { disabled: true, customClaims: null },
+      user: { displayName: "Alice", accountDeletionExecuting: true },
+    });
+    // 第 2 個交易（改成已撤回）之前程序被砍：永遠不回來，後續的 catch／重新鎖定都不會跑
+    const original = env.db.runTransaction.bind(env.db);
+    let count = 0;
+    env.db.runTransaction = (fn) => {
+      count += 1;
+      if (count === 2) return new Promise(() => {});
+      return original(fn);
+    };
+    const pending = callCancel(env.handler);
+    await waitSetImmediates(50);
+    // 還原已做完：帳號可登入、claims 與授權都回來了
+    expect(env.auth.users.get(UID)).toEqual({ disabled: false, customClaims: { role: "coach" } });
+    expect(env.db.snapshot(REQUEST_PATH).data().leaseHolder).toBe("owner_cancel");
+    env.db.runTransaction = original;
+
+    env.clock.now += minutes * MINUTE_MS;
+    const ref = env.db.collection("accountDeletionRequests").doc(UID);
+    const first = await env.executor(ref);
+    expect(first).toBe(EXEC_OUTCOMES.FAILED);
+
+    env.clock.now += 65 * MINUTE_MS;
+    const second = await env.executor(ref);
+    expect(second).toBe(EXEC_OUTCOMES.RACED);
+
+    const data = env.db.snapshot(REQUEST_PATH).data();
+    expect(data.execCursor).toBe("step2_wait");
+    expect(data.state).toBe("manual_review");
+    expect(data.manualFrom).toBe("executing");
+    expect(data.cancelBlockedReason).toBe("cancel_interrupted");
+    expect(data.lockUncertain).toBeUndefined();
+    expect(env.auth.users.get(UID)).toEqual({ disabled: true, customClaims: null });
+    expect(env.db.store.has(GRANTS_PATH)).toBe(false);
+    void pending;
+  });
+
+  test("中斷後站長重按取消：租約寬限過後可取消、帳號還原（救援路徑仍可用）", async () => {
+    const env = makeEnv({
+      request: makeRecord({
+        execCursor: "step2_wait",
+        lockoutDoneAt: NOW - 64 * MINUTE_MS,
+        lockoutRestore: makeRestoreSnapshot(),
+      }),
+      authUser: { disabled: true, customClaims: null },
+      user: { displayName: "Alice", accountDeletionExecuting: true },
+    });
+    const original = env.db.runTransaction.bind(env.db);
+    let count = 0;
+    env.db.runTransaction = (fn) => {
+      count += 1;
+      if (count === 2) return new Promise(() => {});
+      return original(fn);
+    };
+    void callCancel(env.handler);
+    await waitSetImmediates(50);
+    env.db.runTransaction = original;
+
+    env.clock.now += 5 * MINUTE_MS;
+    await env.executor(env.db.collection("accountDeletionRequests").doc(UID));
+    env.clock.now += 11 * MINUTE_MS;
+    const result = await callCancel(env.handler);
+    expect(result).toMatchObject({ cancelled: true, state: "withdrawn", restored: true });
+    expect(env.auth.users.get(UID)).toEqual({ disabled: false, customClaims: { role: "coach" } });
+    expect(env.db.snapshot(USER_PATH).data()).toEqual({ displayName: "Alice" });
+  });
+});
