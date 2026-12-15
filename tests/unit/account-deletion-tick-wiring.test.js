@@ -334,3 +334,55 @@ test("接線第 ① 批：index.js 注入 getFirestore 且本批不接 phaseHand
     "accountDeletionTick",
   ]);
 });
+
+function makeManyRequestsDb(otherCount, executingCount) {
+  const initial = { "accountDeletionConfig/runtime": { enabled: true } };
+  for (let i = 0; i < otherCount; i += 1) {
+    const key = String(i).padStart(4, "0");
+    initial[`${ACCOUNT_DELETION_REQUESTS}/A_cool_${key}`] = {
+      caseId: `DR-1115-C${key}`,
+      ...makeRecord({ state: "cooling_off", requestedAt: NOW }),
+    };
+  }
+  for (let i = 0; i < executingCount; i += 1) {
+    const key = String(i).padStart(4, "0");
+    initial[`${ACCOUNT_DELETION_REQUESTS}/Z_exec_${key}`] = makeExecutingFields(NOW - 10 * DAY_MS, {
+      caseId: `DR-1115-E${key}`,
+    });
+  }
+  return createFakeFirestore(initial);
+}
+
+test("§3.1805：open 狀態超過 200 筆時 executing 仍撿得到，並記上限 WARNING（只有計數）", async () => {
+  const db = makeManyRequestsDb(205, 1);
+  const { logs, logger } = makeLogger();
+  const executeOne = jest.fn(async () => "waiting");
+
+  const handler = createAccountDeletionTickHandler(baseDeps(db, logger, { executeOne }));
+  const summary = await handler();
+
+  expect(executeOne).toHaveBeenCalledTimes(1);
+  expect(summary.scanned).toBe(201);
+  const limitLogs = logs.filter(([, message]) => message === "[accountDeletionTick] query limit reached");
+  expect(limitLogs).toEqual([["warn", "[accountDeletionTick] query limit reached", { executing: 1, others: 200 }]]);
+  expect(JSON.stringify(logs)).not.toContain("A_cool_");
+  expect(JSON.stringify(logs)).not.toContain("Z_exec_");
+});
+
+test("§3.1805：executing 打滿 200 上限時記 WARNING；都未打滿時不記", async () => {
+  const db = makeManyRequestsDb(3, 200);
+  const { logs, logger } = makeLogger();
+  const executeOne = jest.fn(async () => "waiting");
+
+  const handler = createAccountDeletionTickHandler(baseDeps(db, logger, { executeOne }));
+  await handler();
+  expect(executeOne).toHaveBeenCalledTimes(200);
+  const limitLogs = logs.filter(([, message]) => message === "[accountDeletionTick] query limit reached");
+  expect(limitLogs).toEqual([["warn", "[accountDeletionTick] query limit reached", { executing: 200, others: 3 }]]);
+
+  const db2 = makeManyRequestsDb(3, 2);
+  const { logs: logs2, logger: logger2 } = makeLogger();
+  const handler2 = createAccountDeletionTickHandler(baseDeps(db2, logger2, { executeOne: jest.fn(async () => "waiting") }));
+  await handler2();
+  expect(logs2.filter(([, message]) => message === "[accountDeletionTick] query limit reached")).toEqual([]);
+});

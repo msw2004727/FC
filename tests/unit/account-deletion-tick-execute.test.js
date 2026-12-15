@@ -73,6 +73,11 @@ class FakeTickDb {
             db.lastQuery = { field, op, value: states };
             query.states = states;
           }
+          // §3.1805：executing 改單獨以 == 查詢
+          if (field === "state" && op === "==") {
+            db.equalityQuery = { field, op, value };
+            query.states = [value];
+          }
           return query;
         },
         limit(value) {
@@ -173,7 +178,8 @@ describe("account-deletion-tick executing", () => {
       "awaiting_confirmation",
       "executing",
     ]);
-    expect(db.lastQuery.value).toContain("executing");
+    expect(db.equalityQuery).toEqual({ field: "state", op: "==", value: "executing" });
+    expect(db.lastQuery.value).not.toContain("executing");
   });
 
   test("executing 紀錄呼叫 executeOne 並跳過原本 tick 邏輯", async () => {

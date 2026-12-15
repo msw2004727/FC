@@ -130,6 +130,11 @@ class FakeQuery {
           matched = false;
           break;
         }
+        // §3.1805：tick 改成 executing 單獨查詢後，其他狀態的 in 查詢不得再撿到 executing
+        if (filter.op === "in" && !(Array.isArray(filter.value) && filter.value.includes(rawData[filter.field]))) {
+          matched = false;
+          break;
+        }
       }
       if (!matched) continue;
       const ref = new FakeDocRef(this.db, pathValue);

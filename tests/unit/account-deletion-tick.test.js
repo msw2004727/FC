@@ -460,12 +460,12 @@ describe("刪除帳號排程推進", () => {
     expect(h.collectSnapshot).not.toHaveBeenCalled();
     expect(r.result.execution).toEqual({ waiting: 1 });
     expect(r.result.advanced).toBe(0);
-    const query = h.db.calls.find((call) => call.type === "query_get" && call.collection === "accountDeletionRequests");
-    expect(query).toBeDefined();
-    expect(query.wheres.length).toBe(1);
-    expect(query.wheres[0].field).toBe("state");
-    expect(query.wheres[0].op).toBe("in");
-    expect(query.wheres[0].value).toEqual(["cooling_off", "pending_duties", "awaiting_confirmation", "executing", "manual_review"]);
+    // §3.1805：executing 單獨查詢，其他狀態維持 in 查詢
+    const queries = h.db.calls.filter((call) => call.type === "query_get" && call.collection === "accountDeletionRequests");
+    expect(queries.map((query) => query.wheres)).toEqual([
+      [{ field: "state", op: "==", value: "executing" }],
+      [{ field: "state", op: "in", value: ["cooling_off", "pending_duties", "awaiting_confirmation", "manual_review"] }],
+    ]);
   });
 
   test("選項正確且凍結，缺依賴丟 TypeError", () => {

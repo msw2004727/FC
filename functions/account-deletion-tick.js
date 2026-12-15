@@ -115,11 +115,25 @@ function createAccountDeletionTickHandler(deps = {}) {
     }
 
     const mods = loadModules();
-    const querySnap = await db.collection(ACCOUNT_DELETION_REQUESTS)
-      .where("state", "in", TICK_QUERY_STATES)
+    // §3.1805：executing 單獨查詢，保證執行中案件每輪都撿得到；其他狀態維持原查詢（單欄位條件，不需新索引）
+    const requests = db.collection(ACCOUNT_DELETION_REQUESTS);
+    const executingSnap = await requests
+      .where("state", "==", "executing")
       .limit(TICK_BATCH_LIMIT)
       .get();
-    const docs = querySnap && Array.isArray(querySnap.docs) ? querySnap.docs : [];
+    const otherSnap = await requests
+      .where("state", "in", TICK_QUERY_STATES.filter((state) => state !== "executing"))
+      .limit(TICK_BATCH_LIMIT)
+      .get();
+    const executingDocs = executingSnap && Array.isArray(executingSnap.docs) ? executingSnap.docs : [];
+    const otherDocs = otherSnap && Array.isArray(otherSnap.docs) ? otherSnap.docs : [];
+    if (executingDocs.length >= TICK_BATCH_LIMIT || otherDocs.length >= TICK_BATCH_LIMIT) {
+      logger.warn("[accountDeletionTick] query limit reached", {
+        executing: executingDocs.length,
+        others: otherDocs.length,
+      });
+    }
+    const docs = executingDocs.concat(otherDocs);
     const table = loadTable();
     const allEntries = table && Array.isArray(table.entries) ? table.entries : [];
     const dutyEntries = allEntries.filter((entry) => entry.action === "blocking_duty");
