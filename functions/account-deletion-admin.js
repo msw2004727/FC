@@ -74,6 +74,8 @@ const CANCEL_REASON_LABELS = Object.freeze({
 });
 
 const CANCEL_LEASE_GRACE_MS = 10 * 60 * 1000;
+// A9：轉人工交易沒寫成功、又讀不到實際狀態時的回傳值
+const STATE_UNKNOWN = "state_unknown";
 
 // 卡 H（顧問 §3.1774）：後台申請清單
 const LIST_LIMIT = 200;
@@ -82,12 +84,13 @@ const LIST_OPEN_STATES = Object.freeze(["cooling_off", "pending_duties", "awaiti
 const LIST_SELECT_FIELDS = Object.freeze([
   "caseId", "state", "requestedAt", "summaryHash", "summaryIssuedAt", "executionStartedAt",
   "manualFrom", "withdrawnBy", "completedAt", "execCursor", "cancelBlockedReason", "lockoutRestore", "seedCommitment",
-  "manualStep",
+  "manualStep", "lockUncertain",
 ]);
 // 每筆回傳的 key 白名單（測試斷言用）
 const LIST_ROW_KEYS = Object.freeze([
   "caseId", "state", "manualFrom", "execCursor", "requestedAt", "cancelBlockedReason",
   "hasValidSnapshot", "cancellable", "deadlineAt", "dayN", "confirmationExpired", "manualStep", "displayName",
+  "lockUncertain",
 ]);
 
 const HASH_RE = /^[0-9a-f]{64}$/;
@@ -265,14 +268,21 @@ function createAccountDeletionAdminHandler(deps = {}) {
       }
     }
 
-    async function moveToManual(reasonCode, myLease) {
+    // A9（顧問 §3.1856）：回傳交易實際讀到的狀態（成功轉入就是 manual_review）；交易丟錯回 state_unknown，不再固定回 manual_review。
+    // A5：lockUncertain 為 true（重新鎖定失敗）時，不論租約是否還是自己的，只要文件在就加寫 lockUncertain。
+    async function moveToManual(reasonCode, myLease, { lockUncertain = false } = {}) {
       try {
-        await db.runTransaction(async (tx) => {
+        return await db.runTransaction(async (tx) => {
           const snap = await tx.get(reqRef);
-          if (!snap || snap.exists !== true) return;
+          if (!snap || snap.exists !== true) return STATE_UNKNOWN;
           const fresh = snap.data() || {};
+          const freshState = typeof fresh.state === "string" ? fresh.state : STATE_UNKNOWN;
+          const uncertainOnly = () => {
+            if (lockUncertain) tx.update(reqRef, { lockUncertain: true });
+            return freshState;
+          };
           if (fresh.state === "executing") {
-            if (fresh.leaseUntil !== myLease) return;
+            if (fresh.leaseUntil !== myLease) return uncertainOnly();
             const freshRecord = {};
             for (const key of mods.RECORD_KEYS) freshRecord[key] = fresh[key];
             const tr = mods.transition({
@@ -280,30 +290,36 @@ function createAccountDeletionAdminHandler(deps = {}) {
               event: { type: "step_failed" },
               nowMs,
             });
-            if (tr.ok !== true) return;
+            if (tr.ok !== true) return uncertainOnly();
             const updates = {};
             for (const key of mods.RECORD_KEYS) updates[key] = tr.record[key];
             updates.cancelBlockedReason = reasonCode;
             updates.leaseUntil = FieldValue.delete();
             updates.leaseHolder = FieldValue.delete();
+            if (lockUncertain) updates.lockUncertain = true;
             tx.update(reqRef, updates);
-            return;
+            return tr.record.state;
           }
           if (fresh.state === "manual_review"
             && fresh.manualFrom === "executing"
             && fresh.leaseUntil === myLease) {
-            tx.update(reqRef, {
+            const updates = {
               cancelBlockedReason: reasonCode,
               leaseUntil: FieldValue.delete(),
               leaseHolder: FieldValue.delete(),
-            });
+            };
+            if (lockUncertain) updates.lockUncertain = true;
+            tx.update(reqRef, updates);
+            return freshState;
           }
+          return uncertainOnly();
         });
       } catch (error) {
         log.warn("[accountDeletionAdmin] cancel manual transition failed", {
           caseId,
           code: error && error.code !== undefined ? error.code : null,
         });
+        return STATE_UNKNOWN;
       }
     }
 
@@ -578,8 +594,9 @@ function createAccountDeletionAdminHandler(deps = {}) {
       const restore = txResult.restore;
 
       // 還原失敗或改寫 withdrawn 失敗時，申請轉需人工；帳號要回到鎖定狀態，不能在需人工期間可登入。
+      // 回傳是否確定鎖回（A5：失敗時轉人工要加寫 lockUncertain）
       async function relock(snapshot) {
-        if (snapshot === null) return;
+        if (snapshot === null) return true;
         try {
           const auth = getAuth();
           await db.collection("userPermissionGrants").doc(uid).delete();
@@ -587,12 +604,29 @@ function createAccountDeletionAdminHandler(deps = {}) {
             await auth.updateUser(uid, { disabled: true });
             await auth.setCustomUserClaims(uid, null);
           }
+          return true;
         } catch (relockError) {
           log.error("[accountDeletionAdmin] cancel relock failed", {
             caseId,
             code: relockError && relockError.code !== undefined ? relockError.code : null,
           });
+          return false;
         }
+      }
+
+      async function failToManual(reasonCode) {
+        const relocked = await relock(restore);
+        const stateAfter = await moveToManual(reasonCode, myLease, { lockUncertain: !relocked });
+        await auditFailure(reasonCode);
+        const result = {
+          caseId,
+          action: "cancel",
+          cancelled: false,
+          reason: reasonCode,
+          state: stateAfter,
+        };
+        if (!relocked) result.lockUncertain = true;
+        return result;
       }
 
       // 還原順序：授權文件 → claims → 最後才解除停用。中途失敗時帳號仍是停用，不會在需人工期間被登入；
@@ -616,16 +650,7 @@ function createAccountDeletionAdminHandler(deps = {}) {
           caseId,
           code: error && error.code !== undefined ? error.code : null,
         });
-        await relock(restore);
-        await moveToManual("restore_failed", myLease);
-        await auditFailure("restore_failed");
-        return {
-          caseId,
-          action: "cancel",
-          cancelled: false,
-          reason: "restore_failed",
-          state: "manual_review",
-        };
+        return await failToManual("restore_failed");
       }
 
       let commitOk = false;
@@ -672,6 +697,7 @@ function createAccountDeletionAdminHandler(deps = {}) {
           updates.cancelBlockedReason = FieldValue.delete();
           updates.manualStep = FieldValue.delete();
           updates.manualLocation = FieldValue.delete();
+          updates.lockUncertain = FieldValue.delete();
           // 顧問 §3.1766：站方取消這次不計入本人個人限流（移除本案戳記）；全站每日計數不退回
           updates.submitStamps = (Array.isArray(fresh.submitStamps) ? fresh.submitStamps : [])
             .filter((stamp) => stamp !== fresh.requestedAt);
@@ -689,16 +715,8 @@ function createAccountDeletionAdminHandler(deps = {}) {
       }
 
       if (!commitOk) {
-        await relock(restore);
-        await moveToManual("cancel_commit_failed", myLease);
-        await auditFailure("cancel_commit_failed");
-        return {
-          caseId,
-          action: "cancel",
-          cancelled: false,
-          reason: "cancel_commit_failed",
-          state: "manual_review",
-        };
+        return await failToManual("cancel_commit_failed");
+
       }
 
       await finishSuccess({ releaseStatsHold: true });
@@ -972,6 +990,8 @@ function createAccountDeletionAdminHandler(deps = {}) {
         manualStep: data.state === "manual_review" && mods.MANUAL_STEP_CODES.includes(data.manualStep)
           ? data.manualStep : null,
         displayName: nameMap.get(d.id) || "",
+        // A5：帳號鎖定狀態不確定（取消失敗後重新鎖定也失敗）
+        lockUncertain: data.lockUncertain === true,
       });
     }
 

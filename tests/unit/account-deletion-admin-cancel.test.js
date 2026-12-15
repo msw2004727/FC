@@ -2368,3 +2368,130 @@ describe("account-deletion-admin cancel：旗標與撤回同一交易（A14）",
     });
   });
 });
+// A5、A9（顧問 §3.1856）：重新鎖定失敗加寫 lockUncertain；轉人工的回傳狀態照實際讀到的
+describe("account-deletion-admin cancel：lockUncertain 與實際狀態（A5、A9）", () => {
+  function wrapTransactions(db, hooks) {
+    const original = db.runTransaction.bind(db);
+    let count = 0;
+    db.runTransaction = async (fn) => {
+      count += 1;
+      const hook = hooks[count];
+      if (hook === "fail") {
+        throw Object.assign(new Error("tx down"), { code: "unavailable" });
+      }
+      if (typeof hook === "function") hook(db);
+      return original(fn);
+    };
+  }
+
+  function step2Env() {
+    return makeEnv({
+      request: makeRecord({
+        execCursor: "step2_wait",
+        lockoutDoneAt: NOW - MINUTE_MS,
+        lockoutRestore: makeRestoreSnapshot(),
+      }),
+      authUser: { disabled: true, customClaims: null },
+      user: { displayName: "Alice" },
+    });
+  }
+
+  test("提交失敗後重新鎖定也失敗：轉人工並加寫 lockUncertain，回傳帶 lockUncertain", async () => {
+    const env = step2Env();
+    wrapTransactions(env.db, { 2: "fail" });
+    // 還原時 updateUser 第一次（解除停用）成功；重新鎖定時第二次失敗
+    const realUpdate = env.auth.updateUser.getMockImplementation();
+    let calls = 0;
+    env.auth.updateUser.mockImplementation(async (uid, updates) => {
+      calls += 1;
+      if (calls === 2) throw { code: "auth/internal-error" };
+      return realUpdate(uid, updates);
+    });
+
+    const result = await callCancel(env.handler);
+
+    expect(result).toEqual({
+      caseId: CASE_ID,
+      action: "cancel",
+      cancelled: false,
+      reason: "cancel_commit_failed",
+      state: "manual_review",
+      lockUncertain: true,
+    });
+    const data = env.db.snapshot(REQUEST_PATH).data();
+    expect(data.state).toBe("manual_review");
+    expect(data.lockUncertain).toBe(true);
+    expect(data.cancelBlockedReason).toBe("cancel_commit_failed");
+    // 帳號實際上是可登入的（這正是要標「不確定」的原因）
+    expect(env.auth.users.get(UID).disabled).toBe(false);
+  });
+
+  test("重新鎖定成功時不寫 lockUncertain、回傳不帶這個欄位", async () => {
+    const env = step2Env();
+    wrapTransactions(env.db, { 2: "fail" });
+    const result = await callCancel(env.handler);
+    expect(result).toEqual({
+      caseId: CASE_ID,
+      action: "cancel",
+      cancelled: false,
+      reason: "cancel_commit_failed",
+      state: "manual_review",
+    });
+    expect(env.db.snapshot(REQUEST_PATH).data().lockUncertain).toBeUndefined();
+    expect(env.auth.users.get(UID).disabled).toBe(true);
+  });
+
+  test("轉人工交易也失敗：回 state_unknown（不再固定回 manual_review）", async () => {
+    const env = step2Env();
+    wrapTransactions(env.db, { 2: "fail", 3: "fail" });
+    const result = await callCancel(env.handler);
+    expect(result.state).toBe("state_unknown");
+    expect(env.db.snapshot(REQUEST_PATH).data().state).toBe("executing");
+  });
+
+  test("轉人工時租約已不是自己的：不改狀態，回實際讀到的狀態；重新鎖定失敗仍加寫 lockUncertain", async () => {
+    const env = step2Env();
+    wrapTransactions(env.db, {
+      2: "fail",
+      3: (db) => {
+        const cur = db.snapshot(REQUEST_PATH).data();
+        db.setByPath(REQUEST_PATH, { ...cur, leaseUntil: NOW + 99 * MINUTE_MS });
+      },
+    });
+    const realUpdate = env.auth.updateUser.getMockImplementation();
+    let calls = 0;
+    env.auth.updateUser.mockImplementation(async (uid, updates) => {
+      calls += 1;
+      if (calls === 2) throw { code: "auth/internal-error" };
+      return realUpdate(uid, updates);
+    });
+
+    const result = await callCancel(env.handler);
+
+    expect(result.state).toBe("executing");
+    expect(result.lockUncertain).toBe(true);
+    const data = env.db.snapshot(REQUEST_PATH).data();
+    expect(data.state).toBe("executing");
+    expect(data.lockUncertain).toBe(true);
+    expect(data.cancelBlockedReason).toBeUndefined();
+  });
+
+  test("取消成功時清掉 lockUncertain", async () => {
+    const env = makeEnv({
+      request: makeRecord({
+        state: "manual_review",
+        manualFrom: "executing",
+        execCursor: "step2_wait",
+        lockoutDoneAt: NOW - HOUR_MS,
+        lockoutRestore: makeRestoreSnapshot(),
+        cancelBlockedReason: "cancel_commit_failed",
+        lockUncertain: true,
+      }),
+      authUser: { disabled: false, customClaims: { role: "coach" } },
+      user: { displayName: "Alice" },
+    });
+    const result = await callCancel(env.handler);
+    expect(result).toMatchObject({ cancelled: true, state: "withdrawn" });
+    expect(env.db.snapshot(REQUEST_PATH).data().lockUncertain).toBeUndefined();
+  });
+});

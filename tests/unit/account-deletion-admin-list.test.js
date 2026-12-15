@@ -754,3 +754,30 @@ describe("list 的 manualStep（W7，顧問 §3.1773）", () => {
     expect(result.items[0].manualStep).toBeNull();
   });
 });
+
+describe("list 的 lockUncertain（A5，顧問 §3.1856）", () => {
+  const manualBase = (overrides) => baseRecord({
+    state: "manual_review", manualFrom: "executing", summaryHash: SUMMARY_HASH,
+    summaryIssuedAt: NOW - DAY_MS, executionStartedAt: NOW - HOUR_MS, execCursor: "step2_wait", ...overrides,
+  });
+
+  test("只有值為 true 才回 true，查詢 selects 含 lockUncertain", async () => {
+    const harness = makeHarness({
+      data: {
+        "accountDeletionRequests/U_TEST_list001": manualBase({ caseId: "DR-1214-AAAA", lockUncertain: true }),
+        "accountDeletionRequests/U_TEST_list002": manualBase({ caseId: "DR-1214-AAAB", lockUncertain: "true" }),
+        "accountDeletionRequests/U_TEST_list003": manualBase({ caseId: "DR-1214-AAAC" }),
+      },
+    });
+    const { result } = await call(harness.handler, {
+      auth: { uid: "U_TEST_owner001" },
+      data: { action: "list" },
+    });
+    const byCase = Object.fromEntries(result.items.map((row) => [row.caseId, row.lockUncertain]));
+    expect(byCase).toEqual({ "DR-1214-AAAA": true, "DR-1214-AAAB": false, "DR-1214-AAAC": false });
+    const queryGet = harness.db.calls.find(
+      (c) => c.type === "query_get" && c.collection === "accountDeletionRequests"
+    );
+    expect(queryGet.selects).toContain("lockUncertain");
+  });
+});
