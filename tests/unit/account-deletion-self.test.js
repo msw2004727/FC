@@ -1247,6 +1247,46 @@ describe("送出申請 LINE 通知", () => {
     expectLogsWithoutUid(h.logger);
   });
 
+  test("pushText 一直不回應：5 秒逾時算 failed，申請仍回成功，log 只記 caseId（§3.1889 第 1 點）", async () => {
+    const { SUBMIT_PUSH_TIMEOUT_MS } = require("../../functions/account-deletion-line-notice");
+    expect(SUBMIT_PUSH_TIMEOUT_MS).toBe(5000);
+    jest.useFakeTimers();
+    try {
+      const h = lineHarness({ pushImpl: () => new Promise(() => {}) });
+      let settled = null;
+      const pending = call(h, requestWith(LINE_UID, SUBMIT)).then((res) => { settled = res; });
+      await jest.advanceTimersByTimeAsync(SUBMIT_PUSH_TIMEOUT_MS - 1);
+      expect(settled).toBeNull();
+      await jest.advanceTimersByTimeAsync(1);
+      await pending;
+      expect(settled.error).toBeNull();
+      expect(settled.result.created).toBe(true);
+      const caseId = settled.result.case.caseId;
+      expect(h.db.store.get(`accountDeletionRequests/${LINE_UID}`).state).toBe("cooling_off");
+      const timeoutLog = h.logger.records.find((x) => x.message === "[accountDeletionSubmitLineNotice] push timeout");
+      expect(timeoutLog).toEqual({
+        level: "error", message: "[accountDeletionSubmitLineNotice] push timeout", meta: { caseId },
+      });
+      expect(h.logger.records.some((x) => x.meta && x.meta.outcome === "sent")).toBe(false);
+      expect(jest.getTimerCount()).toBe(0);
+      expectLogsWithoutUid(h.logger);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test("推播準時回來時清掉逾時計時器", async () => {
+    jest.useFakeTimers();
+    try {
+      const h = lineHarness();
+      const r = await call(h, requestWith(LINE_UID, SUBMIT));
+      expect(r.result.created).toBe(true);
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   test("未注入推播依賴時不發、只記 not_configured；uid 非 LINE 格式時不推", async () => {
     const h = lineHarness({ omitPush: true });
     const r = await call(h, requestWith(LINE_UID, SUBMIT));

@@ -24,6 +24,8 @@ const LINE_NOTICE_OUTCOMES = Object.freeze({
 });
 const LINE_NOTICE_COUNTER_PREFIX = "line-notice-";
 const LINE_NOTICE_COUNTER_COLLECTION = "accountDeletionLimits";
+// 本人 Callable 內同步推播的逾時（顧問 §3.1889 第 1 點）；排程用的完成通知不套用
+const SUBMIT_PUSH_TIMEOUT_MS = 5000;
 
 function buildCompletionNoticeText(caseId) {
   return [
@@ -263,8 +265,18 @@ function createDeletionSubmittedLineNotifier(deps) {
         logSafely("error", `${LABEL} push failed`, { caseId, status: null });
         return { outcome: FAILED, delivered: false };
       }
+      // 5 秒逾時（顧問 §3.1889 第 1 點）：LINE 不回應時不拖住 Callable；逾時一律算 FAILED，log 只記 caseId
+      let timer = null;
+      const timedOut = {};
       try {
-        await pushText({ to: uid, text: buildSubmittedNoticeText(caseId, coolingOffDays) });
+        const result = await Promise.race([
+          pushText({ to: uid, text: buildSubmittedNoticeText(caseId, coolingOffDays) }),
+          new Promise((resolve) => { timer = setTimeout(() => resolve(timedOut), SUBMIT_PUSH_TIMEOUT_MS); }),
+        ]);
+        if (result === timedOut) {
+          logSafely("error", `${LABEL} push timeout`, { caseId });
+          return { outcome: FAILED, delivered: false };
+        }
       } catch (err) {
         const outcome = classifyPushError(err);
         if (outcome === NOT_REACHABLE) {
@@ -273,6 +285,8 @@ function createDeletionSubmittedLineNotifier(deps) {
           logSafely("error", `${LABEL} push failed`, { caseId, status: getPushErrorStatus(err) });
         }
         return { outcome, delivered: false };
+      } finally {
+        if (timer !== null) clearTimeout(timer);
       }
       logSafely("info", `${LABEL} result`, { caseId, outcome: SENT });
       return { outcome: SENT, delivered: true };
@@ -292,6 +306,7 @@ module.exports = {
   LINE_NOTICE_OUTCOMES,
   LINE_NOTICE_COUNTER_PREFIX,
   SUBMITTED_NOTICE_TEMPLATE,
+  SUBMIT_PUSH_TIMEOUT_MS,
   buildCompletionNoticeText,
   buildSubmittedNoticeText,
   createDeletionSubmittedLineNotifier,
