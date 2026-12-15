@@ -4,6 +4,8 @@ const {
   DELETE_FIELD,
   DEIDENTIFY_STATUS,
   buildEventDeidentifyWrites,
+  buildLegacyRecordDeidentifyWrite,
+  LEGACY_RECORD_COLLECTIONS,
 } = require("./account-deletion-deidentify");
 
 const DEIDENTIFY_PAGE_SIZE = 20;
@@ -12,6 +14,9 @@ const DEIDENTIFY_EVENT_READS_RESERVE = 1 + 4 * (DEIDENTIFY_EVENT_RECORD_LIMIT + 
 const DEIDENTIFY_EVENT_WRITES_RESERVE = 1 + 4 * DEIDENTIFY_EVENT_RECORD_LIMIT;
 const DEIDENTIFY_PAGE_RESERVE_MS = 15 * 1000;
 const DEIDENTIFY_CONFIRM_READS = 2;
+// 舊頂層集合單一文件（顧問 §3.1808 第 1 題 (b)）：交易內讀 1、寫 1
+const DEIDENTIFY_LEGACY_READS_RESERVE = 1;
+const DEIDENTIFY_LEGACY_WRITES_RESERVE = 1;
 
 function deepFreeze(value) {
   if (!value || typeof value !== "object") return value;
@@ -110,6 +115,19 @@ function isWritePathInEventScope(path, eventPath) {
     rest.length === 2 &&
     DEIDENTIFY_WRITE_SUBCOLLECTIONS.includes(rest[0]) &&
     rest[1] !== ""
+  );
+}
+
+// 舊頂層寫入路徑邊界（比照 §3.1806）：只准等於該份頂層文件，且集合限 registrations／attendanceRecords／activityRecords
+function isWritePathInLegacyScope(path, docPath) {
+  if (typeof path !== "string" || typeof docPath !== "string" || path !== docPath) {
+    return false;
+  }
+  const segments = path.split("/");
+  return (
+    segments.length === 2 &&
+    LEGACY_RECORD_COLLECTIONS.includes(segments[0]) &&
+    segments[1] !== ""
   );
 }
 
@@ -304,6 +322,58 @@ function createDeidentifyEventHandler(deps) {
     return { txReads, result };
   }
 
+  // 舊頂層集合單一文件：交易內重讀、確認仍是本人，以文件 eventId 為匿名範圍只換身分欄位（顧問 §3.1808 第 1 題 (b)）
+  async function processLegacyDoc(docRef, collection, uid, seed) {
+    let txReads = 0;
+    const result = await db.runTransaction(async (tx) => {
+      txReads = 0;
+      const snap = await tx.get(docRef);
+      txReads += 1;
+      if (!snap || snap.exists !== true) {
+        return { outcome: "skip", code: null, writeCount: 0 };
+      }
+      let buildResult;
+      try {
+        buildResult = buildLegacyRecordDeidentifyWrite({
+          uid,
+          seed,
+          hashFn,
+          collection,
+          docId: docRef.id,
+          data: snap.data() || {},
+        });
+      } catch (error) {
+        if (error instanceof TypeError) {
+          return { outcome: "manual", code: "deidentify_invalid_input", writeCount: 0 };
+        }
+        throw error;
+      }
+      const status = buildResult && buildResult.status;
+      const list = buildResult && Array.isArray(buildResult.writes) ? buildResult.writes : [];
+      if (status === DEIDENTIFY_STATUS.NOOP) {
+        return { outcome: "skip", code: null, writeCount: 0 };
+      }
+      if (status !== DEIDENTIFY_STATUS.READY) {
+        return { outcome: "manual", code: "deidentify_" + buildResult.reason, writeCount: 0 };
+      }
+      if (
+        list.length !== 1 ||
+        !list.every((write) => isWritePathInLegacyScope(write && write.path, docRef.path))
+      ) {
+        return { outcome: "manual", code: "deidentify_path_out_of_scope", writeCount: 0 };
+      }
+      const patch = {};
+      const data = list[0].data || {};
+      for (const key of Object.keys(data)) {
+        const value = data[key];
+        patch[key] = value === DELETE_FIELD ? FieldValue.delete() : value;
+      }
+      tx.update(db.doc(list[0].path), patch);
+      return { outcome: "ready", code: null, writeCount: 1 };
+    });
+    return { txReads, result };
+  }
+
   async function runHandle(ctx) {
     const safeCtx = ctx && typeof ctx === "object" ? ctx : {};
     const uid = safeCtx.uid;
@@ -337,9 +407,15 @@ function createDeidentifyEventHandler(deps) {
 
     while (specIndex < specs.length) {
       const spec = specs[specIndex];
+      // collectionGroup 三集合的頁內可能有舊頂層文件（每份只需讀 1），頁大小改以舊頂層預留計算，
+      // 才能讓單人最多約 226 份在 2 輪內處理完；子集合文件仍逐份以活動預留判斷，不夠就停在上一份（§3.1808 第 1 題 (b)）
+      const minReserve =
+        spec.group && LEGACY_RECORD_COLLECTIONS.includes(spec.collection)
+          ? DEIDENTIFY_LEGACY_READS_RESERVE
+          : DEIDENTIFY_EVENT_READS_RESERVE;
       const pageSize = Math.min(
         DEIDENTIFY_PAGE_SIZE,
-        maxReads - reads - DEIDENTIFY_EVENT_READS_RESERVE - DEIDENTIFY_CONFIRM_READS
+        maxReads - reads - minReserve - DEIDENTIFY_CONFIRM_READS
       );
       if (pageSize < 1) {
         return {
@@ -365,6 +441,37 @@ function createDeidentifyEventHandler(deps) {
           eventRef = doc.ref;
         } else {
           const segments = String(doc.ref.path).split("/");
+          if (
+            segments.length === 2 &&
+            segments[0] === spec.collection &&
+            LEGACY_RECORD_COLLECTIONS.includes(spec.collection)
+          ) {
+            if (
+              now() + DEIDENTIFY_PAGE_RESERVE_MS >= deadlineMs ||
+              maxReads - reads < DEIDENTIFY_LEGACY_READS_RESERVE + DEIDENTIFY_CONFIRM_READS ||
+              maxWrites - writes < DEIDENTIFY_LEGACY_WRITES_RESERVE
+            ) {
+              return {
+                done: false,
+                reads,
+                writes,
+                scanCursor: {
+                  v: 1,
+                  q: specIndex,
+                  after: cursor.after,
+                  waited: cursor.waited,
+                },
+              };
+            }
+            const legacy = await processLegacyDoc(doc.ref, spec.collection, uid, seed);
+            reads += legacy.txReads;
+            writes += legacy.result.writeCount || 0;
+            cursor.after = docKey;
+            if (legacy.result.outcome === "manual") {
+              throw makeError(legacy.result.code);
+            }
+            continue;
+          }
           if (
             segments.length !== 4 ||
             segments[0] !== "events" ||
@@ -454,7 +561,10 @@ module.exports = {
   DEIDENTIFY_EVENT_WRITES_RESERVE,
   DEIDENTIFY_PAGE_RESERVE_MS,
   DEIDENTIFY_CONFIRM_READS,
+  DEIDENTIFY_LEGACY_READS_RESERVE,
+  DEIDENTIFY_LEGACY_WRITES_RESERVE,
   canHandleDeidentifyEvent,
   createDeidentifyEventHandler,
   isWritePathInEventScope,
+  isWritePathInLegacyScope,
 };

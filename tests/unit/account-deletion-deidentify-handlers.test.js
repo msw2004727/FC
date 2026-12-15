@@ -401,9 +401,10 @@ test("進行中逾期丟 deidentify_in_progress_overdue 且不寫入", async () 
   expect(db.dump()).toEqual(before);
 });
 
-test("頂層舊集合 registrations 路徑丟 deidentify_legacy_path", async () => {
+test("非 events 底下、也非頂層的同名集合路徑仍丟 deidentify_legacy_path（顧問 §3.1808 第 1 題 (b) 只分流頂層）", async () => {
   const initial = {
-    "registrations/r1": {
+    "clubs/c1/registrations/r1": {
+      eventId: "evt_x",
       userId: uid,
       userName: "本人",
     },
