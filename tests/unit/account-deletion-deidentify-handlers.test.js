@@ -679,3 +679,54 @@ test("createDeidentifyEventHandler 缺 hashFn 丟 TypeError", () => {
   expect(thrown instanceof TypeError).toBe(true);
   expect(thrown.message).toBe("createDeidentifyEventHandler: missing hashFn");
 });
+
+// Opus 審查 P2 補測：處理函式層級的統計輸入不變（R-STAT-000）與同行者三處同值
+test("統計輸入不變：本人統計搬到匿名值、他人統計不變、同行者三處同一匿名值", async () => {
+  const { computeUserAttendanceStats } = require("../../functions/user-attendance-stats-core");
+  const pub = "evt_public_stats";
+  const initial = makeFullScene("es", pub);
+  for (const path of Object.keys(initial)) {
+    if (path.includes("/attendanceRecords/") || path.includes("/activityRecords/")) {
+      initial[path] = { ...initial[path], eventId: pub };
+    }
+  }
+  initial["events/es/attendanceRecords/a5"] = { uid: otherB, userName: "其他參與者", type: "checkout", eventId: pub };
+  const db = createFakeFirestore(initial);
+  const handle = makeHandler(db, createClock(NOW_ENDED));
+
+  const statsFor = (dump, who) => {
+    const pick = (segment) => Object.keys(dump)
+      .filter((path) => path.startsWith(`events/es/${segment}/`))
+      .map((path) => dump[path]);
+    return computeUserAttendanceStats({
+      uid: who,
+      events: [dump["events/es"]],
+      registrations: pick("registrations"),
+      activityRecords: pick("activityRecords"),
+      attendanceRecords: pick("attendanceRecords"),
+      attendanceFlags: {},
+      since: 0,
+    });
+  };
+
+  const before = db.dump();
+  const selfBefore = statsFor(before, uid);
+  const otherBefore = statsFor(before, otherB);
+  expect(selfBefore.expectedCount).toBe(1);
+  expect(selfBefore.completedCount).toBe(1);
+
+  const result = await handle(makeCtx({ locationId: "main.registrations.closed", nowMs: NOW_ENDED }));
+  expect(result.done).toBe(true);
+
+  const after = db.dump();
+  const anonId = after["events/es/registrations/r1"].userId;
+  expect(anonId.startsWith("anon_")).toBe(true);
+  expect(statsFor(after, anonId)).toEqual(selfBefore);
+  expect(statsFor(after, otherB)).toEqual(otherBefore);
+  expect(statsFor(after, uid).expectedCount).toBe(0);
+
+  const companionAnon = after["events/es/registrations/r2"].companionId;
+  expect(after["events/es/attendanceRecords/a3"].companionId).toBe(companionAnon);
+  expect(after["events/es"].participantsWithUid[1].uid).toBe(companionAnon);
+  expect(companionAnon).not.toBe(anonId);
+});
