@@ -367,6 +367,7 @@ test("duty 主辦移交：讀數不夠時不改資料、不寫 inbox", async () 
   await seed(db, "events/ev1", {
     title: "Host Event",
     status: "upcoming",
+    date: "2099/12/31 19:00~21:00", // §3.1809 第 1 項：日期解析不出會略過，這裡要測取消路徑
     creatorUid: UID,
     delegateUids: [],
     startAt: NOW + 60 * 1000,
@@ -429,6 +430,7 @@ test("duty 主辦移交：頁資料有委託人、交易內已清空改走取消
   await seed(db, "events/ev1", {
     title: "Host Event",
     status: "upcoming",
+    date: "2099/12/31 19:00~21:00", // §3.1809 第 1 項：日期解析不出會略過，這裡要測取消路徑
     creatorUid: UID,
     delegateUids: [BOB],
     createdAt: NOW,
