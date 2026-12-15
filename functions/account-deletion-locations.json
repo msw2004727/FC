@@ -175,7 +175,7 @@
         ]
       },
       "anonScope": "event",
-      "note": "多與 creatorUid 同一份，筆數為上限；執行時去重；未結束者隨轉委託或取消處理"
+      "note": "多與 creatorUid 同一份，筆數為上限；執行時去重；未結束者隨轉委託或取消處理；ownerUid／captainUid 與建立者不同的未開始活動會轉人工（deidentify_residue），正式 0 筆（2026-12-15 唯讀）"
     },
     {
       "id": "main.events.delegates",
