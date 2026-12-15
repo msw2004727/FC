@@ -59,7 +59,6 @@ jest.setTimeout(25 * 60 * 1000);
 // 設計上一有資料就轉需人工的位置；站長人工處理的模擬動作
 const MANUAL_FIXES = {
   "main.trades": async (db) => db.doc("trades/trade1").delete(),
-  "main.legacy-messages.from": async (db) => db.doc("messages/lm4").delete(),
   "main.teams.feed-field": async (db) => {
     const ref = db.doc("teams/teamFeedField");
     const snap = await ref.get();
@@ -294,6 +293,24 @@ async function simulateExistingTriggers() {
   }
 }
 
+// 賽事庫自動觸發替身（W9 §3.1840 起主庫寫排入文件、由 functions-cp 觸發器排入並跑工作）：本檔只驗主庫流程、賽事庫資料保留，
+// 所以看到 requested 的排入文件就寫「本件確認後排入、已完成」的工作（不帶 uid）並把排入文件改 queued、刪 uid。
+// 真觸發器（Functions 模擬器跑 functions-cp）另見 account-deletion-w12-cp-trigger.emulator.test.js。
+let cpStandInRuns = 0;
+async function cpTriggerStandIn() {
+  const snap = await cpDb.collection("cpRemovalRequests").where("status", "==", "requested").get();
+  for (const doc of snap.docs) {
+    const jobId = cpRemovalJobId(UID);
+    await cpDb.doc(`cpRemovalJobs/${jobId}`).set({
+      kind: "admin", reasonCode: "account_deleted", status: "done",
+      requestedAt: Timestamp.fromMillis(clock), pending: [], waiting: {}, failed: {},
+    });
+    await doc.ref.update({ status: "queued", uid: FieldValue.delete(), jobId, round: 1 });
+    cpStandInRuns += 1;
+    mark("賽事庫自動觸發替身：排入並完成");
+  }
+}
+
 // ───────────────────────── 主流程
 const result = {
   passed: false,
@@ -466,8 +483,6 @@ test("W12 刪除帳號全流程（申請 → 站長核准 → finalize 完成）
   result.reviewCounts = dry.reviewCounts;
   mark("站長試算", { issued: dry.issued, executable: dry.executable, estimatedWrites: dry.estimatedWrites, notIssuedReason: dry.notIssuedReason });
   expect(dry.issued).toBe(true);
-  // 賽事庫 removal job 替身（賽事庫既有 adminRemoveUserData 完成）
-  await cpDb.doc(`cpRemovalJobs/${cpRemovalJobId(UID)}`).set({ status: "done", reasonCode: "account_deleted" });
   clock += 5 * 60 * 1000;
   const confirmed = await asOwner({ action: "confirm", caseId, summaryHash: dry.summaryHash });
   mark("站長確認", { confirmed: confirmed.confirmed, reason: confirmed.reason });
@@ -481,6 +496,7 @@ test("W12 刪除帳號全流程（申請 → 站長核准 → finalize 完成）
     result.ticks += 1;
     for (const [k, v] of Object.entries(summary.execution || {})) result.execution[k] = (result.execution[k] || 0) + v;
     await simulateExistingTriggers();
+    await cpTriggerStandIn();
     const data = await reqData();
     if (data === null) {
       completed = true;
@@ -551,6 +567,8 @@ test("W12 刪除帳號全流程（申請 → 站長核准 → finalize 完成）
   if (!hostActive2 || hostActive2.status !== "cancelled") fail("無委託人的未結束活動未取消");
   const gOwned = afterMain["pmGroups/gOwned"];
   if (!gOwned || gOwned.ownerUid !== P1) fail("群組未移交給最早加入的成員");
+  const auditMirror = afterMain["pmGroupAudit/g1/messages/gm1"];
+  if (!auditMirror || !auditMirror.pmGroupAuditExpireAt) fail("本人群組訊息稽核文件未補 pmGroupAuditExpireAt");
   const regActive = afterMain["events/evFuture1/registrations/regActive"];
   if (!regActive || regActive.status !== "cancelled") fail("未來報名未取消");
 

@@ -267,6 +267,9 @@ function buildSeed({ uid, name, peers, tag, withSingletons }) {
     fromUid: A, body: "表情", reactions: { [uid]: "like", [B]: "ok" },
   }, "anon");
   put("main.pm-group-audit.messages", `pmGroupAudit/${g1}/messages/${t("pga1")}`, { fromUid: uid, action: "kick" }, "retain", { note: "auto_expire（180 天）" });
+  // W9（§3.1836 A）：本人群組訊息 gm1 的稽核文件（同 id）補 pmGroupAuditExpireAt，內容不改
+  put("main.messages.audit-expire", `pmGroupAudit/${g1}/messages/${t("gm1")}`, { fromUid: uid, body: "群組訊息原文" }, "anon",
+    { keep: ["fromUid", "pmGroupAuditExpireAt"], note: "W9：只補到期日，稽核內容保留到 TTL" });
 
   // ── 俱樂部
   const teamChair = t("teamChair");
@@ -371,8 +374,8 @@ function buildSeed({ uid, name, peers, tag, withSingletons }) {
   put("main.legacy-messages.to", `messages/${t("lm1")}`, { toUid: uid, body: "x" }, "delete");
   put("main.legacy-messages.to", `messages/${t("lm2")}`, { targetUid: uid, body: "x" }, "delete");
   put("main.legacy-messages.to", `messages/${t("lm3")}`, { recipientUid: uid, body: "x" }, "delete");
-  put("main.legacy-messages.from", `messages/${t("lm4")}`, { fromUid: uid, toUid: A, body: "舊寄件" }, "manual",
-    { note: "寫入者未查證（unverified_writer_rows）→ 轉需人工，測試模擬站長人工處理" });
+  put("main.legacy-messages.from", `messages/${t("lm4")}`, { fromUid: uid, toUid: A, body: "舊寄件" }, "anon",
+    { note: "W9（§3.1829、§3.1832）改自動處理：寄件人換匿名值、內文保留" });
   put("main.legacy-messages.read-hidden", `messages/${t("lm5")}`, { fromUid: A, toUid: B, readBy: [uid, B], hiddenBy: [uid] }, "anon");
   const shopFields = ["sellerUid", "ownerUid", "creatorUid", "uid", "userId"];
   shopFields.forEach((field, i) => put("main.shop-items", `shopItems/${t("shop" + i)}`, { [field]: uid, title: "W12 商品" }, "delete"));
@@ -414,9 +417,13 @@ function buildSeed({ uid, name, peers, tag, withSingletons }) {
   put("main.audit-entries", `auditLogsByDay/2026-12-01/auditEntries/${t("ae1")}`, { actorUid: uid, action: "x" }, "retain", { note: "auto_expire" });
   put("main.pm-audit-logs", `pmAuditLogs/${t("pal1")}`, { actorUid: uid, targetUid: A }, "retain", { note: "auto_expire" });
   put("main.pm-audit-conversations", `pmAuditConversations/${t("pac1")}`, { uids: [uid, A] }, "retain", { note: "auto_expire（uncounted）" });
-  put("main.user-permission-grant-audit", `userPermissionGrantAudit/${uid}`, { entries: [{ by: OWNER }] }, "retain", { note: "auto_expire" });
+  put("main.user-permission-grant-audit", `userPermissionGrantAudit/${uid}`, { updatedAt: 1 }, "delete",
+    { note: "W9（§3.1832）：entries 刪光後確認上層文件不存在" });
+  put("main.user-permission-grant-audit", `userPermissionGrantAudit/${uid}/entries/${t("pg1")}`, { actorUid: OWNER, permission: "x" }, "delete");
+  put("main.user-permission-grant-audit.actor", `userPermissionGrantAudit/${A}/entries/${t("pg2")}`, { actorUid: uid, permission: "x" }, "anon",
+    { note: "W9（§3.1832）：本人是操作者，actorUid 換匿名值" });
   put("main.change-watch", `changeWatchEntries/${t("cw1")}`, { actorId: uid }, "retain", { note: "auto_expire" });
-  put("main.migration-backups", `_migrationBackups/${t("mb1")}`, { callerUid: uid }, "retain", { note: "auto_expire" });
+  put("main.migration-backups", `_migrationBackups/${t("mb1")}`, { callerUid: uid }, "delete", { note: "W9（§3.1832）：本人操作的備份整份刪" });
   put("main.reg-dedupe", `_regDedupe/${uid}_${evPast}`, { at: 1 }, "retain", { note: "auto_expire（id 含 uid、有 TTL）" });
   put("main.exp-dedupe", `_expDedupe/${t("ed1")}`, { callerUid: uid, userId: uid }, "anon");
   put("main.exp-dedupe.id-autoexp", `_expDedupe/autoexp_${uid}_1`, { at: 1 }, "delete");
