@@ -330,6 +330,8 @@ describe("account-deletion-index-trim", () => {
 
     expect(has("applications", "reviewedByUid")).toBe(false);
     expect(has("applications", "removedByUid")).toBe(false);
+    // §3.1808 第 4 題：孤兒索引（執行器改全掃後無 collectionGroup 查詢）
+    expect(has("applications", "requestedByUid")).toBe(false);
     expect(has("sessionEventLinks", "rebuiltByUid")).toBe(false);
     expect(has("coursePlans", "rosterAgentUid")).toBe(false);
     expect(has("coursePlans", "responsibleAgentUid")).toBe(false);
