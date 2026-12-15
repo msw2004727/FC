@@ -17436,6 +17436,7 @@ function diffActivityRecord(existing = {}, expected = {}) {
   return patch;
 }
 
+// 此文件全員可讀，訊息不得含身分資訊。
 async function appendActivityRepairLog(entry = {}, extraFields = {}) {
   const ref = db.collection("siteConfig").doc("realtimeConfig");
   const now = Timestamp.now();
