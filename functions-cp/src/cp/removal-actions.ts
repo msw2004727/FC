@@ -64,6 +64,8 @@ import {
 // ── 共用小工具 ───────────────────────────────────────────────────────
 const UID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const FAILED_MAX_ATTEMPTS = 3;
+/** 完成的工作保留 30 天後由 asia-main TTL（cpRemovalJobs.expireAt）刪除（W9，顧問 §3.1832 第 3 項）。 */
+const REMOVAL_JOB_KEEP_MS = 30 * 86400_000;
 const SUMMARY_BUDGET_MS = 40_000;
 
 function emptyCompCounts(): CompCounts {
@@ -370,6 +372,7 @@ async function finalizeJob(
         if (failedKeys.length === 0) {
           tx.update(ref, {
             status: 'done',
+            expireAt: Timestamp.fromMillis(deps.now().getTime() + REMOVAL_JOB_KEEP_MS),
             uid: FieldValue.delete(),
             pseudo: FieldValue.delete(),
             ccKey: FieldValue.delete(),
@@ -552,6 +555,8 @@ export async function requestMyDataRemoval(
       kind: 'self',
       uid,
       status: 'queued',
+      // 轉回 queued 要清掉到期時間，避免 TTL 刪掉進行中的工作（W9）
+      expireAt: FieldValue.delete(),
       requestedAt: FieldValue.serverTimestamp()
     };
     if (targets.cids.length > 0) {
@@ -559,6 +564,7 @@ export async function requestMyDataRemoval(
     }
     await jobRef.update(updates);
   } else {
+    // 整份覆寫（不 merge）：就算並行間有人寫了 expireAt 也會一併清掉（W9）
     await jobRef.set({
       kind: 'self',
       uid,
@@ -896,22 +902,28 @@ export async function adminRemoveUserData(
     const digest = dryRunDigest(summary);
     const token = newConfirmToken();
 
-    const snap = await readDoc(deps, null, jobRef);
-    if (snap.exists) {
-      // 既有工作：只更新 dryRun 與 kind（不寫 uid）
-      await jobRef.update({
-        kind: 'admin',
-        dryRun: { token, issuedAtMs: nowMs, digest, reasonCode }
-      });
-    } else {
-      // 工作不存在：建立只含 dryRun 相關欄位與 status done、pending [] 的文件
-      await jobRef.set({
-        kind: 'admin',
-        dryRun: { token, issuedAtMs: nowMs, digest, reasonCode },
-        status: 'done',
-        pending: []
-      });
-    }
+    // 試算建檔／更新也寫到期時間（W9）：只有 status done 的工作才寫，進行中的不碰；交易內判斷，避免和轉回 queued 交錯
+    const expireAt = Timestamp.fromMillis(nowMs + REMOVAL_JOB_KEEP_MS);
+    await deps.db.runTransaction(async tx => {
+      const snap = await readDoc(deps, tx, jobRef);
+      if (snap.exists) {
+        // 既有工作：只更新 dryRun 與 kind（不寫 uid）
+        tx.update(jobRef, {
+          kind: 'admin',
+          dryRun: { token, issuedAtMs: nowMs, digest, reasonCode },
+          ...(snap.get('status') === 'done' ? { expireAt } : {})
+        });
+      } else {
+        // 工作不存在：建立只含 dryRun 相關欄位與 status done、pending [] 的文件
+        tx.set(jobRef, {
+          kind: 'admin',
+          dryRun: { token, issuedAtMs: nowMs, digest, reasonCode },
+          status: 'done',
+          pending: [],
+          expireAt
+        });
+      }
+    });
 
     return {
       dryRun: true,
@@ -961,6 +973,8 @@ export async function adminRemoveUserData(
       reasonCode,
       adminActor,
       status: 'queued',
+      // 轉回 queued 要清掉到期時間，避免 TTL 刪掉進行中的工作（W9）
+      expireAt: FieldValue.delete(),
       requestedAt: FieldValue.serverTimestamp()
     };
     // 刪除帳號才在尾端加全站收尾鍵（W9，顧問 §3.1832）；self／subject_request 照舊只加賽事

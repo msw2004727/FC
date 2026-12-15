@@ -3,7 +3,7 @@
  * - 只有 account_deleted 在 pending 加虛擬鍵 _global；self、subject_request 的工作文件與回傳逐欄位不變。
  */
 import { beforeEach, describe, expect, it } from 'vitest';
-import { Timestamp } from 'firebase-admin/firestore';
+import { Timestamp, type DocumentSnapshot } from 'firebase-admin/firestore';
 import { adminDb } from '../test-rules/_harness.js';
 import { ADMIN, DAY, TESTER, TESTER2, call, makeDeps, ok, resetAll } from './_cp.js';
 import { actorHash } from '../src/cp/context.js';
@@ -104,6 +104,7 @@ describe('W9 _global 只加在 account_deleted', () => {
           "statsNameReplace": 0,
         },
         "doneAt": "<ts>",
+        "expireAt": "<ts>",
         "failed": {},
         "kind": "self",
         "lastError": null,
@@ -149,6 +150,7 @@ describe('W9 _global 只加在 account_deleted', () => {
           "statsNameReplace": 0,
         },
         "doneAt": "<ts>",
+        "expireAt": "<ts>",
         "kind": "admin",
         "lastError": null,
         "lastRunAt": "<ts>",
@@ -446,5 +448,94 @@ describe('W9 purgeGlobals', () => {
     for (const p of ['cpConfig/launch/testers/{uid}', 'cpLineThrottle/u_{hash}', 'cpDeleteCleanup', 'competitions/*/reports', 'cpWithdrawJobs']) {
       expect(paths).not.toContain(p);
     }
+  });
+});
+
+// ── removal-jobs.expireAt（W9 第 3 項）──────────────────────────────
+const KEEP_MS = 30 * DAY;
+
+function expireMs(snap: DocumentSnapshot): number | undefined {
+  const v = snap.get('expireAt');
+  return v instanceof Timestamp ? v.toMillis() : undefined;
+}
+
+describe('W9 cpRemovalJobs.expireAt', () => {
+  beforeEach(async () => {
+    await resetAll({ isPublic: true });
+    await adminDb().doc('cpOwnerConfig/removal').set({ uids: [SUPER_ADMIN.uid] });
+  });
+
+  const jobRef = (uid: string) => adminDb().doc(`cpRemovalJobs/${removalJobId(uid)}`);
+
+  it('完成時寫 expireAt＝完成時間＋30 天；試算新建的文件也寫', async () => {
+    await seedRoot(CID);
+    await seedPlayer(CID, TESTER.uid);
+    const t0 = Date.now();
+    await ok(call(reqRemovalHandler, TESTER, { confirm: 'REMOVE' }));
+    const done = await jobRef(TESTER.uid).get();
+    expect(done.get('status')).toBe('done');
+    const ms = expireMs(done)!;
+    expect(ms).toBeGreaterThanOrEqual(t0 + KEEP_MS);
+    expect(ms).toBeLessThanOrEqual(Date.now() + KEEP_MS);
+
+    const t1 = Date.now();
+    await ok(call(adminHandler, ADMIN, { uid: TESTER2.uid, reasonCode: 'subject_request', dryRun: true }));
+    const dr = await jobRef(TESTER2.uid).get();
+    expect(dr.get('status')).toBe('done');
+    expect(expireMs(dr)!).toBeGreaterThanOrEqual(t1 + KEEP_MS);
+  });
+
+  it('試算不碰進行中的工作（waiting 不寫 expireAt）', async () => {
+    await seedRoot(CID2);
+    await seedPlayer(CID2, TESTER.uid);
+    await seedOpenInvite(CID2, TESTER.uid);
+    await ok(call(reqRemovalHandler, TESTER, { confirm: 'REMOVE' }));
+    expect((await jobRef(TESTER.uid).get()).get('status')).toBe('waiting');
+    await ok(call(adminHandler, ADMIN, { uid: TESTER.uid, reasonCode: 'subject_request', dryRun: true }));
+    expect(expireMs(await jobRef(TESTER.uid).get())).toBeUndefined();
+  });
+
+  it('轉回 queued ①：adminRemoveUserData 執行清掉 expireAt', async () => {
+    await seedRoot(CID);
+    await seedPlayer(CID, TESTER.uid);
+    await ok(call(reqRemovalHandler, TESTER, { confirm: 'REMOVE' }));
+    expect(expireMs(await jobRef(TESTER.uid).get())).toBeDefined();
+    // 新的一場（停在等待），讓執行後的工作不會又完成而重寫 expireAt
+    await seedRoot(CID2);
+    await seedPlayer(CID2, TESTER.uid);
+    await seedOpenInvite(CID2, TESTER.uid);
+    const dr = await ok<{ confirmToken: string }>(call(adminHandler, ADMIN, { uid: TESTER.uid, reasonCode: 'subject_request', dryRun: true }));
+    expect(expireMs(await jobRef(TESTER.uid).get())).toBeDefined();
+    await ok(call(adminHandler, SUPER_ADMIN, {
+      uid: TESTER.uid, reasonCode: 'subject_request', dryRun: false, confirmToken: dr.confirmToken
+    }));
+    const after = await jobRef(TESTER.uid).get();
+    expect(after.get('status')).toBe('waiting');
+    expect(after.get('expireAt')).toBeUndefined();
+  });
+
+  it('轉回 queued ②：requestMyDataRemoval 既有工作（update 支路）清掉 expireAt', async () => {
+    await seedRoot(CID);
+    await seedPlayer(CID, TESTER.uid);
+    await ok(call(reqRemovalHandler, TESTER, { confirm: 'REMOVE' }));
+    expect(expireMs(await jobRef(TESTER.uid).get())).toBeDefined();
+    await seedRoot(CID2);
+    await seedPlayer(CID2, TESTER.uid);
+    await seedOpenInvite(CID2, TESTER.uid);
+    await ok(call(reqRemovalHandler, TESTER, { confirm: 'REMOVE' }, makeDeps(2 * 60_000)));
+    const after = await jobRef(TESTER.uid).get();
+    expect(after.get('status')).toBe('waiting');
+    expect(after.get('expireAt')).toBeUndefined();
+  });
+
+  it('轉回 queued ③：requestMyDataRemoval 新建工作（set 支路）不帶 expireAt', async () => {
+    await seedRoot(CID2);
+    await seedPlayer(CID2, TESTER.uid);
+    await seedOpenInvite(CID2, TESTER.uid);
+    expect((await jobRef(TESTER.uid).get()).exists).toBe(false);
+    await ok(call(reqRemovalHandler, TESTER, { confirm: 'REMOVE' }));
+    const after = await jobRef(TESTER.uid).get();
+    expect(after.get('status')).toBe('waiting');
+    expect(after.get('expireAt')).toBeUndefined();
   });
 });
