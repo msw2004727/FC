@@ -464,4 +464,46 @@ describe("account-deletion-residual-handlers", () => {
       expect(error.message).not.toContain(UID);
     });
   });
+
+  describe("§3.1854 小卡 1：users 根文件被重建", () => {
+    test("根文件被重建（帶 uid 欄位）→ 刪掉、再核一次，不會被當成舊格式殘留，整體 done", async () => {
+      const db = createFakeFirestore({
+        [`users/${UID}`]: { uid: UID, displayName: "x" },
+        [`users/${BOB}`]: { uid: BOB },
+      });
+      const { result } = await runToDone(makeHandler(db), baseCtx());
+      expect(result.done).toBe(true);
+      const dump = db.dump();
+      expect(dump[`users/${UID}`]).toBeUndefined();
+      expect(dump[`users/${BOB}`]).toEqual({ uid: BOB });
+    });
+
+    test("刪了仍在 → 轉人工 residual_user_doc_recreated，位置 main.users.doc", async () => {
+      const db = createFakeFirestore({ [`users/${UID}`]: { displayName: "x" } });
+      const realCollection = db.collection.bind(db);
+      db.collection = (name) => {
+        const c = realCollection(name);
+        if (name !== "users") return c;
+        const realDoc = c.doc.bind(c);
+        c.doc = (id) => {
+          const r = realDoc(id);
+          if (id === UID) r.delete = async () => {};
+          return r;
+        };
+        return c;
+      };
+      const error = await expectError(() => runToDone(makeHandler(db), baseCtx()));
+      expect(error).toBeTruthy();
+      expect(error.code).toBe("residual_user_doc_recreated");
+      expect(error.manualLocation).toBe("main.users.doc");
+      expect(JSON.stringify(error)).not.toContain(UID);
+    });
+
+    test("根文件不存在 → 不寫入", async () => {
+      const db = createFakeFirestore({});
+      const { result } = await runToDone(makeHandler(db), baseCtx());
+      expect(result.done).toBe(true);
+      expect(result.writes).toBe(0);
+    });
+  });
 });

@@ -71,6 +71,9 @@ const RESIDUAL_ITEMS = deepFreeze([
   { key: "registrations", kind: "registrations_manual" },
   // §3.1850 加強版 C：位置表 users/{uid} 底下全部子集合再刪一輪並確認為空（刪除與確認沿用刪除類處理函式）
   { key: "user_subcollections_resweep", kind: "user_subcollections_resweep" },
+  // §3.1854 小卡 1：users 根文件若被重建，刪掉再核一次；排在子集合再刪之後、Auth 之前，
+  // 也排在舊格式 users 查詢之前（重建的根文件若帶 uid 欄位，先刪掉就不會被誤判成舊格式殘留）
+  { key: "user_doc_recreated", kind: "user_doc_recreated", manualLocation: "main.users.doc" },
   { key: "users_legacy", kind: "legacy_users_manual", manualLocation: "main.users.legacy" },
   {
     key: "course_link_rebuilt",
@@ -85,6 +88,7 @@ const RESIDUAL_ITEMS = deepFreeze([
 // 加強版 C：同一個子集合最多重刪幾回合仍確認不了為空，就轉人工（跨輪累計，存在游標）
 const RESWEEP_MAX_PASSES = 20;
 const RESWEEP_CODE = "residual_user_subcollection_not_empty";
+const USER_DOC_CODE = "residual_user_doc_recreated";
 
 const ALLOWED_MANUAL_LOCATIONS = new Set([
   "main.comments.recent-likers",
@@ -93,6 +97,7 @@ const ALLOWED_MANUAL_LOCATIONS = new Set([
   "main.registrations.active",
   "main.registrations.closed",
   "main.teams.session-event-links",
+  "main.users.doc",
 ]);
 
 /** 位置表裡 users/{uid} 底下的子集合列（action＝delete_user_subcollection），依 id 排序（同第 7 步順序：私訊訊息先於會話文件）。 */
@@ -597,6 +602,26 @@ function createResidualScanHandler(deps) {
               cursor.subCursor = { ...inner.scanCursor };
             } else {
               delete cursor.subCursor;
+            }
+          }
+          nextItem();
+          continue;
+        }
+
+        if (item.kind === "user_doc_recreated") {
+          if (maxReads - reads < 3 || writes >= maxWrites) {
+            return partialResult();
+          }
+          const ref = db.collection("users").doc(uid);
+          const first = await ref.get();
+          reads += 1;
+          if (first && first.exists === true) {
+            await ref.delete();
+            writes += 1;
+            const second = await ref.get();
+            reads += 1;
+            if (second && second.exists === true) {
+              throw makeResidualError(USER_DOC_CODE, item.manualLocation);
             }
           }
           nextItem();
