@@ -1041,7 +1041,10 @@ describe("刪除帳號本人 Callable", () => {
       },
     });
     expect(loaded.exports.accountDeletionSelf.__options).toEqual(ACCOUNT_DELETION_SELF_OPTIONS);
-    expect(loaded.exports.accountDeletionTick.__options).toEqual(ACCOUNT_DELETION_TICK_OPTIONS);
+    // 組裝批起 tick 另帶 LINE secret（完成通知），其餘選項不變
+    const { secrets: tickSecrets, ...tickOptions } = loaded.exports.accountDeletionTick.__options;
+    expect(tickOptions).toEqual(ACCOUNT_DELETION_TICK_OPTIONS);
+    expect(tickSecrets).toHaveLength(1);
     const src = fs.readFileSync(path.join(__dirname, "..", "..", "functions", "index.js"), "utf8");
     const fnStart = src.indexOf("async function resolveLineNotificationRecipient(");
     const fnBody = src.slice(fnStart, src.indexOf("\n}\n", fnStart));

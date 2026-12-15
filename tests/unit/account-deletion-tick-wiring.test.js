@@ -312,15 +312,29 @@ test("接線第 ① 批：沒給 phaseHandlers 時執行器停在 step3_ready", 
   expectNoPiiInLogs(logs);
 });
 
-test("接線第 ① 批：index.js 注入 getFirestore 且本批不接 phaseHandlers／completionFinalizer", () => {
+test("組裝批（§3.1805、§3.1822）：index.js tick 注入 getFirestore、phaseHandlers、completionFinalizer，並帶 LINE secret", () => {
   const src = fs.readFileSync(path.join(__dirname, "../../functions/index.js"), "utf8");
   const lines = src.split(/\r?\n/);
   const tickLine = lines.find((line) => line.includes("exports.accountDeletionTick = "));
   expect(tickLine).toBeDefined();
   expect(tickLine).toContain("getFirestore");
-  expect(tickLine).toContain("ACCOUNT_DELETION_TICK_OPTIONS");
-  expect(tickLine).not.toContain("phaseHandlers");
-  expect(tickLine).not.toContain("completionFinalizer");
+  expect(tickLine).toContain("{ ...ACCOUNT_DELETION_TICK_OPTIONS, secrets: [LINE_CHANNEL_ACCESS_TOKEN] }");
+  expect(tickLine).toContain("phaseHandlers: accountDeletionPhaseHandlers");
+  expect(tickLine).toContain("completionFinalizer: accountDeletionCompletionFinalizer");
+  const phaseLine = lines.find((line) => line.startsWith("const accountDeletionPhaseHandlers = createAccountDeletionPhaseHandlers("));
+  expect(phaseLine).toBeDefined();
+  expect(phaseLine).toContain("cancelRegistrationsForEvent: cancelEventRegistrationsForAccountDeletion");
+  expect(phaseLine).toContain("getStorage: getStorageAdmin");
+  expect(phaseLine).toContain("writeAudit: writeAuditEntryInternal");
+  const finalizerLine = lines.find((line) => line.startsWith("const accountDeletionCompletionFinalizer = createAccountDeletionCompletionFinalizer("));
+  expect(finalizerLine).toBeDefined();
+  expect(finalizerLine).toContain("getMessagingApi");
+  expect(finalizerLine).toContain("getChannelAccessToken: () => LINE_CHANNEL_ACCESS_TOKEN.value()");
+  // 組裝只發生一次，admin 不接執行器步驟 ③ 以後
+  expect(src.split("createAccountDeletionPhaseHandlers(").length - 1).toBe(1);
+  expect(src.split("createAccountDeletionCompletionFinalizer(").length - 1).toBe(1);
+  const adminLine = lines.find((line) => line.includes("exports.accountDeletionAdmin = "));
+  expect(adminLine).not.toContain("phaseHandlers");
 
   const names = new Set();
   const re = /exports\.(accountDeletion[A-Za-z0-9_]*)\s*=/g;

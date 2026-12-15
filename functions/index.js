@@ -19893,8 +19893,13 @@ const { ACCOUNT_DELETION_ADMIN_OPTIONS, createAccountDeletionAdminHandler } = re
 const { ACCOUNT_DELETION_SELF_OPTIONS, createAccountDeletionSelfHandler } = require("./account-deletion-self");
 exports.accountDeletionSelf = onCall({ ...ACCOUNT_DELETION_SELF_OPTIONS }, createAccountDeletionSelfHandler({ db, FieldValue, FieldPath, HttpsError, logger, now: () => Date.now(), randomBytes: crypto.randomBytes, randomInt: crypto.randomInt }));
 const { ACCOUNT_DELETION_TICK_OPTIONS, createAccountDeletionTickHandler } = require("./account-deletion-tick");
-// 接線第 ① 批（§3.1805）：注入 getFirestore，站長提醒信（白名單在 asia-main）才會啟動；phaseHandlers／completionFinalizer 待全部處理函式批審過再接（沒接時執行器停在 step3_ready）
-exports.accountDeletionTick = onSchedule({ ...ACCOUNT_DELETION_TICK_OPTIONS }, createAccountDeletionTickHandler({ db, FieldPath, FieldValue, authAdmin, logger, now: () => Date.now(), getFirestore }));
+// 接線第 ① 批（§3.1805）：注入 getFirestore，站長提醒信（白名單在 asia-main）才會啟動。
+// 組裝批（§3.1805、§3.1818、§3.1822）：步驟 ③ 以後的處理函式一次組裝（_residual_scan、_auth 各自單獨掛），完成終結器一定注入 LINE 完成通知（是否推播由開關決定，預設關），tick 帶 LINE secret。
+// 取消未來報名走共用取消核心 cancelEventRegistrationsForAccountDeletion（遞補照常）。處理函式第一次執行步驟 ③ 才載入（account-deletion-wiring.js）。
+const { createAccountDeletionPhaseHandlers, createAccountDeletionCompletionFinalizer } = require("./account-deletion-wiring");
+const accountDeletionPhaseHandlers = createAccountDeletionPhaseHandlers({ db, FieldValue, FieldPath, Timestamp, now: () => Date.now(), getFirestore, getStorage: getStorageAdmin, authAdmin, cancelRegistrationsForEvent: cancelEventRegistrationsForAccountDeletion, writeAudit: writeAuditEntryInternal, formatTime: (ms) => formatOperationLogTime(new Date(ms)) });
+const accountDeletionCompletionFinalizer = createAccountDeletionCompletionFinalizer({ db, FieldValue, Timestamp, now: () => Date.now(), logger, getFirestore, getMessagingApi, getChannelAccessToken: () => LINE_CHANNEL_ACCESS_TOKEN.value() });
+exports.accountDeletionTick = onSchedule({ ...ACCOUNT_DELETION_TICK_OPTIONS, secrets: [LINE_CHANNEL_ACCESS_TOKEN] }, createAccountDeletionTickHandler({ db, FieldPath, FieldValue, authAdmin, logger, now: () => Date.now(), getFirestore, phaseHandlers: accountDeletionPhaseHandlers, completionFinalizer: accountDeletionCompletionFinalizer }));
 exports.accountDeletionAdmin = onCall({ ...ACCOUNT_DELETION_ADMIN_OPTIONS }, createAccountDeletionAdminHandler({ db, FieldPath, FieldValue, HttpsError, logger, getStorage: getStorageAdmin, getAuth: () => authAdmin, getCallerRole: getCallerRoleWithFallback, getUserRole: getUserRoleFromFirestore, getFirestore, writeAudit: writeAuditEntryInternal }));
 
 Object.assign(exports, createSportsApiProScoreboardExports({
