@@ -617,6 +617,7 @@ describe("W9 main.messages.audit-expire 不計入「改成匿名」筆數（§3.
     const entry = full.entries.find((e) => e.id === "main.messages.audit-expire");
     expect(entry.query).toEqual({ kind: "uncounted" });
     expect(entry.note).toContain("實際動作是寫入到期日（借用 anonymize_author 以排進 deidentify 步驟）");
+    expect(entry.note).toContain("這一列不計數，所以寫入量不在試算的預估寫入與上限判斷內；最壞情況是每則本人編輯過的群組訊息多一次寫入");
   });
 
   test("試算計數 0、摘要 totalsByAction／anonymousIdCount 只算 from-cg、reviewCounts 不受影響", async () => {
@@ -653,5 +654,64 @@ describe("W9 main.messages.audit-expire 不計入「改成匿名」筆數（§3.
     const { buildExecutionLocations } = require("../../functions/account-deletion-phases");
     const ids = buildExecutionLocations(full).deidentify;
     expect(ids.indexOf("main.messages.audit-expire")).toBeLessThan(ids.indexOf("main.messages.from-cg"));
+  });
+});
+describe("W9 main.messages.audit-expire 受每輪讀寫上限約束、分頁續跑（§3.1839）", () => {
+  const table = loadLocationTable();
+  const FakeTimestamp = { fromMillis: (ms) => ({ __ts: ms }) };
+  const { PHASE_LIMITS } = require("../../functions/account-deletion-phases");
+  const seedMany = (n) => {
+    const data = {};
+    for (let i = 0; i < n; i += 1) {
+      const mid = "m" + String(i).padStart(4, "0");
+      data[`pmGroups/g1/messages/${mid}`] = { fromUid: UID };
+      data[`pmGroupAudit/g1/messages/${mid}`] = { editHistory: [] };
+    }
+    return data;
+  };
+  const runRounds = async (db, limits) => {
+    const handler = ref.createRefLocationHandler({ db, FieldValue, FieldPath, now: () => NOW, hashFn, table, Timestamp: FakeTimestamp });
+    const entry = table.entries.find((e) => e.id === "main.messages.audit-expire");
+    const rounds = [];
+    let scanCursor = null;
+    for (let i = 0; i < 200; i += 1) {
+      const res = await handler({
+        uid: UID, seed: SEED, locationId: "main.messages.audit-expire", entry, scanCursor,
+        limits, deadlineMs: NOW + 300000,
+      });
+      rounds.push(res);
+      if (res.done) return rounds;
+      expect(res.scanCursor).toBeTruthy();
+      scanCursor = res.scanCursor;
+    }
+    throw new Error("did not finish");
+  };
+  const expiredCount = (db) => Object.entries(db.dump())
+    .filter(([k, v]) => k.startsWith("pmGroupAudit/") && v.pmGroupAuditExpireAt).length;
+
+  test("小上限：每輪寫入不超過 maxWrites、讀取不超過 maxReads，分多輪全部補完", async () => {
+    const db = createFakeFirestore(seedMany(7));
+    const rounds = await runRounds(db, { maxReads: 6, maxWrites: 2 });
+    expect(rounds.length).toBeGreaterThan(1);
+    for (const r of rounds) {
+      expect(r.writes).toBeLessThanOrEqual(2);
+      expect(r.reads).toBeLessThanOrEqual(6);
+    }
+    expect(rounds.reduce((s, r) => s + r.writes, 0)).toBe(7);
+    expect(expiredCount(db)).toBe(7);
+  });
+
+  test("正式上限（每位置每輪讀 300／寫 400）：筆數超過單輪讀取上限時分多輪完成，每輪讀數不超過上限", async () => {
+    const N = 320;
+    const db = createFakeFirestore(seedMany(N));
+    const limits = { maxReads: PHASE_LIMITS.maxReadsPerLocationRound, maxWrites: PHASE_LIMITS.maxWritesPerLocationRound };
+    const rounds = await runRounds(db, limits);
+    expect(rounds.length).toBeGreaterThan(1);
+    for (const r of rounds) {
+      expect(r.reads).toBeLessThanOrEqual(PHASE_LIMITS.maxReadsPerLocationRound);
+      expect(r.writes).toBeLessThanOrEqual(PHASE_LIMITS.maxWritesPerLocationRound);
+    }
+    expect(rounds.reduce((s, r) => s + r.writes, 0)).toBe(N);
+    expect(expiredCount(db)).toBe(N);
   });
 });

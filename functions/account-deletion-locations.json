@@ -1212,7 +1212,7 @@
         "kind": "uncounted"
       },
       "anonScope": "record",
-      "note": "W9（§3.1836 A、§3.1838）：實際動作是寫入到期日（借用 anonymize_author 以排進 deidentify 步驟），不改匿名、不計入「改成匿名」筆數；處理函式借 from-cg 查詢找本人群組訊息，對應稽核文件逐份補 pmGroupAuditExpireAt＝當下＋180 天，已有不改；須排在 from-cg 之前"
+      "note": "W9（§3.1836 A、§3.1838）：實際動作是寫入到期日（借用 anonymize_author 以排進 deidentify 步驟），不改匿名、不計入「改成匿名」筆數；處理函式借 from-cg 查詢找本人群組訊息，對應稽核文件逐份補 pmGroupAuditExpireAt＝當下＋180 天，已有不改；須排在 from-cg 之前；這一列不計數，所以寫入量不在試算的預估寫入與上限判斷內；最壞情況是每則本人編輯過的群組訊息多一次寫入（§3.1839）"
     },    {
       "id": "main.messages.from-cg",
       "db": "main",
