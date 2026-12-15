@@ -149,9 +149,11 @@ function isCourseLinkedEventForCancel(eventData) {
 }
 
 // 顧問 §3.1807 第 1 題 (b)：沒有委託人、狀態未收尾但已過開始時間的活動不取消，留給去識別（main.events.host-closed 等結束後處理）。
-// 判定沿用去識別單一出處 classifyEventTiming；日期解析不出時不算已開始（照舊取消）。
+// 判定沿用去識別單一出處 classifyEventTiming。
+// 顧問 §3.1809 第 1 項：日期解析不出時也略過、不取消（活動文件零寫入），由去識別 host-closed 回 unparsable_date 轉需人工（取代原「解析不出照舊取消」）。
 function isHostEventStartedForSkip(eventData, nowMs) {
-  return classifyEventTiming(eventData, nowMs).phase === EVENT_TIMING.IN_PROGRESS;
+  const phase = classifyEventTiming(eventData, nowMs).phase;
+  return phase === EVENT_TIMING.IN_PROGRESS || phase === EVENT_TIMING.UNPARSABLE;
 }
 
 function makeHandlerError(code) {

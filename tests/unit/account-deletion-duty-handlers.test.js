@@ -470,7 +470,7 @@ describe("account-deletion-duty-handlers", () => {
         creatorUid: UID,
         status: "open",
         title: "TooMany",
-        date: "D",
+        date: "2026/12/20",
         location: "L",
       },
     };
@@ -509,7 +509,7 @@ describe("account-deletion-duty-handlers", () => {
           creatorUid: UID,
           status: "upcoming",
           title: "T",
-          date: "D",
+          date: "2026/12/20",
           location: "L",
           ...extra,
         },
@@ -542,7 +542,7 @@ describe("account-deletion-duty-handlers", () => {
         creatorUid: UID,
         status: "upcoming",
         title: "T",
-        date: "D",
+        date: "2026/12/20",
         location: "L",
         courseLinked: true,
         delegateUids: [D1],
@@ -637,7 +637,7 @@ describe("account-deletion-duty-handlers", () => {
         creatorUid: UID,
         status: "upcoming",
         title: "T",
-        date: "D",
+        date: "2026/12/20",
         location: "L",
       },
       "events/e2/registrations/r1": { userId: "BOB", status: "confirmed" },
@@ -650,7 +650,7 @@ describe("account-deletion-duty-handlers", () => {
       .split("{eventName}")
       .join("T")
       .split("{date}")
-      .join("D")
+      .join("2026/12/20")
       .split("{location}")
       .join("L");
     expect(dump[bobKey].title).toBe("活動取消通知");
@@ -700,7 +700,7 @@ describe("account-deletion-duty-handlers", () => {
         creatorUid: UID,
         status: "upcoming",
         title: "E1",
-        date: "D1",
+        date: "2026/12/21",
         location: "L1",
       },
       "events/e1/activityRecords/a1": { status: "cancelled" },
@@ -708,7 +708,7 @@ describe("account-deletion-duty-handlers", () => {
         creatorUid: UID,
         status: "upcoming",
         title: "E2",
-        date: "D2",
+        date: "2026/12/22",
         location: "L2",
       },
     });
@@ -792,6 +792,80 @@ describe("account-deletion-duty-handlers", () => {
     expect(rerun.writes).toBe(0);
     expect(db.dump()["events/s1"]).toEqual(initial["events/s1"]);
     expect(db.dump()["events/s2"]).toEqual(initial["events/s2"]);
+  });
+
+  test("日期解析不出、沒有委託人：略過不取消，活動文件零寫入；去識別 host-closed 轉需人工 unparsable_date（§3.1809 第 1 項）", async () => {
+    const initial = {
+      "events/u1": {
+        creatorUid: UID,
+        status: "open",
+        title: "日期壞掉",
+        date: "時間未定",
+        location: "L",
+      },
+      "events/u1/registrations/r1": { userId: "BOB", status: "confirmed" },
+      "events/u2": {
+        creatorUid: UID,
+        status: "upcoming",
+        title: "沒有日期",
+        location: "L",
+        delegateUids: [],
+      },
+      // 日期解析不出但有有效委託人：照常移交
+      "events/u3": {
+        creatorUid: UID,
+        status: "open",
+        title: "日期壞掉有委託人",
+        date: "時間未定",
+        delegateUids: [D1],
+      },
+      [`users/${D1}`]: { displayName: "Dee" },
+    };
+    const db = createFakeFirestore(initial);
+    const { deps, writeAudit } = makeDeps(db);
+    const result = await createDutyHandler(deps)(makeCtx());
+
+    expect(result.done).toBe(true);
+    const dump = db.dump();
+    for (const id of ["u1", "u2"]) {
+      expect(dump[`events/${id}`]).toEqual(initial[`events/${id}`]);
+      expect(dump[`operationLogs/acctdel_${CASE_ID}_evc_${id}`]).toBeUndefined();
+      expect(dump[`users/BOB/inbox/acctdel_${CASE_ID}_evc_${id}`]).toBeUndefined();
+    }
+    expect(dump["events/u1/registrations/r1"]).toEqual(initial["events/u1/registrations/r1"]);
+    expect(dump["events/u3"].creatorUid).toBe(D1);
+    expect(writeAudit.mock.calls.map((call) => [call[0].action, call[0].targetId])).toEqual([
+      ["event_host_transfer", "u3"],
+    ]);
+    expect(result.writes).toBe(2);
+
+    const rerun = await createDutyHandler(deps)(makeCtx());
+    expect(rerun.writes).toBe(0);
+    expect(db.dump()["events/u1"]).toEqual(initial["events/u1"]);
+
+    // 交給去識別：host-closed 撿到後由純函式回 unparsable_date，轉需人工、零寫入
+    const { createDeidentifyEventHandler } = require("../../functions/account-deletion-deidentify-handlers");
+    const nodeCrypto = require("crypto");
+    const deidentify = createDeidentifyEventHandler({
+      db,
+      FieldValue,
+      FieldPath,
+      now: () => NOW,
+      hashFn: (s) => nodeCrypto.createHash("sha256").update(s, "utf8").digest("hex"),
+    });
+    const before = db.dump();
+    await expect(deidentify({
+      uid: UID,
+      caseId: CASE_ID,
+      seed: "seed_TEST_duty_unparsable_000000000001",
+      step: "deidentify",
+      locationId: "main.events.host-closed",
+      entry: null,
+      scanCursor: null,
+      limits: { maxReads: 300, maxWrites: 400 },
+      deadlineMs: NOW + 120000,
+    })).rejects.toMatchObject({ code: "deidentify_unparsable_date" });
+    expect(db.dump()).toEqual(before);
   });
 
   test("取消後、框架寫回游標前中斷：重跑從舊游標開始，已取消場次略過、零寫入、不重發（§3.1807 第 3 題）", async () => {
