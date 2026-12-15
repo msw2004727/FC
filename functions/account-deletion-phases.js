@@ -212,7 +212,12 @@ function createPhaseRunner(deps = {}) {
           deadlineMs: deadline,
         });
       } catch (error) {
-        return fail(next.step, normalizeErrorCode(error), next.locationId);
+        // W7-8：殘留掃描等虛擬位置轉需人工時，錯誤可帶實際位置代碼 manualLocation；只收位置表裡有的 id，其他一律用目前位置
+        const errorLocation =
+          error && typeof error.manualLocation === "string" && entryById.has(error.manualLocation)
+            ? error.manualLocation
+            : null;
+        return fail(next.step, normalizeErrorCode(error), errorLocation || next.locationId);
       }
 
       if (

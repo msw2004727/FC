@@ -561,6 +561,36 @@ test("runRound：回報讀數超過每位置每輪上限轉 failed（reads_over_
   assert.equal(exact.result.outcome, "phases_done");
 });
 
+test("W7-8 runRound：錯誤帶位置表內的 manualLocation 時以它為 failedLocation；不在位置表的值忽略", async () => {
+  const FieldValue = createFakeFieldValue();
+
+  async function runWithError(manualLocation) {
+    const db = createFakeDb();
+    const table = makeMiniTable();
+    const ref = db.seed("accountDeletionRequests", "U_TEST_alice001", makeRequestDoc());
+    const handlers = makeDoneHandlers({
+      residual_scan: async () => {
+        const error = new Error("residual scan failed");
+        error.code = "residual_registration";
+        error.manualLocation = manualLocation;
+        throw error;
+      },
+    });
+    const runner = createPhaseRunner({ db, FieldValue, logger: createLogger(), now: () => 0, table, handlers });
+    return await runner({ ref, uid: "U_TEST_alice001", caseId: "DR-1214-ABCD", myLease: 12345, startedAtMs: 0 });
+  }
+
+  assert.deepEqual(await runWithError("loc:deidentify"), {
+    outcome: "failed",
+    failedStep: "residual_scan",
+    failedLocation: "loc:deidentify",
+    code: "residual_registration",
+  });
+  assert.equal((await runWithError("main.not-in-table")).failedLocation, "_residual_scan");
+  assert.equal((await runWithError(123)).failedLocation, "_residual_scan");
+});
+
+
 test("runRound：租約被換回 raced，不寫進度", async () => {
   const FieldValue = createFakeFieldValue();
   const db = createFakeDb();

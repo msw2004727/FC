@@ -765,4 +765,5 @@ module.exports = {
   EVENT_TIMING,
   classifyEventTiming,
   canMarkDeletionCompleted,
+  hasCourseFields,
 };
