@@ -127,9 +127,9 @@ describe("account-deletion-ref-handlers-other", () => {
     }
 
     expect(Object.isFrozen(UNVERIFIED_WRITER_LOCATIONS)).toBe(true);
+    // W9（§3.1832）：legacy-messages.from 改自動匿名，移出轉人工清單
     expect(UNVERIFIED_WRITER_LOCATIONS).toEqual([
       "main.trades",
-      "main.legacy-messages.from",
     ]);
     for (const id of UNVERIFIED_WRITER_LOCATIONS) {
       const loc = REF_LOCATIONS[id];
@@ -252,25 +252,16 @@ describe("account-deletion-ref-handlers-other", () => {
     expect(t1).toEqual(original);
   });
 
-  test("7. legacy-messages.from 頂層轉人工、巢狀不在查詢範圍", async () => {
+  test("7. legacy-messages.from 頂層自動匿名（W9）、巢狀不在查詢範圍", async () => {
     const db1 = createFakeFirestore();
-    const original = { senderUid: UID, text: "hi" };
-    await setDoc(db1, "messages/m1", original);
+    await setDoc(db1, "messages/m1", { senderUid: UID, text: "hi" });
 
     const { call: call1 } = setupHandler(db1, table, NOW);
-    let err;
-    try {
-      await call1("main.legacy-messages.from");
-    } catch (e) {
-      err = e;
-    }
-    expect(err).toBeTruthy();
-    expect(err.code).toBe("unverified_writer_rows");
-    expect(err.message).not.toContain(UID);
-    expect(JSON.stringify(err)).not.toContain(UID);
-
+    const res1 = await call1("main.legacy-messages.from");
+    expect(res1.done).toBe(true);
     const m1 = await getDoc(db1, "messages/m1");
-    expect(m1).toEqual(original);
+    expect(m1.senderUid.startsWith("anon_")).toBe(true);
+    expect(m1.text).toBe("hi");
 
     const db2 = createFakeFirestore();
     await setDoc(db2, "users/x/pmThreads/c/messages/m2", {

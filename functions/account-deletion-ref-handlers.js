@@ -27,9 +27,9 @@ const REF_PAGE_RESERVE_MS = 15 * 1000;
 const P = DELETED_USER_DISPLAY_NAME;
 const PM_GROUP_FREED_COLORS_MAX = 38;
 
+// W9（§3.1829、§3.1832 第 2 題）：legacy-messages.from 移出，改自動匿名（transformLegacyMessageFrom）
 const UNVERIFIED_WRITER_LOCATIONS = Object.freeze([
   "main.trades",
-  "main.legacy-messages.from",
 ]);
 
 // 刪欄位哨兵；本卡 transform 目前不需要用到，保留介面供未來擴充。
@@ -1272,6 +1272,57 @@ function transformGrantAuditActor(data, env) {
   return { patch: { actorUid: env.anonRecord() } };
 }
 
+// 頂層 messages（舊站站內信）收件人欄位：任一是本人就整份交給 main.legacy-messages.to 刪除，本列不認領（兩列不重疊）
+const LEGACY_MESSAGE_RECIPIENT_FIELDS = Object.freeze(["toUid", "targetUid", "recipientUid"]);
+// 頭像欄位：現行寫入端都沒有，名稱是防禦性清單（W9 設計頁第 2 節）；有才刪
+const LEGACY_MESSAGE_AVATAR_FIELDS = Object.freeze(["senderAvatar", "senderPictureUrl", "fromAvatar"]);
+
+/**
+ * W9（§3.1832 第 2 題）：頂層 messages 寄件人是本人（fromUid 或 senderUid）。
+ * - 收件人是本人：跳過（交給 .to 列刪）。
+ * - meta.applicantUid 是本人（加入申請系統範本信，內文嵌入申請人名字）：整份刪除。
+ * - 其他：內文保留；頂層與 meta 這一層「值完全等於本人 uid」的字串一律換同一個匿名值（比對值、不猜欄位名）；
+ *   senderName 換固定顯示名；頭像欄位刪除。reviewerName 等無對應 uid 的名字欄位不動（已知限制）。
+ */
+function transformLegacyMessageFrom(data, env) {
+  const d = data || {};
+  if (d.fromUid !== env.uid && d.senderUid !== env.uid) return { skip: true };
+  if (LEGACY_MESSAGE_RECIPIENT_FIELDS.some((field) => d[field] === env.uid)) {
+    return { skip: true };
+  }
+  if (isPlainObject(d.meta) && d.meta.applicantUid === env.uid) {
+    return { deleteSelf: true };
+  }
+
+  let anon = null;
+  const getAnon = () => {
+    if (anon === null) anon = env.anonRecord();
+    return anon;
+  };
+  const patch = {};
+  for (const key of Object.keys(d)) {
+    if (d[key] === env.uid) patch[key] = getAnon();
+  }
+  if (isPlainObject(d.meta)) {
+    const nextMeta = { ...d.meta };
+    let metaChanged = false;
+    for (const key of Object.keys(d.meta)) {
+      if (d.meta[key] === env.uid) {
+        nextMeta[key] = getAnon();
+        metaChanged = true;
+      }
+    }
+    if (metaChanged) patch.meta = nextMeta;
+  }
+  if (hasOwn(d, "senderName") && d.senderName !== env.P) {
+    patch.senderName = env.P;
+  }
+  for (const field of LEGACY_MESSAGE_AVATAR_FIELDS) {
+    if (hasOwn(d, field)) patch[field] = env.DELETE;
+  }
+  return Object.keys(patch).length > 0 ? { patch } : { skip: true };
+}
+
 function transformManualIfAny() {
   return { manual: "unverified_writer_rows" };
 }
@@ -1649,8 +1700,11 @@ const REF_LOCATIONS = Object.freeze({
   "main.legacy-messages.from": Object.freeze({
     source: "self",
     target: "self",
+    // 收件人是本人的文件刻意跳過（留給 .to 列），結尾確認不能要求查不到
     clears: false,
-    transform: transformManualIfAny,
+    // 加入申請系統信整份刪（本列唯一允許沒有 pair 的 deleteSelf）
+    deleteSelfAllowed: true,
+    transform: transformLegacyMessageFrom,
   }),
   "main.user-permission-grant-audit.actor": Object.freeze({
     source: "self",
@@ -2433,7 +2487,10 @@ function createRefLocationHandler(deps) {
             };
             const t = config.transform(data, env, targetPath);
             if (t && hasOwn(t, "deleteSelf")) {
-              if (typeof config.pair !== "function" || t.deleteSelf !== true) {
+              if (
+                (typeof config.pair !== "function" && config.deleteSelfAllowed !== true) ||
+                t.deleteSelf !== true
+              ) {
                 return { outcome: "shape" };
               }
               tx.delete(targetRef);
@@ -2654,6 +2711,9 @@ module.exports = {
   transformManualIfAny,
   transformOpsMonitor,
   transformGrantAuditActor,
+  transformLegacyMessageFrom,
+  LEGACY_MESSAGE_RECIPIENT_FIELDS,
+  LEGACY_MESSAGE_AVATAR_FIELDS,
   OPS_MONITOR_DOC_PATHS,
   OPS_MONITOR_SMOKE_RESET_NOTICE,
   UNVERIFIED_WRITER_LOCATIONS,

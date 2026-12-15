@@ -284,3 +284,98 @@ describe("W9 main.migration-backups：本人操作的備份刪除", () => {
     expect((await runDelete(db, table, "main.migration-backups")).writes).toBe(0);
   });
 });
+describe("W9 main.legacy-messages.from：頂層舊站內信寄件人自動處理", () => {
+  const table = loadLocationTable();
+  const P = require("../../functions/account-deletion-deidentify").DELETED_USER_DISPLAY_NAME;
+
+  test("位置表與清單：anonymize_author、fromUid／senderUid 兩條查詢、移出轉人工清單", () => {
+    const entry = table.entries.find((e) => e.id === "main.legacy-messages.from");
+    expect(entry.action).toBe("anonymize_author");
+    expect(entry.query.queries.map((q) => [q.collection, q.group, q.where[0].field])).toEqual([
+      ["messages", false, "fromUid"],
+      ["messages", false, "senderUid"],
+    ]);
+    expect(ref.UNVERIFIED_WRITER_LOCATIONS).not.toContain("main.legacy-messages.from");
+    expect(ref.REF_LOCATIONS["main.legacy-messages.from"].transform).toBe(ref.transformLegacyMessageFrom);
+  });
+
+  test("一般信：內文保留，寄件人換匿名值、名字換固定顯示名、頭像刪，頂層與 meta 值等於本人的一律換同一匿名值", async () => {
+    const db = createFakeFirestore({
+      "messages/m1": {
+        fromUid: UID, senderUid: UID, toUid: BOB, senderName: "Alice", senderAvatar: "https://a/x.png",
+        senderPictureUrl: "https://a/y.png", title: "通知", body: "內文 Alice", preview: "內文",
+        reviewerName: "審核人", createdByUid: UID, nearUid: NEAR, readBy: [UID, BOB],
+        meta: { teamId: "t1", requestedBy: UID, other: BOB, deep: { x: UID } },
+      },
+    });
+    const res = await runRef(db, table, "main.legacy-messages.from");
+    expect(res.done).toBe(true);
+    const m1 = db.dump()["messages/m1"];
+    expect(m1.fromUid).toMatch(/^anon_/);
+    expect(m1.senderUid).toBe(m1.fromUid);
+    expect(m1.createdByUid).toBe(m1.fromUid);
+    expect(m1.meta.requestedBy).toBe(m1.fromUid);
+    expect(m1.meta.other).toBe(BOB);
+    // 只比對頂層與 meta 這一層；更深層、陣列不在本列（readBy 由 read-hidden 列處理）
+    expect(m1.meta.deep).toEqual({ x: UID });
+    expect(m1.readBy).toEqual([UID, BOB]);
+    expect(m1.nearUid).toBe(NEAR);
+    expect(m1.toUid).toBe(BOB);
+    expect(m1.senderName).toBe(P);
+    expect(m1.senderAvatar).toBeUndefined();
+    expect(m1.senderPictureUrl).toBeUndefined();
+    expect(m1).toMatchObject({ title: "通知", body: "內文 Alice", preview: "內文", reviewerName: "審核人" });
+    expect((await runRef(db, table, "main.legacy-messages.from")).writes).toBe(0);
+  });
+
+  test("加入申請系統信（meta.applicantUid＝本人）整份刪；重跑零寫", async () => {
+    const db = createFakeFirestore({
+      "messages/j1": {
+        fromUid: UID, toUid: BOB, senderName: "Alice", body: "Alice 申請加入",
+        actionType: "team_join_request", meta: { applicantUid: UID, applicantName: "Alice", teamId: "t1" },
+      },
+      "messages/j2": { fromUid: BOB, toUid: "U_x", meta: { applicantUid: UID } },
+    });
+    const res = await runRef(db, table, "main.legacy-messages.from");
+    expect(res).toMatchObject({ done: true, writes: 1 });
+    const dump = db.dump();
+    expect(dump["messages/j1"]).toBeUndefined();
+    // 寄件人不是本人：不在本列查詢範圍
+    expect(dump["messages/j2"]).toEqual({ fromUid: BOB, toUid: "U_x", meta: { applicantUid: UID } });
+    expect((await runRef(db, table, "main.legacy-messages.from")).writes).toBe(0);
+  });
+
+  test("收件人是本人（toUid／targetUid／recipientUid）：本列跳過，交 .to 列刪；兩列不重疊", async () => {
+    const seeds = {
+      "messages/s1": { fromUid: UID, toUid: UID, body: "自寄自收" },
+      "messages/s2": { senderUid: UID, targetUid: UID, meta: { applicantUid: UID } },
+      "messages/s3": { fromUid: UID, recipientUid: UID },
+    };
+    const db = createFakeFirestore(seeds);
+    const res = await runRef(db, table, "main.legacy-messages.from");
+    expect(res).toMatchObject({ done: true, writes: 0 });
+    expect(db.dump()).toEqual(seeds);
+    const toRes = await runDelete(db, table, "main.legacy-messages.to");
+    expect(toRes.done).toBe(true);
+    expect(db.dump()).toEqual({});
+  });
+
+  test("他寄本人：本列不碰；別人寄的、相近 uid 不碰", async () => {
+    const seeds = {
+      "messages/o1": { fromUid: BOB, toUid: UID, senderName: "Bob" },
+      "messages/o2": { fromUid: NEAR, toUid: BOB, senderName: "Near" },
+    };
+    const db = createFakeFirestore(seeds);
+    const res = await runRef(db, table, "main.legacy-messages.from");
+    expect(res).toMatchObject({ done: true, writes: 0 });
+    expect(db.dump()).toEqual(seeds);
+  });
+
+  test("transform 不改傳入資料；deleteSelf 只開放給本列", () => {
+    const env = { uid: UID, P, anonRecord: () => "anon_x", DELETE: { d: 1 } };
+    const frozen = Object.freeze({ fromUid: UID, meta: Object.freeze({ k: UID }) });
+    expect(ref.transformLegacyMessageFrom(frozen, env)).toEqual({ patch: { fromUid: "anon_x", meta: { k: "anon_x" } } });
+    const allowed = Object.entries(ref.REF_LOCATIONS).filter(([, c]) => c.deleteSelfAllowed === true).map(([id]) => id);
+    expect(allowed).toEqual(["main.legacy-messages.from"]);
+  });
+});

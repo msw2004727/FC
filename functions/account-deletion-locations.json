@@ -2415,7 +2415,7 @@
         ]
       },
       "anonScope": "record",
-      "note": "寄件人是本人：內容保留、寄件者換匿名值"
+      "note": "W9（§3.1829、§3.1832）自動處理：收件人是本人跳過（交 .to 列刪）；meta.applicantUid 是本人的加入申請信整份刪；其餘內文保留，頂層與 meta 值等於本人 uid 換匿名值、senderName 換固定顯示名、頭像刪；正式 12-15 fromUid 非空 2 筆"
     },
     {
       "id": "main.legacy-messages.read-hidden",
