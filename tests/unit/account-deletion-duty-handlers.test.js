@@ -929,6 +929,46 @@ describe("account-deletion-duty-handlers", () => {
     ).toEqual(["new_evt_02", "no_id_03", "pub_evt_01"]);
   });
 
+  test("取消報名：取消核心回活動已開始時略過該場（留給去識別），其他場照常取消", async () => {
+    const db = createFakeFirestore({
+      "events/s1": { id: "s1", status: "open" },
+      "events/s1/registrations/r1": { userId: UID, status: "confirmed" },
+      "events/s1/registrations/r2": { userId: UID, status: "confirmed", participantType: "companion" },
+      "events/s2": { id: "s2", status: "open" },
+      "events/s2/registrations/r3": { userId: UID, status: "confirmed" },
+    });
+    const { deps, cancelRegistrationsForEvent } = makeDeps(db);
+    const started = Object.assign(new Error("EVENT_ALREADY_STARTED"), {
+      code: "failed-precondition",
+      details: "EVENT_ALREADY_STARTED",
+    });
+    cancelRegistrationsForEvent.mockImplementation(async ({ eventId }) => {
+      if (eventId === "s1") throw started;
+      return { cancelledCount: 1, alreadyCancelledCount: 0, promotedCount: 0, noRegistration: false };
+    });
+    const handler = createDutyHandler(deps);
+    const ctx = makeCtx({
+      locationId: "main.registrations.active",
+      entry: { id: "main.registrations.active", db: "main" },
+    });
+    const before = JSON.stringify(db.dump());
+    const result = await handler(ctx);
+    expect(result).toEqual(expect.objectContaining({ done: true, writes: 1 }));
+    expect(cancelRegistrationsForEvent.mock.calls.map((call) => call[0].eventId)).toEqual(["s1", "s2"]);
+    // 本檔不直接寫資料（取消由注入的核心負責；mock 不寫）
+    expect(JSON.stringify(db.dump())).toBe(before);
+
+    // 其他 failed-precondition 仍轉需人工
+    const other = makeDeps(createFakeFirestore({
+      "events/s3": { id: "s3", status: "open" },
+      "events/s3/registrations/r1": { userId: UID, status: "confirmed" },
+    }));
+    other.cancelRegistrationsForEvent.mockRejectedValueOnce(
+      Object.assign(new Error("EVENT_NOT_FOUND"), { code: "not-found" })
+    );
+    await expect(createDutyHandler(other.deps)(ctx)).rejects.toMatchObject({ code: "not-found" });
+  });
+
   test("賽事庫等待：ready、missing／queued 等待、逾時、錯誤與不合法游標", async () => {
     const cpCtx = (scanCursor = null) =>
       makeCtx({

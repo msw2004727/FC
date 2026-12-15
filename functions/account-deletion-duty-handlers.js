@@ -379,6 +379,21 @@ function createDutyHandler(deps) {
           try {
             result = await deps.cancelRegistrationsForEvent({ uid, eventId });
           } catch (error) {
+            // 已開始（狀態尚未收尾）的活動不取消，交給去識別步驟等活動結束後處理（3a-wiring-design 10.2 第 3 列）；
+            // 日期解析失敗者由去識別判為 unparsable 轉需人工，不在這裡擋
+            if (
+              error &&
+              (error.message === "EVENT_ALREADY_STARTED" ||
+                error.details === "EVENT_ALREADY_STARTED")
+            ) {
+              calledEvents.add(eventId);
+              cancelCalls += 1;
+              if (docPath) {
+                after = docPath;
+                cursor = { v: 1, after };
+              }
+              continue;
+            }
             const code =
               error && typeof error.code === "string"
                 ? error.code
