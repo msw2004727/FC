@@ -298,7 +298,8 @@ function createCompletionFinalizer(options = {}) {
         const fresh = snap.data() || {};
         if (!isReadyToFinalize(fresh, myLease)) return { raced: true };
 
-        if (fresh.completionNoticeClaimedAt === undefined) {
+        // 顧問 §3.1809 第 3 項：沒注入 notifyCompletion 時不認領（認領後就不會再送），留給之後有注入的一輪
+        if (fresh.completionNoticeClaimedAt === undefined && typeof notifyCompletion === "function") {
           tx.update(ref, { completionNoticeClaimedAt: nowMs });
           return { raced: false, claimed: true };
         }

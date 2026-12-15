@@ -532,6 +532,48 @@ test("執行器＋真終結器：收據已存在 → manual_review、manualStep 
   assert.deepEqual(dump[`${RECEIPTS_COLLECTION}/${CASE_ID}`], { marker: "existing" });
 });
 
+test("Finalizer：沒注入 notifyCompletion → 不寫認領；交易 C 中斷後換有注入的終結器重跑，仍會通知一次（§3.1809 第 3 項）", async () => {
+  const { db, ref } = makeFinalizerSetup();
+  const nowMs = 1700000000000;
+  const bare = createCompletionFinalizer({ db, FieldValue, Timestamp, now: () => nowMs, logger: createLogger() });
+
+  // 讓第一次的交易 C 失敗（模擬中斷），觀察交易 A 是否寫了認領
+  const originalRun = db.runTransaction.bind(db);
+  let txCount = 0;
+  db.runTransaction = async (fn) => {
+    txCount += 1;
+    if (txCount === 2) throw new Error("interrupted");
+    return originalRun(fn);
+  };
+  let err;
+  try {
+    await bare({ ref, uid: UID, caseId: CASE_ID, myLease: 555 });
+  } catch (e) { err = e; }
+  assert.equal(err && err.code, "finalize_transaction_failed");
+  const afterBare = db.dump()[`accountDeletionRequests/${UID}`];
+  assert.ok(afterBare);
+  assert.equal("completionNoticeClaimedAt" in afterBare, false);
+  db.runTransaction = originalRun;
+
+  const notifyCalls = [];
+  const wired = createCompletionFinalizer({
+    db, FieldValue, Timestamp, now: () => nowMs, logger: createLogger(),
+    notifyCompletion: async (args) => { notifyCalls.push(args); return { delivered: true }; },
+  });
+  const result = await wired({ ref, uid: UID, caseId: CASE_ID, myLease: 555 });
+  assert.equal(result.outcome, "completed");
+  assert.equal(notifyCalls.length, 1);
+  assert.equal(db.dump()[`${RECEIPTS_COLLECTION}/${CASE_ID}`].lineNoticeDelivered, true);
+});
+
+test("Finalizer：沒注入 notifyCompletion 且一次完成 → 收據 lineNoticeDelivered false、未寫認領", async () => {
+  const { db, ref } = makeFinalizerSetup();
+  const bare = createCompletionFinalizer({ db, FieldValue, Timestamp, now: () => 1700000000000, logger: createLogger() });
+  const result = await bare({ ref, uid: UID, caseId: CASE_ID, myLease: 555 });
+  assert.equal(result.outcome, "completed");
+  assert.equal(db.dump()[`${RECEIPTS_COLLECTION}/${CASE_ID}`].lineNoticeDelivered, false);
+});
+
 // ───────────────────────────── 執行器串接 ─────────────────────────────
 
 function makeExecutablePhases() {
