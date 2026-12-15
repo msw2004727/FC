@@ -355,7 +355,13 @@ function makeFinalizerSetup(overrides = {}) {
     }),
   };
   if (cpDoc !== null) {
-    initial[`cpRemovalJobs/${cpRemovalJobId(UID)}`] = cpDoc;
+    // W9（§3.1832 第 6 題）：預設是本件確認（executionStartedAt 1000）後由站長執行的刪帳號移除工作；cpDoc 可覆寫
+    initial[`cpRemovalJobs/${cpRemovalJobId(UID)}`] = {
+      kind: "admin",
+      reasonCode: "account_deleted",
+      requestedAt: { toMillis: () => 2000 },
+      ...cpDoc,
+    };
   }
   const db = createFakeFirestore(initial);
   const cpDb = overrides.cpDb || db;
@@ -397,6 +403,8 @@ test("Finalizer：完整流程寫收據、刪申請文件、通知一次；lineN
 test.each([
   ["waiting 三筆", { status: "waiting", waiting: { a: 1, b: 2, c: 3 } }, 3],
   ["done", { status: "done" }, 0],
+  // W9：確認前排入的工作（例如上一次刪除留下的 done）不算本件 → 不知道延後數
+  ["確認前排入的 done", { status: "done", requestedAt: { toMillis: () => 999 } }, null],
 ])("Finalizer：cpDeferredCount %s", async (label, cpDoc, expected) => {
   const { db, finalize, ref } = makeFinalizerSetup({ cpDoc });
   const result = await finalize({ ref, uid: UID, caseId: CASE_ID, myLease: 555 });

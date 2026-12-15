@@ -1175,7 +1175,10 @@ describe("account-deletion-duty-handlers", () => {
         locationId: "cp.removal-job",
         entry: { id: "cp.removal-job", db: "cp" },
         scanCursor,
+        confirmedAtMs: NOW - 60000,
       });
+    // W9（§3.1832 第 6 題）：本件確認後由站長執行的刪帳號移除工作
+    const OURS = { kind: "admin", reasonCode: "account_deleted", requestedAt: { toMillis: () => NOW - 1000 } };
 
     const db = createFakeFirestore({});
     const runWithCp = async (cpDb, scanCursor = null) => {
@@ -1185,14 +1188,14 @@ describe("account-deletion-duty-handlers", () => {
     };
 
     const done = await runWithCp(
-      makeCpDb({ exists: true, data: { status: "done" } })
+      makeCpDb({ exists: true, data: { ...OURS, status: "done" } })
     );
     expect(done).toEqual({ done: true, reads: 1, writes: 0 });
 
     const waiting = await runWithCp(
       makeCpDb({
         exists: true,
-        data: { status: "waiting", waiting: { a: 1 } },
+        data: { ...OURS, status: "waiting", waiting: { a: 1 } },
       })
     );
     expect(waiting).toEqual({ done: true, reads: 1, writes: 0 });

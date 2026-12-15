@@ -1124,7 +1124,8 @@ function createDutyHandler(deps) {
   async function handleCpRemovalWait(uid, ctx) {
     let jobStatus;
     try {
-      jobStatus = await readCpRemovalJobStatus({ cpDb: deps.cpDb, uid });
+      // W9（§3.1832 第 6 題）：只認本件確認後排入的移除工作
+      jobStatus = await readCpRemovalJobStatus({ cpDb: deps.cpDb, uid, confirmedAtMs: ctx.confirmedAtMs });
     } catch (error) {
       const code =
         error && typeof error.code === "string"

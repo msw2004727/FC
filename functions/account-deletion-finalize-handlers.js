@@ -276,7 +276,11 @@ function createCompletionFinalizer(options = {}) {
     let cpDeferredCount = null;
     if (cpDb) {
       try {
-        const status = await readCpRemovalJobStatus({ cpDb, uid });
+        // W9（§3.1832 第 6 題）：只認本件確認後排入的移除工作；確認時間取自申請文件
+        const caseSnap = await ref.get();
+        const caseData = caseSnap && caseSnap.exists === true ? caseSnap.data() || {} : {};
+        const confirmedAtMs = Number.isSafeInteger(caseData.executionStartedAt) ? caseData.executionStartedAt : null;
+        const status = await readCpRemovalJobStatus({ cpDb, uid, confirmedAtMs });
         if (status && status.outcome === "ready") {
           if (status.status === "waiting") {
             cpDeferredCount = status.waitingCount;

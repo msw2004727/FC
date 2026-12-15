@@ -379,3 +379,81 @@ describe("W9 main.legacy-messages.from：頂層舊站內信寄件人自動處理
     expect(allowed).toEqual(["main.legacy-messages.from"]);
   });
 });
+describe("W9 賽事庫移除工作完成判定：只認本件確認後排入的刪帳號移除（§3.1832 第 6 題）", () => {
+  const { readCpRemovalJobStatus, cpRemovalJobId, isJobForThisCase } = require("../../functions/account-deletion-cleanup");
+  const CONFIRMED = NOW - 3600 * 1000;
+  const ts = (ms) => ({ toMillis: () => ms });
+  const read = (job, ...rest) => {
+    const cpDb = createFakeFirestore(job ? { [`cpRemovalJobs/${cpRemovalJobId(UID)}`]: job } : {});
+    // 沒給第二個參數才用本件確認時間；明確傳 undefined 要保留成缺漏
+    const confirmedAtMs = rest.length === 0 ? CONFIRMED : rest[0];
+    return readCpRemovalJobStatus({ cpDb, uid: UID, confirmedAtMs });
+  };
+
+  test("案 1：只試算未執行（試算在沒有工作時建的 done 文件）→ 不算完成", async () => {
+    const job = {
+      kind: "admin", status: "done", pending: [],
+      dryRun: { token: "t", issuedAtMs: NOW - 60000, digest: "d", reasonCode: "account_deleted" },
+    };
+    expect(await read(job)).toEqual({ outcome: "pending", status: "not_for_case" });
+  });
+
+  test("案 2：上一次刪除留下的 done（排入時間早於本件確認），本次又只試算 → 不算完成", async () => {
+    const job = {
+      kind: "admin", reasonCode: "account_deleted", status: "done", requestedAt: ts(CONFIRMED - 86400000),
+      doneAt: ts(CONFIRMED - 86000000),
+      dryRun: { token: "t", issuedAtMs: NOW - 60000, digest: "d", reasonCode: "account_deleted" },
+    };
+    expect(await read(job)).toEqual({ outcome: "pending", status: "not_for_case" });
+    // 剛好等於確認時間也不算（必須晚於）
+    expect(await read({ ...job, requestedAt: ts(CONFIRMED) })).toEqual({ outcome: "pending", status: "not_for_case" });
+  });
+
+  test("案 3：他種原因（本人自行清除）留下的 done／waiting → 不算完成（本人清除不改 reasonCode，靠 kind 擋）", async () => {
+    const selfAfter = { kind: "self", status: "done", requestedAt: ts(CONFIRMED + 60000) };
+    expect(await read(selfAfter)).toEqual({ outcome: "pending", status: "not_for_case" });
+    const selfWithOldReason = { ...selfAfter, reasonCode: "account_deleted" };
+    expect(await read(selfWithOldReason)).toEqual({ outcome: "pending", status: "not_for_case" });
+    const selfWaiting = { ...selfWithOldReason, status: "waiting", waiting: { c1: ["invite_open"] } };
+    expect(await read(selfWaiting)).toEqual({ outcome: "pending", status: "not_for_case" });
+    // 站長以個資請求（subject_request）執行的也不算刪帳號
+    const subject = { kind: "admin", reasonCode: "subject_request", status: "done", requestedAt: ts(CONFIRMED + 60000) };
+    expect(await read(subject)).toEqual({ outcome: "pending", status: "not_for_case" });
+  });
+
+  test("案 4：本件確認後由站長執行（account_deleted）→ done／waiting 都算 ready", async () => {
+    const ours = { kind: "admin", reasonCode: "account_deleted", requestedAt: ts(CONFIRMED + 60000) };
+    expect(await read({ ...ours, status: "done", doneAt: ts(NOW) })).toEqual({ outcome: "ready", status: "done" });
+    expect(await read({ ...ours, status: "waiting", waiting: { c1: ["x"], c2: ["y"] } }))
+      .toEqual({ outcome: "ready", status: "waiting", waitingCount: 2 });
+    // 確認後試算過一次（kind 仍 admin、requestedAt 不變）不影響
+    expect(await read({ ...ours, status: "done", dryRun: { reasonCode: "account_deleted" } })).toEqual({ outcome: "ready", status: "done" });
+  });
+
+  test("確認時間缺漏或不合法：一律不算本件（fail-closed）；queued／error 判定不變", async () => {
+    const ours = { kind: "admin", reasonCode: "account_deleted", requestedAt: ts(CONFIRMED + 60000), status: "done" };
+    for (const bad of [undefined, null, 0, -1, 1.5, "1700000000000"]) {
+      expect(await read(ours, bad)).toEqual({ outcome: "pending", status: "not_for_case" });
+    }
+    expect(isJobForThisCase({ ...ours, requestedAt: CONFIRMED + 60000 }, CONFIRMED)).toBe(false);
+    expect(await read({ ...ours, status: "queued" })).toEqual({ outcome: "pending", status: "queued" });
+    expect(await read({ kind: "self", status: "error" })).toEqual({ outcome: "error", status: "error" });
+    expect(await read(null)).toEqual({ outcome: "missing" });
+  });
+
+  test("執行框架把申請文件 executionStartedAt 當 confirmedAtMs 傳給處理函式", async () => {
+    const caseRef = "accountDeletionRequests/c1";
+    const db = createFakeFirestore({
+      [caseRef]: { state: "executing", execCursor: "step3_ready", leaseUntil: 5, execDone: [], executionStartedAt: CONFIRMED },
+    });
+    const seen = [];
+    const runner = createPhaseRunner({
+      db, FieldValue, logger: { warn: () => {}, info: () => {}, error: () => {} }, now: () => NOW,
+      table: { entries: [] },
+      handlers: new Proxy({}, { get: () => async (ctx) => { seen.push(ctx.confirmedAtMs); return { done: true, reads: 0, writes: 0 }; } }),
+    });
+    await runner({ ref: db.doc(caseRef), uid: UID, caseId: "DR-0001-AAAA", myLease: 5, startedAtMs: NOW });
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every((v) => v === CONFIRMED)).toBe(true);
+  });
+});

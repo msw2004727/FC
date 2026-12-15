@@ -196,10 +196,29 @@ function cpRemovalJobId(uid) {
 }
 
 /**
+ * W9（顧問 §3.1832 第 6 題加強版）：工作文件是不是「這一件申請確認之後」由站長執行的刪帳號移除。
+ * 同一個 uid 的工作文件 id 固定，done／waiting 可能是只試算未執行（試算在沒有工作時會建 status done 的文件）、
+ * 上一次刪除留下的，或本人自行清除留下的（本人清除不改 reasonCode），所以三項都要成立：
+ * kind＝admin、reasonCode＝account_deleted、排入時間 requestedAt 晚於本件確認時間（executionStartedAt）。
+ * 只比對主庫已有的確認時間，不需要賽事庫配合；確認時間缺漏一律視為不是本件（fail-closed）。
+ */
+function isJobForThisCase(data, confirmedAtMs) {
+  if (!Number.isSafeInteger(confirmedAtMs) || confirmedAtMs <= 0) return false;
+  if (!data || typeof data !== "object") return false;
+  if (data.kind !== "admin" || data.reasonCode !== "account_deleted") return false;
+  const requestedAt = data.requestedAt;
+  if (!requestedAt || typeof requestedAt.toMillis !== "function") return false;
+  const requestedAtMs = requestedAt.toMillis();
+  return Number.isFinite(requestedAtMs) && requestedAtMs > confirmedAtMs;
+}
+
+/**
  * 讀 cpRemovalJobs 的工作狀態，僅回傳白名單欄位。
+ * confirmedAtMs：本件申請的確認時間（申請文件 executionStartedAt）；done／waiting 必須是本件確認後排入的工作才算 ready，
+ * 否則回 { outcome: "pending", status: "not_for_case" }（執行器照「尚未完成」等待，逾時轉需人工）。
  */
 async function readCpRemovalJobStatus(options = {}) {
-  const { cpDb, uid } = options;
+  const { cpDb, uid, confirmedAtMs } = options;
   validateUid(uid);
 
   const jobId = cpRemovalJobId(uid);
@@ -221,6 +240,9 @@ async function readCpRemovalJobStatus(options = {}) {
   const data = typeof snapshot.data === "function" ? snapshot.data() : null;
   const status = data && typeof data === "object" ? data.status : undefined;
 
+  if ((status === "done" || status === "waiting") && !isJobForThisCase(data, confirmedAtMs)) {
+    return { outcome: "pending", status: "not_for_case" };
+  }
   if (status === "done") {
     return { outcome: "ready", status: "done" };
   }
@@ -245,6 +267,7 @@ module.exports = {
   deleteStoragePrefixes,
   deleteAuthUserAndVerify,
   cpRemovalJobId,
+  isJobForThisCase,
   readCpRemovalJobStatus,
   CLEANUP_LIMITS,
 };

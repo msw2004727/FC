@@ -406,17 +406,21 @@ describe("cpRemovalJobId", () => {
 });
 
 describe("readCpRemovalJobStatus", () => {
+  // W9（§3.1832 第 6 題）：本件確認後由站長執行的刪帳號移除工作
+  const CONFIRMED = 1700000000000;
+  const OURS = { kind: "admin", reasonCode: "account_deleted", requestedAt: { toMillis: () => CONFIRMED + 60000 } };
+
   test("文件不存在 → outcome missing", async () => {
     const cpDb = createFakeCpDb({ snap: { exists: false, data: () => undefined } });
-    const result = await readCpRemovalJobStatus({ cpDb, uid: UID });
+    const result = await readCpRemovalJobStatus({ cpDb, uid: UID, confirmedAtMs: CONFIRMED });
     expect(result).toEqual({ outcome: "missing" });
   });
 
   test("status done → outcome ready", async () => {
     const cpDb = createFakeCpDb({
-      snap: makeSnapshot({ status: "done", uid: UID, pseudo: "p" }),
+      snap: makeSnapshot({ ...OURS, status: "done", uid: UID, pseudo: "p" }),
     });
-    const result = await readCpRemovalJobStatus({ cpDb, uid: UID });
+    const result = await readCpRemovalJobStatus({ cpDb, uid: UID, confirmedAtMs: CONFIRMED });
     expect(result).toEqual({ outcome: "ready", status: "done" });
     const serialized = JSON.stringify(result);
     expect(serialized).not.toContain(UID);
@@ -426,13 +430,14 @@ describe("readCpRemovalJobStatus", () => {
   test("status waiting → outcome ready 並帶 waitingCount", async () => {
     const cpDb = createFakeCpDb({
       snap: makeSnapshot({
+        ...OURS,
         status: "waiting",
         waiting: { cid1: { reason: "busy" }, cid2: { reason: "later" } },
         uid: UID,
         pseudo: "p",
       }),
     });
-    const result = await readCpRemovalJobStatus({ cpDb, uid: UID });
+    const result = await readCpRemovalJobStatus({ cpDb, uid: UID, confirmedAtMs: CONFIRMED });
     expect(result).toEqual({ outcome: "ready", status: "waiting", waitingCount: 2 });
     const serialized = JSON.stringify(result);
     expect(serialized).not.toContain(UID);
@@ -441,33 +446,33 @@ describe("readCpRemovalJobStatus", () => {
 
   test("status waiting 但 waiting 不是物件 → waitingCount 為 0", async () => {
     const cpDb = createFakeCpDb({
-      snap: makeSnapshot({ status: "waiting", waiting: "not-an-object" }),
+      snap: makeSnapshot({ ...OURS, status: "waiting", waiting: "not-an-object" }),
     });
-    const result = await readCpRemovalJobStatus({ cpDb, uid: UID });
+    const result = await readCpRemovalJobStatus({ cpDb, uid: UID, confirmedAtMs: CONFIRMED });
     expect(result).toEqual({ outcome: "ready", status: "waiting", waitingCount: 0 });
   });
 
   test("status queued → outcome pending", async () => {
     const cpDb = createFakeCpDb({ snap: makeSnapshot({ status: "queued" }) });
-    const result = await readCpRemovalJobStatus({ cpDb, uid: UID });
+    const result = await readCpRemovalJobStatus({ cpDb, uid: UID, confirmedAtMs: CONFIRMED });
     expect(result).toEqual({ outcome: "pending", status: "queued" });
   });
 
   test("status error → outcome error", async () => {
     const cpDb = createFakeCpDb({ snap: makeSnapshot({ status: "error" }) });
-    const result = await readCpRemovalJobStatus({ cpDb, uid: UID });
+    const result = await readCpRemovalJobStatus({ cpDb, uid: UID, confirmedAtMs: CONFIRMED });
     expect(result).toEqual({ outcome: "error", status: "error" });
   });
 
   test("未知 status → outcome unknown", async () => {
     const cpDb = createFakeCpDb({ snap: makeSnapshot({ status: "weird" }) });
-    const result = await readCpRemovalJobStatus({ cpDb, uid: UID });
+    const result = await readCpRemovalJobStatus({ cpDb, uid: UID, confirmedAtMs: CONFIRMED });
     expect(result).toEqual({ outcome: "unknown" });
   });
 
   test("文件缺 status → outcome unknown", async () => {
     const cpDb = createFakeCpDb({ snap: makeSnapshot({}) });
-    const result = await readCpRemovalJobStatus({ cpDb, uid: UID });
+    const result = await readCpRemovalJobStatus({ cpDb, uid: UID, confirmedAtMs: CONFIRMED });
     expect(result).toEqual({ outcome: "unknown" });
   });
 
@@ -478,7 +483,7 @@ describe("readCpRemovalJobStatus", () => {
 
     let caught = null;
     try {
-      await readCpRemovalJobStatus({ cpDb, uid: UID });
+      await readCpRemovalJobStatus({ cpDb, uid: UID, confirmedAtMs: CONFIRMED });
     } catch (error) {
       caught = error;
     }
@@ -491,7 +496,7 @@ describe("readCpRemovalJobStatus", () => {
 
   test("以 cpRemovalJobId 讀 cpRemovalJobs 的文件", async () => {
     const cpDb = createFakeCpDb({ snap: { exists: false } });
-    await readCpRemovalJobStatus({ cpDb, uid: UID });
+    await readCpRemovalJobStatus({ cpDb, uid: UID, confirmedAtMs: CONFIRMED });
     expect(cpDb.collection).toHaveBeenCalledWith("cpRemovalJobs");
     expect(cpDb.doc).toHaveBeenCalledWith(cpRemovalJobId(UID));
   });

@@ -125,7 +125,10 @@ test("completionFinalizer：notifyCompletion 一定注入（不記 not injected�
       executionStartedAt: NOW - 800, manualFrom: null, withdrawnBy: null, completedAt: null,
       caseId: CASE_ID, execCursor: "step3_ready", leaseUntil: 777,
     },
-    [`cpRemovalJobs/${cpRemovalJobId(UID)}`]: { status: "done" },
+    // W9（§3.1832 第 6 題）：本件確認後由站長執行的刪帳號移除工作
+    [`cpRemovalJobs/${cpRemovalJobId(UID)}`]: {
+      status: "done", kind: "admin", reasonCode: "account_deleted", requestedAt: { toMillis: () => NOW - 700 },
+    },
   });
   const logger = makeLogger();
   const getMessagingApi = jest.fn();
@@ -177,7 +180,10 @@ test("整體：執行器帶組裝好的 phaseHandlers＋completionFinalizer，�
       executionStartedAt: NOW - 800, manualFrom: null, withdrawnBy: null, completedAt: null,
       caseId: CASE_ID, execCursor: "step3_ready", seed: SEED,
     },
-    [`cpRemovalJobs/${cpRemovalJobId(UID)}`]: { status: "done" },
+    // W9（§3.1832 第 6 題）：本件確認後由站長執行的刪帳號移除工作
+    [`cpRemovalJobs/${cpRemovalJobId(UID)}`]: {
+      status: "done", kind: "admin", reasonCode: "account_deleted", requestedAt: { toMillis: () => NOW - 700 },
+    },
     [`users/${UID}`]: { uid: UID, displayName: "本人" },
     [`users/${UID}/inbox/m1`]: { title: "x" },
     [`socialGraph/${UID}`]: { entries: { [PEER]: { t: 1 } } },
