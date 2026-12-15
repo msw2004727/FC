@@ -65,6 +65,7 @@ const { createSportsApiProScoreboardExports } = require("./scoreboard-sportsapip
 const {
   createUserAttendanceStatsExports,
   rebuildUserAttendanceSummary,
+  ACCOUNT_DELETION_ANON_PREFIX,
 } = require("./user-attendance-stats");
 const {
   addDaysKey,
@@ -11557,6 +11558,14 @@ exports.fetchSportsNews = onSchedule(
 
 // ─── UID 欄位遷移 ───────────────────────────────────────────────
 // 修正 attendanceRecords / activityRecords 中 uid 為 displayName 的歷史資料
+const { DELETED_USER_DISPLAY_NAME } = require("./account-deletion-deidentify");
+
+// 刪除帳號去識別過的文件（身分欄位是匿名值，或名字已換成固定顯示名）一律略過，不用名字回查 uid（顧問 §3.1808 第 3 題）。
+function isAccountDeletionDeidentifiedRecord(data = {}) {
+  return String(data.uid || "").trim().startsWith(ACCOUNT_DELETION_ANON_PREFIX)
+    || String(data.userName || "").trim() === DELETED_USER_DISPLAY_NAME;
+}
+
 exports.migrateUidFields = onCall(
   {
     region: "asia-east1",
@@ -11652,6 +11661,7 @@ exports.migrateUidFields = onCall(
       const colResult = {
         total: colSnap.size,
         alreadyCorrect: 0,
+        deidentifiedSkipped: 0,
         fixed: 0,
         unmapped: 0,
         fixedSamples: [],
@@ -11664,6 +11674,11 @@ exports.migrateUidFields = onCall(
         const data = doc.data() || {};
         const uid = String(data.uid || "").trim();
         if (!uid) continue;
+
+        if (isAccountDeletionDeidentifiedRecord(data)) {
+          colResult.deidentifiedSkipped++;
+          continue;
+        }
 
         // 已經是合法 UID → 跳過
         if (validUids.has(uid)) {
@@ -11783,105 +11798,8 @@ exports.migrateUidFields = onCall(
   }
 );
 
-// ═══════════════════════════════════════════════════
-//  migrateToSubcollections — 全域集合 → 活動子集合遷移
-//  將 registrations / attendanceRecords / activityRecords
-//  複製到 events/{docId}/ 子集合（保留原 doc ID，set() 冪等）
-// ═══════════════════════════════════════════════════
-exports.migrateToSubcollections = onCall(
-  { region: "asia-east1", timeoutSeconds: 540, memory: "1GiB", maxInstances: 1 },
-  async (request) => {
-    if (!request.auth) {
-      throw new HttpsError("unauthenticated", "Authentication required");
-    }
-    const access = await getCallerAccessContext(request);
-    if (access.role !== "super_admin") {
-      throw new HttpsError("permission-denied", "super_admin only");
-    }
-
-    const { dryRun = true, batchSize = 400 } = request.data || {};
-    const collections = ["registrations", "attendanceRecords", "activityRecords"];
-
-    // Step 1: 建立 event data.id → doc.id 映射
-    const eventsSnap = await db.collection("events").get();
-    const eventMap = new Map(); // data.id → doc.id
-    eventsSnap.docs.forEach((doc) => {
-      const dataId = (doc.data() || {}).id;
-      if (dataId) eventMap.set(dataId, doc.id);
-    });
-
-    const stats = {
-      totalEvents: eventsSnap.size,
-      mappedEvents: eventMap.size,
-      collections: {},
-    };
-
-    // Step 2: 逐集合遷移
-    for (const col of collections) {
-      const colStats = { total: 0, migrated: 0, skipped: 0, orphan: 0, errors: 0 };
-
-      const snap = await db.collection(col).get();
-      colStats.total = snap.size;
-
-      // 分批處理
-      const docs = snap.docs;
-      for (let i = 0; i < docs.length; i += batchSize) {
-        const chunk = docs.slice(i, i + batchSize);
-        const batch = db.batch();
-        let opsInBatch = 0;
-
-        for (const rootDoc of chunk) {
-          const data = rootDoc.data();
-          const eventId = data ? data.eventId : null;
-
-          if (!eventId) {
-            colStats.orphan++;
-            continue;
-          }
-
-          const eventDocId = eventMap.get(eventId);
-          if (!eventDocId) {
-            colStats.orphan++;
-            continue;
-          }
-
-          // 子集合路徑：events/{eventDocId}/{col}/{原 doc ID}
-          const subRef = db.collection("events").doc(eventDocId).collection(col).doc(rootDoc.id);
-
-          if (!dryRun) {
-            // set() 覆寫語義 — 冪等，Phase 1 雙寫已建立的文件不會重複
-            batch.set(subRef, data);
-            opsInBatch++;
-          } else {
-            colStats.migrated++;
-          }
-        }
-
-        if (!dryRun && opsInBatch > 0) {
-          try {
-            await batch.commit();
-            colStats.migrated += opsInBatch;
-          } catch (err) {
-            colStats.errors++;
-            console.error(`[migrateToSubcollections] batch commit error for ${col}:`, err.message);
-          }
-        }
-      }
-
-      stats.collections[col] = colStats;
-    }
-
-    return {
-      success: true,
-      dryRun,
-      stats,
-      message: dryRun
-        ? "DRY RUN 完成 — 未寫入任何資料，以上為預計遷移數量"
-        : "遷移完成",
-    };
-  }
-);
-
+// migrateToSubcollections（頂層三集合整份覆寫到活動子集合）2026-12-15 下架：會把已去識別的子集合文件
+// 覆寫回舊內容；兩站都沒有呼叫端（顧問 §3.1808 第 3 題）。不要加回。
 // backfillAutoExp（回推補發歷史 Auto-EXP）2026-12-14 下架：它讀整個 expLogs 判斷「是否發過」，
 // 紀錄滿 180 天刪除後會重複發 EXP；新站沒有呼叫端、經驗值已停發（顧問 §3.1732 條件 3）。不要加回。
 
