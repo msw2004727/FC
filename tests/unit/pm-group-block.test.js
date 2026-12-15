@@ -408,7 +408,7 @@ describe("群組成員彼此封鎖檢查（3b3c 方案 A）", () => {
     }
   );
 
-  test("create：非好友、與建立者封鎖、找不到、對方群組數已滿、受邀者彼此封鎖，五種拒絕完全相同", async () => {
+  test("create：非好友、與建立者封鎖、找不到、停權、對方群組數已滿、受邀者彼此封鎖，六種拒絕完全相同", async () => {
     const owner = uid(1);
     const b = uid(2);
     const c = uid(3);
@@ -417,6 +417,7 @@ describe("群組成員彼此封鎖檢查（3b3c 方案 A）", () => {
       ownerBlock: (s) => { s[`blockEdges/${c}__${owner}`] = edge(c, owner); },
       notFound: (s) => { delete s[`users/${c}`]; },
       peerLimit: (s) => { s[`users/${c}/pmMeta/state`] = { groupCount: 50 }; },
+      restricted: (s) => { s[`users/${c}`] = { ...s[`users/${c}`], isRestricted: true }; },
       peerBlock: (s) => { s[`blockEdges/${b}__${c}`] = edge(b, c); },
     };
     const errors = [];
@@ -483,7 +484,7 @@ describe("群組成員彼此封鎖檢查（3b3c 方案 A）", () => {
     }
   );
 
-  test("addMembers：非好友、與擁有者封鎖、找不到、對方群組數已滿、與既有成員封鎖，五種拒絕完全相同且群組不變", async () => {
+  test("addMembers：非好友、與擁有者封鎖、找不到、停權、對方群組數已滿、與既有成員封鎖，六種拒絕完全相同且群組不變", async () => {
     const e = uid(2);
     const b = uid(3);
     const cases = {
@@ -495,6 +496,7 @@ describe("群組成員彼此封鎖檢查（3b3c 方案 A）", () => {
       ownerBlock: (db, owner) => db.store.set(`blockEdges/${b}__${owner}`, edge(b, owner)),
       notFound: (db) => db.store.delete(`users/${b}`),
       peerLimit: (db) => db.store.set(`users/${b}/pmMeta/state`, { groupCount: 50 }),
+      restricted: (db) => db.store.set(`users/${b}`, { ...db.data(`users/${b}`), isRestricted: true }),
       memberBlock: (db) => db.store.set(`blockEdges/${e}__${b}`, edge(e, b)),
     };
     for (const mutate of Object.values(cases)) {

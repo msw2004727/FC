@@ -321,7 +321,6 @@ function createPmGroupActionHandler(deps) {
           }
 
           const allowedMembers = [];
-          const skipped = [];
           const memberUsers = new Map();
           const isBlockedPair = createBlockChecker(db, tx);
           for (const uid of memberUids) {
@@ -333,17 +332,14 @@ function createPmGroupActionHandler(deps) {
             const userSnap = await get(db.collection("users").doc(uid));
             if (!userSnap.exists) throw cannotJoinError(deps);
             const userData = getData(userSnap);
-            if (userData.isRestricted === true || userData.restricted === true) {
-              skipped.push({ uid, reason: "restricted" });
-              continue;
-            }
+            // 3b3c（顧問 §3.1870）：停權也併入 CANNOT_JOIN，不再列 skipped（取代 3c 的 restricted skipped）。
+            if (userData.isRestricted === true || userData.restricted === true) throw cannotJoinError(deps);
             const peerStateSnap = await get(stateRef(db, uid));
             const peerState = getData(peerStateSnap);
             if (Number(peerState.groupCount || 0) >= PM_GROUP_MAX_PER_USER) throw cannotJoinError(deps);
             allowedMembers.push(uid);
             memberUsers.set(uid, userData);
           }
-          if (!allowedMembers.length) throw cannotJoinError(deps);
           const finalMemberUids = [callerUid, ...allowedMembers];
           if (finalMemberUids.length > PM_GROUP_MAX_MEMBERS) {
             throw toHttpsError(deps, "failed-precondition", "群組人數已達上限", { code: "GROUP_FULL" });
@@ -466,7 +462,7 @@ function createPmGroupActionHandler(deps) {
             action: "group_create",
             payload: { actorUid: callerUid, conversationId: gid, messageId: mid, result: "success" },
           });
-          response = { ok: true, action: "create", groupId: gid, skipped };
+          response = { ok: true, action: "create", groupId: gid, skipped: [] };
         } else if (parsedAction === "send") {
           const gid = typeof data.groupId === "string" ? data.groupId : "";
           if (!PM_GROUP_ID_RE.test(gid)) throw toHttpsError(deps, "invalid-argument", "invalid groupId", { code: "INVALID_GROUP_ID" });
@@ -887,18 +883,15 @@ function createPmGroupActionHandler(deps) {
               skipped.push({ uid, reason: "already-member" });
               continue;
             }
-            // 3b3c（顧問 §3.1866）：非好友、與擁有者封鎖、找不到、對方群組數已滿，改為整筆回 CANNOT_JOIN，
-            // 與成員之間封鎖同一個回應（取代 3c 的 skipped not-friend／not-found／user-group-limit）。
+            // 3b3c（顧問 §3.1866、§3.1870）：非好友、與擁有者封鎖、找不到、停權、對方群組數已滿，改為整筆回 CANNOT_JOIN，
+            // 與成員之間封鎖同一個回應（取代 3c 的 skipped not-friend／not-found／restricted／user-group-limit）。
             const friendEntry = callerGraph.entries && callerGraph.entries[uid];
             if (!friendEntry || friendEntry.fr !== true) throw cannotJoinError(deps);
             if (await isBlockedPair(callerUid, uid)) throw cannotJoinError(deps);
             const userSnap = await get(db.collection("users").doc(uid));
             if (!userSnap.exists) throw cannotJoinError(deps);
             const userData = getData(userSnap);
-            if (userData.isRestricted === true || userData.restricted === true) {
-              skipped.push({ uid, reason: "restricted" });
-              continue;
-            }
+            if (userData.isRestricted === true || userData.restricted === true) throw cannotJoinError(deps);
             const peerStateSnap = await get(stateRef(db, uid));
             const peerState = getData(peerStateSnap);
             if (Number(peerState.groupCount || 0) >= PM_GROUP_MAX_PER_USER) throw cannotJoinError(deps);

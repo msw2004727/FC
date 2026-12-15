@@ -375,22 +375,29 @@ describe("create", () => {
     });
   });
 
-  it("停權者 skipped", async () => {
+  it("受邀者含停權者整筆回 CANNOT_JOIN 且不建群", async () => {
     const owner = uid(1);
     const restricted = uid(2);
     const friend = uid(3);
-    const { handler } = setup(seedGroupBase({
+    const { handler, db } = setup(seedGroupBase({
       owner,
       members: [restricted, friend],
       restricted: [restricted],
     }));
-    const res = await handler(req(owner, {
+    await expect(handler(req(owner, {
       action: "create",
       name: "停權測試",
       memberUids: [restricted, friend],
       clientOpId: "op_00002",
+    }))).rejects.toMatchObject({ code: "failed-precondition", message: "無法加入", details: { code: "CANNOT_JOIN" } });
+    expect(db.paths("pmGroups/")).toEqual([]);
+    const res = await handler(req(owner, {
+      action: "create",
+      name: "停權測試",
+      memberUids: [friend],
+      clientOpId: "op_00003",
     }));
-    expect(res.skipped).toEqual([{ uid: restricted, reason: "restricted" }]);
+    expect(res.skipped).toEqual([]);
     expect(res.groupId).toMatch(/^pmg_/);
   });
 
