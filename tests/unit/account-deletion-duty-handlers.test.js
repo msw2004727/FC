@@ -727,6 +727,73 @@ describe("account-deletion-duty-handlers", () => {
     expect(writeAudit).toHaveBeenCalledTimes(1);
   });
 
+  test("已開始、狀態仍 open／full、沒有委託人：略過不取消，活動文件零寫入（§3.1807 第 1 題 b）", async () => {
+    const initial = {
+      // NOW＝2026-12-15 08:00（台北）：前一天的場次已開始（也已過結束時間），狀態尚未被收尾
+      "events/s1": {
+        creatorUid: UID,
+        status: "open",
+        title: "已開始一",
+        date: "2026/12/14 19:00~21:00",
+        location: "L",
+      },
+      "events/s1/registrations/r1": { userId: "BOB", status: "confirmed" },
+      "events/s2": {
+        creatorUid: UID,
+        status: "full",
+        title: "已開始二",
+        date: "2026/12/15 07:00~09:00",
+        location: "L",
+        delegateUids: [],
+      },
+      // 已開始但有有效委託人：照常移交
+      "events/s3": {
+        creatorUid: UID,
+        status: "open",
+        title: "已開始有委託人",
+        date: "2026/12/14 19:00~21:00",
+        delegateUids: [D1],
+      },
+      [`users/${D1}`]: { displayName: "Dee" },
+      // 尚未開始：照常取消
+      "events/s4": {
+        creatorUid: UID,
+        status: "open",
+        title: "未開始",
+        date: "2026/12/15 19:00~21:00",
+        location: "L",
+      },
+      "events/s4/registrations/r1": { userId: "BOB", status: "confirmed" },
+    };
+    const db = createFakeFirestore(initial);
+    const { deps, writeAudit } = makeDeps(db);
+    const result = await createDutyHandler(deps)(makeCtx());
+
+    expect(result.done).toBe(true);
+    const dump = db.dump();
+    for (const id of ["s1", "s2"]) {
+      expect(dump[`events/${id}`]).toEqual(initial[`events/${id}`]);
+      expect(dump[`operationLogs/acctdel_${CASE_ID}_evc_${id}`]).toBeUndefined();
+      expect(dump[`users/BOB/inbox/acctdel_${CASE_ID}_evc_${id}`]).toBeUndefined();
+    }
+    expect(dump["events/s1/registrations/r1"]).toEqual(initial["events/s1/registrations/r1"]);
+    expect(dump["events/s3"].creatorUid).toBe(D1);
+    expect(dump["events/s4"].status).toBe("cancelled");
+    expect(writeAudit.mock.calls.map((call) => [call[0].action, call[0].targetId])).toEqual([
+      ["event_host_transfer", "s3"],
+      ["event_cancel", "s4"],
+    ]);
+    // 寫數只有 s3 移交 2＋s4 取消 3
+    expect(result.writes).toBe(5);
+
+    // 重跑：已開始的兩場仍略過、零寫入
+    const rerun = await createDutyHandler(deps)(makeCtx());
+    expect(rerun.done).toBe(true);
+    expect(rerun.writes).toBe(0);
+    expect(db.dump()["events/s1"]).toEqual(initial["events/s1"]);
+    expect(db.dump()["events/s2"]).toEqual(initial["events/s2"]);
+  });
+
   test("已結束／已取消／別人的活動不動；低讀取上限分頁續跑直到全部移交", async () => {
     const db = createFakeFirestore({
       "events/ended": {

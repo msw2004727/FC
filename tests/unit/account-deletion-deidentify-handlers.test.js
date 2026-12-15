@@ -765,3 +765,48 @@ test("寫入路徑超出本場活動範圍：整場零寫入、轉需人工 deid
   ).rejects.toMatchObject({ code: "deidentify_path_out_of_scope" });
   expect(JSON.stringify(handle.db.dump())).toBe(before);
 });
+// 顧問 §3.1807 第 1 題 (b)：步驟 ③ 略過的「本人主辦、已開始、狀態仍 open、沒有委託人」活動，host-closed 要撿到並等活動收尾
+test("host-closed：本人主辦、已開始但狀態仍 open → 等待且活動文件不動；收尾後才換主辦", async () => {
+  const initial = {
+    "events/eh": {
+      id: "evt_public_h",
+      date: DATE,
+      status: "open",
+      creatorUid: uid,
+      creator: "本人",
+      participantsWithUid: [],
+      participants: [],
+    },
+  };
+  const db = createFakeFirestore(initial);
+  const clock = createClock(NOW_IN_PROGRESS);
+  const handle = makeHandler(db, clock);
+
+  for (const nowMs of [NOW_IN_PROGRESS, NOW_ENDED_PLUS_7H]) {
+    // 進行中、以及已過結束時間但狀態尚未被自動收尾：都等待
+    clock.set(nowMs);
+    let cursor = null;
+    for (let round = 0; round < 3; round += 1) {
+      const result = await handle(makeCtx({ locationId: "main.events.host-closed", scanCursor: cursor, nowMs }));
+      expect(result.done).toBe(false);
+      expect(result.writes).toBe(0);
+      cursor = result.scanCursor;
+    }
+    expect(db.dump()["events/eh"]).toEqual(initial["events/eh"]);
+  }
+
+  await db.collection("events").doc("eh").update({ status: "ended" });
+  clock.set(NOW_ENDED);
+  let done = false;
+  let cursor = null;
+  for (let round = 0; round < 5 && !done; round += 1) {
+    const result = await handle(makeCtx({ locationId: "main.events.host-closed", scanCursor: cursor, nowMs: NOW_ENDED }));
+    done = result.done;
+    cursor = result.scanCursor;
+  }
+  expect(done).toBe(true);
+  const after = db.dump()["events/eh"];
+  expect(after.creatorUid).not.toBe(uid);
+  expect(JSON.stringify(after)).not.toContain(uid);
+  expect(after.status).toBe("ended");
+});

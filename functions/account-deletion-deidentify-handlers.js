@@ -56,7 +56,9 @@ const DEIDENTIFY_EVENT_LOCATIONS = deepFreeze({
         collection: "events",
         where: [
           ["creatorUid", "==", "{uid}"],
-          ["status", "in", ["ended", "cancelled"]],
+          // 顧問 §3.1807 第 1 題 (b)：步驟 ③ 略過的「已開始、狀態未收尾、沒有委託人」活動也要在這裡被撿到、等結束後處理（純函式回 WAIT），
+          // 否則本位置會在活動收尾前判定完成而漏掉（取代原只查 ended／cancelled）
+          ["status", "in", ["ended", "cancelled", "upcoming", "open", "full"]],
         ],
       },
     ],

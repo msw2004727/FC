@@ -10,6 +10,7 @@
 
 const { readCpRemovalJobStatus } = require("./account-deletion-cleanup");
 const { buildInboxMessageDoc } = require("./inbox-message-doc");
+const { classifyEventTiming, EVENT_TIMING } = require("./account-deletion-deidentify");
 
 const DUTY_LOCATIONS = Object.freeze({
   "main.registrations.active": "cancel_registrations",
@@ -145,6 +146,12 @@ function isCourseLinkedEventForCancel(eventData) {
     || String(d.courseLinkId || "").trim() !== ""
     || String(d.courseLinkSource || d.source || "").trim() === "eduCourseLesson"
   );
+}
+
+// 顧問 §3.1807 第 1 題 (b)：沒有委託人、狀態未收尾但已過開始時間的活動不取消，留給去識別（main.events.host-closed 等結束後處理）。
+// 判定沿用去識別單一出處 classifyEventTiming；日期解析不出時不算已開始（照舊取消）。
+function isHostEventStartedForSkip(eventData, nowMs) {
+  return classifyEventTiming(eventData, nowMs).phase === EVENT_TIMING.IN_PROGRESS;
 }
 
 function makeHandlerError(code) {
@@ -467,6 +474,14 @@ function createDutyHandler(deps) {
           pageData.delegateUids,
           uid
         );
+        if (
+          pageCandidates.length === 0 &&
+          isHostEventStartedForSkip(pageData, deps.now())
+        ) {
+          after = eventId;
+          cursor = { v: 1, after };
+          continue;
+        }
         const need =
           pageCandidates.length > 0
             ? 1 + Math.min(pageCandidates.length, MAX_DELEGATE_CANDIDATES)
@@ -607,6 +622,10 @@ function createDutyHandler(deps) {
 
             if (pickedInfo.candidateCount > 0) {
               throw makeHandlerError("host_transfer_no_valid_delegate");
+            }
+
+            if (isHostEventStartedForSkip(eventData, deps.now())) {
+              return { result: "skipped" };
             }
 
             if (isCourseLinkedEventForCancel(eventData)) {
