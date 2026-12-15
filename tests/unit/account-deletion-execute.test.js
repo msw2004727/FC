@@ -628,7 +628,7 @@ describe("account-deletion-execute：取消中斷與轉步驟 ③ 前重查（A1
   });
 
   test.each([EXEC_CURSORS.STEP1_LOCKOUT, EXEC_CURSORS.STEP2_WAIT])(
-    "游標 %s、站長取消的租約已過期：轉需人工 cancel_interrupted、重新鎖定、不推進",
+    "游標 %s、有快照、站長取消的租約已過期：轉需人工 cancel_interrupted、重新鎖定、不推進",
     async (cursor) => {
       const { db, authAdmin, executeOne, ref } = makeEnv();
       setupRequest(db, {
@@ -636,6 +636,15 @@ describe("account-deletion-execute：取消中斷與轉步驟 ③ 前重查（A1
         lockoutDoneAt: NOW - 2 * TOKEN_DRAIN_MS,
         leaseUntil: NOW - 1,
         leaseHolder: OWNER_CANCEL_LEASE_HOLDER,
+        lockoutRestore: {
+          version: 1,
+          capturedAt: NOW - 3 * TOKEN_DRAIN_MS,
+          authExists: true,
+          disabled: false,
+          customClaims: null,
+          grantsExists: true,
+          grantsData: { role: "admin" },
+        },
       });
 
       const result = await executeOne(ref);
@@ -655,6 +664,33 @@ describe("account-deletion-execute：取消中斷與轉步驟 ③ 前重查（A1
       expect(db.getDoc(GRANTS_PATH)).toBeUndefined();
     },
   );
+
+  // 顧問 §3.1903 P1：步驟 ① 沒有快照 → 中斷的取消什麼都沒還原過，不得呼叫鎖定；照樣轉人工、釋放租約
+  test("游標 step1_lockout、沒有快照、站長取消的租約已過期：不鎖定、轉人工 cancel_interrupted、釋放租約", async () => {
+    const { db, authAdmin, executeOne, ref } = makeEnv();
+    setupRequest(db, {
+      execCursor: EXEC_CURSORS.STEP1_LOCKOUT,
+      leaseUntil: NOW - 1,
+      leaseHolder: OWNER_CANCEL_LEASE_HOLDER,
+    });
+
+    await expect(executeOne(ref)).resolves.toBe(EXEC_OUTCOMES.FAILED);
+    const data = db.getDoc(REQUEST_PATH);
+    expect(data.state).toBe("manual_review");
+    expect(data.manualFrom).toBe("executing");
+    expect(data.cancelBlockedReason).toBe("cancel_interrupted");
+    expect(data.execCursor).toBe(EXEC_CURSORS.STEP1_LOCKOUT);
+    expect(has(data, "lockoutRestore")).toBe(false);
+    expect(has(data, "leaseUntil")).toBe(false);
+    expect(has(data, "leaseHolder")).toBe(false);
+    expect(has(data, "lockUncertain")).toBe(false);
+    expect(authAdmin.updateUser).not.toHaveBeenCalled();
+    expect(authAdmin.setCustomUserClaims).not.toHaveBeenCalled();
+    expect(authAdmin.revokeRefreshTokens).not.toHaveBeenCalled();
+    expect(db.getDoc(GRANTS_PATH)).toEqual({ role: "admin" });
+    expect(db.getDoc(USER_PATH)).toEqual({ displayName: "Alice" });
+    expect(db.getDoc(QUEUE_PATH)).toBeUndefined();
+  });
 
   test("取消中斷且重新鎖定失敗：仍在人工，加寫 lockUncertain", async () => {
     const { db, authAdmin, executeOne, ref } = makeEnv();

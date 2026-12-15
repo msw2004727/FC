@@ -1445,7 +1445,7 @@ describe("account-deletion-admin resume（卡 G，顧問 §3.1771）", () => {
       collectSnapshot: async () => ({ counts: {} }),
     });
     const tickResult = await tick();
-    expect(tickResult).toEqual({ skipped: "disabled" });
+    expect(tickResult).toEqual({ skipped: "disabled", restore: {} });
     expect(env.db.snapshot(REQUEST_PATH).data()).toEqual(before);
 
     const cancelled = await callCancel(env.handler);
@@ -1493,6 +1493,55 @@ describe("account-deletion-admin resume（卡 G，顧問 §3.1771）", () => {
     });
     expect(env.auth.updateUser).not.toHaveBeenCalled();
     expect(env.db.snapshot(REQUEST_PATH).data().lockoutDoneAt).toBe(NOW - HOUR_MS);
+  });
+
+  // 顧問 §3.1903：取消失敗或中斷過的案件可能解鎖過又鎖回，續跑步驟 ② 要從續跑當下重新等滿 65 分鐘
+  test.each([
+    ["cancel_interrupted", { cancelBlockedReason: "cancel_interrupted" }],
+    ["restore_failed", { cancelBlockedReason: "restore_failed" }],
+    ["cancel_commit_failed", { cancelBlockedReason: "cancel_commit_failed" }],
+    ["lockUncertain", { cancelBlockedReason: "x", lockUncertain: true }],
+  ])("步驟 ② 續跑（%s）：重設 lockoutDoneAt、刪 drainedAt，下一輪排程不得直接進步驟 ③", async (_label, extra) => {
+    const env = makeEnv({
+      request: makeManual({
+        execCursor: "step2_wait",
+        lockoutDoneAt: NOW - 2 * HOUR_MS,
+        drainedAt: NOW - HOUR_MS,
+        lockoutRestore: makeRestoreSnapshot(),
+        ...extra,
+      }),
+      authUser: { disabled: true, customClaims: null },
+    });
+    const result = await callResume(env.handler);
+    expect(result).toMatchObject({ resumed: true, state: "executing", execCursor: "step2_wait" });
+    let data = env.db.snapshot(REQUEST_PATH).data();
+    expect(data.lockoutDoneAt).toBe(NOW);
+    expect(Object.prototype.hasOwnProperty.call(data, "drainedAt")).toBe(false);
+
+    const ref = env.db.collection("accountDeletionRequests").doc(UID);
+    env.clock.now += 15 * MINUTE_MS;
+    await expect(env.executor(ref)).resolves.toBe(EXEC_OUTCOMES.WAITING);
+    data = env.db.snapshot(REQUEST_PATH).data();
+    expect(data.execCursor).toBe("step2_wait");
+
+    env.clock.now += 51 * MINUTE_MS;
+    await expect(env.executor(ref)).resolves.toBe(EXEC_OUTCOMES.DRAINED);
+    expect(env.db.snapshot(REQUEST_PATH).data().execCursor).toBe("step3_ready");
+  });
+
+  test("步驟 ② 續跑（其他原因、沒有 lockUncertain）：lockoutDoneAt 不變，已等滿就直接進步驟 ③", async () => {
+    const env = makeEnv({
+      request: makeManual({
+        execCursor: "step2_wait",
+        lockoutDoneAt: NOW - 2 * HOUR_MS,
+        lockoutRestore: makeRestoreSnapshot(),
+      }),
+      authUser: { disabled: true, customClaims: null },
+    });
+    await callResume(env.handler);
+    expect(env.db.snapshot(REQUEST_PATH).data().lockoutDoneAt).toBe(NOW - 2 * HOUR_MS);
+    const ref = env.db.collection("accountDeletionRequests").doc(UID);
+    await expect(env.executor(ref)).resolves.toBe(EXEC_OUTCOMES.DRAINED);
   });
 
   test("開關開、步驟 ③：續跑成功但不可取消，取消回 CANCEL_TOO_LATE", async () => {
@@ -2652,6 +2701,39 @@ describe("account-deletion-execute 補還原重試（A6）", () => {
     const again = await makeTick(env)();
     expect(again.restore).toEqual({});
     expect(env.auth.updateUser.mock.calls.length).toBe(calls);
+  });
+
+  // 顧問 §3.1903：總開關關閉時補還原仍要跑；其他推進一律不跑
+  test("總開關關閉：restorePending 案件仍被還原，其他案件不推進、不交執行器", async () => {
+    const env = raceEnv();
+    await raceWithFailedLateRestore(env);
+    expect(env.db.snapshot(REQUEST_PATH).data().restorePending).toBe(true);
+    const otherPath = "accountDeletionRequests/U_other_exec";
+    env.db.setByPath(otherPath, makeRecord({ execCursor: "step2_wait", lockoutDoneAt: env.clock.now - 2 * HOUR_MS }));
+    const otherBefore = env.db.snapshot(otherPath).data();
+    env.db.setByPath(CONFIG_PATH, { enabled: false });
+    env.clock.now += 15 * MINUTE_MS;
+
+    const executor = jest.fn(env.executor);
+    executor.retryRestorePending = env.executor.retryRestorePending;
+    const tick = createAccountDeletionTickHandler({
+      db: env.db,
+      FieldPath: { documentId: () => "__name__" },
+      logger: env.logger,
+      now: () => env.clock.now,
+      executeOne: executor,
+      loadTable: () => loadLocationTable(),
+      collectSnapshot: async () => ({ counts: {} }),
+    });
+    const summary = await tick();
+
+    expect(summary).toEqual({ skipped: "disabled", restore: { restored: 1 } });
+    expect(executor).not.toHaveBeenCalled();
+    const data = env.db.snapshot(REQUEST_PATH).data();
+    expect(data.restorePending).toBeUndefined();
+    expect(data.state).toBe("withdrawn");
+    expect(env.auth.users.get(UID)).toEqual({ disabled: false, customClaims: { role: "coach" } });
+    expect(env.db.snapshot(otherPath).data()).toEqual(otherBefore);
   });
 
   test(`重試連續失敗 ${RESTORE_MAX_FAILS} 次標 restoreStuck；之後仍每輪重試，成功就全部清掉`, async () => {

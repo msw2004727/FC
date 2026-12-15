@@ -685,6 +685,49 @@ describe("刪除帳號本人 Callable", () => {
     expect(stored.summaryTableVersion).toBeUndefined();
     expect(stored.submitStamps).toEqual([NOW - 10 * HOUR_MS, NOW]);
     expect(stored.seed).toBe(SEED);
+    for (const key of ["restorePending", "restorePendingSnapshot", "restoreFailCount", "restoreStuck"]) {
+      expect(Object.prototype.hasOwnProperty.call(stored, key)).toBe(false);
+    }
+  });
+
+  // 顧問 §3.1903：重送申請整份覆寫時，未完成的補還原（restorePending）四欄要帶進新文件
+  test("撤回後再送：舊文件 restorePending 為 true 時保留四個補還原欄位", async () => {
+    const pendingSnapshot = {
+      version: 1,
+      capturedAt: NOW - DAY_MS,
+      authExists: true,
+      disabled: false,
+      customClaims: { role: "coach" },
+      grantsExists: false,
+      grantsData: null,
+    };
+    const h = makeHarness({
+      data: {
+        [`accountDeletionRequests/${UID}`]: {
+          ...makeRecord({ state: "withdrawn", withdrawnBy: "owner", requestedAt: NOW - 20 * HOUR_MS }),
+          caseId: "DR-1115-2222",
+          submitStamps: [],
+          restorePending: true,
+          restorePendingSnapshot: pendingSnapshot,
+          restoreFailCount: 3,
+          restoreStuck: true,
+        },
+      },
+    });
+    const r = await call(h, requestWith(UID, {
+      action: "submit",
+      confirm: true,
+      noticeVersion: "v1-20261215",
+    }));
+    expect(r.error).toBeNull();
+    expect(r.result.created).toBe(true);
+    const stored = h.db.store.get(`accountDeletionRequests/${UID}`);
+    expect(stored.state).toBe("cooling_off");
+    expect(stored.caseId).not.toBe("DR-1115-2222");
+    expect(stored.restorePending).toBe(true);
+    expect(stored.restorePendingSnapshot).toEqual(pendingSnapshot);
+    expect(stored.restoreFailCount).toBe(3);
+    expect(stored.restoreStuck).toBe(true);
   });
 
   test("撤回：可撤回狀態、執行中不可撤回、無文件與已撤回不寫", async () => {

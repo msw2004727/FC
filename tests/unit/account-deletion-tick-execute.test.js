@@ -76,6 +76,8 @@ class FakeTickDb {
           // §3.1805：executing 改單獨以 == 查詢
           if (field === "state" && op === "==") {
             db.equalityQuery = { field, op, value };
+            // A2 甲案（§3.1903）：各狀態分開以 == 查詢，記下每一次
+            db.equalityQueries = [...(db.equalityQueries || []), value];
             query.states = [value];
           }
           return query;
@@ -178,8 +180,15 @@ describe("account-deletion-tick executing", () => {
       "awaiting_confirmation",
       "executing",
     ]);
-    expect(db.equalityQuery).toEqual({ field: "state", op: "==", value: "executing" });
-    expect(db.lastQuery.value).not.toContain("executing");
+    // A2 甲案（§3.1903）：各狀態分開查，執行中第一個；不再用 in 查詢
+    expect(db.equalityQueries).toEqual([
+      "executing",
+      "cooling_off",
+      "pending_duties",
+      "awaiting_confirmation",
+      "manual_review",
+    ]);
+    expect(db.lastQuery).toBeNull();
   });
 
   test("executing 紀錄呼叫 executeOne 並跳過原本 tick 邏輯", async () => {
@@ -273,7 +282,7 @@ describe("account-deletion-tick executing", () => {
 
     const summary = await handler();
 
-    expect(summary).toEqual({ skipped: "disabled" });
+    expect(summary).toEqual({ skipped: "disabled", restore: {} });
     expect(executeOne).not.toHaveBeenCalled();
   });
 
@@ -310,7 +319,7 @@ describe("account-deletion-tick executing", () => {
 
     const summary = await handler();
 
-    expect(db.lastQuery.value).toContain("manual_review");
+    expect(db.equalityQueries).toContain("manual_review");
     expect(summary.scanned).toBe(1);
     expect(summary.manual).toBe(1);
     expect(summary.advanced).toBe(0);

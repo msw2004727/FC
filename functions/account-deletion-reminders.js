@@ -37,6 +37,11 @@ const OWNER_DUTY_MANUAL_COPY = Object.freeze({
   title: "刪除帳號申請轉需人工",
   body: "案號 {caseId}，狀態：需人工（職務逾期）。請到後台「刪除帳號申請」處理。",
 });
+// A2 甲案（顧問 §3.1903）：排程查詢撞上限時，併進當天第一封每日站長提醒；當天沒有提醒可併時另寄一封只有這一行的信
+const TICK_LIMIT_COPY = Object.freeze({
+  title: "刪除帳號排程提醒",
+  line: "排程查詢已達上限（狀態：{states}），部分案件可能延後處理。",
+});
 
 const SELF_NOTICES = Object.freeze({
   duty_manual: Object.freeze({
@@ -165,7 +170,38 @@ function isOwnerAlertDue(data, record, nowMs) {
   return data.ownerReminderKey !== ownerReminderKey(data.caseId, nowMs);
 }
 
-function buildOwnerReminder({ caseId, record, nowMs, FieldValue }) {
+function buildTickLimitLine(stateLabels) {
+  const labels = Array.isArray(stateLabels) ? stateLabels.filter((label) => typeof label === "string") : [];
+  return TICK_LIMIT_COPY.line.replace("{states}", labels.join("、"));
+}
+
+function buildOwnerTickLimitNotice({ line, nowMs, FieldValue }) {
+  if (typeof line !== "string" || line.length === 0) {
+    throw new TypeError("buildOwnerTickLimitNotice: invalid line");
+  }
+  if (!Number.isSafeInteger(nowMs) || nowMs < 0) {
+    throw new TypeError("buildOwnerTickLimitNotice: invalid nowMs");
+  }
+  if (!FieldValue || typeof FieldValue.serverTimestamp !== "function") {
+    throw new TypeError("buildOwnerTickLimitNotice: missing FieldValue.serverTimestamp");
+  }
+  const inboxId = `acctdel_tickLimit_${taipeiDayKey(nowMs)}`;
+  const doc = buildInboxMessageDoc({
+    id: inboxId,
+    title: TICK_LIMIT_COPY.title,
+    body: line,
+    type: "system",
+    typeName: "系統",
+    time: formatTaipeiDateTime(nowMs),
+    senderName: "系統",
+    fromUid: "system",
+    actionStatus: null,
+    meta: null,
+  }, { createdAt: FieldValue.serverTimestamp() });
+  return { inboxId, doc };
+}
+
+function buildOwnerReminder({ caseId, record, nowMs, FieldValue, extraLine }) {
   if (typeof caseId !== "string" || !CASE_ID_RE.test(caseId)) {
     throw new TypeError("buildOwnerReminder: invalid caseId");
   }
@@ -186,10 +222,11 @@ function buildOwnerReminder({ caseId, record, nowMs, FieldValue }) {
   const stateLabel = ownerStateLabel(record);
   // 每信只帶案號、第幾天、狀態；不得含被刪者 uid 或名字
   const title = OWNER_REMINDER_COPY.title;
-  const body = OWNER_REMINDER_COPY.body
+  let body = OWNER_REMINDER_COPY.body
     .replace("{caseId}", caseId)
     .replace("{dayN}", String(dayN))
     .replace("{state}", stateLabel);
+  if (typeof extraLine === "string" && extraLine.length > 0) body = `${body}\n${extraLine}`;
   const doc = buildInboxMessageDoc({
     id: inboxId,
     title,
@@ -273,6 +310,9 @@ module.exports = {
   ALERT_LOG_MESSAGES,
   OWNER_REMINDER_COPY,
   OWNER_DUTY_MANUAL_COPY,
+  TICK_LIMIT_COPY,
+  buildTickLimitLine,
+  buildOwnerTickLimitNotice,
   computeDayN,
   ownerStateLabel,
   planOwnerAlertKinds,

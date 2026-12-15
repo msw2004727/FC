@@ -7,6 +7,7 @@
 
 const {
   ACCOUNT_DELETION_REQUESTS,
+  ACCOUNT_DELETION_CONFIG_COLLECTION,
   CASE_ID_RE,
   readAccountDeletionEnabled,
 } = require("./account-deletion-config");
@@ -27,6 +28,18 @@ const TICK_STATES = Object.freeze(["cooling_off", "pending_duties", "awaiting_co
 // manual_review 只為提醒而查，不走 transition、不交執行器（只能站長續跑的規則不變）
 const TICK_QUERY_STATES = Object.freeze([...TICK_STATES, "manual_review"]);
 const TICK_BATCH_LIMIT = 200;
+// A2 甲案（顧問 §3.1903）：各狀態分開以單欄位等值查詢（自動索引），每個狀態各自 200 筆、互不排擠；
+// manual_review 只給第二輪提醒用，不佔推進名額。順序：執行中先推進
+const TICK_SCAN_ORDER = Object.freeze(["executing", "cooling_off", "pending_duties", "awaiting_confirmation", "manual_review"]);
+const TICK_LIMIT_STATE_LABELS = Object.freeze({
+  executing: "執行中",
+  cooling_off: "冷靜期",
+  pending_duties: "待處理職務",
+  awaiting_confirmation: "待站長確認",
+  manual_review: "需人工",
+});
+// 撞上限紀錄：accountDeletionConfig/tickHealth（只有 Functions 寫，Rules 不開放前端）
+const TICK_HEALTH_DOC = "tickHealth";
 // A6（顧問 §3.1856）：每輪重試補還原的上限（restorePending 單欄位等值查詢，不需新索引）
 const RESTORE_RETRY_LIMIT = 50;
 const CP_DATABASE_ID = "asia-main";
@@ -56,6 +69,9 @@ function loadModules() {
     buildOwnerReminder: reminders.buildOwnerReminder,
     readOwnerUids: reminders.readOwnerUids,
     ALERT_LOG_MESSAGES: reminders.ALERT_LOG_MESSAGES,
+    buildTickLimitLine: reminders.buildTickLimitLine,
+    buildOwnerTickLimitNotice: reminders.buildOwnerTickLimitNotice,
+    taipeiDayKey: require("./notification-fields").taipeiDayKey,
   };
   return lazyModules;
 }
@@ -109,39 +125,89 @@ function createAccountDeletionTickHandler(deps = {}) {
     return executeOne;
   };
 
+  // A6：撤回後補還原失敗的申請（restorePending）每輪重試；執行器由接線端注入、沒有重試方法時不查。
+  // 顧問 §3.1903：總開關關閉時也要跑（關閉只停推進，不停把帳號還給使用者）
+  async function runRestoreRetries(requests) {
+    const restore = {};
+    const executor = getExecuteOne();
+    if (typeof executor.retryRestorePending !== "function") return restore;
+    let pendingDocs = [];
+    try {
+      const pendingSnap = await requests
+        .where("restorePending", "==", true)
+        .limit(RESTORE_RETRY_LIMIT)
+        .get();
+      pendingDocs = pendingSnap && Array.isArray(pendingSnap.docs) ? pendingSnap.docs : [];
+    } catch (error) {
+      restore.query_failed = 1;
+      logger.error("[accountDeletionTick] restore pending query failed", {
+        code: error && error.code !== undefined ? error.code : null,
+      });
+    }
+    for (const doc of pendingDocs) {
+      let result;
+      try {
+        result = await executor.retryRestorePending(doc.ref);
+      } catch (error) {
+        result = "failed";
+        logger.error("[accountDeletionTick] restore retry failed", {
+          code: error && error.code !== undefined ? error.code : null,
+        });
+      }
+      restore[result] = (restore[result] || 0) + 1;
+    }
+    return restore;
+  }
+
   return async function handle() {
+    const requests = db.collection(ACCOUNT_DELETION_REQUESTS);
     const enabled = await readAccountDeletionEnabled(db);
     if (enabled !== true) {
-      logger.info("[accountDeletionTick] disabled");
-      return { skipped: "disabled" };
+      const restore = await runRestoreRetries(requests);
+      logger.info("[accountDeletionTick] disabled", { restore });
+      return { skipped: "disabled", restore };
     }
 
     const mods = loadModules();
-    // §3.1805：executing 單獨查詢，保證執行中案件每輪都撿得到；其他狀態維持原查詢（單欄位條件，不需新索引）
-    const requests = db.collection(ACCOUNT_DELETION_REQUESTS);
-    const executingSnap = await requests
-      .where("state", "==", "executing")
-      .limit(TICK_BATCH_LIMIT)
-      .get();
-    const otherSnap = await requests
-      .where("state", "in", TICK_QUERY_STATES.filter((state) => state !== "executing"))
-      .limit(TICK_BATCH_LIMIT)
-      .get();
-    const executingDocs = executingSnap && Array.isArray(executingSnap.docs) ? executingSnap.docs : [];
-    const otherDocs = otherSnap && Array.isArray(otherSnap.docs) ? otherSnap.docs : [];
-    if (executingDocs.length >= TICK_BATCH_LIMIT || otherDocs.length >= TICK_BATCH_LIMIT) {
-      logger.warn("[accountDeletionTick] query limit reached", {
-        executing: executingDocs.length,
-        others: otherDocs.length,
-      });
+    // §3.1805／A2 甲案（§3.1903）：各狀態分開查，每個狀態各自上限，不需新索引
+    const counts = {};
+    const limitHitStates = [];
+    const docsByState = {};
+    for (const state of TICK_SCAN_ORDER) {
+      const snap = await requests
+        .where("state", "==", state)
+        .limit(TICK_BATCH_LIMIT)
+        .get();
+      docsByState[state] = snap && Array.isArray(snap.docs) ? snap.docs : [];
+      counts[state] = docsByState[state].length;
+      if (counts[state] >= TICK_BATCH_LIMIT) limitHitStates.push(state);
     }
-    const docs = executingDocs.concat(otherDocs);
+    let limitLine = null;
+    let limitNoticeKey = null;
+    const healthRef = db.collection(ACCOUNT_DELETION_CONFIG_COLLECTION).doc(TICK_HEALTH_DOC);
+    if (limitHitStates.length > 0) {
+      logger.warn("[accountDeletionTick] query limit reached", { counts, limitHit: limitHitStates });
+      const limitHitDay = mods.taipeiDayKey(Number(now()));
+      limitNoticeKey = `tickLimit_${limitHitDay}`;
+      limitLine = mods.buildTickLimitLine(limitHitStates.map((state) => TICK_LIMIT_STATE_LABELS[state]));
+      try {
+        await healthRef.set({ limitHitDay, limitHitStates, counts }, { merge: true });
+      } catch (error) {
+        logger.error("[accountDeletionTick] tick health write failed", {
+          code: error && error.code !== undefined ? error.code : null,
+        });
+      }
+    }
+    // 第一輪只推進；manual_review 只進第二輪提醒
+    const docs = TICK_SCAN_ORDER.filter((state) => state !== "manual_review")
+      .reduce((acc, state) => acc.concat(docsByState[state]), []);
+    const reminderDocs = docs.concat(docsByState.manual_review);
     const table = loadTable();
     const allEntries = table && Array.isArray(table.entries) ? table.entries : [];
     const dutyEntries = allEntries.filter((entry) => entry.action === "blocking_duty");
     const dutyTable = { ...table, entries: dutyEntries };
 
-    const scanned = docs.length;
+    const scanned = reminderDocs.length;
     let advanced = 0;
     let unchanged = 0;
     let rejected = 0;
@@ -149,6 +215,13 @@ function createAccountDeletionTickHandler(deps = {}) {
     let invalid = 0;
     let failed = 0;
     let manual = 0;
+    for (const doc of docsByState.manual_review) {
+      const data = typeof doc.data === "function" ? (doc.data() || {}) : {};
+      const record = {};
+      for (const key of mods.RECORD_KEYS) record[key] = data[key];
+      if (mods.validateRecord(record) !== null) invalid += 1;
+      else manual += 1;
+    }
     const outcomes = {};
     const execution = {};
     const reminders = {};
@@ -160,11 +233,6 @@ function createAccountDeletionTickHandler(deps = {}) {
       for (const key of mods.RECORD_KEYS) record[key] = data[key];
       if (mods.validateRecord(record) !== null) {
         invalid += 1;
-        continue;
-      }
-
-      if (record.state === "manual_review") {
-        manual += 1;
         continue;
       }
 
@@ -292,7 +360,16 @@ function createAccountDeletionTickHandler(deps = {}) {
       let ownerAllowlistResolved = false;
       let ownerAllowlist = null;
       let ownerUnavailableLogged = false;
-      for (const doc of docs) {
+      // A2：本輪撞上限時，上限提醒一天只併一次（tickHealth.limitNoticeKey）
+      let limitNoticePending = limitLine !== null;
+      const resolveOwnerAllowlist = async () => {
+        if (!ownerAllowlistResolved) {
+          ownerAllowlist = await mods.readOwnerUids(getCpDb());
+          ownerAllowlistResolved = true;
+        }
+        return ownerAllowlist;
+      };
+      for (const doc of reminderDocs) {
         const data = typeof doc.data === "function" ? (doc.data() || {}) : {};
         const record = {};
         for (const key of mods.RECORD_KEYS) record[key] = data[key];
@@ -423,6 +500,8 @@ function createAccountDeletionTickHandler(deps = {}) {
             if (!freshSnap || freshSnap.exists !== true) return { kinds: [] };
             const freshData = freshSnap.data() || {};
             if (freshData.caseId !== data.caseId) return { kinds: [] };
+            // 讀取要排在寫入之前：上限提醒待併時先讀 tickHealth
+            const healthSnap = limitNoticePending ? await tx.get(healthRef) : null;
             const freshRecord = {};
             for (const key of mods.RECORD_KEYS) freshRecord[key] = freshData[key];
             if (mods.validateRecord(freshRecord) !== null) return { kinds: [] };
@@ -431,12 +510,18 @@ function createAccountDeletionTickHandler(deps = {}) {
             if (freshData.ownerReminderKey === mods.ownerReminderKey(freshData.caseId, nowMs)) {
               return { kinds: [] };
             }
+            const healthData = healthSnap && healthSnap.exists === true ? (healthSnap.data() || {}) : {};
+            const withLimit = limitNoticePending && healthData.limitNoticeKey !== limitNoticeKey;
             const reminder = mods.buildOwnerReminder({
               caseId: freshData.caseId,
               record: freshRecord,
               nowMs,
               FieldValue,
+              extraLine: withLimit ? limitLine : undefined,
             });
+            if (withLimit) {
+              tx.set(healthRef, { limitNoticeKey, limitNoticeAt: nowMs }, { merge: true });
+            }
             for (const ownerUid of ownerAllowlist) {
               tx.set(
                 db.collection("users").doc(ownerUid).collection("inbox").doc(reminder.inboxId),
@@ -447,8 +532,9 @@ function createAccountDeletionTickHandler(deps = {}) {
               ownerReminderKey: mods.ownerReminderKey(freshData.caseId, nowMs),
               ownerReminderAt: nowMs,
             });
-            return { kinds };
+            return { kinds, limitHandled: limitNoticePending };
           });
+          if (sentResult && sentResult.limitHandled === true) limitNoticePending = false;
           if (sentResult && Array.isArray(sentResult.kinds) && sentResult.kinds.length > 0) {
             for (const kind of sentResult.kinds) {
               logger.error(mods.ALERT_LOG_MESSAGES[kind], { caseId: data.caseId });
@@ -464,38 +550,47 @@ function createAccountDeletionTickHandler(deps = {}) {
           });
         }
       }
+
+      // A2：本輪撞上限、但沒有每日提醒可併 → 另寄一封只有上限這一行的站長信（一天一封）
+      if (limitNoticePending && hasCpDb) {
+        const allowlist = await resolveOwnerAllowlist();
+        if (allowlist === null) {
+          if (!ownerUnavailableLogged) {
+            ownerUnavailableLogged = true;
+            logger.error("[accountDeletionTick] owner allowlist unavailable");
+          }
+          reminders.owner_skipped = (reminders.owner_skipped || 0) + 1;
+        } else {
+          try {
+            const nowMs = Number(now());
+            const sent = await db.runTransaction(async (tx) => {
+              const healthSnap = await tx.get(healthRef);
+              const healthData = healthSnap && healthSnap.exists === true ? (healthSnap.data() || {}) : {};
+              if (healthData.limitNoticeKey === limitNoticeKey) return false;
+              const notice = mods.buildOwnerTickLimitNotice({ line: limitLine, nowMs, FieldValue });
+              for (const ownerUid of allowlist) {
+                tx.set(
+                  db.collection("users").doc(ownerUid).collection("inbox").doc(notice.inboxId),
+                  notice.doc
+                );
+              }
+              tx.set(healthRef, { limitNoticeKey, limitNoticeAt: nowMs }, { merge: true });
+              return true;
+            });
+            if (sent === true) reminders.tick_limit = (reminders.tick_limit || 0) + 1;
+          } catch (error) {
+            reminders.failed = (reminders.failed || 0) + 1;
+            logger.error("[accountDeletionTick] reminder failed", {
+              caseId: null,
+              kind: "tick_limit",
+              code: error && error.code !== undefined ? error.code : null,
+            });
+          }
+        }
+      }
     }
 
-    // A6：撤回後補還原失敗的申請（restorePending）每輪重試；執行器由接線端注入、沒有重試方法時不查
-    const restore = {};
-    const executor = getExecuteOne();
-    if (typeof executor.retryRestorePending === "function") {
-      let pendingDocs = [];
-      try {
-        const pendingSnap = await requests
-          .where("restorePending", "==", true)
-          .limit(RESTORE_RETRY_LIMIT)
-          .get();
-        pendingDocs = pendingSnap && Array.isArray(pendingSnap.docs) ? pendingSnap.docs : [];
-      } catch (error) {
-        restore.query_failed = 1;
-        logger.error("[accountDeletionTick] restore pending query failed", {
-          code: error && error.code !== undefined ? error.code : null,
-        });
-      }
-      for (const doc of pendingDocs) {
-        let result;
-        try {
-          result = await executor.retryRestorePending(doc.ref);
-        } catch (error) {
-          result = "failed";
-          logger.error("[accountDeletionTick] restore retry failed", {
-            code: error && error.code !== undefined ? error.code : null,
-          });
-        }
-        restore[result] = (restore[result] || 0) + 1;
-      }
-    }
+    const restore = await runRestoreRetries(requests);
 
     const summary = { scanned, advanced, unchanged, rejected, raced, invalid, failed, manual, outcomes, execution, reminders, restore };
     logger.info("[accountDeletionTick] run", summary);

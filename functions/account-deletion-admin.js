@@ -76,6 +76,8 @@ const CANCEL_REASON_LABELS = Object.freeze({
 const CANCEL_LEASE_GRACE_MS = 10 * 60 * 1000;
 // A9：轉人工交易沒寫成功、又讀不到實際狀態時的回傳值
 const STATE_UNKNOWN = "state_unknown";
+// §3.1903：這些轉人工原因代表帳號可能解鎖過又鎖回，續跑步驟 ② 要重新等滿
+const RELOCK_REWAIT_REASONS = Object.freeze(["cancel_interrupted", "restore_failed", "cancel_commit_failed"]);
 
 // 卡 H（顧問 §3.1774）：後台申請清單
 const LIST_LIMIT = 200;
@@ -716,7 +718,6 @@ function createAccountDeletionAdminHandler(deps = {}) {
 
       if (!commitOk) {
         return await failToManual("cancel_commit_failed");
-
       }
 
       await finishSuccess({ releaseStatsHold: true });
@@ -800,6 +801,13 @@ function createAccountDeletionAdminHandler(deps = {}) {
         updates.manualLocation = FieldValue.delete();
         updates.leaseUntil = FieldValue.delete();
         updates.leaseHolder = FieldValue.delete();
+        // 顧問 §3.1903：取消失敗／中斷過的案件帳號可能解鎖過又鎖回（或鎖回不確定），續跑在步驟 ② 時從現在重新等滿 65 分鐘。
+        // 放在續跑而不是鎖回當下：續跑一定晚於任何鎖回（含站長人工鎖回），從這裡起算的等待只會更長。
+        if (cursor === mods.EXEC_CURSORS.STEP2_WAIT
+          && (RELOCK_REWAIT_REASONS.includes(fresh.cancelBlockedReason) || fresh.lockUncertain === true)) {
+          updates.lockoutDoneAt = nowMs;
+          updates.drainedAt = FieldValue.delete();
+        }
         tx.update(reqRef, updates);
         return { ok: true, cursor };
       });

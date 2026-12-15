@@ -298,10 +298,14 @@ function createAccountDeletionExecutor(deps = {}) {
   }
 
   // A1：站長取消中斷 → 交易 A 已轉需人工並取得租約；這裡重新鎖定帳號，鎖不回就加寫 lockUncertain
-  async function relockAfterCancelInterrupted(ref, nowMs, caseId, myLease) {
-    const lockout = await performLockout(ref.id);
-    const relocked = lockout.ok === true;
-    logger.error("[accountDeletionExecute] cancel interrupted", { caseId, relocked });
+  // skipRelock：步驟 ① 沒有快照（沒有任何可還原的東西被還原過）→ 不鎖定，只轉人工並釋放租約
+  async function relockAfterCancelInterrupted(ref, nowMs, caseId, myLease, { skipRelock = false } = {}) {
+    let relocked = true;
+    if (!skipRelock) {
+      const lockout = await performLockout(ref.id);
+      relocked = lockout.ok === true;
+    }
+    logger.error("[accountDeletionExecute] cancel interrupted", { caseId, relocked, skipRelock });
     try {
       await db.runTransaction(async (tx) => {
         const snap = await tx.get(ref);
@@ -573,7 +577,9 @@ function createAccountDeletionExecutor(deps = {}) {
             updates.leaseUntil = leaseUntil;
             updates.leaseHolder = FieldValue.delete();
             tx.update(ref, updates);
-            return { cancelInterrupted: true, caseId: docCaseId, leaseUntil };
+            // 顧問 §3.1903 P1：步驟 ① 且沒有快照 → 中斷的取消什麼都沒還原過，不得在這裡做鎖定（等同越權跑步驟 ①）
+            const skipRelock = cursor === EXEC_CURSORS.STEP1_LOCKOUT && data.lockoutRestore === undefined;
+            return { cancelInterrupted: true, caseId: docCaseId, leaseUntil, skipRelock };
           }
 
           if (cursor === EXEC_CURSORS.STEP3_READY) {
@@ -634,7 +640,8 @@ function createAccountDeletionExecutor(deps = {}) {
       }
 
       if (txAResult && txAResult.cancelInterrupted === true) {
-        return await relockAfterCancelInterrupted(ref, nowMs, caseId, txAResult.leaseUntil);
+        return await relockAfterCancelInterrupted(ref, nowMs, caseId, txAResult.leaseUntil,
+          { skipRelock: txAResult.skipRelock === true });
       }
 
       if (txAResult && txAResult.checkDrain === true) {

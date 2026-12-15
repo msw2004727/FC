@@ -234,7 +234,7 @@ describe("刪除帳號排程推進", () => {
     const h = makeHarness({ enabled: false });
     const r = await run(h);
     expect(r.error).toBeNull();
-    expect(r.result).toEqual({ skipped: "disabled" });
+    expect(r.result).toEqual({ skipped: "disabled", restore: {} });
     expect(h.db.transactionCount).toBe(0);
     expect(h.logger.records.some((rec) => rec.message === "[accountDeletionTick] disabled")).toBe(true);
   });
@@ -460,12 +460,13 @@ describe("刪除帳號排程推進", () => {
     expect(h.collectSnapshot).not.toHaveBeenCalled();
     expect(r.result.execution).toEqual({ waiting: 1 });
     expect(r.result.advanced).toBe(0);
-    // §3.1805：executing 單獨查詢，其他狀態維持 in 查詢
+    // §3.1805／A2 甲案（§3.1903）：各狀態分開以單欄位 == 查詢，各自上限 200
     const queries = h.db.calls.filter((call) => call.type === "query_get" && call.collection === "accountDeletionRequests");
-    expect(queries.map((query) => query.wheres)).toEqual([
-      [{ field: "state", op: "==", value: "executing" }],
-      [{ field: "state", op: "in", value: ["cooling_off", "pending_duties", "awaiting_confirmation", "manual_review"] }],
-    ]);
+    expect(queries.map((query) => query.wheres)).toEqual(
+      ["executing", "cooling_off", "pending_duties", "awaiting_confirmation", "manual_review"]
+        .map((state) => [{ field: "state", op: "==", value: state }]),
+    );
+    expect(queries.every((query) => query.limit === 200)).toBe(true);
   });
 
   test("選項正確且凍結，缺依賴丟 TypeError", () => {

@@ -378,9 +378,18 @@ test("§3.1805：open 狀態超過 200 筆時 executing 仍撿得到，並記上
   expect(executeOne).toHaveBeenCalledTimes(1);
   expect(summary.scanned).toBe(201);
   const limitLogs = logs.filter(([, message]) => message === "[accountDeletionTick] query limit reached");
-  expect(limitLogs).toEqual([["warn", "[accountDeletionTick] query limit reached", { executing: 1, others: 200 }]]);
+  expect(limitLogs).toEqual([["warn", "[accountDeletionTick] query limit reached", {
+    counts: { executing: 1, cooling_off: 200, pending_duties: 0, awaiting_confirmation: 0, manual_review: 0 },
+    limitHit: ["cooling_off"],
+  }]]);
   expect(JSON.stringify(logs)).not.toContain("A_cool_");
   expect(JSON.stringify(logs)).not.toContain("Z_exec_");
+  // A2 甲案（§3.1903）：撞上限記在 accountDeletionConfig/tickHealth
+  expect(db.dump()["accountDeletionConfig/tickHealth"]).toEqual({
+    limitHitDay: taipeiDayKey(NOW),
+    limitHitStates: ["cooling_off"],
+    counts: { executing: 1, cooling_off: 200, pending_duties: 0, awaiting_confirmation: 0, manual_review: 0 },
+  });
 });
 
 test("§3.1805：executing 打滿 200 上限時記 WARNING；都未打滿時不記", async () => {
@@ -392,11 +401,101 @@ test("§3.1805：executing 打滿 200 上限時記 WARNING；都未打滿時不�
   await handler();
   expect(executeOne).toHaveBeenCalledTimes(200);
   const limitLogs = logs.filter(([, message]) => message === "[accountDeletionTick] query limit reached");
-  expect(limitLogs).toEqual([["warn", "[accountDeletionTick] query limit reached", { executing: 200, others: 3 }]]);
+  expect(limitLogs).toEqual([["warn", "[accountDeletionTick] query limit reached", {
+    counts: { executing: 200, cooling_off: 3, pending_duties: 0, awaiting_confirmation: 0, manual_review: 0 },
+    limitHit: ["executing"],
+  }]]);
 
   const db2 = makeManyRequestsDb(3, 2);
   const { logs: logs2, logger: logger2 } = makeLogger();
   const handler2 = createAccountDeletionTickHandler(baseDeps(db2, logger2, { executeOne: jest.fn(async () => "waiting") }));
   await handler2();
   expect(logs2.filter(([, message]) => message === "[accountDeletionTick] query limit reached")).toEqual([]);
+  expect(db2.dump()["accountDeletionConfig/tickHealth"]).toBeUndefined();
+});
+
+// A2 甲案（顧問 §3.1903）：manual_review 不佔推進名額；撞上限併進每日站長提醒，沒有提醒可併時另寄一封
+describe("A2 甲案：各狀態分查與上限提醒", () => {
+  function addDocs(initial, count, prefix, fields) {
+    for (let i = 0; i < count; i += 1) {
+      const key = String(i).padStart(4, "0");
+      initial[`${ACCOUNT_DELETION_REQUESTS}/${prefix}_${key}`] = { caseId: `DR-1115-M${key}`, ...fields };
+    }
+  }
+
+  test("manual_review 打滿 200 筆時，冷靜期案件仍被推進判斷", async () => {
+    const initial = { "accountDeletionConfig/runtime": { enabled: true } };
+    addDocs(initial, 205, "A_manual", makeRecord({ state: "manual_review", manualFrom: "executing", executionStartedAt: NOW - 1000, summaryHash: "a".repeat(64), summaryIssuedAt: NOW - 2000 }));
+    initial[`${ACCOUNT_DELETION_REQUESTS}/Z_cool_0001`] = { caseId: "DR-1115-CZZZ", ...makeRecord({ state: "cooling_off", requestedAt: NOW }) };
+    const db = createFakeFirestore(initial);
+    const { logger } = makeLogger();
+    const handler = createAccountDeletionTickHandler(baseDeps(db, logger, { executeOne: jest.fn(async () => "waiting") }));
+
+    const summary = await handler();
+    expect(summary.manual).toBe(200);
+    expect(summary.unchanged).toBe(1);
+    expect(summary.scanned).toBe(201);
+  });
+
+  test("撞上限且當天有每日提醒：上限那一行併進提醒，不另寄；同一天第二輪不再併、不另寄", async () => {
+    const cp = createFakeFirestore({ "cpOwnerConfig/removal": { uids: [O1, O2] } });
+    const initial = {
+      "accountDeletionConfig/runtime": { enabled: true },
+      [`${ACCOUNT_DELETION_REQUESTS}/${UID}`]: makeExecutingFields(NOW - 24 * DAY_MS),
+    };
+    addDocs(initial, 200, "A_cool", makeRecord({ state: "cooling_off", requestedAt: NOW }));
+    const db = createFakeFirestore(initial);
+    const { logs, logger } = makeLogger();
+    const handler = createAccountDeletionTickHandler(baseDeps(db, logger, {
+      executeOne: jest.fn(async () => "waiting"),
+      cpDb: cp,
+    }));
+
+    const summary = await handler();
+    const dayKey = taipeiDayKey(NOW);
+    const dump = db.dump();
+    expect(summary.reminders.owner).toBe(1);
+    expect(summary.reminders.tick_limit).toBeUndefined();
+    for (const owner of [O1, O2]) {
+      expect(dump[ownerInboxPath(owner, dayKey)].body).toContain("排程查詢已達上限（狀態：冷靜期），部分案件可能延後處理。");
+      expect(dump[`users/${owner}/inbox/acctdel_tickLimit_${dayKey}`]).toBeUndefined();
+    }
+    expect(dump["accountDeletionConfig/tickHealth"]).toMatchObject({
+      limitHitDay: dayKey,
+      limitNoticeKey: `tickLimit_${dayKey}`,
+      limitNoticeAt: NOW,
+    });
+
+    const summary2 = await handler();
+    expect(summary2.reminders.tick_limit).toBeUndefined();
+    expect(db.dump()[`users/${O1}/inbox/acctdel_tickLimit_${dayKey}`]).toBeUndefined();
+    expectNoPiiInLogs(logs);
+  });
+
+  test("撞上限但當天沒有提醒可併：另寄一封只有上限那一行的站長信，一天一封", async () => {
+    const cp = createFakeFirestore({ "cpOwnerConfig/removal": { uids: [O1, O2] } });
+    const initial = { "accountDeletionConfig/runtime": { enabled: true } };
+    addDocs(initial, 200, "A_cool", makeRecord({ state: "cooling_off", requestedAt: NOW }));
+    const db = createFakeFirestore(initial);
+    const { logs, logger } = makeLogger();
+    const handler = createAccountDeletionTickHandler(baseDeps(db, logger, {
+      executeOne: jest.fn(async () => "waiting"),
+      cpDb: cp,
+    }));
+
+    const summary = await handler();
+    const dayKey = taipeiDayKey(NOW);
+    expect(summary.reminders.tick_limit).toBe(1);
+    expect(summary.reminders.owner).toBeUndefined();
+    for (const owner of [O1, O2]) {
+      const notice = db.dump()[`users/${owner}/inbox/acctdel_tickLimit_${dayKey}`];
+      expect(notice.title).toBe("刪除帳號排程提醒");
+      expect(notice.body).toBe("排程查詢已達上限（狀態：冷靜期），部分案件可能延後處理。");
+    }
+    expect(db.dump()["accountDeletionConfig/tickHealth"].limitNoticeKey).toBe(`tickLimit_${dayKey}`);
+
+    const summary2 = await handler();
+    expect(summary2.reminders.tick_limit).toBeUndefined();
+    expectNoPiiInLogs(logs);
+  });
 });

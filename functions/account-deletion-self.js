@@ -392,6 +392,12 @@ function createAccountDeletionSelfHandler(deps = {}) {
           submitStamps: [...rate.recent, nowMs],
           schemaVersion: 1,
         };
+        // 顧問 §3.1903：整份覆寫時保留未完成的補還原（restorePending），否則排程不再重試、帳號留在鎖定狀態
+        if (existingData && existingData.restorePending === true) {
+          for (const key of ["restorePending", "restorePendingSnapshot", "restoreFailCount", "restoreStuck"]) {
+            if (existingData[key] !== undefined) newData[key] = existingData[key];
+          }
+        }
         tx.set(reqRef, newData);
         tx.set(dailyRef, { count: FieldValue.increment(1) }, { merge: true });
         return { created: true, case: caseView(newRecord, newData), caseId };
