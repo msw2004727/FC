@@ -398,6 +398,27 @@ describe("account-deletion-duty-handlers", () => {
     expect(Object.keys(dump).filter((key) => key.includes("/inbox/"))).toHaveLength(0);
   });
 
+  test("主辦移交交易內讀候選人：刪除申請中與執行中都跳過，移交給下一位（§3.1809 第 4 項）", async () => {
+    const db = createFakeFirestore({
+      "events/e1": {
+        creatorUid: UID,
+        status: "open",
+        title: "活動一",
+        date: "2026/12/20",
+        delegateUids: [D1, D2, D3],
+      },
+      [`users/${D1}`]: { displayName: "Pending", accountDeletionPending: true },
+      [`users/${D2}`]: { displayName: "Executing", accountDeletionExecuting: true },
+      [`users/${D3}`]: { displayName: "Ok" },
+    });
+    const { deps } = makeDeps(db);
+    const result = await createDutyHandler(deps)(makeCtx());
+    expect(result.done).toBe(true);
+    const event = db.dump()["events/e1"];
+    expect(event.creatorUid).toBe(D3);
+    expect(event.creator).toBe("Ok");
+  });
+
   test("沒有委託人：取消活動並通知已報名者；重跑不重發；超額轉需人工", async () => {
     const db = createFakeFirestore({
       "events/e2": {
