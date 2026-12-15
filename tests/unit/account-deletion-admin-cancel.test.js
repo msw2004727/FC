@@ -2572,3 +2572,139 @@ describe("account-deletion-admin cancel：還原後中斷（A1）", () => {
     expect(env.db.snapshot(USER_PATH).data()).toEqual({ displayName: "Alice" });
   });
 });
+// A6（顧問 §3.1856）：撤回與執行器賽跑後的補還原失敗 → restorePending，排程每輪重試；連續失敗標 restoreStuck
+describe("account-deletion-execute 補還原重試（A6）", () => {
+  const { RESTORE_MAX_FAILS } = require("../../functions/account-deletion-execute");
+
+  function makeTick(env) {
+    return createAccountDeletionTickHandler({
+      db: env.db,
+      FieldPath: { documentId: () => "__name__" },
+      logger: env.logger,
+      now: () => env.clock.now,
+      executeOne: env.executor,
+      loadTable: () => loadLocationTable(),
+      collectSnapshot: async () => ({ counts: {} }),
+    });
+  }
+
+  // 執行器步驟 ① 做到一半時站長取消成功；執行器之後的補還原在 setCustomUserClaims 失敗
+  async function raceWithFailedLateRestore(env) {
+    const ref = env.db.collection("accountDeletionRequests").doc(UID);
+    let cancelResult = null;
+    env.auth.updateUser.mockImplementationOnce(async () => {
+      env.clock.now += 16 * MINUTE_MS;
+      cancelResult = await callCancel(env.handler);
+      env.auth.users.get(UID).disabled = true;
+    });
+    const realClaims = env.auth.setCustomUserClaims.getMockImplementation();
+    let claimCalls = 0;
+    env.auth.setCustomUserClaims.mockImplementation(async (uid, claims) => {
+      claimCalls += 1;
+      if (claimCalls === 3) throw { code: "auth/internal-error" };
+      return realClaims(uid, claims);
+    });
+    const execResult = await env.executor(ref);
+    env.auth.setCustomUserClaims.mockImplementation(realClaims);
+    return { execResult, cancelResult };
+  }
+
+  function raceEnv() {
+    return makeEnv({
+      request: makeRecord({ execCursor: "step1_lockout" }),
+      authUser: { disabled: false, customClaims: { role: "coach" } },
+      hasGrants: true,
+      grants: { permissions: ["event.create"], enabled: true },
+      user: { displayName: "Alice", accountDeletionPending: true },
+    });
+  }
+
+  test("補還原失敗：申請記 restorePending（含快照）；下一輪排程重試成功 → 帳號還原、旗標與重試欄位都清掉", async () => {
+    const env = raceEnv();
+    const { execResult, cancelResult } = await raceWithFailedLateRestore(env);
+    expect(execResult).toBe(EXEC_OUTCOMES.RACED);
+    expect(cancelResult.cancelled).toBe(true);
+    let data = env.db.snapshot(REQUEST_PATH).data();
+    expect(data.state).toBe("withdrawn");
+    expect(data.restorePending).toBe(true);
+    expect(data.restoreFailCount).toBe(1);
+    expect(data.restorePendingSnapshot).toMatchObject({ version: 1, authExists: true, disabled: false });
+    expect(data.restoreStuck).toBeUndefined();
+    expect(env.auth.users.get(UID).disabled).toBe(true);
+    expect(env.db.snapshot(USER_PATH).data().accountDeletionExecuting).toBe(true);
+
+    env.clock.now += 15 * MINUTE_MS;
+    const summary = await makeTick(env)();
+    expect(summary.restore).toEqual({ restored: 1 });
+
+    data = env.db.snapshot(REQUEST_PATH).data();
+    for (const key of ["restorePending", "restorePendingSnapshot", "restoreFailCount", "restoreStuck"]) {
+      expect(Object.prototype.hasOwnProperty.call(data, key)).toBe(false);
+    }
+    expect(env.auth.users.get(UID)).toEqual({ disabled: false, customClaims: { role: "coach" } });
+    expect(env.db.snapshot(GRANTS_PATH).data()).toEqual({ permissions: ["event.create"], enabled: true });
+    expect(env.db.snapshot(USER_PATH).data()).toEqual({ displayName: "Alice" });
+    const statsSnap = env.db.snapshot(`userAttendanceStatsQueue/${UID}`);
+    expect(statsSnap.exists ? statsSnap.data().accountDeletionHold : undefined).toBeUndefined();
+
+    // 再跑一輪：沒有待重試的申請，不再碰 Auth
+    const calls = env.auth.updateUser.mock.calls.length;
+    const again = await makeTick(env)();
+    expect(again.restore).toEqual({});
+    expect(env.auth.updateUser.mock.calls.length).toBe(calls);
+  });
+
+  test(`重試連續失敗 ${RESTORE_MAX_FAILS} 次標 restoreStuck；之後仍每輪重試，成功就全部清掉`, async () => {
+    const env = raceEnv();
+    await raceWithFailedLateRestore(env);
+    const tick = makeTick(env);
+    env.auth.injectError("setCustomUserClaims", { code: "auth/internal-error" });
+    env.auth.injectError("setCustomUserClaims", { code: "auth/internal-error" });
+    env.clock.now += 15 * MINUTE_MS;
+    expect((await tick()).restore).toEqual({ failed: 1 });
+    expect(env.db.snapshot(REQUEST_PATH).data().restoreStuck).toBeUndefined();
+    env.clock.now += 15 * MINUTE_MS;
+    expect((await tick()).restore).toEqual({ failed: 1 });
+    let data = env.db.snapshot(REQUEST_PATH).data();
+    expect(data.restoreFailCount).toBe(RESTORE_MAX_FAILS);
+    expect(data.restoreStuck).toBe(true);
+    expect(data.restorePending).toBe(true);
+
+    env.clock.now += 15 * MINUTE_MS;
+    expect((await tick()).restore).toEqual({ restored: 1 });
+    data = env.db.snapshot(REQUEST_PATH).data();
+    expect(data.restoreStuck).toBeUndefined();
+    expect(data.restorePending).toBeUndefined();
+    expect(env.auth.users.get(UID).disabled).toBe(false);
+  });
+
+  test("重試前已重新申請進冷靜期：照樣還原帳號，但不清 accountDeletionPending", async () => {
+    const env = raceEnv();
+    await raceWithFailedLateRestore(env);
+    const cur = env.db.snapshot(REQUEST_PATH).data();
+    env.db.setByPath(REQUEST_PATH, {
+      ...cur, state: "cooling_off", withdrawnBy: null, summaryHash: null, summaryIssuedAt: null, executionStartedAt: null,
+    });
+    env.db.applyUpdate(USER_PATH, { accountDeletionPending: true });
+    env.clock.now += 15 * MINUTE_MS;
+    expect((await makeTick(env)()).restore).toEqual({ restored: 1 });
+    expect(env.auth.users.get(UID).disabled).toBe(false);
+    expect(env.db.snapshot(USER_PATH).data()).toEqual({ displayName: "Alice", accountDeletionPending: true });
+  });
+
+  test("重試前申請已重新進入執行：不得還原，作廢 restorePending", async () => {
+    const env = raceEnv();
+    await raceWithFailedLateRestore(env);
+    const cur = env.db.snapshot(REQUEST_PATH).data();
+    env.db.setByPath(REQUEST_PATH, { ...makeRecord({ execCursor: "step2_wait", lockoutDoneAt: env.clock.now, leaseUntil: env.clock.now + HOUR_MS }), restorePending: true, restorePendingSnapshot: cur.restorePendingSnapshot, restoreFailCount: 1 });
+    env.clock.now += 15 * MINUTE_MS;
+    const updatesBefore = env.auth.updateUser.mock.calls.length;
+    const summary = await makeTick(env)();
+    expect(summary.restore).toEqual({ obsolete: 1 });
+    expect(env.auth.updateUser.mock.calls.length).toBe(updatesBefore);
+    expect(env.auth.users.get(UID).disabled).toBe(true);
+    const data = env.db.snapshot(REQUEST_PATH).data();
+    expect(data.restorePending).toBeUndefined();
+    expect(data.state).toBe("executing");
+  });
+});

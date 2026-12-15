@@ -84,13 +84,13 @@ const LIST_OPEN_STATES = Object.freeze(["cooling_off", "pending_duties", "awaiti
 const LIST_SELECT_FIELDS = Object.freeze([
   "caseId", "state", "requestedAt", "summaryHash", "summaryIssuedAt", "executionStartedAt",
   "manualFrom", "withdrawnBy", "completedAt", "execCursor", "cancelBlockedReason", "lockoutRestore", "seedCommitment",
-  "manualStep", "lockUncertain",
+  "manualStep", "lockUncertain", "restoreStuck",
 ]);
 // 每筆回傳的 key 白名單（測試斷言用）
 const LIST_ROW_KEYS = Object.freeze([
   "caseId", "state", "manualFrom", "execCursor", "requestedAt", "cancelBlockedReason",
   "hasValidSnapshot", "cancellable", "deadlineAt", "dayN", "confirmationExpired", "manualStep", "displayName",
-  "lockUncertain",
+  "lockUncertain", "restoreStuck",
 ]);
 
 const HASH_RE = /^[0-9a-f]{64}$/;
@@ -927,6 +927,23 @@ function createAccountDeletionAdminHandler(deps = {}) {
     const truncated = allDocs.length > LIST_LIMIT;
     const docs = allDocs.slice(0, LIST_LIMIT);
 
+    // A6（顧問 §3.1856）：撤回後補還原連續失敗的申請（restoreStuck，狀態已是 withdrawn）也列進清單給站長人工處理；
+    // 單欄位等值查詢不需新索引；這段查詢失敗只記 log，不影響主清單
+    try {
+      const stuckSnap = await db.collection(ACCOUNT_DELETION_REQUESTS)
+        .where("restoreStuck", "==", true)
+        .select(...LIST_SELECT_FIELDS)
+        .limit(LIST_LIMIT)
+        .get();
+      const seen = new Set(docs.map((d) => d.id));
+      for (const d of (stuckSnap && Array.isArray(stuckSnap.docs) ? stuckSnap.docs : [])) {
+        if (!seen.has(d.id)) docs.push(d);
+      }
+    } catch (error) {
+      const code = error && error.code !== undefined ? error.code : null;
+      log.warn("[accountDeletionAdmin] list restore stuck failed", { code });
+    }
+
     const nameMap = new Map();
     if (docs.length > 0) {
       for (let i = 0; i < docs.length; i += 100) {
@@ -992,6 +1009,8 @@ function createAccountDeletionAdminHandler(deps = {}) {
         displayName: nameMap.get(d.id) || "",
         // A5：帳號鎖定狀態不確定（取消失敗後重新鎖定也失敗）
         lockUncertain: data.lockUncertain === true,
+        // A6：撤回後補還原連續失敗（帳號可能仍被鎖）
+        restoreStuck: data.restoreStuck === true,
       });
     }
 

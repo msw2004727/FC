@@ -52,6 +52,8 @@ const EXEC_LEASE_MS = 5 * 60 * 1000;
 const OWNER_CANCEL_LEASE_HOLDER = "owner_cancel";
 // A1（顧問 §3.1856）：站長取消取了租約、還原做到一半就中斷（租約過期、持有者仍是站長取消）時寫進 cancelBlockedReason 的代碼
 const CANCEL_INTERRUPTED_CODE = "cancel_interrupted";
+// A6（顧問 §3.1856）：撤回與執行器賽跑後的補還原失敗，排程每輪重試；連續失敗這麼多次就標 restoreStuck 進後台人工清單（之後仍每輪重試）
+const RESTORE_MAX_FAILS = 3;
 
 function isPlainObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -320,13 +322,14 @@ function createAccountDeletionExecutor(deps = {}) {
     return EXEC_OUTCOMES.FAILED;
   }
 
-  async function restoreAfterCancel(uid, snapshot, caseId, nowMs) {
+  // 回傳是否還原成功。clearPending：申請已是 withdrawn 時一併清 accountDeletionPending（A14；重新申請進冷靜期時不能清）
+  async function restoreAfterCancel(uid, snapshot, caseId, nowMs, { clearPending = false } = {}) {
     if (snapshot === null || snapshot === undefined) {
       logger.error("[accountDeletionExecute] late lockout restore failed", {
         caseId,
         code: "snapshot_invalid",
       });
-      return;
+      return false;
     }
     try {
       const grantsRef = db.collection("userPermissionGrants").doc(uid);
@@ -352,7 +355,9 @@ function createAccountDeletionExecutor(deps = {}) {
       const userRef = db.collection("users").doc(uid);
       const userSnap = await userRef.get();
       if (userSnap && userSnap.exists === true) {
-        await userRef.update({ accountDeletionExecuting: FieldValue.delete() });
+        const flagUpdates = { accountDeletionExecuting: FieldValue.delete() };
+        if (clearPending) flagUpdates.accountDeletionPending = FieldValue.delete();
+        await userRef.update(flagUpdates);
       }
 
       const mods = loadModules();
@@ -369,9 +374,99 @@ function createAccountDeletionExecutor(deps = {}) {
         caseId,
         code: getErrorCode(error),
       });
-      return;
+      return false;
     }
     logger.warn("[accountDeletionExecute] late lockout restored", { caseId });
+    return true;
+  }
+
+  // A6：補還原失敗 → 在申請文件記 restorePending（含要用的快照），失敗次數累計，達上限加 restoreStuck。
+  // 只在申請仍是撤回／執行前狀態時寫（已重新進入執行就不得再還原）。
+  async function markRestorePending(ref, snapshot, caseId) {
+    try {
+      await db.runTransaction(async (tx) => {
+        const snap = await tx.get(ref);
+        if (!snap || snap.exists !== true) return;
+        const fresh = snap.data() || {};
+        if (!isLateRestoreState(fresh)) return;
+        const count = (isNonNegativeSafeInteger(fresh.restoreFailCount) ? fresh.restoreFailCount : 0) + 1;
+        const updates = {
+          restorePending: true,
+          restorePendingSnapshot: isValidRestoreSnapshot(snapshot) ? snapshot : null,
+          restoreFailCount: count,
+        };
+        if (count >= RESTORE_MAX_FAILS) updates.restoreStuck = true;
+        tx.update(ref, updates);
+      });
+    } catch (error) {
+      logger.error("[accountDeletionExecute] restore pending mark failed", {
+        caseId,
+        code: getErrorCode(error),
+      });
+    }
+  }
+
+  async function restoreOrMarkPending(ref, snapshot, caseId, nowMs, state) {
+    const ok = await restoreAfterCancel(ref.id, snapshot, caseId, nowMs, { clearPending: state === "withdrawn" });
+    if (!ok) await markRestorePending(ref, snapshot, caseId);
+    return ok;
+  }
+
+  // A6：排程每輪對 restorePending 的申請重試補還原（含清 users 旗標）
+  async function retryRestorePending(ref) {
+    let read;
+    try {
+      const snap = await ref.get();
+      read = snap && snap.exists === true ? (snap.data() || {}) : null;
+    } catch (error) {
+      logger.error("[accountDeletionExecute] restore retry failed", { caseId: null, code: getErrorCode(error) });
+      return "failed";
+    }
+    if (!read || read.restorePending !== true) return "skipped";
+    const caseId = read.caseId !== undefined ? read.caseId : null;
+    if (!isLateRestoreState(read)) {
+      // 已重新進入執行（或完成）：不得再還原，舊旗標作廢
+      try {
+        await db.runTransaction(async (tx) => {
+          const snap = await tx.get(ref);
+          if (!snap || snap.exists !== true) return;
+          const fresh = snap.data() || {};
+          if (fresh.restorePending !== true || isLateRestoreState(fresh)) return;
+          tx.update(ref, restorePendingClearUpdates());
+        });
+      } catch (error) {
+        logger.error("[accountDeletionExecute] restore retry failed", { caseId, code: getErrorCode(error) });
+      }
+      return "obsolete";
+    }
+    const snapshot = isValidRestoreSnapshot(read.restorePendingSnapshot) ? read.restorePendingSnapshot : null;
+    const ok = await restoreAfterCancel(ref.id, snapshot, caseId, Number(now()), { clearPending: read.state === "withdrawn" });
+    if (!ok) {
+      await markRestorePending(ref, snapshot, caseId);
+      return "failed";
+    }
+    try {
+      await db.runTransaction(async (tx) => {
+        const snap = await tx.get(ref);
+        if (!snap || snap.exists !== true) return;
+        const fresh = snap.data() || {};
+        if (fresh.restorePending !== true) return;
+        tx.update(ref, restorePendingClearUpdates());
+      });
+    } catch (error) {
+      logger.error("[accountDeletionExecute] restore retry failed", { caseId, code: getErrorCode(error) });
+      return "failed";
+    }
+    return "restored";
+  }
+
+  function restorePendingClearUpdates() {
+    return {
+      restorePending: FieldValue.delete(),
+      restorePendingSnapshot: FieldValue.delete(),
+      restoreFailCount: FieldValue.delete(),
+      restoreStuck: FieldValue.delete(),
+    };
   }
 
   async function markFailed(ref, nowMs, step, code, caseId, lateRestoreSnapshot, failedLocation, extraUpdates) {
@@ -380,6 +475,7 @@ function createAccountDeletionExecutor(deps = {}) {
       ? failedLocation : null;
     logger.error("[accountDeletionExecute] step failed", { caseId, step, code, location: manualLocation });
     let shouldRestore = false;
+    let lateState = null;
     try {
       await db.runTransaction(async (tx) => {
         const snap = await tx.get(ref);
@@ -387,6 +483,7 @@ function createAccountDeletionExecutor(deps = {}) {
         const data = snap.data() || {};
         if (isLateRestoreState(data)) {
           shouldRestore = true;
+          lateState = data.state;
           return;
         }
         if (data.state !== "executing") return;
@@ -414,12 +511,12 @@ function createAccountDeletionExecutor(deps = {}) {
       });
     }
     if (shouldRestore && lateRestoreSnapshot !== undefined) {
-      await restoreAfterCancel(ref.id, lateRestoreSnapshot, caseId, nowMs);
+      await restoreOrMarkPending(ref, lateRestoreSnapshot, caseId, nowMs, lateState);
     }
     return EXEC_OUTCOMES.FAILED;
   }
 
-  return async function executeOne(ref) {
+  async function executeOne(ref) {
     let nowMs = 0;
     let caseId = null;
     let effectiveRestore;
@@ -727,7 +824,7 @@ function createAccountDeletionExecutor(deps = {}) {
           const fresh = snap.data() || {};
           const freshCaseId = fresh.caseId !== undefined ? fresh.caseId : caseId;
           if (isLateRestoreState(fresh)) {
-            return { outcome: EXEC_OUTCOMES.RACED, caseId: freshCaseId, lateRestore: true };
+            return { outcome: EXEC_OUTCOMES.RACED, caseId: freshCaseId, lateRestore: true, lateState: fresh.state };
           }
           if (fresh.state !== "executing") return { outcome: EXEC_OUTCOMES.RACED };
 
@@ -750,7 +847,7 @@ function createAccountDeletionExecutor(deps = {}) {
 
       if (txBResult && txBResult.caseId !== undefined) caseId = txBResult.caseId;
       if (txBResult && txBResult.lateRestore === true) {
-        await restoreAfterCancel(ref.id, effectiveRestore, caseId, nowMs);
+        await restoreOrMarkPending(ref, effectiveRestore, caseId, nowMs, txBResult.lateState);
         return EXEC_OUTCOMES.RACED;
       }
       if (txBResult && txBResult.outcome === EXEC_OUTCOMES.LOCKOUT_DONE) {
@@ -761,7 +858,10 @@ function createAccountDeletionExecutor(deps = {}) {
     } catch (error) {
       return await markFailed(ref, nowMs, "step1_lockout", getErrorCode(error), caseId, effectiveRestore);
     }
-  };
+  }
+
+  executeOne.retryRestorePending = retryRestorePending;
+  return executeOne;
 }
 
 /**
@@ -791,6 +891,7 @@ module.exports = {
   EXEC_LEASE_MS,
   OWNER_CANCEL_LEASE_HOLDER,
   CANCEL_INTERRUPTED_CODE,
+  RESTORE_MAX_FAILS,
   EXEC_OUTCOMES,
   createAccountDeletionExecutor,
 };

@@ -781,3 +781,24 @@ describe("list 的 lockUncertain（A5，顧問 §3.1856）", () => {
     expect(queryGet.selects).toContain("lockUncertain");
   });
 });
+describe("list 的 restoreStuck（A6，顧問 §3.1856）", () => {
+  test("撤回後補還原卡住的申請（withdrawn＋restoreStuck）列進清單、帶 restoreStuck；只有 restorePending 的不列", async () => {
+    const harness = makeHarness({
+      data: {
+        "accountDeletionRequests/U_TEST_list001": baseRecord({ caseId: "DR-1214-AAAA" }),
+        "accountDeletionRequests/U_TEST_list002": baseRecord({
+          caseId: "DR-1214-AAAB", state: "withdrawn", withdrawnBy: "owner", restorePending: true, restoreStuck: true,
+        }),
+        "accountDeletionRequests/U_TEST_list003": baseRecord({
+          caseId: "DR-1214-AAAC", state: "withdrawn", withdrawnBy: "self", restorePending: true,
+        }),
+      },
+    });
+    const { result } = await call(harness.handler, { auth: { uid: "U_TEST_owner001" }, data: { action: "list" } });
+    const byCase = Object.fromEntries(result.items.map((row) => [row.caseId, [row.state, row.restoreStuck]]));
+    expect(byCase).toEqual({
+      "DR-1214-AAAA": ["awaiting_confirmation", false],
+      "DR-1214-AAAB": ["withdrawn", true],
+    });
+  });
+});

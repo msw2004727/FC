@@ -27,6 +27,8 @@ const TICK_STATES = Object.freeze(["cooling_off", "pending_duties", "awaiting_co
 // manual_review 只為提醒而查，不走 transition、不交執行器（只能站長續跑的規則不變）
 const TICK_QUERY_STATES = Object.freeze([...TICK_STATES, "manual_review"]);
 const TICK_BATCH_LIMIT = 200;
+// A6（顧問 §3.1856）：每輪重試補還原的上限（restorePending 單欄位等值查詢，不需新索引）
+const RESTORE_RETRY_LIMIT = 50;
 const CP_DATABASE_ID = "asia-main";
 
 let lazyModules = null;
@@ -464,7 +466,38 @@ function createAccountDeletionTickHandler(deps = {}) {
       }
     }
 
-    const summary = { scanned, advanced, unchanged, rejected, raced, invalid, failed, manual, outcomes, execution, reminders };
+    // A6：撤回後補還原失敗的申請（restorePending）每輪重試；執行器由接線端注入、沒有重試方法時不查
+    const restore = {};
+    const executor = getExecuteOne();
+    if (typeof executor.retryRestorePending === "function") {
+      let pendingDocs = [];
+      try {
+        const pendingSnap = await requests
+          .where("restorePending", "==", true)
+          .limit(RESTORE_RETRY_LIMIT)
+          .get();
+        pendingDocs = pendingSnap && Array.isArray(pendingSnap.docs) ? pendingSnap.docs : [];
+      } catch (error) {
+        restore.query_failed = 1;
+        logger.error("[accountDeletionTick] restore pending query failed", {
+          code: error && error.code !== undefined ? error.code : null,
+        });
+      }
+      for (const doc of pendingDocs) {
+        let result;
+        try {
+          result = await executor.retryRestorePending(doc.ref);
+        } catch (error) {
+          result = "failed";
+          logger.error("[accountDeletionTick] restore retry failed", {
+            code: error && error.code !== undefined ? error.code : null,
+          });
+        }
+        restore[result] = (restore[result] || 0) + 1;
+      }
+    }
+
+    const summary = { scanned, advanced, unchanged, rejected, raced, invalid, failed, manual, outcomes, execution, reminders, restore };
     logger.info("[accountDeletionTick] run", summary);
     return summary;
   };
@@ -475,5 +508,6 @@ module.exports = {
   TICK_STATES,
   TICK_QUERY_STATES,
   TICK_BATCH_LIMIT,
+  RESTORE_RETRY_LIMIT,
   createAccountDeletionTickHandler,
 };
