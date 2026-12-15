@@ -31,6 +31,16 @@ const PM_GROUP_PURGE_PAGE = 100;
 const CP_REMOVAL_WAIT_LIMIT_MS = 24 * 60 * 60 * 1000;
 const ACCOUNT_DELETION_ACTOR = "system_account_deletion";
 
+const EVENT_CANCELLED_TEMPLATE = Object.freeze({
+  title: "活動取消通知",
+  body:
+    "很抱歉通知您，以下活動因故取消：\n\n" +
+    "活動名稱：{eventName}\n" +
+    "原定時間：{date}\n" +
+    "原定地點：{location}\n\n" +
+    "如您已繳費，費用將於 3 個工作天內退還。造成不便深感抱歉。",
+});
+
 function canHandleDuty(entry) {
   if (!entry || typeof entry !== "object") return false;
   if (typeof entry.id !== "string") return false;
@@ -164,6 +174,37 @@ function parseAfterCursor(cursor) {
     return cursor.after;
   }
   return null;
+}
+
+function parseHostCursor(cursor) {
+  const after = parseAfterCursor(cursor);
+  let cleanup = null;
+  if (
+    cursor &&
+    typeof cursor === "object" &&
+    cursor.v === 1 &&
+    typeof cursor.cleanup === "string" &&
+    cursor.cleanup.length > 0 &&
+    !cursor.cleanup.includes("/")
+  ) {
+    cleanup = cursor.cleanup;
+  }
+  return { after, cleanup };
+}
+
+function renderEventCancelledTemplate(template, title, date, location) {
+  // 一次替換，避免標題內含 {date} 等字樣時被二次代入（Opus 審 P3）
+  const values = { eventName: title, date, location };
+  function apply(text) {
+    return String(text).replace(
+      /\{(eventName|date|location)\}/g,
+      (_, key) => values[key]
+    );
+  }
+  return {
+    title: apply(template.title),
+    body: apply(template.body),
+  };
 }
 
 function normalizeGroupOwnerCursor(cursor) {
@@ -366,15 +407,87 @@ function createDutyHandler(deps) {
   async function handleTransferHost(uid, caseId, ctx) {
     let reads = 0;
     let writes = 0;
-    let after = parseAfterCursor(ctx.scanCursor);
-    let cursor = after ? { v: 1, after } : null;
+    const parsedCursor = parseHostCursor(ctx.scanCursor);
+    let after = parsedCursor.after;
+    let cleanup = parsedCursor.cleanup;
+    let cursor = cleanup
+      ? { v: 1, after: after || null, cleanup }
+      : after
+        ? { v: 1, after }
+        : null;
+
+    function currentCursor() {
+      if (cleanup) {
+        return { v: 1, after: after || null, cleanup };
+      }
+      return after ? { v: 1, after } : null;
+    }
+
+    async function runCleanup() {
+      while (cleanup) {
+        if (
+          deps.now() + DUTY_PAGE_RESERVE_MS >= ctx.deadlineMs ||
+          ctx.limits.maxReads - reads < 1 ||
+          ctx.limits.maxWrites - writes < 1
+        ) {
+          return false;
+        }
+        const pageSize = Math.min(
+          DUTY_PAGE_SIZE,
+          ctx.limits.maxReads - reads,
+          ctx.limits.maxWrites - writes
+        );
+        if (pageSize < 1) return false;
+
+        const cleanupSnap = await deps.db
+          .collection("events")
+          .doc(cleanup)
+          .collection("activityRecords")
+          .where("status", "==", "cancelled")
+          .limit(pageSize)
+          .get();
+        const cleanupDocs =
+          cleanupSnap && Array.isArray(cleanupSnap.docs)
+            ? cleanupSnap.docs
+            : [];
+        reads += Math.max(1, cleanupDocs.length);
+
+        if (cleanupDocs.length > 0) {
+          const batch = deps.db.batch();
+          for (const doc of cleanupDocs) {
+            batch.delete(doc.ref);
+          }
+          await batch.commit();
+          writes += cleanupDocs.length;
+        }
+
+        if (cleanupDocs.length < pageSize) {
+          cleanup = null;
+          cursor = after ? { v: 1, after } : null;
+          return true;
+        }
+      }
+      return true;
+    }
 
     while (true) {
+      if (cleanup) {
+        const cleaned = await runCleanup();
+        if (!cleaned) {
+          return {
+            done: false,
+            reads,
+            writes,
+            scanCursor: currentCursor(),
+          };
+        }
+      }
+
       if (
         deps.now() + DUTY_PAGE_RESERVE_MS >= ctx.deadlineMs ||
         ctx.limits.maxReads - reads < 2
       ) {
-        return { done: false, reads, writes, scanCursor: cursor };
+        return { done: false, reads, writes, scanCursor: currentCursor() };
       }
 
       const remaining = ctx.limits.maxReads - reads;
@@ -416,7 +529,7 @@ function createDutyHandler(deps) {
         const need =
           pageCandidates.length > 0
             ? 1 + Math.min(pageCandidates.length, MAX_DELEGATE_CANDIDATES)
-            : 1 + MAX_CANCEL_NOTICE_RECIPIENTS + 1;
+            : 1 + 1 + MAX_CANCEL_NOTICE_RECIPIENTS + 1;
 
         if (
           reads + need > ctx.limits.maxReads ||
@@ -428,9 +541,41 @@ function createDutyHandler(deps) {
         const worstWrites =
           pageCandidates.length > 0
             ? 2
-            : 1 + MAX_CANCEL_NOTICE_RECIPIENTS;
+            : 1 + MAX_CANCEL_NOTICE_RECIPIENTS + 1;
         if (writes + worstWrites > ctx.limits.maxWrites) {
           return { done: false, reads, writes, scanCursor: cursor };
+        }
+
+        let cancelTemplate = null;
+        if (pageCandidates.length === 0) {
+          reads += 1;
+          try {
+            const templateSnap = await deps.db
+              .collection("notifTemplates")
+              .where("key", "==", "event_cancelled")
+              .limit(1)
+              .get();
+            const templateDocs =
+              templateSnap && Array.isArray(templateSnap.docs)
+                ? templateSnap.docs
+                : [];
+            if (templateDocs.length > 0) {
+              const templateData = getSnapshotData(templateDocs[0]) || {};
+              if (
+                typeof templateData.title === "string" &&
+                templateData.title.length > 0 &&
+                typeof templateData.body === "string" &&
+                templateData.body.length > 0
+              ) {
+                cancelTemplate = {
+                  title: templateData.title,
+                  body: templateData.body,
+                };
+              }
+            }
+          } catch (_) {
+            cancelTemplate = null;
+          }
         }
 
         const eventRef = doc && doc.ref ? doc.ref : null;
@@ -523,7 +668,7 @@ function createDutyHandler(deps) {
             }
             const regsQuery = eventRef
               .collection("registrations")
-              .where("status", "in", ["confirmed", "waitlisted"])
+              .where("status", "in", ["confirmed", "waitlisted", "registered"])
               .limit(MAX_CANCEL_NOTICE_RECIPIENTS + 1);
             const regsSnap = await tx.get(regsQuery);
             const regDocs =
@@ -545,16 +690,20 @@ function createDutyHandler(deps) {
             }
             const recipients = Array.from(recipientSet);
 
-            tx.update(eventRef, { status: "cancelled" });
+            tx.update(eventRef, {
+              status: "cancelled",
+              updatedAt: deps.FieldValue.serverTimestamp(),
+            });
 
             const location =
               typeof eventData.location === "string" ? eventData.location : "";
-            const body =
-              `很抱歉通知您，以下活動因故取消：\n\n` +
-              `活動名稱：${title}\n` +
-              `原定時間：${date}\n` +
-              `原定地點：${location}\n\n` +
-              `如您已繳費，費用將於 3 個工作天內退還。造成不便深感抱歉。`;
+            const template = cancelTemplate || EVENT_CANCELLED_TEMPLATE;
+            const rendered = renderEventCancelledTemplate(
+              template,
+              title,
+              date,
+              location
+            );
 
             for (const recipient of recipients) {
               const inboxId = `acctdel_${caseId}_evc_${eventId}`;
@@ -568,10 +717,10 @@ function createDutyHandler(deps) {
                 buildInboxMessageDoc(
                   {
                     id: inboxId,
-                    title: "活動取消通知",
-                    body,
-                    type: "system",
-                    typeName: "系統",
+                    title: rendered.title,
+                    body: rendered.body,
+                    type: "activity",
+                    typeName: "活動",
                     time: deps.formatTime(deps.now()),
                     senderName: "系統",
                     fromUid: "system",
@@ -582,6 +731,21 @@ function createDutyHandler(deps) {
                 )
               );
             }
+
+            tx.set(
+              deps.db
+                .collection("operationLogs")
+                .doc(`acctdel_${caseId}_evc_${eventId}`),
+              {
+                time: deps.formatTime(deps.now()),
+                operator: "系統",
+                type: "event_cancel",
+                typeName: "取消活動",
+                content: `取消「${title}」`,
+                eventId,
+                createdAt: deps.FieldValue.serverTimestamp(),
+              }
+            );
 
             return {
               result: "cancelled",
@@ -615,7 +779,7 @@ function createDutyHandler(deps) {
             // 稽核為 best-effort，失敗不影響移交結果
           }
         } else if (outcome && outcome.result === "cancelled") {
-          writes += 1 + (outcome.recipientCount || 0);
+          writes += 2 + (outcome.recipientCount || 0);
           try {
             await deps.writeAudit({
               action: "event_cancel",
@@ -634,6 +798,19 @@ function createDutyHandler(deps) {
           } catch (_) {
             // 稽核為 best-effort，失敗不影響取消結果
           }
+          after = eventId;
+          cleanup = eventId;
+          cursor = { v: 1, after, cleanup };
+          const cleaned = await runCleanup();
+          if (!cleaned) {
+            return {
+              done: false,
+              reads,
+              writes,
+              scanCursor: currentCursor(),
+            };
+          }
+          continue;
         }
 
         after = eventId;
@@ -1078,8 +1255,10 @@ module.exports = {
   PM_GROUP_PURGE_PAGE,
   CP_REMOVAL_WAIT_LIMIT_MS,
   ACCOUNT_DELETION_ACTOR,
+  EVENT_CANCELLED_TEMPLATE,
   canHandleDuty,
   pickFirstValidDelegate,
   buildHostTransferPatch,
+  parseHostCursor,
   createDutyHandler,
 };

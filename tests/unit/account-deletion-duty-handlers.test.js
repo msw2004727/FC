@@ -15,9 +15,11 @@ const {
   MAX_CANCEL_NOTICE_RECIPIENTS,
   CP_REMOVAL_WAIT_LIMIT_MS,
   ACCOUNT_DELETION_ACTOR,
+  EVENT_CANCELLED_TEMPLATE,
   canHandleDuty,
   pickFirstValidDelegate,
   buildHostTransferPatch,
+  parseHostCursor,
   createDutyHandler,
 } = require("../../functions/account-deletion-duty-handlers");
 
@@ -371,11 +373,12 @@ describe("account-deletion-duty-handlers", () => {
 
     const result = await handler(ctx);
     expect(result.done).toBe(true);
-    expect(result.writes).toBe(3);
+    expect(result.writes).toBe(4);
     expect(result.reads).toBeLessThanOrEqual(ctx.limits.maxReads);
 
     const dump = db.dump();
     expect(dump["events/e2"].status).toBe("cancelled");
+    expect(dump["events/e2"].updatedAt).toBeDefined();
 
     const bobKey = `users/BOB/inbox/acctdel_${CASE_ID}_evc_e2`;
     const carolKey = `users/CAROL/inbox/acctdel_${CASE_ID}_evc_e2`;
@@ -384,8 +387,23 @@ describe("account-deletion-duty-handlers", () => {
     expect(dump[bobKey].body).toContain("T");
     expect(dump[bobKey].body).toContain("2026/12/20");
     expect(dump[bobKey].body).toContain("L");
+    const expectedBody = EVENT_CANCELLED_TEMPLATE.body
+      .split("{eventName}")
+      .join("T")
+      .split("{date}")
+      .join("2026/12/20")
+      .split("{location}")
+      .join("L");
+    expect(dump[bobKey].body).toBe(expectedBody);
+    expect(dump[bobKey].type).toBe("activity");
+    expect(dump[bobKey].typeName).toBe("活動");
     expect(dump[`users/DAVE/inbox/acctdel_${CASE_ID}_evc_e2`]).toBeUndefined();
     expect(dump[`users/${UID}/inbox/acctdel_${CASE_ID}_evc_e2`]).toBeUndefined();
+
+    const logKey = `operationLogs/acctdel_${CASE_ID}_evc_e2`;
+    expect(dump[logKey]).toBeTruthy();
+    expect(dump[logKey].type).toBe("event_cancel");
+    expect(JSON.stringify(dump[logKey])).not.toContain(UID);
 
     expect(writeAudit).toHaveBeenCalledTimes(1);
     expect(writeAudit.mock.calls[0][0].action).toBe("event_cancel");
@@ -431,6 +449,209 @@ describe("account-deletion-duty-handlers", () => {
     expect(JSON.stringify(tooManyError)).not.toContain(UID);
     expect(JSON.stringify(tooManyError)).not.toContain("e3");
     expect(tooManyDb.dump()["events/e3"].status).toBe("open");
+  });
+
+  test("取消通知包含 registered 狀態；removed、cancelled 不收", async () => {
+    const db = createFakeFirestore({
+      "events/e2": {
+        creatorUid: UID,
+        status: "upcoming",
+        title: "T",
+        date: "2026/12/20",
+        location: "L",
+      },
+      "events/e2/registrations/r1": { userId: "BOB", status: "confirmed" },
+      "events/e2/registrations/r2": { userId: "CAROL", status: "waitlisted" },
+      "events/e2/registrations/r3": { userId: "DAVE", status: "registered" },
+      "events/e2/registrations/r4": { userId: "EVE", status: "removed" },
+      "events/e2/registrations/r5": { userId: "FRANK", status: "cancelled" },
+    });
+    const { deps } = makeDeps(db);
+    const result = await createDutyHandler(deps)(makeCtx());
+
+    expect(result.done).toBe(true);
+    expect(result.writes).toBe(5);
+    const dump = db.dump();
+    for (const recipient of ["BOB", "CAROL", "DAVE"]) {
+      expect(
+        dump[`users/${recipient}/inbox/acctdel_${CASE_ID}_evc_e2`]
+      ).toBeTruthy();
+    }
+    for (const recipient of ["EVE", "FRANK"]) {
+      expect(
+        dump[`users/${recipient}/inbox/acctdel_${CASE_ID}_evc_e2`]
+      ).toBeUndefined();
+    }
+  });
+
+  test("取消通知自訂範本優先；body 空字串時退回內建", async () => {
+    const db = createFakeFirestore({
+      "notifTemplates/t1": {
+        key: "event_cancelled",
+        title: "自訂{eventName}",
+        body: "內文{date}{location}",
+      },
+      "events/e2": {
+        creatorUid: UID,
+        status: "upcoming",
+        title: "T",
+        date: "2026/12/20",
+        location: "L",
+      },
+      "events/e2/registrations/r1": { userId: "BOB", status: "confirmed" },
+    });
+    const { deps } = makeDeps(db);
+    await createDutyHandler(deps)(makeCtx());
+
+    let dump = db.dump();
+    const bobKey = `users/BOB/inbox/acctdel_${CASE_ID}_evc_e2`;
+    expect(dump[bobKey].title).toBe("自訂T");
+    expect(dump[bobKey].body).toBe("內文2026/12/20L");
+
+    const db2 = createFakeFirestore({
+      "notifTemplates/t1": {
+        key: "event_cancelled",
+        title: "自訂{eventName}",
+        body: "",
+      },
+      "events/e2": {
+        creatorUid: UID,
+        status: "upcoming",
+        title: "T",
+        date: "D",
+        location: "L",
+      },
+      "events/e2/registrations/r1": { userId: "BOB", status: "confirmed" },
+    });
+    const made2 = makeDeps(db2);
+    await createDutyHandler(made2.deps)(makeCtx());
+
+    dump = db2.dump();
+    const expectedBody = EVENT_CANCELLED_TEMPLATE.body
+      .split("{eventName}")
+      .join("T")
+      .split("{date}")
+      .join("D")
+      .split("{location}")
+      .join("L");
+    expect(dump[bobKey].title).toBe("活動取消通知");
+    expect(dump[bobKey].body).toBe(expectedBody);
+  });
+
+  test("取消成功後清除該活動 cancelled 的個人取消紀錄", async () => {
+    const db = createFakeFirestore({
+      "events/e2": {
+        creatorUid: UID,
+        status: "upcoming",
+        title: "T",
+        date: "2026/12/20",
+        location: "L",
+      },
+      "events/e2/registrations/r1": { userId: "BOB", status: "confirmed" },
+      "events/e2/activityRecords/a1": { status: "cancelled" },
+      "events/e2/activityRecords/a2": { status: "cancelled" },
+      "events/e2/activityRecords/a3": { status: "registered" },
+      "events/x/activityRecords/b1": { status: "cancelled" },
+    });
+    const { deps, writeAudit } = makeDeps(db);
+    const result = await createDutyHandler(deps)(makeCtx());
+
+    expect(result.done).toBe(true);
+    const dump = db.dump();
+    expect(dump["events/e2/activityRecords/a1"]).toBeUndefined();
+    expect(dump["events/e2/activityRecords/a2"]).toBeUndefined();
+    expect(dump["events/e2/activityRecords/a3"]).toBeTruthy();
+    expect(dump["events/x/activityRecords/b1"]).toBeTruthy();
+    expect(writeAudit).toHaveBeenCalledTimes(1);
+  });
+
+  test("個人取消紀錄清除跨輪：每輪 reads 不超限、只取消一次且不重發", async () => {
+    const initial = {
+      "events/e2": {
+        creatorUid: UID,
+        status: "upcoming",
+        title: "T",
+        date: "2026/12/20",
+        location: "L",
+      },
+      "events/e2/registrations/r1": { userId: "BOB", status: "confirmed" },
+    };
+    for (let i = 0; i < 150; i += 1) {
+      initial[`events/e2/activityRecords/a${i}`] = { status: "cancelled" };
+    }
+    const db = createFakeFirestore(initial);
+    const { deps, writeAudit } = makeDeps(db);
+    const handler = createDutyHandler(deps);
+
+    let cursor = null;
+    let rounds = 0;
+    while (true) {
+      const result = await handler(
+        makeCtx({
+          scanCursor: cursor,
+          limits: { maxReads: 220, maxWrites: 400 },
+        })
+      );
+      expect(result.reads).toBeLessThanOrEqual(220);
+      rounds += 1;
+      if (result.done) break;
+      cursor = result.scanCursor;
+      expect(rounds).toBeLessThan(10);
+    }
+
+    const dump = db.dump();
+    for (let i = 0; i < 150; i += 1) {
+      expect(dump[`events/e2/activityRecords/a${i}`]).toBeUndefined();
+    }
+    expect(writeAudit).toHaveBeenCalledTimes(1);
+    expect(
+      Object.keys(dump).filter((key) => key.includes("/inbox/"))
+    ).toHaveLength(1);
+  });
+
+  test("舊格式游標可用；cleanup 不合法時忽略", async () => {
+    expect(parseHostCursor({ v: 1, after: "e1" })).toEqual({
+      after: "e1",
+      cleanup: null,
+    });
+    expect(
+      parseHostCursor({ v: 1, after: "e1", cleanup: "bad/id" }).cleanup
+    ).toBeNull();
+    expect(
+      parseHostCursor({ v: 1, after: "e1", cleanup: "" }).cleanup
+    ).toBeNull();
+    expect(
+      parseHostCursor({ v: 1, after: "e1", cleanup: 123 }).cleanup
+    ).toBeNull();
+
+    const db = createFakeFirestore({
+      "events/e1": {
+        creatorUid: UID,
+        status: "upcoming",
+        title: "E1",
+        date: "D1",
+        location: "L1",
+      },
+      "events/e2": {
+        creatorUid: UID,
+        status: "upcoming",
+        title: "E2",
+        date: "D2",
+        location: "L2",
+      },
+    });
+    const { deps, writeAudit } = makeDeps(db);
+    const result = await createDutyHandler(deps)(
+      makeCtx({
+        scanCursor: { v: 1, after: "e1", cleanup: "bad/id" },
+      })
+    );
+
+    expect(result.done).toBe(true);
+    const dump = db.dump();
+    expect(dump["events/e1"].status).toBe("upcoming");
+    expect(dump["events/e2"].status).toBe("cancelled");
+    expect(writeAudit).toHaveBeenCalledTimes(1);
   });
 
   test("已結束／已取消／別人的活動不動；低讀取上限分頁續跑直到全部移交", async () => {
