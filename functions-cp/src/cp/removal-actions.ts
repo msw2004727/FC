@@ -24,6 +24,7 @@ import {
   isClubRep,
   isHostOrCo,
   loadComp,
+  readCount,
   readDoc,
   readQuery,
   requireId,
@@ -809,11 +810,32 @@ export async function buildDryRunSummary(
   // （Opus 審 P2-6）account_deleted 另刪 cpHostQuota/{uid}——不綁迴圈，全域一筆
   if (reasonCode === 'account_deleted') addColl('cpHostQuota/{uid}', 'delete', 1);
 
+  // 刪除帳號的全站收尾（W9）：只在 account_deleted 列；cpWithdrawJobs 是全掃，只列「掃描處理」不列筆數
+  if (reasonCode === 'account_deleted') {
+    try {
+      if ((await readDoc(deps, null, deps.db.doc(`cpConfig/launch/testers/${uid}`))).exists) {
+        addColl('cpConfig/launch/testers/{uid}', 'delete', 1);
+      }
+      if ((await readDoc(deps, null, deps.db.doc(`cpLineThrottle/u_${actorHash('line', uid)}`))).exists) {
+        addColl('cpLineThrottle/u_{hash}', 'delete', 1);
+      }
+      addColl('cpDeleteCleanup', 'update', await readCount(deps, null,
+        deps.db.collection('cpDeleteCleanup').where('uids', 'array-contains', uid).count()));
+    } catch { warnings.push('GLOBAL_COUNT_FAILED'); }
+    try {
+      addColl('competitions/*/reports', 'update', await readCount(deps, null,
+        deps.db.collectionGroup('reports').where('reporterUid', '==', uid).count()));
+    } catch (e) {
+      warnings.push(isFailedPreconditionError(e) ? 'INDEX_MISSING:reports' : 'QUERY_FAILED:reports');
+    }
+  }
+
   const collections: SummaryCollection[] = [];
   for (const [k, count] of collMap) {
     const sep = k.lastIndexOf('|');
     collections.push({ path: k.slice(0, sep), op: k.slice(sep + 1), count });
   }
+  if (reasonCode === 'account_deleted') collections.push({ path: 'cpWithdrawJobs', op: 'scan', count: 0 });
 
   let writesNow = 0;
   for (const c of competitions) {
@@ -946,6 +968,8 @@ export async function adminRemoveUserData(
     if (toQueue.length > 0) {
       updates.pending = FieldValue.arrayUnion(...toQueue);
     }
+    // 重新執行時全站收尾從頭掃（上次失敗留下的游標作廢）
+    if (reasonCode === 'account_deleted') updates.globalCursor = FieldValue.delete();
     tx.update(jobRef, updates);
   });
 

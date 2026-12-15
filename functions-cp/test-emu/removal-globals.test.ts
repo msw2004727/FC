@@ -246,3 +246,205 @@ describe('W9 _global 只加在 account_deleted', () => {
     expect(after.get('pseudo')).toBeUndefined();
   });
 });
+
+// ── purgeGlobals（W9 第 2 項）────────────────────────────────────────
+const UID = 'tester3';
+const OTHER = 'tester2';
+const CID_GONE = `cp_${'g'.repeat(20)}`;
+const CID_ORPHAN = `cp_${'h'.repeat(20)}`;
+const CID_LIVE = `cp_${'k'.repeat(20)}`;
+
+/** 直接建一份 account_deleted 的排隊工作（只剩 _global），不走確認碼流程。 */
+async function queueGlobalJob(uid: string): Promise<string> {
+  const jobId = removalJobId(uid);
+  await adminDb().doc(`cpRemovalJobs/${jobId}`).set({
+    kind: 'admin', uid, reasonCode: 'account_deleted', status: 'queued', pending: ['_global'],
+    waiting: {}, failed: {}, leaseUntil: null, requestedAt: Timestamp.now()
+  });
+  return jobId;
+}
+
+async function runJob(jobId: string, deps = makeDeps()) {
+  await adminDb().doc(`cpRemovalJobs/${jobId}`).update({ leaseUntil: null });
+  return runRemovalJob(deps, jobId, { maxComps: 5, budgetMs: 40_000 });
+}
+
+/** 讓 CG reports 查詢回 FAILED_PRECONDITION（模擬器不檢查索引，用包裝模擬正式缺索引）。 */
+function depsWithoutReportsIndex() {
+  const base = makeDeps();
+  const db = base.db;
+  const missing = () => {
+    const q = {
+      where: () => q, limit: () => q, orderBy: () => q,
+      get: async () => { throw Object.assign(new Error('9 FAILED_PRECONDITION: The query requires an index.'), { code: 9 }); }
+    };
+    return q;
+  };
+  const wrapped = new Proxy(db, {
+    get(t, p) {
+      if (p === 'collectionGroup') return (id: string) => (id === 'reports' ? missing() : t.collectionGroup(id));
+      const v = Reflect.get(t, p);
+      return typeof v === 'function' ? v.bind(t) : v;
+    }
+  });
+  return { ...base, db: wrapped } as typeof base;
+}
+
+describe('W9 purgeGlobals', () => {
+  beforeEach(async () => {
+    await resetAll({ isPublic: true });
+    await adminDb().doc('cpOwnerConfig/removal').set({ uids: [SUPER_ADMIN.uid] });
+  });
+
+  it('各集合：刪除／匿名本人，他人與對照不動；工作完成、游標清掉', async () => {
+    const db = adminDb();
+    await seedRoot(CID_LIVE);
+    // testers、line-throttle
+    const uThrottle = `cpLineThrottle/u_${actorHash('line', UID)}`;
+    await db.doc(uThrottle).set({ day: '2026-12-15', count: 1 });
+    await db.doc(`cpLineThrottle/u_${actorHash('line', OTHER)}`).set({ day: '2026-12-15', count: 1 });
+    await db.doc('cpLineThrottle/global').set({ day: '2026-12-15', count: 2 });
+    await db.doc(`cpLineThrottle/c_${CID_LIVE}`).set({ lastLineAt: Timestamp.now() });
+    // reports：未結案、已結案（含清除佇列）、他人
+    const ridMe = `rp_${actorHash(CID_LIVE, UID)}`;
+    const ridMe2 = `rp_${actorHash(CID_GONE, UID)}`;
+    const ridOther = `rp_${actorHash(CID_LIVE, OTHER)}`;
+    await db.doc(`competitions/${CID_LIVE}/reports/${ridMe}`).set({ reporterUid: UID, reason: 'fake', detail: '內容甲', status: 'open' });
+    await db.doc(`competitions/${CID_LIVE}/reports/${ridOther}`).set({ reporterUid: OTHER, reason: 'fake', detail: '內容乙', status: 'open' });
+    await db.doc(`competitions/${CID_GONE}/reports/${ridMe2}`).set({ reporterUid: UID, reason: 'fake', detail: '內容丙', status: 'resolved' });
+    await db.doc(`cpReportPurge/${CID_GONE}_${ridMe2}`).set({ cid: CID_GONE, rid: ridMe2, purgeAt: Timestamp.now() });
+    // withdraw-jobs
+    const hLive = actorHash(CID_LIVE, UID);
+    const hOther = actorHash(CID_LIVE, OTHER);
+    await db.doc('cpWithdrawJobs/wj_done_me').set({ cid: CID_LIVE, actor: 'x', notifiedHashes: [hLive, hOther], status: 'done' });
+    await db.doc('cpWithdrawJobs/wj_done_other').set({ cid: CID_LIVE, actor: hOther, notifiedHashes: [hOther], status: 'done' });
+    await db.doc('cpWithdrawJobs/wj_run_me').set({ cid: CID_LIVE, actor: hLive, notifiedHashes: [hLive, hOther], status: 'running' });
+    await db.doc('cpWithdrawJobs/wj_linked').set({ cid: CID_LIVE, actor: hLive, notifiedHashes: [], status: 'done' });
+    await db.doc(`competitions/${CID_LIVE}`).update({ withdrawJob: { id: 'wj_linked', cause: 'unpublished', dvIds: [] } });
+    // cpDeleteCleanup（賽事已刪）＋ cpMine；孤兒 cpMine；存在賽事的 cpMine 不動
+    await db.doc(`cpDeleteCleanup/${CID_GONE}`).set({ uids: [UID, OTHER] });
+    await db.doc(`cpMine/${UID}/items/${CID_GONE}`).set({ cid: CID_GONE, roles: ['player'] });
+    await db.doc(`cpMine/${OTHER}/items/${CID_GONE}`).set({ cid: CID_GONE, roles: ['player'] });
+    await db.doc(`cpMine/${UID}/items/${CID_ORPHAN}`).set({ cid: CID_ORPHAN, roles: ['rep'] });
+    await db.doc(`cpMine/${UID}/items/${CID_LIVE}`).set({ cid: CID_LIVE, roles: ['scorer'] });
+
+    const jobId = await queueGlobalJob(UID);
+    const r = await runJob(jobId);
+    expect(r.status).toBe('done');
+
+    expect((await db.doc(`cpConfig/launch/testers/${UID}`).get()).exists).toBe(false);
+    expect((await db.doc(`cpConfig/launch/testers/${OTHER}`).get()).exists).toBe(true);
+    expect((await db.doc(uThrottle).get()).exists).toBe(false);
+    expect((await db.doc(`cpLineThrottle/u_${actorHash('line', OTHER)}`).get()).exists).toBe(true);
+    expect((await db.doc('cpLineThrottle/global').get()).get('count')).toBe(2);
+    expect((await db.doc(`cpLineThrottle/c_${CID_LIVE}`).get()).exists).toBe(true);
+
+    const rMe = await db.doc(`competitions/${CID_LIVE}/reports/${ridMe}`).get();
+    expect(rMe.get('reporterUid')).toBeNull();
+    expect(rMe.get('reporterRemovedAt')).toBeInstanceOf(Timestamp);
+    expect(rMe.get('detail')).toBe('內容甲');
+    expect(rMe.get('status')).toBe('open');
+    const rMe2 = await db.doc(`competitions/${CID_GONE}/reports/${ridMe2}`).get();
+    expect(rMe2.get('reporterUid')).toBeNull();
+    expect(rMe2.get('detail')).toBe('內容丙');
+    expect((await db.doc(`cpReportPurge/${CID_GONE}_${ridMe2}`).get()).exists).toBe(true);
+    expect((await db.doc(`competitions/${CID_LIVE}/reports/${ridOther}`).get()).get('reporterUid')).toBe(OTHER);
+
+    expect((await db.doc('cpWithdrawJobs/wj_done_me').get()).exists).toBe(false);
+    expect((await db.doc('cpWithdrawJobs/wj_done_other').get()).data()).toEqual({ cid: CID_LIVE, actor: hOther, notifiedHashes: [hOther], status: 'done' });
+    const run = (await db.doc('cpWithdrawJobs/wj_run_me').get()).data()!;
+    expect(run.status).toBe('running');
+    expect(run.actor).toMatch(/^[0-9a-f]{16}$/);
+    expect(run.actor).not.toBe(hLive);
+    expect(run.notifiedHashes).toEqual([hOther]);
+    const linked = (await db.doc('cpWithdrawJobs/wj_linked').get()).data()!;
+    expect(linked.actor).not.toBe(hLive);
+
+    expect((await db.doc(`cpMine/${UID}/items/${CID_GONE}`).get()).exists).toBe(false);
+    expect((await db.doc(`cpMine/${OTHER}/items/${CID_GONE}`).get()).exists).toBe(true);
+    expect((await db.doc(`cpDeleteCleanup/${CID_GONE}`).get()).get('uids')).toEqual([OTHER]);
+    expect((await db.doc(`cpMine/${UID}/items/${CID_ORPHAN}`).get()).exists).toBe(false);
+    expect((await db.doc(`cpMine/${UID}/items/${CID_LIVE}`).get()).exists).toBe(true);
+
+    const job = await db.doc(`cpRemovalJobs/${jobId}`).get();
+    expect(job.get('globalCursor')).toBeUndefined();
+    expect(job.get('pending')).toEqual([]);
+    expect(job.get('failed')).toEqual({});
+
+    // 重跑冪等：再排一次也完成、不動他人
+    await db.doc(`cpRemovalJobs/${jobId}`).update({ uid: UID, status: 'queued', pending: ['_global'] });
+    expect((await runJob(jobId)).status).toBe('done');
+    expect((await db.doc('cpWithdrawJobs/wj_run_me').get()).get('notifiedHashes')).toEqual([hOther]);
+    expect((await db.doc(`cpDeleteCleanup/${CID_GONE}`).get()).get('uids')).toEqual([OTHER]);
+  });
+
+  it('刪賽卡住（賽事根還在）：其他項照做，記 DELETE_STUCK；失敗 3 次轉 error、uid 保留', async () => {
+    const db = adminDb();
+    await seedRoot(CID_LIVE);
+    await db.doc(`competitions/${CID_LIVE}`).update({ hidden: true, deletingAt: Timestamp.now() });
+    await db.doc(`cpDeleteCleanup/${CID_LIVE}`).set({ uids: [UID] });
+    await db.doc(`cpMine/${UID}/items/${CID_ORPHAN}`).set({ cid: CID_ORPHAN, roles: ['rep'] });
+    const jobId = await queueGlobalJob(UID);
+
+    await runJob(jobId);
+    let job = await db.doc(`cpRemovalJobs/${jobId}`).get();
+    expect(job.get('failed._global')).toEqual({ reason: 'DELETE_STUCK', attempts: 1 });
+    expect(job.get('pending')).toEqual(['_global']);
+    expect((await db.doc(`cpConfig/launch/testers/${UID}`).get()).exists).toBe(false);
+    expect((await db.doc(`cpMine/${UID}/items/${CID_ORPHAN}`).get()).exists).toBe(false);
+    expect((await db.doc(`cpDeleteCleanup/${CID_LIVE}`).get()).get('uids')).toEqual([UID]);
+
+    await runJob(jobId);
+    await runJob(jobId);
+    job = await db.doc(`cpRemovalJobs/${jobId}`).get();
+    expect(job.get('failed._global')).toEqual({ reason: 'DELETE_STUCK', attempts: 3 });
+    expect(job.get('status')).toBe('error');
+    expect(job.get('lastError')).toBe('DELETE_STUCK');
+    expect(job.get('uid')).toBe(UID);
+  });
+
+  it('檢舉缺集合群組索引（FAILED_PRECONDITION）：不略過，記 REPORTS_INDEX_MISSING；失敗 3 次轉 error', async () => {
+    const db = adminDb();
+    await seedRoot(CID_LIVE);
+    const rid = `rp_${actorHash(CID_LIVE, UID)}`;
+    await db.doc(`competitions/${CID_LIVE}/reports/${rid}`).set({ reporterUid: UID, reason: 'fake', detail: 'x', status: 'open' });
+    const jobId = await queueGlobalJob(UID);
+
+    for (let i = 1; i <= 3; i += 1) {
+      await runJob(jobId, depsWithoutReportsIndex());
+      const job = await db.doc(`cpRemovalJobs/${jobId}`).get();
+      expect(job.get('failed._global')).toEqual({ reason: 'REPORTS_INDEX_MISSING', attempts: i });
+    }
+    const job = await db.doc(`cpRemovalJobs/${jobId}`).get();
+    expect(job.get('status')).toBe('error');
+    expect(job.get('lastError')).toBe('REPORTS_INDEX_MISSING');
+    expect(job.get('uid')).toBe(UID);
+    // 其他項照做；檢舉仍是本人（沒有被當成處理完）
+    expect((await db.doc(`cpConfig/launch/testers/${UID}`).get()).exists).toBe(false);
+    expect((await db.doc(`competitions/${CID_LIVE}/reports/${rid}`).get()).get('reporterUid')).toBe(UID);
+  });
+
+  it('試算摘要：account_deleted 列出全站收尾；subject_request 不列', async () => {
+    const db = adminDb();
+    await seedRoot(CID_LIVE);
+    await seedPlayer(CID_LIVE, UID);
+    await db.doc(`cpLineThrottle/u_${actorHash('line', UID)}`).set({ day: '2026-12-15', count: 1 });
+    await db.doc(`competitions/${CID_LIVE}/reports/rp_x`).set({ reporterUid: UID, reason: 'fake', detail: 'x', status: 'open' });
+    await db.doc(`cpDeleteCleanup/${CID_GONE}`).set({ uids: [UID] });
+    type Sum = { collections: Array<{ path: string; op: string; count: number }>; warnings: string[] };
+    const ad = await ok<Sum>(call(adminHandler, ADMIN, { uid: UID, reasonCode: 'account_deleted', dryRun: true }));
+    expect(ad.collections).toEqual(expect.arrayContaining([
+      { path: 'cpConfig/launch/testers/{uid}', op: 'delete', count: 1 },
+      { path: 'cpLineThrottle/u_{hash}', op: 'delete', count: 1 },
+      { path: 'cpDeleteCleanup', op: 'update', count: 1 },
+      { path: 'competitions/*/reports', op: 'update', count: 1 },
+      { path: 'cpWithdrawJobs', op: 'scan', count: 0 }
+    ]));
+    expect(ad.warnings).toEqual([]);
+    const sr = await ok<Sum>(call(adminHandler, ADMIN, { uid: UID, reasonCode: 'subject_request', dryRun: true }));
+    const paths = sr.collections.map(c => c.path);
+    for (const p of ['cpConfig/launch/testers/{uid}', 'cpLineThrottle/u_{hash}', 'cpDeleteCleanup', 'competitions/*/reports', 'cpWithdrawJobs']) {
+      expect(paths).not.toContain(p);
+    }
+  });
+});
