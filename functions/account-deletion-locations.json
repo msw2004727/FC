@@ -1,5 +1,5 @@
 {
-  "version": "3a-loc-v2-20261215",
+  "version": "3a-loc-v3-20261215",
   "schemaVersion": 1,
   "notes": [
     "刪除帳號資料位置表單一出處（3a 接線 W1）。每一列對應 buildDeletionPlan 的一個位置；rules 為對應的 Rules match（相對路徑，去掉根），Rules 外的伺服器集合為空陣列。",
@@ -1175,13 +1175,13 @@
         ]
       },
       "anonScope": "record",
-      "note": "peerUid 換匿名值、peerName 改「已刪除的使用者」"
+      "note": "§3.1794／§3.1795：peerUid、fromUid、文件 ID 不動；peerName 換字典 key 匿名顯示值、peerAvatar 換既有預設圖、加 peerDeleted: true；同會話訊息的名字頭像一併換"
     },
     {
       "id": "main.pm-threads.conversation-id",
       "db": "main",
       "path": "users/{對方}/pmThreads/pm_<uidA>_<uidB>（文件 ID、conversationId、訊息 conversationId）",
-      "action": "anonymize_author",
+      "action": "none",
       "basis": "owner_decision",
       "decisionRef": null,
       "rules": [
@@ -1191,11 +1191,9 @@
         }
       ],
       "query": {
-        "kind": "derived",
-        "from": "main.pm-threads.others-peer"
+        "kind": "none"
       },
-      "anonScope": "record",
-      "note": "§3.1792 Q7(a)：對方副本搬到新 ID 後刪舊；獨立一張卡、施工前一頁步驟先送顧問；未接線前處理函式回未實作、執行轉需人工。participants[] 本人元素隨 others-peer 換同一匿名值"
+      "note": "§3.1794 Q7 站長定案（取代 §3.1792 Q7(a) 搬 ID）：對方副本的文件 ID、conversationId 與 peerUid 不動，列入「刪除後仍保留的資料」；名字頭像改匿名顯示值與 peerDeleted 由 main.pm-threads.others-peer 處理"
     },
     {
       "id": "main.messages.from-cg",

@@ -402,14 +402,14 @@ describe("檔案格式與純模組", () => {
 
   test("W7-5 補列（§3.1792 漏列 14 處＋私訊每日額度 perPeer）：位置與處理方式釘住", () => {
     const table = loadLocationTable();
-    expect(table.version).toBe("3a-loc-v2-20261215");
+    expect(table.version).toBe("3a-loc-v3-20261215");
     const get = (id) => table.entries.find((item) => item.id === id);
     const expected = [
       ["main.comments.recent-likers", "remove_reference", { kind: "derived", from: "main.likes" }],
       ["main.events.team-reservation-summaries", "anonymize_author", { kind: "derived", from: "main.events.team-reservations" }],
       ["main.events.blocked-log-by", "anonymize_author", { kind: "derived", from: "main.events.blocked-log" }],
       ["main.messages.to-peer", "anonymize_author", { kind: "derived", from: "main.pm-threads.others-peer" }],
-      ["main.pm-threads.conversation-id", "anonymize_author", { kind: "derived", from: "main.pm-threads.others-peer" }],
+      ["main.pm-threads.conversation-id", "none", { kind: "none" }], // §3.1794 取代 Q7(a)：ID 不動
       ["main.inbox.others-follow-notice", "remove_reference", { kind: "derived", from: "main.social-graph.peers" }],
       ["main.social-graph.peer-avatars", "remove_reference", { kind: "derived", from: "main.social-graph.peers" }],
       ["main.pm-meta.rate-limit-peer", "remove_reference", { kind: "derived", from: "main.pm-threads.others-peer" }],
