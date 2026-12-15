@@ -398,3 +398,42 @@ test("審查帳號按封鎖、檢舉一律被拒且不寫入", async () => {
   const blSnap = await db.doc(`users/${V}/pmMeta/blocks`).get();
   expect(blSnap.exists).toBe(false);
 });
+
+test("群組：最終同群的人之間有封鎖時建立與加人都整筆拒絕，訊息不指出是誰", async () => {
+  const O = uid(7, 1);
+  const A = uid(7, 2);
+  const B = uid(7, 3);
+  const C = uid(7, 4);
+  await Promise.all([seedUser(db, O), seedUser(db, A), seedUser(db, B), seedUser(db, C)]);
+  const tokO = await signIn(O);
+  const tokA = await signIn(A);
+  await makeFriends(O, A);
+  await makeFriends(O, B);
+  await makeFriends(O, C);
+
+  const blk = await call("socialAction", tokA, { action: "block", peerUid: B });
+  expect(blk.ok).toBe(true);
+
+  const both = await call("pmGroupAction", tokO, { action: "create", name: "測試群組", memberUids: [A, B], clientOpId: opId() });
+  expect(both.ok).toBe(false);
+  expect(both.status).toBe("FAILED_PRECONDITION");
+  expect(both.message).toBe("無法加入");
+  expect(both.details).toEqual({ code: "CANNOT_JOIN" });
+  expect(JSON.stringify(both)).not.toMatch(new RegExp(`${A}|${B}`));
+
+  const grp = await call("pmGroupAction", tokO, { action: "create", name: "測試群組", memberUids: [A, C], clientOpId: opId() });
+  expect(grp.ok).toBe(true);
+  const gid = grp.result.groupId;
+
+  const addB = await call("pmGroupAction", tokO, { action: "addMembers", groupId: gid, memberUids: [B] });
+  expect(addB.ok).toBe(false);
+  expect(addB.details).toEqual({ code: "CANNOT_JOIN" });
+  const g = (await db.doc(`pmGroups/${gid}`).get()).data();
+  expect(g.memberUids).toEqual([O, A, C]);
+
+  const unblk = await call("socialAction", tokA, { action: "unblock", peerUid: B });
+  expect(unblk.ok).toBe(true);
+  const addB2 = await call("pmGroupAction", tokO, { action: "addMembers", groupId: gid, memberUids: [B] });
+  expect(addB2.ok).toBe(true);
+  expect(addB2.result.added).toEqual([B]);
+});

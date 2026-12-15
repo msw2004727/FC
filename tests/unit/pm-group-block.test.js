@@ -383,6 +383,113 @@ describe("addMembers 封鎖檢查", () => {
   });
 });
 
+describe("群組成員彼此封鎖檢查（3b3c 方案 A）", () => {
+  const CANNOT_JOIN = {
+    code: "failed-precondition",
+    message: "無法加入",
+    details: { code: "CANNOT_JOIN" },
+  };
+  const edge = (blocker, blocked) => ({ blockerUid: blocker, blockedUid: blocked, createdAt: 0 });
+  const mentionsAnyUid = (err, uids) => uids.some((u) => JSON.stringify(err).includes(u));
+
+  test.each([["b 封鎖 c", "b-c"], ["c 封鎖 b", "c-b"]])(
+    "create：受邀者彼此封鎖（%s）整筆拒絕、訊息不帶任何人、不寫入",
+    async (_label, direction) => {
+      const owner = uid(1);
+      const b = uid(2);
+      const c = uid(3);
+      const d = uid(4);
+      const seed = seedGroupBase({ owner, members: [b, c, d] });
+      const [blocker, blocked] = direction === "b-c" ? [b, c] : [c, b];
+      seed[`blockEdges/${blocker}__${blocked}`] = edge(blocker, blocked);
+      const { handler, db } = setup(seed);
+      const error = await captureError(createGroup(handler, owner, [b, c, d]));
+      expect(error).toEqual(CANNOT_JOIN);
+      expect(mentionsAnyUid(error, [owner, b, c, d])).toBe(false);
+      expect(db.paths("pmGroups/")).toEqual([]);
+      expect(db.paths(`users/${owner}/pmMeta/`)).toEqual([]);
+    }
+  );
+
+  test("create：受邀者之間沒有封鎖照常建立；邊一次讀完", async () => {
+    const owner = uid(1);
+    const members = [uid(2), uid(3), uid(4)];
+    const { handler, db } = setup(seedGroupBase({ owner, members }));
+    const readPaths = recordTxReadPaths(db);
+    const gid = await createGroup(handler, owner, members);
+    expect(db.data(groupPath(gid)).memberUids).toEqual([owner, ...members]);
+    // 擁有者×3 各 2 筆＋受邀者兩兩 3 對各 2 筆
+    expect(readPaths.filter((p) => p.startsWith("blockEdges/"))).toHaveLength(12);
+  });
+
+  test("create：受邀者之間有邊但 blockEnforcement=false 照常建立且不讀邊", async () => {
+    const owner = uid(1);
+    const b = uid(2);
+    const c = uid(3);
+    const seed = seedGroupBase({ owner, members: [b, c] });
+    seed["moderationConfig/runtime"] = { blockEnforcement: false };
+    seed[`blockEdges/${b}__${c}`] = edge(b, c);
+    const { handler, db } = setup(seed);
+    const readPaths = recordTxReadPaths(db);
+    const gid = await createGroup(handler, owner, [b, c]);
+    expect(db.data(groupPath(gid)).memberUids).toEqual([owner, b, c]);
+    expect(readPaths.some((p) => p.startsWith("blockEdges/"))).toBe(false);
+  });
+
+  async function groupWithExisting(existing, invitees) {
+    const owner = uid(1);
+    const seed = seedGroupBase({ owner, members: existing, friends: [...existing, ...invitees] });
+    for (const u of invitees) seed[`users/${u}`] = { name: `N_${u.slice(1, 5)}`, role: "user" };
+    const ctx = setup(seed);
+    const gid = await createGroup(ctx.handler, owner, existing, { clientOpId: "op_grp00001" });
+    return { ...ctx, owner, gid };
+  }
+
+  test.each([["既有成員封鎖新成員", "e-b"], ["新成員封鎖既有成員", "b-e"]])(
+    "addMembers：新成員與既有成員有封鎖（%s）整筆拒絕、群組不變",
+    async (_label, direction) => {
+      const e = uid(2);
+      const b = uid(3);
+      const c = uid(4);
+      const { handler, db, owner, gid } = await groupWithExisting([e], [b, c]);
+      const [blocker, blocked] = direction === "e-b" ? [e, b] : [b, e];
+      db.store.set(`blockEdges/${blocker}__${blocked}`, edge(blocker, blocked));
+      const before = db.data(groupPath(gid));
+      const error = await captureError(handler(req(owner, { action: "addMembers", groupId: gid, memberUids: [b, c] })));
+      expect(error).toEqual(CANNOT_JOIN);
+      expect(mentionsAnyUid(error, [owner, e, b, c])).toBe(false);
+      expect(db.data(groupPath(gid))).toEqual(before);
+      expect(db.data(`pmGroups/${gid}/members/${b}`)).toBeUndefined();
+      expect(db.data(`pmGroups/${gid}/members/${c}`)).toBeUndefined();
+    }
+  );
+
+  test("addMembers：一次加入的新成員彼此封鎖整筆拒絕", async () => {
+    const e = uid(2);
+    const b = uid(3);
+    const c = uid(4);
+    const { handler, db, owner, gid } = await groupWithExisting([e], [b, c]);
+    db.store.set(`blockEdges/${c}__${b}`, edge(c, b));
+    const error = await captureError(handler(req(owner, { action: "addMembers", groupId: gid, memberUids: [b, c] })));
+    expect(error).toEqual(CANNOT_JOIN);
+    expect(db.data(groupPath(gid)).memberUids).toEqual([owner, e]);
+  });
+
+  test("addMembers：只有既有成員彼此有封鎖時不影響加人，且不重查既有成員之間", async () => {
+    const e1 = uid(2);
+    const e2 = uid(3);
+    const b = uid(4);
+    const { handler, db, owner, gid } = await groupWithExisting([e1, e2], [b]);
+    db.store.set(`blockEdges/${e1}__${e2}`, edge(e1, e2));
+    const readPaths = recordTxReadPaths(db);
+    const res = await handler(req(owner, { action: "addMembers", groupId: gid, memberUids: [b] }));
+    expect(res.added).toEqual([b]);
+    expect(db.data(groupPath(gid)).memberUids).toEqual([owner, e1, e2, b]);
+    expect(readPaths).not.toContain(`blockEdges/${e1}__${e2}`);
+    expect(readPaths).not.toContain(`blockEdges/${e2}__${e1}`);
+  });
+});
+
 describe("reactPrivateMessage 一對一封鎖檢查", () => {
   test.each([
     ["a 封鎖 b", "a-block-b"],

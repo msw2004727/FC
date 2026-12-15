@@ -153,16 +153,45 @@ function getData(snap) {
 /** 3c 封鎖：交易內判斷兩人是否有任一方向封鎖；開關文件每個交易只讀一次，關閉時不讀邊。 */
 function createBlockChecker(db, tx) {
   let config;
-  return async (uidA, uidB) => {
+  const loadConfig = async () => {
     if (config === undefined) {
       const configSnap = await tx.get(moderationConfigRef(db));
       config = configSnap.exists ? getData(configSnap) : null;
     }
+  };
+  const isBlockedPair = async (uidA, uidB) => {
+    await loadConfig();
     if (!isBlockEnforcementOn(config)) return false;
     const refs = edgeRefs(db, uidA, uidB);
     const [outSnap, inSnap] = await tx.getAll(refs.out, refs.in);
     return evaluateBlock({ config, edgeOut: outSnap.exists, edgeIn: inSnap.exists }) !== "none";
   };
+  // 3b3c（顧問 §3.1862 方案 A）：新加入者與其他成員、新加入者彼此之間，任一配對有任一方向封鎖即回 true。
+  // 既有成員彼此不重查；與擁有者的配對由呼叫端逐一檢查，不放進 otherUids。邊一次 getAll 讀完。
+  isBlockedPair.anyAmong = async (newUids, otherUids) => {
+    await loadConfig();
+    if (!isBlockEnforcementOn(config)) return false;
+    const refs = [];
+    newUids.forEach((uid, i) => {
+      for (const peer of [...otherUids, ...newUids.slice(i + 1)]) {
+        if (peer === uid) continue;
+        const pair = edgeRefs(db, uid, peer);
+        refs.push(pair.out, pair.in);
+      }
+    });
+    if (!refs.length) return false;
+    const snaps = await tx.getAll(...refs);
+    for (let i = 0; i < snaps.length; i += 2) {
+      if (evaluateBlock({ config, edgeOut: snaps[i].exists, edgeIn: snaps[i + 1].exists }) !== "none") return true;
+    }
+    return false;
+  };
+  return isBlockedPair;
+}
+
+/** 群組成員之間有封鎖時的統一錯誤：不指出是誰、也不指出方向。 */
+function cannotJoinError(deps) {
+  return toHttpsError(deps, "failed-precondition", "無法加入", { code: "CANNOT_JOIN" });
 }
 
 function getMillis(ts) {
@@ -326,6 +355,8 @@ function createPmGroupActionHandler(deps) {
           if (finalMemberUids.length > PM_GROUP_MAX_MEMBERS) {
             throw toHttpsError(deps, "failed-precondition", "群組人數已達上限", { code: "GROUP_FULL" });
           }
+          // 受邀者彼此之間有封鎖就整筆拒絕（建立者與各受邀者已在上面逐一檢查）。
+          if (await isBlockedPair.anyAmong(allowedMembers, [])) throw cannotJoinError(deps);
 
           const memberColors = {};
           const freedColors = [];
@@ -900,6 +931,10 @@ function createPmGroupActionHandler(deps) {
           }
           if (Number(group.memberCount || 0) + added.length > PM_GROUP_MAX_MEMBERS) {
             throw toHttpsError(deps, "failed-precondition", "群組人數已達上限", { code: "GROUP_FULL" });
+          }
+          // 新成員與其他既有成員、新成員彼此之間有封鎖就整筆拒絕（擁有者與各新成員已在上面逐一檢查）。
+          if (await isBlockedPair.anyAmong(added, existingMemberUids.filter((uid) => uid !== callerUid))) {
+            throw cannotJoinError(deps);
           }
 
           const memberColors = isPlainObject(group.memberColors) ? { ...group.memberColors } : {};
