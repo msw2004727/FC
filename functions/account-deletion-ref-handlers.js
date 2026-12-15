@@ -109,6 +109,89 @@ function isPmGroupMemberPath(path, uid) {
   );
 }
 
+function isTeamFeedPostPath(path) {
+  const segments = typeof path === "string" ? path.split("/") : [];
+  return (
+    segments.length === 4 &&
+    segments[0] === "teams" &&
+    segments[2] === "feed"
+  );
+}
+
+function isTeamSubgroupPath(path) {
+  const segments = typeof path === "string" ? path.split("/") : [];
+  return (
+    segments.length === 4 &&
+    segments[0] === "teams" &&
+    segments[2] === "subgroups"
+  );
+}
+
+function isTeamCoursePlanPath(path) {
+  const segments = typeof path === "string" ? path.split("/") : [];
+  return (
+    segments.length === 4 &&
+    segments[0] === "teams" &&
+    segments[2] === "coursePlans"
+  );
+}
+
+function isTeamSessionEventLinkPath(path) {
+  const segments = typeof path === "string" ? path.split("/") : [];
+  return (
+    segments.length === 6 &&
+    segments[0] === "teams" &&
+    segments[2] === "coursePlans" &&
+    segments[4] === "sessionEventLinks"
+  );
+}
+
+function isTeamEnrollmentPath(path) {
+  const segments = typeof path === "string" ? path.split("/") : [];
+  return (
+    segments.length === 6 &&
+    segments[0] === "teams" &&
+    segments[2] === "coursePlans" &&
+    segments[4] === "enrollments"
+  );
+}
+
+function isTeamSubgroupInvitePath(path) {
+  const segments = typeof path === "string" ? path.split("/") : [];
+  return (
+    segments.length === 4 &&
+    segments[0] === "teams" &&
+    segments[2] === "subgroupInvites"
+  );
+}
+
+function isTournamentApplicationPath(path) {
+  const segments = typeof path === "string" ? path.split("/") : [];
+  return (
+    segments.length === 4 &&
+    segments[0] === "tournaments" &&
+    segments[2] === "applications"
+  );
+}
+
+function isTournamentEntryPath(path) {
+  const segments = typeof path === "string" ? path.split("/") : [];
+  return (
+    segments.length === 4 &&
+    segments[0] === "tournaments" &&
+    segments[2] === "entries"
+  );
+}
+
+function isTournamentMatchPath(path) {
+  const segments = typeof path === "string" ? path.split("/") : [];
+  return (
+    segments.length === 4 &&
+    segments[0] === "tournaments" &&
+    segments[2] === "matches"
+  );
+}
+
 function makeError(code) {
   const error = new Error("ref handler error");
   error.code = code;
@@ -604,6 +687,456 @@ function transformAdminProcessing(data, env) {
   return { patch: { processingBy: env.anonRecord() } };
 }
 
+function transformTeamCreatorOwner(data, env) {
+  const d = data || {};
+  const matchCreator = d.creatorUid === env.uid;
+  const matchOwner = d.ownerUid === env.uid;
+  if (!matchCreator && !matchOwner) return { skip: true };
+  let anon = null;
+  const getAnon = () => {
+    if (anon === null) anon = env.anonRecord();
+    return anon;
+  };
+  const patch = {};
+  if (matchCreator) patch.creatorUid = getAnon();
+  if (matchOwner) patch.ownerUid = getAnon();
+  return { patch };
+}
+
+function transformTeamLeaderCoach(data, env) {
+  const d = data || {};
+  const uid = env.uid;
+  const patch = {};
+  const removeUid = (list) =>
+    (Array.isArray(list) ? list : []).filter((value) => value !== uid);
+  const removePaired = (names, uids) =>
+    (Array.isArray(names) ? names : []).filter(
+      (_, index) => !(Array.isArray(uids) && uids[index] === uid)
+    );
+
+  const leaderUids = Array.isArray(d.leaderUids) ? d.leaderUids : [];
+  if (leaderUids.includes(uid) || d.leaderUid === uid) {
+    const nextLeaderUids = removeUid(leaderUids);
+    const leaderNames = Array.isArray(d.leaders)
+      ? d.leaders
+      : d.leader
+        ? [d.leader]
+        : [];
+    const nextLeaderNames = removePaired(leaderNames, leaderUids);
+    patch.leaderUids = nextLeaderUids;
+    patch.leaders = nextLeaderNames;
+    patch.leaderNames = Array.isArray(d.leaderNames)
+      ? removePaired(d.leaderNames, leaderUids)
+      : nextLeaderNames;
+    if (d.leaderUid === uid || !nextLeaderUids.includes(d.leaderUid)) {
+      patch.leaderUid = nextLeaderUids[0] || null;
+    }
+    if (!d.leader || !nextLeaderNames.includes(d.leader)) {
+      patch.leader = nextLeaderNames[0] || "";
+    }
+  }
+
+  const coachUids = Array.isArray(d.coachUids) ? d.coachUids : [];
+  if (coachUids.includes(uid)) {
+    const nextCoachNames = removePaired(d.coaches, coachUids);
+    patch.coachUids = removeUid(coachUids);
+    patch.coaches = nextCoachNames;
+    patch.coachNames = Array.isArray(d.coachNames)
+      ? removePaired(d.coachNames, coachUids)
+      : nextCoachNames;
+  }
+
+  return Object.keys(patch).length > 0 ? { patch } : { skip: true };
+}
+
+function transformTeamFeedPost(data, env) {
+  const d = data || {};
+  if (d.uid !== env.uid) return { skip: true };
+  const allowed = new Set([
+    "uid",
+    "name",
+    "authorName",
+    "author",
+    "text",
+    "body",
+    "content",
+    "time",
+    "createdAt",
+    "updatedAt",
+    "id",
+    "reactions",
+    "comments",
+    "teamId",
+    "image",
+    "images",
+    "pinned",
+  ]);
+  for (const key of Object.keys(d)) {
+    if (!allowed.has(key)) {
+      return { manual: "feed_post_unknown_fields" };
+    }
+  }
+  const patch = { uid: env.anonRecord() };
+  if (hasOwn(d, "name")) patch.name = env.P;
+  if (hasOwn(d, "authorName")) patch.authorName = env.P;
+  if (hasOwn(d, "author")) patch.author = env.P;
+  return { patch };
+}
+
+function transformSubgroupMember(data, env) {
+  const d = data || {};
+  if (!Array.isArray(d.memberUids) || !d.memberUids.includes(env.uid)) {
+    return { skip: true };
+  }
+  return {
+    patch: {
+      memberUids: d.memberUids.filter((x) => x !== env.uid),
+    },
+  };
+}
+
+function transformCreatedBy(data, env) {
+  const d = data || {};
+  if (d.createdByUid !== env.uid) return { skip: true };
+  return { patch: { createdByUid: env.anonRecord() } };
+}
+
+function transformCoursePlanAgents(data, env) {
+  const d = data || {};
+  const patch = {};
+  let changed = false;
+
+  if (d.rosterAgentUid === env.uid) {
+    patch.rosterAgentUid = env.DELETE;
+    changed = true;
+  }
+  if (d.responsibleAgentUid === env.uid) {
+    patch.responsibleAgentUid = env.DELETE;
+    changed = true;
+  }
+  if (Array.isArray(d.rosterAgentUids)) {
+    const next = d.rosterAgentUids.filter((x) => x !== env.uid);
+    if (next.length !== d.rosterAgentUids.length) {
+      patch.rosterAgentUids = next;
+      changed = true;
+    }
+  }
+  if (Array.isArray(d.responsibleAgentUids)) {
+    const next = d.responsibleAgentUids.filter((x) => x !== env.uid);
+    if (next.length !== d.responsibleAgentUids.length) {
+      patch.responsibleAgentUids = next;
+      changed = true;
+    }
+  }
+
+  return changed ? { patch } : { skip: true };
+}
+
+function transformEnrollmentReviewer(data, env) {
+  const d = data || {};
+  const matchReviewer = d.reviewerUid === env.uid;
+  const matchCreated = d.createdByUid === env.uid;
+  if (!matchReviewer && !matchCreated) return { skip: true };
+  let anon = null;
+  const getAnon = () => {
+    if (anon === null) anon = env.anonRecord();
+    return anon;
+  };
+  const patch = {};
+  if (matchReviewer) {
+    patch.reviewerUid = getAnon();
+    if (hasOwn(d, "reviewerName")) patch.reviewerName = env.P;
+  }
+  if (matchCreated) patch.createdByUid = getAnon();
+  return { patch };
+}
+
+function transformSubgroupInvite(data, env) {
+  const d = data || {};
+  const matchCreated = d.createdByUid === env.uid;
+  const matchRevoked = d.revokedByUid === env.uid;
+  if (!matchCreated && !matchRevoked) return { skip: true };
+  let anon = null;
+  const getAnon = () => {
+    if (anon === null) anon = env.anonRecord();
+    return anon;
+  };
+  const patch = {};
+  if (matchCreated) patch.createdByUid = getAnon();
+  if (matchRevoked) patch.revokedByUid = getAnon();
+  return { patch };
+}
+
+function transformTournamentHost(data, env) {
+  const d = data || {};
+  if (d.creatorUid !== env.uid) return { skip: true };
+  const patch = { creatorUid: env.anonRecord() };
+  if (hasOwn(d, "creatorName")) patch.creatorName = env.P;
+  if (hasOwn(d, "organizer")) patch.organizer = env.P;
+  if (hasOwn(d, "organizerDisplay")) {
+    const raw =
+      typeof d.hostTeamName === "string"
+        ? d.hostTeamName
+        : d.hostTeamName == null
+          ? ""
+          : String(d.hostTeamName);
+    const trimmed = raw.trim();
+    patch.organizerDisplay = trimmed || env.P;
+  }
+  return { patch };
+}
+
+function transformTournamentDelegates(data, env) {
+  const d = data || {};
+  const patch = {};
+  let changed = false;
+
+  if (Array.isArray(d.delegateUids)) {
+    const next = d.delegateUids.filter((x) => x !== env.uid);
+    if (next.length !== d.delegateUids.length) {
+      patch.delegateUids = next;
+      changed = true;
+    }
+  }
+  if (Array.isArray(d.delegates)) {
+    const next = d.delegates.filter(
+      (item) => !(item && typeof item === "object" && item.uid === env.uid)
+    );
+    if (next.length !== d.delegates.length) {
+      patch.delegates = next;
+      changed = true;
+    }
+  }
+
+  return changed ? { patch } : { skip: true };
+}
+
+function transformTournamentReferees(data, env) {
+  const d = data || {};
+  const t = classifyEventTiming(d, env.nowMs, { kind: "tournament" });
+  const ended = t.phase === EVENT_TIMING.ENDED;
+  const patch = {};
+  let changed = false;
+  let anonE = null;
+  const getAnonE = () => {
+    if (anonE === null) anonE = env.anonEvent();
+    return anonE;
+  };
+
+  if (ended) {
+    if (Array.isArray(d.refereeUids)) {
+      let replaced = false;
+      const arr = d.refereeUids.map((x) => {
+        if (x === env.uid) {
+          replaced = true;
+          return getAnonE();
+        }
+        return x;
+      });
+      if (replaced) {
+        patch.refereeUids = arr;
+        changed = true;
+      }
+    }
+    if (Array.isArray(d.referees)) {
+      let replaced = false;
+      const arr = d.referees.map((item) => {
+        if (item && typeof item === "object" && item.uid === env.uid) {
+          replaced = true;
+          const next = { ...item, uid: getAnonE() };
+          if (hasOwn(item, "name")) next.name = env.P;
+          return next;
+        }
+        return item;
+      });
+      if (replaced) {
+        patch.referees = arr;
+        changed = true;
+      }
+    }
+    if (d.refereeHeadUid === env.uid) {
+      patch.refereeHeadUid = getAnonE();
+      changed = true;
+    }
+    if (
+      isPlainObject(d.refereeHead) &&
+      d.refereeHead.uid === env.uid
+    ) {
+      const next = { ...d.refereeHead, uid: getAnonE() };
+      if (hasOwn(d.refereeHead, "name")) next.name = env.P;
+      patch.refereeHead = next;
+      changed = true;
+    }
+  } else {
+    if (Array.isArray(d.refereeUids)) {
+      const arr = d.refereeUids.filter((x) => x !== env.uid);
+      if (arr.length !== d.refereeUids.length) {
+        patch.refereeUids = arr;
+        changed = true;
+      }
+    }
+    if (Array.isArray(d.referees)) {
+      const arr = d.referees.filter(
+        (item) => !(item && typeof item === "object" && item.uid === env.uid)
+      );
+      if (arr.length !== d.referees.length) {
+        patch.referees = arr;
+        changed = true;
+      }
+    }
+    if (d.refereeHeadUid === env.uid) {
+      patch.refereeHeadUid = "";
+      changed = true;
+    }
+    if (
+      isPlainObject(d.refereeHead) &&
+      d.refereeHead.uid === env.uid
+    ) {
+      patch.refereeHead = null;
+      changed = true;
+    }
+  }
+
+  return changed ? { patch } : { skip: true };
+}
+
+function transformTournamentApplication(data, env) {
+  const d = data || {};
+  const fields = [
+    ["requestedByUid", "requestedByName"],
+    ["reviewedByUid", "reviewedByName"],
+    ["removedByUid", "removedByName"],
+  ];
+  const patch = {};
+  let changed = false;
+  let anon = null;
+  const getAnon = () => {
+    if (anon === null) anon = env.anonRecord();
+    return anon;
+  };
+  for (const [uidKey, nameKey] of fields) {
+    if (d[uidKey] === env.uid) {
+      patch[uidKey] = getAnon();
+      if (hasOwn(d, nameKey)) patch[nameKey] = env.P;
+      changed = true;
+    }
+  }
+  return changed ? { patch } : { skip: true };
+}
+
+function transformTournamentEntry(data, env) {
+  const d = data || {};
+  if (d.approvedByUid !== env.uid) return { skip: true };
+  const patch = { approvedByUid: env.anonRecord() };
+  if (hasOwn(d, "approvedByName")) patch.approvedByName = env.P;
+  return { patch };
+}
+
+function transformTournamentMatch(data, env) {
+  const d = data || {};
+  const patch = {};
+  let changed = false;
+  let anon = null;
+  const getAnon = () => {
+    if (anon === null) anon = env.anonRecord();
+    return anon;
+  };
+
+  if (d.recordedByUid === env.uid) {
+    patch.recordedByUid = getAnon();
+    if (hasOwn(d, "recordedByName")) patch.recordedByName = env.P;
+    changed = true;
+  }
+
+  const contextData = env.contextData || {};
+  const t = classifyEventTiming(contextData, env.nowMs, {
+    kind: "tournament",
+  });
+  const ended = t.phase === EVENT_TIMING.ENDED;
+  const headWasOwner = d.refereeHeadUid === env.uid;
+  let anonE = null;
+  const getAnonE = () => {
+    if (anonE === null) anonE = env.anonEvent();
+    return anonE;
+  };
+
+  if (ended) {
+    if (Array.isArray(d.refereeUids)) {
+      let replaced = false;
+      const arr = d.refereeUids.map((x) => {
+        if (x === env.uid) {
+          replaced = true;
+          return getAnonE();
+        }
+        return x;
+      });
+      if (replaced) {
+        patch.refereeUids = arr;
+        changed = true;
+      }
+    }
+    if (Array.isArray(d.referees)) {
+      let replaced = false;
+      const arr = d.referees.map((item) => {
+        if (item && typeof item === "object" && item.uid === env.uid) {
+          replaced = true;
+          const next = { ...item, uid: getAnonE() };
+          if (hasOwn(item, "name")) next.name = env.P;
+          return next;
+        }
+        return item;
+      });
+      if (replaced) {
+        patch.referees = arr;
+        changed = true;
+      }
+    }
+    if (headWasOwner) {
+      patch.refereeHeadUid = getAnonE();
+      changed = true;
+      if (hasOwn(d, "refereeHeadName")) {
+        patch.refereeHeadName = env.P;
+        changed = true;
+      }
+      if (hasOwn(d, "refereeName")) {
+        patch.refereeName = env.P;
+        changed = true;
+      }
+    }
+  } else {
+    if (Array.isArray(d.refereeUids)) {
+      const arr = d.refereeUids.filter((x) => x !== env.uid);
+      if (arr.length !== d.refereeUids.length) {
+        patch.refereeUids = arr;
+        changed = true;
+      }
+    }
+    if (Array.isArray(d.referees)) {
+      const arr = d.referees.filter(
+        (item) => !(item && typeof item === "object" && item.uid === env.uid)
+      );
+      if (arr.length !== d.referees.length) {
+        patch.referees = arr;
+        changed = true;
+      }
+    }
+    if (headWasOwner) {
+      patch.refereeHeadUid = "";
+      changed = true;
+      if (hasOwn(d, "refereeHeadName")) {
+        patch.refereeHeadName = "";
+        changed = true;
+      }
+      if (hasOwn(d, "refereeName")) {
+        patch.refereeName = "";
+        changed = true;
+      }
+    }
+  }
+
+  return changed ? { patch } : { skip: true };
+}
+
 function childrenMessagesToPeer(sourceKeyInfo, uid) {
   return {
     collectionRef: sourceKeyInfo.ref.collection("messages"),
@@ -785,6 +1318,107 @@ const REF_LOCATIONS = Object.freeze({
     target: "self",
     clears: true,
     transform: transformAdminProcessing,
+  }),
+  "main.teams.creator-owner": Object.freeze({
+    source: "self",
+    target: "self",
+    clears: true,
+    transform: transformTeamCreatorOwner,
+  }),
+  "main.teams.leader-coach": Object.freeze({
+    source: "self",
+    target: "self",
+    clears: true,
+    transform: transformTeamLeaderCoach,
+  }),
+  "main.teams.feed-posts": Object.freeze({
+    source: "self",
+    target: "self",
+    clears: false,
+    pathFilter: isTeamFeedPostPath,
+    transform: transformTeamFeedPost,
+  }),
+  "main.teams.subgroups.member": Object.freeze({
+    source: "self",
+    target: "self",
+    clears: false,
+    pathFilter: isTeamSubgroupPath,
+    transform: transformSubgroupMember,
+  }),
+  "main.teams.subgroups.creator": Object.freeze({
+    source: "self",
+    target: "self",
+    clears: false,
+    pathFilter: isTeamSubgroupPath,
+    transform: transformCreatedBy,
+  }),
+  "main.teams.course-plans.agents": Object.freeze({
+    source: "self",
+    target: "self",
+    clears: false,
+    pathFilter: isTeamCoursePlanPath,
+    transform: transformCoursePlanAgents,
+  }),
+  "main.teams.session-event-links": Object.freeze({
+    source: "self",
+    target: "self",
+    clears: false,
+    pathFilter: isTeamSessionEventLinkPath,
+    transform: transformManagement,
+  }),
+  "main.teams.enrollments.reviewer": Object.freeze({
+    source: "self",
+    target: "self",
+    clears: false,
+    pathFilter: isTeamEnrollmentPath,
+    transform: transformEnrollmentReviewer,
+  }),
+  "main.teams.subgroup-invites": Object.freeze({
+    source: "self",
+    target: "self",
+    clears: false,
+    pathFilter: isTeamSubgroupInvitePath,
+    transform: transformSubgroupInvite,
+  }),
+  "main.tournaments.host-ended": Object.freeze({
+    source: "self",
+    target: "self",
+    clears: true,
+    transform: transformTournamentHost,
+  }),
+  "main.tournaments.delegates": Object.freeze({
+    source: "self",
+    target: "self",
+    clears: true,
+    transform: transformTournamentDelegates,
+  }),
+  "main.tournaments.referees": Object.freeze({
+    source: "self",
+    target: "self",
+    clears: true,
+    transform: transformTournamentReferees,
+  }),
+  "main.tournaments.applications": Object.freeze({
+    source: "self",
+    target: "self",
+    clears: false,
+    pathFilter: isTournamentApplicationPath,
+    transform: transformTournamentApplication,
+  }),
+  "main.tournaments.entries": Object.freeze({
+    source: "self",
+    target: "self",
+    clears: false,
+    pathFilter: isTournamentEntryPath,
+    transform: transformTournamentEntry,
+  }),
+  "main.tournaments.matches": Object.freeze({
+    source: "self",
+    target: "self",
+    clears: false,
+    contextRef: "parent.parent",
+    pathFilter: isTournamentMatchPath,
+    transform: transformTournamentMatch,
   }),
 });
 
@@ -1203,6 +1837,23 @@ function createRefLocationHandler(deps) {
                 }
                 const data = snapInTx.data() || {};
                 const targetId = targetRef.id;
+                let contextData;
+                let contextDocId = null;
+                if (config.contextRef === "parent.parent") {
+                  const contextRef =
+                    targetRef.parent && targetRef.parent.parent;
+                  if (contextRef) {
+                    const contextSnap = await tx.get(contextRef);
+                    reads += 1;
+                    contextDocId = contextRef.id;
+                    contextData =
+                      contextSnap && contextSnap.exists === true
+                        ? contextSnap.data() || {}
+                        : null;
+                  } else {
+                    contextData = null;
+                  }
+                }
                 const env = {
                   uid,
                   P,
@@ -1215,16 +1866,29 @@ function createRefLocationHandler(deps) {
                     });
                   },
                   anonEvent: () => {
-                    const eid =
-                      typeof data.id === "string" && data.id.trim() !== ""
-                        ? data.id.trim()
-                        : targetId;
+                    let eid;
+                    if (config.contextRef) {
+                      const fromContext =
+                        contextData &&
+                        typeof contextData.id === "string" &&
+                        contextData.id.trim() !== ""
+                          ? contextData.id.trim()
+                          : null;
+                      eid = fromContext || contextDocId || targetId;
+                    } else {
+                      eid =
+                        typeof data.id === "string" &&
+                        data.id.trim() !== ""
+                          ? data.id.trim()
+                          : targetId;
+                    }
                     return deriveEventScopedAnonymousId({
                       seed,
                       eventId: eid,
                       hashFn,
                     });
                   },
+                  contextData,
                   nowMs: now(),
                   DELETE: DELETE_SENTINEL,
                 };
@@ -1374,6 +2038,23 @@ function createRefLocationHandler(deps) {
             const data = targetSnap.data() || {};
             const targetPath = targetRef.path;
             const targetId = targetRef.id;
+            let contextData;
+            let contextDocId = null;
+            if (config.contextRef === "parent.parent") {
+              const contextRef =
+                targetRef.parent && targetRef.parent.parent;
+              if (contextRef) {
+                const contextSnap = await tx.get(contextRef);
+                reads += 1;
+                contextDocId = contextRef.id;
+                contextData =
+                  contextSnap && contextSnap.exists === true
+                    ? contextSnap.data() || {}
+                    : null;
+              } else {
+                contextData = null;
+              }
+            }
             const env = {
               uid,
               P,
@@ -1386,16 +2067,29 @@ function createRefLocationHandler(deps) {
                 });
               },
               anonEvent: () => {
-                const eid =
-                  typeof data.id === "string" && data.id.trim() !== ""
-                    ? data.id.trim()
-                    : targetId;
+                let eid;
+                if (config.contextRef) {
+                  const fromContext =
+                    contextData &&
+                    typeof contextData.id === "string" &&
+                    contextData.id.trim() !== ""
+                      ? contextData.id.trim()
+                      : null;
+                  eid = fromContext || contextDocId || targetId;
+                } else {
+                  eid =
+                    typeof data.id === "string" &&
+                    data.id.trim() !== ""
+                      ? data.id.trim()
+                      : targetId;
+                }
                 return deriveEventScopedAnonymousId({
                   seed,
                   eventId: eid,
                   hashFn,
                 });
               },
+              contextData,
               nowMs: now(),
               DELETE: DELETE_SENTINEL,
             };
@@ -1534,5 +2228,19 @@ module.exports = {
   transformMemberAddedBy,
   transformLegacyReadHidden,
   transformAdminProcessing,
+  transformTeamCreatorOwner,
+  transformTeamLeaderCoach,
+  transformTeamFeedPost,
+  transformSubgroupMember,
+  transformCreatedBy,
+  transformCoursePlanAgents,
+  transformEnrollmentReviewer,
+  transformSubgroupInvite,
+  transformTournamentHost,
+  transformTournamentDelegates,
+  transformTournamentReferees,
+  transformTournamentApplication,
+  transformTournamentEntry,
+  transformTournamentMatch,
   createRefLocationHandler,
 };
