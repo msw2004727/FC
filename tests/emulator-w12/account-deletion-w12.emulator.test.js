@@ -489,6 +489,9 @@ test("W12 刪除帳號全流程（申請 → 站長核准 → finalize 完成）
   expect(confirmed.confirmed).toBe(true);
 
   // ── 5. 排程 tick 推進到完成
+  // §3.1850 W12 案：信箱位置做完之後（刪本體之前），模擬其他寫入端往本人信箱插一封站內信；結束後信箱必須為空
+  const LATE_INBOX_PATH = `users/${UID}/inbox/w12_late_after_inbox_done`;
+  let lateInboxInserted = false;
   let completed = false;
   for (let i = 0; i < MAX_TICKS && !completed; i += 1) {
     clock += TICK_MS;
@@ -502,6 +505,14 @@ test("W12 刪除帳號全流程（申請 → 站長核准 → finalize 完成）
       completed = true;
       mark("完成（申請文件已由終結器刪除）", { ticks: result.ticks });
       break;
+    }
+    if (!lateInboxInserted && Array.isArray(data.execDone) && data.execDone.includes("main.users.inbox")) {
+      await db.doc(LATE_INBOX_PATH).set({
+        id: "w12_late_after_inbox_done", title: "執行途中寫進來的站內信", body: "w12", type: "activity",
+        read: false, fromUid: "system", createdAt: Timestamp.fromMillis(clock),
+      });
+      lateInboxInserted = true;
+      mark("執行途中插入站內信（信箱位置已完成）", { usersDocDone: data.execDone.includes("main.users.doc") });
     }
     if (data.state === "manual_review") {
       const location = data.manualLocation || null;
@@ -518,6 +529,10 @@ test("W12 刪除帳號全流程（申請 → 站長核准 → finalize 完成）
     }
   }
   if (!completed) fail(`未在 ${MAX_TICKS} 輪內完成`);
+  if (!lateInboxInserted) fail("沒有插入執行途中的站內信（信箱位置一直沒完成）");
+  const lateInbox = await db.collection(`users/${UID}/inbox`).listDocuments();
+  result.lateInbox = { inserted: lateInboxInserted, remaining: lateInbox.length };
+  if (lateInbox.length !== 0) fail(`結束後本人信箱仍有 ${lateInbox.length} 份`);
 
   // ── 6. 驗收
   const afterMain = await dumpDb(db);
