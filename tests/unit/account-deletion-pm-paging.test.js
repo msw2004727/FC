@@ -6,6 +6,7 @@ const {
   PM_THREAD_MIN_READS,
 } = require("../../functions/account-deletion-delete-handlers");
 const { loadLocationTable } = require("../../functions/account-deletion-locations");
+const { buildExecutionLocations, pickNext } = require("../../functions/account-deletion-phases");
 const {
   createFakeFirestore,
   FieldValue,
@@ -277,6 +278,79 @@ test("pm-groups.member-docs：舊格式游標視為從頭開始", async () => {
     expect(dump[`pmGroups/${gid}/members/${UID}`]).toBeUndefined();
     expect(dump[`pmGroups/${gid}/members/${BOB}`]).toBeDefined();
   }
+});
+
+test.each([3, 4, 5])(
+  "pm-thread-messages：每輪讀數上限只有 %d 時每輪都有進度，最後全刪",
+  async (maxReads) => {
+    const data = {};
+    const counts = { t0001: 0, t0002: 1, t0003: 2, t0004: 5, t0005: 0, t0006: 7 };
+    for (const [tid, n] of Object.entries(counts)) {
+      data[`users/${UID}/pmThreads/${tid}`] = { title: tid };
+      for (let i = 1; i <= n; i += 1) {
+        data[`users/${UID}/pmThreads/${tid}/messages/m${i}`] = { text: "x" };
+      }
+    }
+    data[`users/${BOB}/pmThreads/bx/messages/bm`] = { text: "bob" };
+
+    const db = createFakeFirestore(data);
+    const handler = makeHandler(db);
+    const entry = getEntry("main.users.pm-thread-messages");
+
+    await runRounds(handler, entry, { maxReads, maxWrites: 400 }, { maxRounds: 200 });
+
+    const dump = db.dump();
+    expect(
+      Object.keys(dump).filter((p) => p.startsWith(`users/${UID}/pmThreads/`) && p.includes("/messages/"))
+    ).toEqual([]);
+    expect(dump[`users/${BOB}/pmThreads/bx/messages/bm`]).toBeDefined();
+  }
+);
+
+test("pm-groups.member-docs：每輪讀數上限只有 2 時每輪都有進度，兩個來源都刪完", async () => {
+  const data = {};
+  for (let i = 1; i <= 6; i += 1) {
+    const gid = gidPad(i);
+    data[`pmGroups/${gid}`] = { memberUids: i <= 3 ? [UID, BOB] : [BOB] };
+    data[`pmGroups/${gid}/members/${UID}`] = { role: "member" };
+    data[`pmGroups/${gid}/members/${BOB}`] = { role: "member" };
+    if (i >= 3) data[`users/${UID}/pmGroupThreads/${gid}`] = { lastRead: 1 };
+  }
+
+  const db = createFakeFirestore(data);
+  const handler = makeHandler(db);
+  const entry = getEntry("main.pm-groups.member-docs");
+
+  await runRounds(handler, entry, { maxReads: 2, maxWrites: 400 }, { maxRounds: 100 });
+
+  const dump = db.dump();
+  for (let i = 1; i <= 6; i += 1) {
+    const gid = gidPad(i);
+    expect(dump[`pmGroups/${gid}/members/${UID}`]).toBeUndefined();
+    expect(dump[`pmGroups/${gid}/members/${BOB}`]).toBeDefined();
+  }
+});
+
+test("位置先後（真位置表）：私訊訊息早於會話文件、群組成員文件早於本人群組索引、群組擁有者移交早於移除成員", () => {
+  // 會話文件先刪，訊息清單就列不到會話（子集合留成孤兒）；群組索引先刪，來源二就失效。
+  // pm-thread-messages 與 pm-threads 同在 delete_user_subcollections 一步，先後只靠步驟內排序，這裡用真位置表＋pickNext 釘住。
+  const byStep = buildExecutionLocations(TABLE);
+  const order = [];
+  const done = new Set();
+  for (let next = pickNext(byStep, done); next; next = pickNext(byStep, done)) {
+    order.push(next.locationId);
+    done.add(next.locationId);
+    expect(order.length).toBeLessThan(10000);
+  }
+  const at = (id) => {
+    const index = order.indexOf(id);
+    expect(index).toBeGreaterThanOrEqual(0);
+    return index;
+  };
+  expect(at("main.users.pm-thread-messages")).toBeLessThan(at("main.users.pm-threads"));
+  expect(at("main.pm-groups.member-docs")).toBeLessThan(at("main.users.pm-group-threads"));
+  expect(at("main.pm-groups.owner")).toBeLessThan(at("main.pm-groups.member"));
+  expect(at("main.pm-groups.owner")).toBeLessThan(at("main.pm-groups.member-docs"));
 });
 
 test("handle：deadline 早退保留游標", async () => {
