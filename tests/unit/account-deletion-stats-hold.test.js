@@ -878,6 +878,7 @@ function makeAdminEnv(options = {}) {
     getAuth: () => auth,
     getCallerRole: async (req) => req.auth.token.role,
     getUserRole: async () => "user",
+    getFirestore: () => { throw new Error("cancel 不應讀賽事庫"); },
     FieldValue: FieldValueAdmin,
     writeAudit,
     now: () => clock.now,

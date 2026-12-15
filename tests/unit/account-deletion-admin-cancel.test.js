@@ -372,6 +372,44 @@ function makeEnv(options = {}) {
   if (options.hasGrants === true) db.setByPath(GRANTS_PATH, options.grants);
   if (options.authUser !== undefined) auth.setUser(UID, options.authUser);
 
+  const cpDb = new FakeFirestore();
+  if (options.cpOwner === null) {
+    // 不放白名單文件
+  } else if (options.cpOwner !== undefined) {
+    cpDb.setByPath("cpOwnerConfig/removal", options.cpOwner);
+  } else {
+    cpDb.setByPath("cpOwnerConfig/removal", { uids: [CALLER_UID] });
+  }
+
+  let allowlistReadCount = 0;
+  const cpDbForHandler = {
+    collection(name) {
+      const realColl = cpDb.collection(name);
+      return {
+        doc(id) {
+          const realDoc = realColl.doc(id);
+          if (name === "cpOwnerConfig" && id === "removal") {
+            return {
+              get: () => {
+                allowlistReadCount += 1;
+                if (options.cpReadError) {
+                  return Promise.reject(Object.assign(new Error("boom U_TEST_alice001"), { code: "unavailable" }));
+                }
+                return realDoc.get();
+              },
+            };
+          }
+          return realDoc;
+        },
+      };
+    },
+  };
+
+  const getFirestoreMock = jest.fn((id) => {
+    if (id !== "asia-main") throw new Error("wrong database");
+    return cpDbForHandler;
+  });
+
   const executor = createAccountDeletionExecutor({
     db,
     authAdmin: auth,
@@ -380,7 +418,7 @@ function makeEnv(options = {}) {
     now: () => clock.now,
   });
 
-  const handler = createAccountDeletionAdminHandler({
+  const handlerDeps = {
     db,
     FieldPath: { documentId: () => "__name__" },
     HttpsError: FakeHttpsError,
@@ -389,13 +427,29 @@ function makeEnv(options = {}) {
     getAuth: () => auth,
     getCallerRole: async (req) => req.auth.token.role,
     getUserRole: async () => "user",
+    getFirestore: getFirestoreMock,
     FieldValue,
     writeAudit,
     now: () => clock.now,
     loadTable: () => loadLocationTable(),
-  });
+  };
+  if (typeof options.executeOne === "function") {
+    handlerDeps.executeOne = options.executeOne;
+  }
+  const handler = createAccountDeletionAdminHandler(handlerDeps);
 
-  return { db, auth, logger, clock, writeAudit, executor, handler };
+  return {
+    db,
+    auth,
+    logger,
+    clock,
+    writeAudit,
+    executor,
+    handler,
+    cpDb,
+    getFirestoreMock,
+    allowlistReads: () => allowlistReadCount,
+  };
 }
 
 // 顧問 §3.1767：三條取消路都必帶原因代碼；預設帶 other，測缺值時明確傳 {}
@@ -1669,5 +1723,194 @@ describe("account-deletion-admin resume（卡 G，顧問 §3.1771）", () => {
       ...env2.writeAudit.mock.calls,
     ];
     expect(JSON.stringify(auditCalls)).not.toContain(UID);
+  });
+});
+
+function snapshotAll(env) {
+  return {
+    main: [...env.db.store.entries()].map(([k, v]) => [k, structuredClone(v)]),
+    cp: [...env.cpDb.store.entries()].map(([k, v]) => [k, structuredClone(v)]),
+  };
+}
+
+function expectNoWrites(env, before) {
+  expect(snapshotAll(env)).toEqual(before);
+  expect(env.writeAudit).not.toHaveBeenCalled();
+  expect(env.auth.updateUser).not.toHaveBeenCalled();
+}
+
+describe("T5 站長白名單（顧問 §3.1785）", () => {
+  const rejectScenarios = [
+    { label: "非 super_admin", role: "admin", envOptions: { cpOwner: { uids: [CALLER_UID] } }, expectZeroReads: true },
+    { label: "文件不存在", role: "super_admin", envOptions: { cpOwner: null }, expectZeroReads: false },
+    { label: "讀取失敗", role: "super_admin", envOptions: { cpReadError: true }, expectZeroReads: false },
+    { label: "uids 不是陣列", role: "super_admin", envOptions: { cpOwner: { uids: CALLER_UID } }, expectZeroReads: false },
+    { label: "呼叫者不在名單", role: "super_admin", envOptions: { cpOwner: { uids: ["someone-else"] } }, expectZeroReads: false },
+  ];
+  const rejectCases = [];
+  for (const scenario of rejectScenarios) {
+    rejectCases.push({
+      ...scenario,
+      action: "confirm",
+      data: { action: "confirm", caseId: CASE_ID, summaryHash: "c".repeat(64) },
+    });
+    rejectCases.push({
+      ...scenario,
+      action: "resume",
+      data: { action: "resume", caseId: CASE_ID, reasonCode: "system_error" },
+    });
+  }
+
+  test.each(rejectCases)("拒絕情境：$label / $action", async (scenario) => {
+    const env = makeEnv({
+      request: makeManual({ execCursor: "step1_lockout" }),
+      authUser: { disabled: false, customClaims: { role: "coach" } },
+      ...scenario.envOptions,
+    });
+    const before = snapshotAll(env);
+    await expect(env.handler({
+      auth: { uid: CALLER_UID, token: { role: scenario.role } },
+      data: scenario.data,
+    })).rejects.toMatchObject({ code: "permission-denied", message: ERROR_CODES.OWNER_ONLY });
+    expectNoWrites(env, before);
+    if (scenario.expectZeroReads) {
+      expect(env.allowlistReads()).toBe(0);
+    }
+  });
+
+  test("讀取失敗時只記 action 與 code，不記 uid 與錯誤訊息", async () => {
+    const env = makeEnv({
+      request: makeManual({ execCursor: "step1_lockout" }),
+      authUser: { disabled: false, customClaims: { role: "coach" } },
+      cpReadError: true,
+    });
+    await expect(callResume(env.handler)).rejects.toMatchObject({
+      code: "permission-denied",
+      message: ERROR_CODES.OWNER_ONLY,
+    });
+    const errorCalls = env.logger.error.mock.calls.filter(([msg]) => msg === "[accountDeletionAdmin] owner allowlist read failed");
+    expect(errorCalls.length).toBeGreaterThanOrEqual(1);
+    expect(errorCalls[0][1]).toEqual({ action: "resume", code: "unavailable" });
+    const allCalls = [
+      ...env.logger.info.mock.calls,
+      ...env.logger.warn.mock.calls,
+      ...env.logger.error.mock.calls,
+    ];
+    expect(JSON.stringify(allCalls)).not.toContain(UID);
+    expect(JSON.stringify(allCalls)).not.toContain("boom");
+  });
+
+  test("通過情境：白名單有呼叫者、開關開，resume 成功且讀一次白名單", async () => {
+    const env = makeEnv({
+      request: makeManual({ execCursor: "step1_lockout" }),
+      authUser: { disabled: false, customClaims: { role: "coach" } },
+      hasGrants: true,
+      grants: { permissions: ["event.create"], enabled: true },
+      user: { displayName: "Alice", accountDeletionPending: true },
+    });
+    const result = await callResume(env.handler);
+    expect(result.resumed).toBe(true);
+    expect(env.getFirestoreMock).toHaveBeenCalledWith("asia-main");
+    expect(env.allowlistReads()).toBe(1);
+  });
+
+  test("不快取：同一個 env 連續兩次 resume 會讀兩次白名單", async () => {
+    const env = makeEnv({
+      request: makeManual({ execCursor: "step1_lockout" }),
+      authUser: { disabled: false, customClaims: { role: "coach" } },
+      hasGrants: true,
+      grants: { permissions: ["event.create"], enabled: true },
+      user: { displayName: "Alice", accountDeletionPending: true },
+    });
+    await callResume(env.handler);
+    await callResume(env.handler).catch(() => {});
+    expect(env.allowlistReads()).toBe(2);
+  });
+
+  test("總開關關閉時 resume 例外路徑仍先經過白名單", async () => {
+    const env = makeEnv({
+      request: makeManual({ execCursor: "step1_lockout" }),
+      cpOwner: { uids: ["someone-else"] },
+    });
+    env.db.setByPath("accountDeletionConfig/runtime", { enabled: false });
+    const before = snapshotAll(env);
+    await expect(callResume(env.handler)).rejects.toMatchObject({
+      code: "permission-denied",
+      message: ERROR_CODES.OWNER_ONLY,
+    });
+    expectNoWrites(env, before);
+  });
+
+  test("cancel 不讀白名單：名單不存在仍可取消", async () => {
+    const env = makeEnv({
+      request: makeRecord({
+        state: "cooling_off",
+        execCursor: undefined,
+        executionStartedAt: null,
+        summaryHash: null,
+        summaryIssuedAt: null,
+      }),
+      cpOwner: null,
+    });
+    const result = await callCancel(env.handler);
+    expect(result.cancelled).toBe(true);
+    expect(env.getFirestoreMock).not.toHaveBeenCalled();
+  });
+
+  test("dryRun 不讀白名單：名單不存在不得以 OWNER_ONLY 被拒", async () => {
+    const env = makeEnv({
+      request: makeRecord({
+        state: "cooling_off",
+        execCursor: undefined,
+        executionStartedAt: null,
+        summaryHash: null,
+        summaryIssuedAt: null,
+      }),
+      cpOwner: null,
+    });
+    try {
+      await env.handler({
+        auth: { uid: CALLER_UID, token: { role: "admin" } },
+        data: { action: "dryRun", caseId: CASE_ID },
+      });
+    } catch (error) {
+      expect(error.message).not.toBe(ERROR_CODES.OWNER_ONLY);
+    }
+    expect(env.getFirestoreMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("resume 回傳 cancellable（卡 H，顧問 §3.1785）", () => {
+  test.each([
+    ["cooling_off", "cooling_off"],
+    ["pending_duties", "pending_duties"],
+    ["awaiting_confirmation", "awaiting_confirmation"],
+    ["manual_review", "manual_review"],
+  ])("執行前狀態 %s 時 cancellable 為 true", async (state, expectedState) => {
+    const raw = makeRecord({
+      state,
+      manualFrom: state === "manual_review" ? "pending_duties" : null,
+      execCursor: undefined,
+      executionStartedAt: null,
+    });
+    const preExecRecord = {};
+    for (const [key, value] of Object.entries(raw)) {
+      if (value !== undefined) preExecRecord[key] = value;
+    }
+    const env = makeEnv({
+      request: makeManual({ execCursor: "step1_lockout" }),
+      authUser: { disabled: false, customClaims: { role: "coach" } },
+      hasGrants: true,
+      grants: { permissions: ["event.create"], enabled: true },
+      user: { displayName: "Alice", accountDeletionPending: true },
+      executeOne: async (ref) => {
+        await ref.set(preExecRecord);
+        return "noop";
+      },
+    });
+    const result = await callResume(env.handler);
+    expect(result.resumed).toBe(true);
+    expect(result.state).toBe(expectedState);
+    expect(result.cancellable).toBe(true);
   });
 });

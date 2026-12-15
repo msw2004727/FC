@@ -19973,7 +19973,7 @@ const { ACCOUNT_DELETION_SELF_OPTIONS, createAccountDeletionSelfHandler } = requ
 exports.accountDeletionSelf = onCall({ ...ACCOUNT_DELETION_SELF_OPTIONS }, createAccountDeletionSelfHandler({ db, FieldValue, FieldPath, HttpsError, logger, now: () => Date.now(), randomBytes: crypto.randomBytes, randomInt: crypto.randomInt }));
 const { ACCOUNT_DELETION_TICK_OPTIONS, createAccountDeletionTickHandler } = require("./account-deletion-tick");
 exports.accountDeletionTick = onSchedule({ ...ACCOUNT_DELETION_TICK_OPTIONS }, createAccountDeletionTickHandler({ db, FieldPath, FieldValue, authAdmin, logger, now: () => Date.now() }));
-exports.accountDeletionAdmin = onCall({ ...ACCOUNT_DELETION_ADMIN_OPTIONS }, createAccountDeletionAdminHandler({ db, FieldPath, FieldValue, HttpsError, logger, getStorage: getStorageAdmin, getAuth: () => authAdmin, getCallerRole: getCallerRoleWithFallback, getUserRole: getUserRoleFromFirestore, writeAudit: writeAuditEntryInternal }));
+exports.accountDeletionAdmin = onCall({ ...ACCOUNT_DELETION_ADMIN_OPTIONS }, createAccountDeletionAdminHandler({ db, FieldPath, FieldValue, HttpsError, logger, getStorage: getStorageAdmin, getAuth: () => authAdmin, getCallerRole: getCallerRoleWithFallback, getUserRole: getUserRoleFromFirestore, getFirestore, writeAudit: writeAuditEntryInternal }));
 
 Object.assign(exports, createSportsApiProScoreboardExports({
   db,

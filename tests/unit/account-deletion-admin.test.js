@@ -353,6 +353,7 @@ function makeHarness(options = {}) {
     }),
     getCallerRole: async () => state.callerRole,
     getUserRole: async () => state.userRole,
+    getFirestore: () => createFakeFirestore({ "cpOwnerConfig/removal": { uids: ["admin-caller"] } }),
     now: () => NOW,
     projectId: PROJECT_ID,
     loadTable: () => SMALL_TABLE,
@@ -721,7 +722,7 @@ describe("站長後台 Callable：dryRun", () => {
   test("缺任何依賴就在建立時丟錯（不提供假的 Storage／Auth 預設值）", () => {
     const full = {
       db: {}, FieldPath, HttpsError: FakeHttpsError, logger: { info() {}, error() {} },
-      getStorage: () => ({}), getAuth: () => ({}), getCallerRole: async () => "admin", getUserRole: async () => "user",
+      getStorage: () => ({}), getAuth: () => ({}), getCallerRole: async () => "admin", getUserRole: async () => "user", getFirestore: () => ({}),
     };
     expect(() => createAccountDeletionAdminHandler(full)).not.toThrow();
     for (const key of Object.keys(full)) {
@@ -750,7 +751,7 @@ describe("站長後台 Callable：dryRun", () => {
     const src = fs.readFileSync(path.join(__dirname, "..", "..", "functions", "index.js"), "utf8");
     const line = src.split("\n").find((l) => l.includes("createAccountDeletionAdminHandler({"));
     expect(line).toBeDefined();
-    for (const dep of ["getCallerRole: getCallerRoleWithFallback", "getUserRole: getUserRoleFromFirestore", "getStorage: getStorageAdmin", "getAuth: () => authAdmin"]) {
+    for (const dep of ["getCallerRole: getCallerRoleWithFallback", "getUserRole: getUserRoleFromFirestore", "getStorage: getStorageAdmin", "getAuth: () => authAdmin", "getFirestore"]) {
       expect(line).toContain(dep);
     }
   });

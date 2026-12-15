@@ -359,6 +359,7 @@ function makeHarness(options = {}) {
     }),
     getCallerRole,
     getUserRole: async () => state.userRole,
+    getFirestore: () => createFakeFirestore({ "cpOwnerConfig/removal": { uids: [CALLER_UID] } }),
     now: () => state.now,
     projectId: PROJECT_ID,
     loadTable: () => SMALL_TABLE,

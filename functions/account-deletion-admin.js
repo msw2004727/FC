@@ -21,6 +21,9 @@ const ACCOUNT_DELETION_ADMIN_OPTIONS = Object.freeze({
 });
 
 const WRITE_LIMIT = 5000;
+const CP_DATABASE_ID = "asia-main";
+const OWNER_ALLOWLIST_COLLECTION = "cpOwnerConfig";
+const OWNER_ALLOWLIST_DOC = "removal";
 const ADMIN_ACTIONS = Object.freeze(["dryRun", "confirm", "cancel", "resume", "list"]);
 const READ_ROLES = Object.freeze(["admin", "super_admin"]);
 const CONFIRM_ROLES = Object.freeze(["super_admin"]);
@@ -159,10 +162,10 @@ function loadModules() {
 
 function createAccountDeletionAdminHandler(deps = {}) {
   // 依賴一律由接線端注入，缺任何一項就在建立時丟錯（不提供假的預設值，避免少接 Storage／Auth 時靜默少算或略過管理員檢查）。
-  for (const key of ["db", "FieldPath", "HttpsError", "logger", "getStorage", "getAuth", "getCallerRole", "getUserRole"]) {
+  for (const key of ["db", "FieldPath", "HttpsError", "logger", "getStorage", "getAuth", "getCallerRole", "getUserRole", "getFirestore"]) {
     if (!deps[key]) throw new TypeError(`createAccountDeletionAdminHandler: missing ${key}`);
   }
-  const { db, FieldPath, HttpsError, getStorage, getAuth, getCallerRole, getUserRole } = deps;
+  const { db, FieldPath, HttpsError, getStorage, getAuth, getCallerRole, getUserRole, getFirestore } = deps;
   const FieldValue = deps.FieldValue;
   const writeAudit = typeof deps.writeAudit === "function" ? deps.writeAudit : null;
   const log = deps.logger;
@@ -187,6 +190,38 @@ function createAccountDeletionAdminHandler(deps = {}) {
       });
     }
     return cachedExecuteOne;
+  }
+
+  let cpDb = null;
+  const getCpDb = () => {
+    if (!cpDb) cpDb = getFirestore(CP_DATABASE_ID);
+    return cpDb;
+  };
+
+  async function assertOwnerAllowlisted(request, action) {
+    let snap;
+    try {
+      snap = await getCpDb().collection(OWNER_ALLOWLIST_COLLECTION).doc(OWNER_ALLOWLIST_DOC).get();
+    } catch (error) {
+      const code = error && error.code !== undefined ? error.code : null;
+      log.error("[accountDeletionAdmin] owner allowlist read failed", { action, code });
+      throw new HttpsError("permission-denied", ERROR_CODES.OWNER_ONLY);
+    }
+    if (!snap || snap.exists !== true) {
+      log.error("[accountDeletionAdmin] owner allowlist unavailable", { action, reason: "missing" });
+      throw new HttpsError("permission-denied", ERROR_CODES.OWNER_ONLY);
+    }
+    const data = snap.data() || {};
+    if (!Array.isArray(data.uids)) {
+      log.error("[accountDeletionAdmin] owner allowlist unavailable", { action, reason: "invalid" });
+      throw new HttpsError("permission-denied", ERROR_CODES.OWNER_ONLY);
+    }
+    const callerUid = request && request.auth ? request.auth.uid : null;
+    const uidOk = typeof callerUid === "string" && callerUid.length > 0;
+    if (!uidOk || !data.uids.includes(callerUid)) {
+      log.warn("[accountDeletionAdmin] owner allowlist denied", { action });
+      throw new HttpsError("permission-denied", ERROR_CODES.OWNER_ONLY);
+    }
   }
 
   async function handleCancel({ request, caseId, uid, reqRef, record, mods }) {
@@ -920,7 +955,7 @@ function createAccountDeletionAdminHandler(deps = {}) {
       rows.push({
         caseId: typeof data.caseId === "string" ? data.caseId : null,
         state: typeof data.state === "string" ? data.state : null,
-        manualFrom: data.manualFrom !== undefined ? data.manualFrom : null,
+        manualFrom: typeof data.manualFrom === "string" ? data.manualFrom : null,
         execCursor: typeof data.execCursor === "string" ? data.execCursor : null,
         requestedAt,
         cancelBlockedReason: typeof data.cancelBlockedReason === "string" ? data.cancelBlockedReason : null,
@@ -986,6 +1021,12 @@ function createAccountDeletionAdminHandler(deps = {}) {
     if (data.action === "resume" && (typeof data.reasonCode !== "string"
       || !Object.prototype.hasOwnProperty.call(CANCEL_REASON_LABELS, data.reasonCode))) {
       throw new HttpsError("invalid-argument", ERROR_CODES.RESUME_REASON_INVALID);
+    }
+
+    // T5（顧問 §3.1785）：confirm 與 resume 在角色檢查之後、任何讀申請文件與寫入之前，核對賽事庫站長白名單；不快取，每次都讀。
+    // cancel、list、dryRun 不加這道檢查。總開關關閉時 resume 的例外路徑一樣會先經過這裡。
+    if (data.action === "confirm" || data.action === "resume") {
+      await assertOwnerAllowlisted(request, data.action);
     }
 
     let enabled = null;
@@ -1302,6 +1343,9 @@ function createAccountDeletionAdminHandler(deps = {}) {
 module.exports = {
   ACCOUNT_DELETION_ADMIN_OPTIONS,
   WRITE_LIMIT,
+  CP_DATABASE_ID,
+  OWNER_ALLOWLIST_COLLECTION,
+  OWNER_ALLOWLIST_DOC,
   ADMIN_ACTIONS,
   READ_ROLES,
   CONFIRM_ROLES,

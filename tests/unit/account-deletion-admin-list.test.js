@@ -230,6 +230,7 @@ function makeHarness(options = {}) {
     getAuth: () => ({}),
     getCallerRole: async () => role,
     getUserRole: async () => "user",
+    getFirestore: () => { throw new Error("list 不應讀賽事庫"); },
     writeAudit,
     now: () => NOW,
   });
@@ -320,6 +321,33 @@ describe("accountDeletionAdmin list action", () => {
     const { result, error } = await call(handler, { auth: { uid: "U_TEST_owner001" }, data: { action: "list" } });
     expect(error).toBeNull();
     expect(result.enabled).toBe(true);
+  });
+
+  test.each([
+    [123],
+    [true],
+    [{ x: 1 }],
+    [["executing"]],
+  ])("manualFrom 非字串（%p）→ 該列為 null", async (manualFrom) => {
+    const { handler } = makeHarness({
+      data: {
+        "accountDeletionRequests/U_TEST_list001": baseRecord({ caseId: "DR-1214-ABCD", manualFrom }),
+      },
+    });
+    const { result, error } = await call(handler, { auth: { uid: "U_TEST_owner001" }, data: { action: "list" } });
+    expect(error).toBeNull();
+    expect(result.items[0].manualFrom).toBeNull();
+  });
+
+  test("manualFrom 為字串 → 原樣回傳", async () => {
+    const { handler } = makeHarness({
+      data: {
+        "accountDeletionRequests/U_TEST_list001": baseRecord({ caseId: "DR-1214-ABCD", manualFrom: "executing" }),
+      },
+    });
+    const { result, error } = await call(handler, { auth: { uid: "U_TEST_owner001" }, data: { action: "list" } });
+    expect(error).toBeNull();
+    expect(result.items[0].manualFrom).toBe("executing");
   });
 
   test("只列未結案，查詢 where 是 state in 五個值", async () => {
