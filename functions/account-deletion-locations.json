@@ -1617,7 +1617,7 @@
         "kind": "scan"
       },
       "anonScope": "record",
-      "note": "顯示用陣列欄位，只能掃描；寫入者未查到"
+      "note": "顯示用陣列欄位，只能掃描；寫入者未查到；含本人轉人工（§3.1833 維持）；正式 12-15 僅 1 筆"
     },
     {
       "id": "main.teams.feed-posts",
@@ -3183,7 +3183,7 @@
           }
         ]
       },
-      "note": "D1 題 2b，180 天 TTL（W0 匯出未見正式 TTL，待核）"
+      "note": "D1 題 2b，180 天 TTL；正式 TTL ACTIVE、無缺欄位（顧問 §3.1803 讀回、§3.1829 確認）"
     },
     {
       "id": "main.pm-audit-logs",
@@ -3339,7 +3339,7 @@
           }
         ]
       },
-      "note": "Rules 外；D1，entries 180 天 TTL（W0 匯出未見正式 TTL，待核）；S3 刪除流程自身的寫入不記快照"
+      "note": "Rules 外；D1，entries 180 天 TTL；正式 TTL ACTIVE、無缺欄位（顧問 §3.1803 讀回、§3.1829 確認）；S3 刪除流程自身的寫入不記快照"
     },
     {
       "id": "main.migration-backups",

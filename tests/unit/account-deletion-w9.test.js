@@ -457,3 +457,36 @@ describe("W9 賽事庫移除工作完成判定：只認本件確認後排入的�
     expect(seen.every((v) => v === CONFIRMED)).toBe(true);
   });
 });
+describe("W9 位置表備註與既有列（§3.1829、§3.1833）", () => {
+  const table = loadLocationTable();
+  const byId = (id) => table.entries.find((e) => e.id === id);
+
+  test("audit-entries／change-watch：正式 TTL ACTIVE、無缺欄位，不再寫待核；仍是 auto_expire", () => {
+    for (const id of ["main.audit-entries", "main.change-watch"]) {
+      const entry = byId(id);
+      expect(entry.action).toBe("auto_expire");
+      expect(entry.note).toContain("正式 TTL ACTIVE、無缺欄位");
+      expect(entry.note).not.toContain("待核");
+    }
+  });
+
+  test("teams.feed-field 維持掃描轉人工（§3.1833），備註寫正式 12-15 僅 1 筆", () => {
+    const entry = byId("main.teams.feed-field");
+    expect(entry.query).toEqual({ kind: "scan" });
+    expect(entry.note).toContain("正式 12-15 僅 1 筆");
+    const scan = require("../../functions/account-deletion-scan-handlers");
+    expect(scan.FULL_SCAN_LOCATIONS["main.teams.feed-field"].op).toBe("manual_if_contains");
+  });
+
+  test("本卡改到的列都由恰好一個處理函式認領", () => {
+    const ids = [
+      "main.ops-monitor", "main.user-permission-grant-audit", "main.user-permission-grant-audit.actor",
+      "main.migration-backups", "main.legacy-messages.from", "main.legacy-messages.to",
+    ];
+    for (const id of ids) {
+      const entry = byId(id);
+      const claims = [ref.canHandleRef(entry), del.canHandleDelete(entry)].filter(Boolean).length;
+      expect([id, claims]).toEqual([id, 1]);
+    }
+  });
+});
