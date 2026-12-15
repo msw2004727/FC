@@ -117,6 +117,7 @@ describe("account-deletion group owner handler", () => {
   test.each([
     ["停權", { displayName: "Carol", isRestricted: true }],
     ["刪除流程中", { displayName: "Carol", accountDeletionPending: true }],
+    ["刪除執行中", { displayName: "Carol", accountDeletionExecuting: true }],
     ["文件不存在", undefined],
   ])("B 跳過無效成員（%s）：改移交給 BOB", async (_label, carolUser) => {
     const db = createFakeFirestore(makeTransferDocs(carolUser));
@@ -155,6 +156,95 @@ describe("account-deletion group owner handler", () => {
     expect(String(caught.message)).not.toContain(ALICE);
     expect(JSON.stringify(caught)).not.toContain(ALICE);
     expect(db.dump()).toEqual(before);
+  });
+
+  test("C2 交易內重讀：頁查詢之後最早成員退出、另一位被停權，交易以重讀結果移交", async () => {
+    const docs = makeTransferDocs({ displayName: "Carol" });
+    const DAVE = "U_TEST_dave0004";
+    docs["pmGroups/g1"].memberUids = [ALICE, BOB, CAROL, DAVE];
+    docs[`pmGroups/g1/members/${DAVE}`] = { uid: DAVE, role: "member", joinedSeq: 9 };
+    docs[`users/${DAVE}`] = { displayName: "Dave" };
+    const db = createFakeFirestore(docs);
+    const origRun = db.runTransaction.bind(db);
+    let mutated = false;
+    db.runTransaction = async (fn) => {
+      if (!mutated) {
+        mutated = true;
+        const batch = db.batch();
+        batch.update(db.collection("pmGroups").doc("g1"), { memberUids: [ALICE, BOB, DAVE] });
+        batch.delete(db.collection("pmGroups").doc("g1").collection("members").doc(CAROL));
+        batch.update(db.collection("users").doc(BOB), { isRestricted: true });
+        await batch.commit();
+      }
+      return origRun(fn);
+    };
+    const handler = createDutyHandler(makeDeps(db));
+
+    const result = await handler(makeCtx());
+    expect(result.done).toBe(true);
+    const dump = db.dump();
+    expect(dump["pmGroups/g1"].ownerUid).toBe(DAVE);
+    expect(dump[`pmGroups/g1/members/${DAVE}`].role).toBe("owner");
+    expect(dump[`users/${DAVE}/inbox/acctdel_${CASE_ID}_pmg_g1`]).toBeTruthy();
+    expect(dump[`users/${CAROL}/inbox/acctdel_${CASE_ID}_pmg_g1`]).toBeUndefined();
+    expect(dump[`users/${BOB}/inbox/acctdel_${CASE_ID}_pmg_g1`]).toBeUndefined();
+  });
+
+  test("C3 移交與站內信同一交易：提交失敗時群組、新擁有者成員文件、站內信都不寫，重跑才完成", async () => {
+    const db = createFakeFirestore(makeTransferDocs({ displayName: "Carol" }));
+    const before = db.dump();
+    const origRun = db.runTransaction.bind(db);
+    let failOnce = true;
+    db.runTransaction = async (fn) => {
+      if (failOnce) {
+        failOnce = false;
+        return origRun(async (tx) => {
+          await fn(tx);
+          const error = new Error("commit aborted");
+          error.code = "aborted";
+          throw error;
+        });
+      }
+      return origRun(fn);
+    };
+    const deps = makeDeps(db);
+    const handler = createDutyHandler(deps);
+
+    await expect(handler(makeCtx())).rejects.toMatchObject({ code: "aborted" });
+    expect(db.dump()).toEqual(before);
+    expect(deps.writeAudit).not.toHaveBeenCalled();
+
+    const retry = await handler(makeCtx());
+    expect(retry.done).toBe(true);
+    const dump = db.dump();
+    expect(dump["pmGroups/g1"].ownerUid).toBe(CAROL);
+    expect(dump[`users/${CAROL}/inbox/acctdel_${CASE_ID}_pmg_g1`]).toBeTruthy();
+  });
+
+  test("C4 交易重試：讀數只計最後一次嘗試，與不重試時相同", async () => {
+    const plainDb = createFakeFirestore(makeTransferDocs({ displayName: "Carol" }));
+    const plain = await createDutyHandler(makeDeps(plainDb))(makeCtx());
+
+    const db = createFakeFirestore(makeTransferDocs({ displayName: "Carol" }));
+    const origRun = db.runTransaction.bind(db);
+    db.runTransaction = async (fn) =>
+      origRun(async (tx) => {
+        const discard = {
+          get: (ref) => tx.get(ref),
+          set: () => {},
+          update: () => {},
+          delete: () => {},
+          create: () => {},
+        };
+        await fn(discard);
+        return fn(tx);
+      });
+    const retried = await createDutyHandler(makeDeps(db))(makeCtx());
+
+    expect(retried.done).toBe(true);
+    expect(retried.reads).toBe(plain.reads);
+    expect(retried.writes).toBe(plain.writes);
+    expect(db.dump()).toEqual(plainDb.dump());
   });
 
   test("D 只剩本人：分批刪除整組與子集合，不影響別人且不寄站內信", async () => {
