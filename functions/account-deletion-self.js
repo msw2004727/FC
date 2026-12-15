@@ -31,7 +31,6 @@ const SUBMIT_LIMITS = Object.freeze({
   maxPer24h: 3,
   dailyCap: 50,
 });
-const LINE_NOTICE_ENABLED = false;
 const NOTICE_VERSION_RE = /^v[0-9]{1,3}-[0-9]{8}$/;
 // 伺服器接受的刪除帳號說明版本（顧問 §3.1881 第 1 點）：格式對但不在清單內一律拒絕；改版時可暫時同時列新舊兩版。
 // FC-B 前端有對應的固定值測試，兩邊必須一致。
@@ -662,7 +661,6 @@ module.exports = {
   SELF_ACTIONS,
   REAUTH_MAX_AGE_MS,
   SUBMIT_LIMITS,
-  LINE_NOTICE_ENABLED,
   NOTICE_VERSION_RE,
   ACCEPTED_NOTICE_VERSIONS,
   CASE_ID_CHARSET,

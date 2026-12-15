@@ -8,7 +8,6 @@ const {
   SELF_ACTIONS,
   REAUTH_MAX_AGE_MS,
   SUBMIT_LIMITS,
-  LINE_NOTICE_ENABLED,
   NOTICE_VERSION_RE,
   ACCEPTED_NOTICE_VERSIONS,
   CASE_ID_CHARSET,
@@ -1018,7 +1017,7 @@ describe("刪除帳號本人 Callable", () => {
     }
   });
 
-  test("選項凍結、LINE 預設關、缺依賴建立時丟錯", () => {
+  test("選項凍結、缺依賴建立時丟錯", () => {
     expect(ACCOUNT_DELETION_SELF_OPTIONS).toEqual({
       region: "asia-east1",
       minInstances: 0,
@@ -1032,7 +1031,6 @@ describe("刪除帳號本人 Callable", () => {
     expect(REAUTH_MAX_AGE_MS).toBe(5 * 60 * 1000);
     expect(SUBMIT_LIMITS).toEqual({ minIntervalMs: 60000, maxPer24h: 3, dailyCap: 50 });
     expect(Object.isFrozen(SUBMIT_LIMITS)).toBe(true);
-    expect(LINE_NOTICE_ENABLED).toBe(false);
     expect(NOTICE_VERSION_RE.test("v1-20231115")).toBe(true);
     expect(NOTICE_VERSION_RE.test("v1234-20231115")).toBe(false);
 
