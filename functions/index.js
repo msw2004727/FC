@@ -20,6 +20,7 @@ const { getStorage } = require("firebase-admin/storage");
 const { createListUserDirectoryCallable } = require("./user-directory");
 const { createIncrementEventViewCountCallable } = require("./event-view-count");
 const { createSocialActionCallable } = require("./social-graph");
+const { edgeRefs, moderationConfigRef, evaluateBlock } = require("./block-edges");
 const {
   createPmGroupActionCallable,
   createReactPrivateMessageCallable,
@@ -69,6 +70,8 @@ const { selectEnqueuePool } = require("./notification-pool");
 const { relationMode } = require("./notification-relation-enforcement");
 const { maskUid } = require("./notification-fields");
 const { createSubmitContactMessageCallable } = require("./contact-message");
+const { createSubmitReportCallable } = require("./moderation");
+const { createListReportsCallable, createResolveReportCallable } = require("./moderation-admin");
 const { createLineLoginHandoffCallable } = require("./line-login-handoff");
 const { createSportsApiProScoreboardExports } = require("./scoreboard-sportsapipro");
 const {
@@ -355,6 +358,7 @@ const ALLOWED_AUDIT_ACTIONS = new Set([
   "event_waitlist_promote",
   "event_waitlist_demote",
   "late_cancel_red_clear",
+  "report_resolve",
 ]);
 const ALLOWED_AUDIT_TARGET_TYPES = new Set([
   "system",
@@ -390,6 +394,9 @@ const ALLOWED_AUDIT_META_KEYS = new Set([
   "ipHash",
   // 3b 審查專用登入：稽核要記是哪個審查帳號名（設計書 1.3 第 10 步）
   "reviewerAgentId",
+  // 3c 檢舉處理稽核：只記對象雜湊 id 與處理結果
+  "reportTargetId",
+  "outcome",
 ]);
 const AUDIT_RETENTION_DAYS = 180;
 const LOGIN_FAILURE_AUDIT_DEDUPE_WINDOW_MS = 60 * 1000;
@@ -19310,6 +19317,15 @@ exports.sendPrivateMessage = onCall(
           throw new HttpsError("failed-precondition", "clientMsgId reused");
         }
       }
+      // 3c 封鎖：任一方向封鎖都回與 pmCanSendTo 拒絕相同的錯誤（不透露封鎖、不扣額度）；放在冪等之後，已送過的重送仍回 deduped。
+      const blockRefs = edgeRefs(db, fromUid, toUid);
+      const [edgeOutSnap, edgeInSnap, moderationSnap] = await tx.getAll(blockRefs.out, blockRefs.in, moderationConfigRef(db));
+      const blockState = evaluateBlock({
+        config: moderationSnap.exists ? moderationSnap.data() : null,
+        edgeOut: edgeOutSnap.exists,
+        edgeIn: edgeInSnap.exists,
+      });
+      if (blockState !== "none") throw new HttpsError("permission-denied", "pm permission denied");
       const hasExistingConversation = senderThreadSnap.exists || recipientThreadSnap.exists;
       if (!pmCanSendTo(senderInfo.role, recipientInfo.role, hasExistingConversation, pmSettings)) {
         throw new HttpsError("permission-denied", "pm permission denied");
@@ -19884,6 +19900,30 @@ exports.submitContactMessage = createSubmitContactMessageCallable({
   getLineRecipientUidFromUserDoc,
   isStaffRole: (role) => notificationGuards.isStaffRole(role),
 });
+
+// 3c 檢舉：預設全拒的 onCall（審查帳號不執行）；只通知 super_admin 站內信，不推 LINE。
+exports.submitReport = createSubmitReportCallable({
+  onCall,
+  HttpsError,
+  db,
+  FieldValue,
+  Timestamp,
+  logger,
+  pmBuildConversationId,
+});
+
+// 3c 後台檢舉：權限碼 admin.reports.entry／admin.reports.resolve；預設只有 super_admin（站長 S3），不進預設規則與個別授權。
+const moderationAdminDeps = {
+  db,
+  HttpsError,
+  FieldValue,
+  Timestamp,
+  logger,
+  getCallerAccessContext,
+  writeAuditEntry,
+};
+exports.listReports = createListReportsCallable({ onCall, ...moderationAdminDeps });
+exports.resolveReport = createResolveReportCallable({ onCall, ...moderationAdminDeps });
 
 // LINE 登入交接：瀏覽器暫存授權碼，主畫面 App 憑密鑰取回。
 exports.lineLoginHandoff = createLineLoginHandoffCallable({

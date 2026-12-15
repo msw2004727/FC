@@ -797,6 +797,13 @@ class PmMemoryTransaction {
     return pmMemoryDocumentSnapshot(target, this.db._raw(target.path));
   }
 
+  // 3c：sendPrivateMessage 用 getAll 讀封鎖邊與開關（逐一照 get 記錄）。
+  async getAll(...refs) {
+    const snaps = [];
+    for (const ref of refs) snaps.push(await this.get(ref));
+    return snaps;
+  }
+
   set(ref, data, options = {}) {
     this.hasWrites = true;
     this.operations.push({ type: 'write', path: ref.path });
@@ -2777,6 +2784,7 @@ describe('sendPrivateMessage clientMsgId idempotency (2026-12-11)', () => {
       },
       pmClientMessageId,
       getCallerAccessContext: async () => ({}),
+      ...require('../../functions/block-edges'),
       exports: {},
       console,
     };

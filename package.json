@@ -7,6 +7,8 @@
     "test:rules:watch": "cross-env CI=true NO_UPDATE_NOTIFIER=1 FIREBASE_SKIP_UPDATE_CHECK=true XDG_CONFIG_HOME=.firebase-config firebase emulators:exec --only firestore --project demo-rules-test \"npm run test:rules:unit -- --watch\"",
     "test:storage-rules:unit": "jest --runInBand --testMatch \"<rootDir>/tests/storage-rules/**/*.test.js\"",
     "test:storage-rules": "cross-env CI=true NO_UPDATE_NOTIFIER=1 FIREBASE_SKIP_UPDATE_CHECK=true XDG_CONFIG_HOME=.firebase-config firebase emulators:exec --only storage --project demo-storage-rules-test \"npm run test:storage-rules:unit\"",
+    "test:emu:isolated": "node scripts/emu-isolated.js",
+    "test:moderation:emu": "node scripts/emu-isolated.js --only functions,firestore,auth --project demo-moderation-int --tag moderation --secret --cmd \"node scripts/emu-repeat-moderation.js\"",
     "test:unit": "jest tests/unit/",
     "test:unit:coverage": "jest tests/unit/ --coverage",
     "test:functions": "jest tests/unit/cloud-functions.test.js",
