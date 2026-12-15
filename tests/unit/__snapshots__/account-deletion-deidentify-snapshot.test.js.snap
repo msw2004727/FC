@@ -125,15 +125,26 @@ exports[`buildEventDeidentifyWrites 行為快照（§3.1804 改動前） 未開�
     "activityRecords": 0,
     "attendanceRecords": 0,
     "events": 0,
-    "registrations": 0,
+    "registrations": 1,
   },
   "eventDocId": "snapDoc",
   "manualAfterMs": null,
   "publicEventId": "snapEvt",
-  "reason": "course_registration_active",
-  "status": "blocked",
+  "reason": null,
+  "status": "ready",
   "waitUntilMs": null,
-  "writes": [],
+  "writes": [
+    {
+      "data": {
+        "courseStudentId": "anon_bc04cbb42af650bfee3e2e0f2dfdbb90",
+        "courseStudentName": "已刪除的使用者",
+        "linkedAttendanceKey": "anon_d1db912f278c5d40035ed108fc1d6f06",
+        "userId": "anon_aa272f3fdc7a05030a8700b80e11f3ac",
+        "userName": "已刪除的使用者",
+      },
+      "path": "events/snapDoc/registrations/r-course",
+    },
+  ],
 }
 `;
 
@@ -170,7 +181,7 @@ exports[`buildEventDeidentifyWrites 行為快照（§3.1804 改動前） 結束�
     "activityRecords": 0,
     "attendanceRecords": 0,
     "events": 0,
-    "registrations": 0,
+    "registrations": 1,
   },
   "eventDocId": "snapDoc",
   "manualAfterMs": 1796216400000,
@@ -178,7 +189,18 @@ exports[`buildEventDeidentifyWrites 行為快照（§3.1804 改動前） 結束�
   "reason": "post_end_grace",
   "status": "wait",
   "waitUntilMs": 1795633200000,
-  "writes": [],
+  "writes": [
+    {
+      "data": {
+        "identitySnapshot": {
+          "displayName": "已刪除的使用者",
+        },
+        "userId": "anon_aa272f3fdc7a05030a8700b80e11f3ac",
+        "userName": "已刪除的使用者",
+      },
+      "path": "events/snapDoc/registrations/r-cancelled",
+    },
+  ],
 }
 `;
 
@@ -188,7 +210,7 @@ exports[`buildEventDeidentifyWrites 行為快照（§3.1804 改動前） 進行�
     "activityRecords": 0,
     "attendanceRecords": 0,
     "events": 0,
-    "registrations": 0,
+    "registrations": 1,
   },
   "eventDocId": "snapDoc",
   "manualAfterMs": 1796216400000,
@@ -196,7 +218,18 @@ exports[`buildEventDeidentifyWrites 行為快照（§3.1804 改動前） 進行�
   "reason": "in_progress",
   "status": "wait",
   "waitUntilMs": 1795633200000,
-  "writes": [],
+  "writes": [
+    {
+      "data": {
+        "identitySnapshot": {
+          "displayName": "已刪除的使用者",
+        },
+        "userId": "anon_aa272f3fdc7a05030a8700b80e11f3ac",
+        "userName": "已刪除的使用者",
+      },
+      "path": "events/snapDoc/registrations/r-cancelled",
+    },
+  ],
 }
 `;
 
@@ -206,7 +239,7 @@ exports[`buildEventDeidentifyWrites 行為快照（§3.1804 改動前） 進行�
     "activityRecords": 0,
     "attendanceRecords": 0,
     "events": 0,
-    "registrations": 0,
+    "registrations": 1,
   },
   "eventDocId": "snapDoc",
   "manualAfterMs": 1796216400000,
@@ -214,6 +247,14 @@ exports[`buildEventDeidentifyWrites 行為快照（§3.1804 改動前） 進行�
   "reason": "in_progress",
   "status": "wait",
   "waitUntilMs": 1795633200000,
-  "writes": [],
+  "writes": [
+    {
+      "data": {
+        "userId": "anon_aa272f3fdc7a05030a8700b80e11f3ac",
+        "userName": "已刪除的使用者",
+      },
+      "path": "events/snapDoc/registrations/r-removed",
+    },
+  ],
 }
 `;

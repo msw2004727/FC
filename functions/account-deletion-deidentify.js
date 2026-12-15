@@ -239,6 +239,7 @@ function processRegistrations({
   companionAnon,
   courseAnon,
   partialBeforeStart,
+  onlyCancelledOrRemoved = false,
   writes,
   counts,
 }) {
@@ -250,8 +251,10 @@ function processRegistrations({
     const isCancelledOrRemoved = status === "cancelled" || status === "removed";
     const courseOwnerContains = Array.isArray(data.courseOwnerUids) && data.courseOwnerUids.some((value) => value === uid);
 
-    if (partialBeforeStart) {
+    if (onlyCancelledOrRemoved) {
       if (!(isOwn && isCancelledOrRemoved)) continue;
+    } else if (partialBeforeStart) {
+      if (!(isOwn && (isCancelledOrRemoved || hasCourseFields(data)))) continue;
     } else if (!isOwn && !courseOwnerContains) {
       continue;
     }
@@ -297,7 +300,7 @@ function processRegistrations({
       }
     }
 
-    if (!partialBeforeStart && courseOwnerContains) {
+    if (!partialBeforeStart && !onlyCancelledOrRemoved && courseOwnerContains) {
       let changed = false;
       const next = data.courseOwnerUids.map((value) => {
         if (value === uid) {
@@ -387,7 +390,7 @@ function processActivityRecords({
     if (!item) continue;
     const data = item.data || {};
     if (data.uid !== uid) continue;
-    if (partialBeforeStart && text(data.status) !== "cancelled") continue;
+    if (partialBeforeStart && text(data.status) !== "cancelled" && !hasCourseFields(data)) continue;
 
     const patch = {};
     setIfChanged(patch, "uid", E, data.uid);
@@ -594,75 +597,6 @@ function buildEventDeidentifyWrites({
     });
   }
 
-  let partialBeforeStart = false;
-
-  if (timing.phase === EVENT_TIMING.BEFORE_START) {
-    let hasActiveOwnRegistration = false;
-    let activeHasCourse = false;
-    for (const item of registrations) {
-      const data = item && item.data ? item.data : {};
-      const isOwn = data.userId === uid || data.uid === uid || data.ownerUid === uid;
-      if (!isOwn) continue;
-      const status = text(data.status);
-      if (status === "cancelled" || status === "removed") continue;
-      hasActiveOwnRegistration = true;
-      if (hasCourseFields(data)) activeHasCourse = true;
-      break;
-    }
-    if (hasActiveOwnRegistration) {
-      return makeResult({
-        status: DEIDENTIFY_STATUS.BLOCKED,
-        reason: activeHasCourse ? "course_registration_active" : "active_registration_remaining",
-        eventDocId,
-        publicEventId,
-      });
-    }
-
-    const hasNonCancelledActivity = activityRecords.some((item) => {
-      const data = item && item.data ? item.data : {};
-      return data.uid === uid && text(data.status) !== "cancelled";
-    });
-    if (hasNonCancelledActivity) {
-      return makeResult({
-        status: DEIDENTIFY_STATUS.BLOCKED,
-        reason: "active_registration_remaining",
-        eventDocId,
-        publicEventId,
-      });
-    }
-
-    partialBeforeStart = true;
-  } else if (timing.phase === EVENT_TIMING.IN_PROGRESS) {
-    const manualAfterMs = end + IN_PROGRESS_MANUAL_MS;
-    if (nowMs >= manualAfterMs) {
-      return makeResult({
-        status: DEIDENTIFY_STATUS.MANUAL,
-        reason: "in_progress_overdue",
-        eventDocId,
-        publicEventId,
-        manualAfterMs,
-      });
-    }
-    return makeResult({
-      status: DEIDENTIFY_STATUS.WAIT,
-      reason: "in_progress",
-      eventDocId,
-      publicEventId,
-      waitUntilMs: end + POST_END_GRACE_MS,
-      manualAfterMs,
-    });
-  } else if (timing.phase === EVENT_TIMING.POST_END_GRACE) {
-    return makeResult({
-      status: DEIDENTIFY_STATUS.WAIT,
-      reason: "post_end_grace",
-      eventDocId,
-      publicEventId,
-      waitUntilMs: end + POST_END_GRACE_MS,
-      manualAfterMs: end + IN_PROGRESS_MANUAL_MS,
-    });
-  }
-
-  const companionKeys = collectCompanionKeys({ uid, registrations, attendanceRecords, activityRecords });
   const companionCache = new Map();
   const companionAnon = (key) => {
     const safeKey = String(key == null ? "" : key);
@@ -682,6 +616,107 @@ function buildEventDeidentifyWrites({
     courseCache.set(original, anon);
     return anon;
   };
+
+  let partialBeforeStart = false;
+
+  if (timing.phase === EVENT_TIMING.BEFORE_START) {
+    let hasActiveOwnRegistration = false;
+    for (const item of registrations) {
+      const data = item && item.data ? item.data : {};
+      const isOwn = data.userId === uid || data.uid === uid || data.ownerUid === uid;
+      if (!isOwn) continue;
+      const status = text(data.status);
+      if (status === "cancelled" || status === "removed") continue;
+      if (hasCourseFields(data)) continue;
+      hasActiveOwnRegistration = true;
+      break;
+    }
+    if (hasActiveOwnRegistration) {
+      return makeResult({
+        status: DEIDENTIFY_STATUS.BLOCKED,
+        reason: "active_registration_remaining",
+        eventDocId,
+        publicEventId,
+      });
+    }
+
+    const hasNonCancelledActivity = activityRecords.some((item) => {
+      const data = item && item.data ? item.data : {};
+      return data.uid === uid && text(data.status) !== "cancelled" && !hasCourseFields(data);
+    });
+    if (hasNonCancelledActivity) {
+      return makeResult({
+        status: DEIDENTIFY_STATUS.BLOCKED,
+        reason: "active_registration_remaining",
+        eventDocId,
+        publicEventId,
+      });
+    }
+
+    partialBeforeStart = true;
+  } else if (timing.phase === EVENT_TIMING.IN_PROGRESS) {
+    const earlyWrites = [];
+    const earlyCounts = isEmptyCounts();
+    processRegistrations({
+      uid,
+      eventDocId,
+      registrations,
+      E,
+      companionAnon,
+      courseAnon,
+      onlyCancelledOrRemoved: true,
+      writes: earlyWrites,
+      counts: earlyCounts,
+    });
+    const manualAfterMs = end + IN_PROGRESS_MANUAL_MS;
+    if (nowMs >= manualAfterMs) {
+      return makeResult({
+        status: DEIDENTIFY_STATUS.MANUAL,
+        reason: "in_progress_overdue",
+        eventDocId,
+        publicEventId,
+        manualAfterMs,
+        writes: earlyWrites,
+        counts: earlyCounts,
+      });
+    }
+    return makeResult({
+      status: DEIDENTIFY_STATUS.WAIT,
+      reason: "in_progress",
+      eventDocId,
+      publicEventId,
+      waitUntilMs: end + POST_END_GRACE_MS,
+      manualAfterMs,
+      writes: earlyWrites,
+      counts: earlyCounts,
+    });
+  } else if (timing.phase === EVENT_TIMING.POST_END_GRACE) {
+    const earlyWrites = [];
+    const earlyCounts = isEmptyCounts();
+    processRegistrations({
+      uid,
+      eventDocId,
+      registrations,
+      E,
+      companionAnon,
+      courseAnon,
+      onlyCancelledOrRemoved: true,
+      writes: earlyWrites,
+      counts: earlyCounts,
+    });
+    return makeResult({
+      status: DEIDENTIFY_STATUS.WAIT,
+      reason: "post_end_grace",
+      eventDocId,
+      publicEventId,
+      waitUntilMs: end + POST_END_GRACE_MS,
+      manualAfterMs: end + IN_PROGRESS_MANUAL_MS,
+      writes: earlyWrites,
+      counts: earlyCounts,
+    });
+  }
+
+  const companionKeys = collectCompanionKeys({ uid, registrations, attendanceRecords, activityRecords });
 
   const writes = [];
   const counts = isEmptyCounts();

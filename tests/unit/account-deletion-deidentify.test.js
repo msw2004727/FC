@@ -516,9 +516,11 @@ describe("account-deletion-deidentify", () => {
 
     const blockedCourseScene = deepCopy(futureBase);
     blockedCourseScene.registrations[0].data.courseStudentId = "stu-active";
-    const blockedCourse = callBuild(blockedCourseScene);
-    expect(blockedCourse.status).toBe(DEIDENTIFY_STATUS.BLOCKED);
-    expect(blockedCourse.reason).toBe("course_registration_active");
+    // §3.1804 第 1 題：未開始的本人課程報名不再擋，只匿名化身分欄位、不寫活動文件
+    const courseResult = callBuild(blockedCourseScene);
+    expect(courseResult.status).toBe(DEIDENTIFY_STATUS.READY);
+    expect(courseResult.writes.map((w) => w.path)).toEqual(["events/futureDoc/registrations/r"]);
+    expect(courseResult.writes[0].data.status).toBeUndefined();
   });
 
   test("分類：未開始 READY 只改已取消報名且不出 events 寫入", () => {
