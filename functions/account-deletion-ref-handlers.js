@@ -447,6 +447,37 @@ function transformEventBlocked(data, env) {
   return { patch: { blockedUids: arr } };
 }
 
+function transformBlockEdgeBlocked(data, env) {
+  const d = data || {};
+  if (d.blockedUid !== env.uid) return { skip: true };
+
+  let pairPatch = null;
+  const pairData = env.pairData;
+  if (
+    isPlainObject(pairData) &&
+    isPlainObject(pairData.list) &&
+    hasOwn(pairData.list, env.uid)
+  ) {
+    const nextList = {};
+    for (const key of Object.keys(pairData.list)) {
+      if (key !== env.uid) nextList[key] = pairData.list[key];
+    }
+    const count =
+      typeof pairData.count === "number" && Number.isFinite(pairData.count)
+        ? Math.max(0, pairData.count - 1)
+        : Object.keys(nextList).length;
+    pairPatch = { list: nextList, count };
+  }
+
+  return { deleteSelf: true, pairPatch };
+}
+
+function transformReportReporter(data, env) {
+  const d = data || {};
+  if (d.reporterUid !== env.uid) return { skip: true };
+  return { patch: { reporterUid: env.anonRecord() } };
+}
+
 function transformRecentLikers(data, env) {
   const d = data || {};
   if (!Array.isArray(d.recentLikers)) return { skip: true };
@@ -1203,6 +1234,24 @@ function childrenFollowNotice(sourceKeyInfo, uid, db) {
   };
 }
 
+function blockEdgeBlockedPair(targetRef, data, db) {
+  if (!data || typeof data !== "object") return null;
+  const blockerUid = data.blockerUid;
+  if (
+    typeof blockerUid !== "string" ||
+    blockerUid.length < 1 ||
+    blockerUid.length > 128 ||
+    blockerUid.includes("/")
+  ) {
+    return null;
+  }
+  return db
+    .collection("users")
+    .doc(blockerUid)
+    .collection("pmMeta")
+    .doc("blocks");
+}
+
 // ============================================================
 // REF_LOCATIONS：清單寫死，不得由位置表動態產生
 // source: "self" 代表用 ctx.entry.query；字串代表用 table 對應位置 id 的 query
@@ -1269,6 +1318,22 @@ const REF_LOCATIONS = Object.freeze({
     target: "self",
     clears: true,
     transform: transformEventBlocked,
+  }),
+  "main.block-edges.blocked": Object.freeze({
+    source: "self",
+    target: "self",
+    clears: true,
+    pair: blockEdgeBlockedPair,
+    transform: transformBlockEdgeBlocked,
+  }),
+  "main.block-lists.others": Object.freeze({
+    coveredBy: "main.block-edges.blocked",
+  }),
+  "main.reports.reporter": Object.freeze({
+    source: "self",
+    target: "self",
+    clears: true,
+    transform: transformReportReporter,
   }),
   "main.comments.recent-likers": Object.freeze({
     source: "main.likes",
@@ -1647,6 +1712,9 @@ function createRefLocationHandler(deps) {
     }
     const config = REF_LOCATIONS[ctx.locationId];
     if (!config) throw makeError("not_ref_location");
+    if (config.coveredBy) {
+      return { done: true, reads: 0, writes: 0 };
+    }
 
     const uid = ctx.uid;
     const seed = ctx.seed;
@@ -1968,6 +2036,9 @@ function createRefLocationHandler(deps) {
                   DELETE: DELETE_SENTINEL,
                 };
                 const t = config.transform(data, env, targetPath);
+                if (t && hasOwn(t, "deleteSelf")) {
+                  return { outcome: "shape" };
+                }
                 if (t && t.patch) {
                   const writePatch = {};
                   for (const key of Object.keys(t.patch)) {
@@ -1990,6 +2061,8 @@ function createRefLocationHandler(deps) {
               if (txResult.outcome === "patched") {
                 writes += 1;
                 cursor = { ...cursor, child: targetRef.id };
+              } else if (txResult.outcome === "shape") {
+                throw makeError("transform_shape");
               } else if (txResult.outcome === "manual") {
                 throw makeError(txResult.code);
               } else if (txResult.outcome === "wait") {
@@ -2113,6 +2186,21 @@ function createRefLocationHandler(deps) {
             const data = targetSnap.data() || {};
             const targetPath = targetRef.path;
             const targetId = targetRef.id;
+            let pairRef = null;
+            let pairExists = false;
+            let pairData = null;
+            if (
+              typeof config.pair === "function" &&
+              config.target === "self"
+            ) {
+              pairRef = config.pair(targetRef, data, db);
+              if (pairRef) {
+                const pairSnap = await tx.get(pairRef);
+                reads += 1;
+                pairExists = Boolean(pairSnap && pairSnap.exists === true);
+                pairData = pairExists ? pairSnap.data() || {} : null;
+              }
+            }
             let contextData;
             let contextDocId = null;
             if (config.contextRef === "parent.parent") {
@@ -2165,10 +2253,35 @@ function createRefLocationHandler(deps) {
                 });
               },
               contextData,
+              pairData,
               nowMs: now(),
               DELETE: DELETE_SENTINEL,
             };
             const t = config.transform(data, env, targetPath);
+            if (t && hasOwn(t, "deleteSelf")) {
+              if (typeof config.pair !== "function" || t.deleteSelf !== true) {
+                return { outcome: "shape" };
+              }
+              tx.delete(targetRef);
+              let pairUpdated = false;
+              if (
+                t.pairPatch !== null &&
+                t.pairPatch !== undefined &&
+                pairExists &&
+                pairRef
+              ) {
+                const pairWritePatch = {};
+                for (const key of Object.keys(t.pairPatch)) {
+                  pairWritePatch[key] =
+                    t.pairPatch[key] === DELETE_SENTINEL
+                      ? FieldValue.delete()
+                      : t.pairPatch[key];
+                }
+                tx.update(pairRef, pairWritePatch);
+                pairUpdated = true;
+              }
+              return { outcome: "deleted", pairUpdated };
+            }
             if (t && t.patch) {
               const writePatch = {};
               for (const key of Object.keys(t.patch)) {
@@ -2189,14 +2302,22 @@ function createRefLocationHandler(deps) {
           });
         }
 
-        if (txResult.outcome === "patched") {
-          writes += 1;
+        if (
+          txResult.outcome === "patched" ||
+          txResult.outcome === "deleted"
+        ) {
+          writes +=
+            txResult.outcome === "deleted"
+              ? 1 + (txResult.pairUpdated ? 1 : 0)
+              : 1;
           cursor = {
             v: 1,
             q: cursor.q,
             after: cursorKey,
             waited: cursor.waited,
           };
+        } else if (txResult.outcome === "shape") {
+          throw makeError("transform_shape");
         } else if (txResult.outcome === "manual") {
           throw makeError(txResult.code);
         } else if (txResult.outcome === "wait") {
@@ -2290,6 +2411,8 @@ module.exports = {
   transformDeletedBy,
   transformEventDelegates,
   transformEventBlocked,
+  transformBlockEdgeBlocked,
+  transformReportReporter,
   transformRecentLikers,
   transformPmThreadPeer,
   transformMessageFrom,
