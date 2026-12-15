@@ -82,6 +82,7 @@ const LIST_OPEN_STATES = Object.freeze(["cooling_off", "pending_duties", "awaiti
 const LIST_SELECT_FIELDS = Object.freeze([
   "caseId", "state", "requestedAt", "summaryHash", "summaryIssuedAt", "executionStartedAt",
   "manualFrom", "withdrawnBy", "completedAt", "execCursor", "cancelBlockedReason", "lockoutRestore", "seedCommitment",
+  "manualStep",
 ]);
 // 每筆回傳的 key 白名單（測試斷言用）
 const LIST_ROW_KEYS = Object.freeze([
@@ -146,6 +147,7 @@ function loadModules() {
     isValidRestoreSnapshot: execute.isValidRestoreSnapshot,
     createAccountDeletionExecutor: execute.createAccountDeletionExecutor,
     EXEC_CURSORS: execute.EXEC_CURSORS,
+    MANUAL_STEP_CODES: execute.MANUAL_STEP_CODES,
     EXEC_LEASE_MS: execute.EXEC_LEASE_MS,
     OWNER_CANCEL_LEASE_HOLDER: execute.OWNER_CANCEL_LEASE_HOLDER,
     buildInboxMessageDoc: inbox.buildInboxMessageDoc,
@@ -671,6 +673,7 @@ function createAccountDeletionAdminHandler(deps = {}) {
           updates.drainedAt = FieldValue.delete();
           updates.lockoutRestore = FieldValue.delete();
           updates.cancelBlockedReason = FieldValue.delete();
+          updates.manualStep = FieldValue.delete();
           // 顧問 §3.1766：站方取消這次不計入本人個人限流（移除本案戳記）；全站每日計數不退回
           updates.submitStamps = (Array.isArray(fresh.submitStamps) ? fresh.submitStamps : [])
             .filter((stamp) => stamp !== fresh.requestedAt);
@@ -776,6 +779,7 @@ function createAccountDeletionAdminHandler(deps = {}) {
         updates.resumeReasonCode = resumeReasonCode;
         updates.resumeCursor = cursor;
         updates.cancelBlockedReason = FieldValue.delete();
+        updates.manualStep = FieldValue.delete();
         updates.leaseUntil = FieldValue.delete();
         updates.leaseHolder = FieldValue.delete();
         tx.update(reqRef, updates);
@@ -964,7 +968,9 @@ function createAccountDeletionAdminHandler(deps = {}) {
         deadlineAt,
         dayN,
         confirmationExpired,
-        manualStep: null, // W7 補上執行器失敗步驟欄位後帶入（目前 markFailed 只寫 logger.error，不寫文件）
+        // W7：只在需人工時回傳執行器寫入的步驟代碼，且必須在白名單內；其他一律 null
+        manualStep: data.state === "manual_review" && mods.MANUAL_STEP_CODES.includes(data.manualStep)
+          ? data.manualStep : null,
         displayName: nameMap.get(d.id) || "",
       });
     }

@@ -694,3 +694,63 @@ describe("accountDeletionAdmin list action", () => {
     expect([...CONFIRM_ROLES]).toEqual(["super_admin"]);
   });
 });
+
+describe("list 的 manualStep（W7，顧問 §3.1773）", () => {
+  const manualBase = (overrides) => baseRecord({
+    state: "manual_review", manualFrom: "executing", summaryHash: SUMMARY_HASH,
+    summaryIssuedAt: NOW - DAY_MS, executionStartedAt: NOW - HOUR_MS, execCursor: "step2_wait", ...overrides,
+  });
+
+  test("manual_review 且值在白名單內時回原值，查詢 selects 含 manualStep", async () => {
+    const harness = makeHarness({
+      data: {
+        "accountDeletionRequests/U_TEST_list001": manualBase({ manualStep: "step2_wait" }),
+      },
+    });
+    const { result } = await call(harness.handler, {
+      auth: { uid: "U_TEST_owner001" },
+      data: { action: "list" },
+    });
+    expect(result.items[0].manualStep).toBe("step2_wait");
+    const queryGet = harness.db.calls.find(
+      (c) => c.type === "query_get" && c.collection === "accountDeletionRequests"
+    );
+    expect(queryGet.selects).toContain("manualStep");
+  });
+
+  test.each(["auth/internal-error", 123, "", "step9_x"])(
+    "manualStep 不合法值 %p 一律回 null",
+    async (badValue) => {
+      const harness = makeHarness({
+        data: {
+          "accountDeletionRequests/U_TEST_list001": manualBase({ manualStep: badValue }),
+        },
+      });
+      const { result } = await call(harness.handler, {
+        auth: { uid: "U_TEST_owner001" },
+        data: { action: "list" },
+      });
+      expect(result.items[0].manualStep).toBeNull();
+    }
+  );
+
+  test("state 非 manual_review（executing）時 manualStep 回 null", async () => {
+    const harness = makeHarness({
+      data: {
+        "accountDeletionRequests/U_TEST_list001": baseRecord({
+          state: "executing",
+          summaryHash: SUMMARY_HASH,
+          summaryIssuedAt: NOW - DAY_MS,
+          executionStartedAt: NOW - HOUR_MS,
+          execCursor: "step3_ready",
+          manualStep: "step1_lockout",
+        }),
+      },
+    });
+    const { result } = await call(harness.handler, {
+      auth: { uid: "U_TEST_owner001" },
+      data: { action: "list" },
+    });
+    expect(result.items[0].manualStep).toBeNull();
+  });
+});

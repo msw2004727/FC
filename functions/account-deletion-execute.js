@@ -10,6 +10,13 @@ const EXEC_CURSORS = Object.freeze({
   STEP3_READY: "step3_ready",
 });
 
+// W7（顧問 §3.1773 第 3 點）：需人工時寫進申請文件的失敗步驟代碼；只記代碼，不記個資或錯誤原文。不在清單內一律記 "unknown"。
+const MANUAL_STEP_CODES = Object.freeze(["step1_lockout", "step2_wait", "cursor", "unknown"]);
+
+function toManualStepCode(step) {
+  return MANUAL_STEP_CODES.includes(step) ? step : "unknown";
+}
+
 const TOKEN_DRAIN_MS = 65 * 60 * 1000;
 const EXEC_LEASE_MS = 5 * 60 * 1000;
 const OWNER_CANCEL_LEASE_HOLDER = "owner_cancel";
@@ -278,6 +285,7 @@ function createAccountDeletionExecutor(deps = {}) {
         const updates = {};
         for (const key of mods.RECORD_KEYS) updates[key] = tr.record[key];
         updates.leaseUntil = FieldValue.delete();
+        updates.manualStep = toManualStepCode(step);
         tx.update(ref, updates);
       });
     } catch (error) {
@@ -487,6 +495,8 @@ function buildStatsCleanupBatch(uid) {
 module.exports = {
   buildStatsCleanupBatch,
   isValidRestoreSnapshot,
+  MANUAL_STEP_CODES,
+  toManualStepCode,
   EXEC_CURSORS,
   TOKEN_DRAIN_MS,
   EXEC_LEASE_MS,

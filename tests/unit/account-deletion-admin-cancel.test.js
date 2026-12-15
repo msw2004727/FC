@@ -1914,3 +1914,200 @@ describe("resume 回傳 cancellable（卡 H，顧問 §3.1785）", () => {
     expect(result.cancellable).toBe(true);
   });
 });
+
+describe("W7 manualStep 與步驟 ③ 續跑（顧問 §3.1773）", () => {
+  const { toManualStepCode, MANUAL_STEP_CODES } = require("../../functions/account-deletion-execute");
+
+  test("步驟 ① 擷取快照失敗：manualStep 為 step1_lockout，文件不記錯誤原文與 UID", async () => {
+    const env = makeEnv({
+      request: makeRecord({ execCursor: "step1_lockout" }),
+      authUser: { disabled: false, customClaims: { role: "coach" } },
+    });
+    env.auth.injectError("getUser", { code: "auth/internal-error" });
+    const ref = env.db.collection("accountDeletionRequests").doc(UID);
+    const outcome = await env.executor(ref);
+    expect(outcome).toBe(EXEC_OUTCOMES.FAILED);
+    const data = env.db.snapshot(REQUEST_PATH).data();
+    expect(data.state).toBe("manual_review");
+    expect(data.manualFrom).toBe("executing");
+    expect(data.manualStep).toBe("step1_lockout");
+    const serialized = JSON.stringify(data);
+    expect(serialized).not.toContain("internal-error");
+    expect(serialized).not.toContain(UID);
+  });
+
+  test("步驟 ② lockoutDoneAt 不合法：manualStep 為 step2_wait", async () => {
+    const env = makeEnv({
+      request: makeRecord({
+        execCursor: "step2_wait",
+        lockoutDoneAt: "bad",
+        lockoutRestore: makeRestoreSnapshot(),
+      }),
+    });
+    const ref = env.db.collection("accountDeletionRequests").doc(UID);
+    const outcome = await env.executor(ref);
+    expect(outcome).toBe(EXEC_OUTCOMES.FAILED);
+    const data = env.db.snapshot(REQUEST_PATH).data();
+    expect(data.state).toBe("manual_review");
+    expect(data.manualFrom).toBe("executing");
+    expect(data.manualStep).toBe("step2_wait");
+  });
+
+  test("游標不合法：manualStep 為 cursor", async () => {
+    const env = makeEnv({
+      request: makeRecord({ execCursor: "bogus" }),
+    });
+    const ref = env.db.collection("accountDeletionRequests").doc(UID);
+    const outcome = await env.executor(ref);
+    expect(outcome).toBe(EXEC_OUTCOMES.FAILED);
+    const data = env.db.snapshot(REQUEST_PATH).data();
+    expect(data.state).toBe("manual_review");
+    expect(data.manualFrom).toBe("executing");
+    expect(data.manualStep).toBe("cursor");
+  });
+
+  test("toManualStepCode 白名單與凍結", () => {
+    expect(toManualStepCode("step1_lockout")).toBe("step1_lockout");
+    expect(toManualStepCode("step2_wait")).toBe("step2_wait");
+    expect(toManualStepCode("cursor")).toBe("cursor");
+    expect(toManualStepCode("unknown")).toBe("unknown");
+    expect(toManualStepCode("step9_x")).toBe("unknown");
+    expect(toManualStepCode(undefined)).toBe("unknown");
+    expect(toManualStepCode(null)).toBe("unknown");
+    expect(toManualStepCode("auth/internal-error")).toBe("unknown");
+    expect(toManualStepCode(123)).toBe("unknown");
+    expect(Object.isFrozen(MANUAL_STEP_CODES)).toBe(true);
+  });
+
+  test("續跑成功後刪除 manualStep", async () => {
+    const env = makeEnv({
+      request: makeManual({
+        execCursor: "step2_wait",
+        lockoutDoneAt: NOW - HOUR_MS,
+        lockoutRestore: makeRestoreSnapshot(),
+        manualStep: "step2_wait",
+      }),
+      authUser: { disabled: true, customClaims: null },
+    });
+    const result = await callResume(env.handler);
+    expect(result.resumed).toBe(true);
+    const data = env.db.snapshot(REQUEST_PATH).data();
+    expect(data.manualStep).toBeUndefined();
+  });
+
+  test("取消成功後刪除 manualStep", async () => {
+    const env = makeEnv({
+      request: makeManual({
+        execCursor: "step2_wait",
+        lockoutDoneAt: NOW - HOUR_MS,
+        lockoutRestore: makeRestoreSnapshot(),
+        manualStep: "step2_wait",
+      }),
+      authUser: { disabled: true, customClaims: null },
+    });
+    const result = await callCancel(env.handler);
+    expect(result.cancelled).toBe(true);
+    expect(result.state).toBe("withdrawn");
+    const data = env.db.snapshot(REQUEST_PATH).data();
+    expect(data.manualStep).toBeUndefined();
+  });
+
+  test("步驟 ③ 續跑後下一次排程一定會撿到", async () => {
+    const env = makeEnv({
+      request: makeManual({
+        execCursor: "step3_ready",
+        lockoutDoneAt: NOW - 2 * HOUR_MS,
+        lockoutRestore: makeRestoreSnapshot(),
+        drainedAt: NOW - HOUR_MS,
+        manualStep: "cursor",
+      }),
+      authUser: { disabled: true, customClaims: null },
+    });
+    const executeOne = jest.fn((ref) => env.executor(ref));
+    const tick = createAccountDeletionTickHandler({
+      db: env.db,
+      FieldPath: { documentId: () => "__name__" },
+      logger: env.logger,
+      now: () => env.clock.now,
+      executeOne,
+      loadTable: () => loadLocationTable(),
+      collectSnapshot: async () => ({ counts: {} }),
+    });
+
+    await tick();
+    expect(executeOne).not.toHaveBeenCalled();
+
+    const resumed = await callResume(env.handler);
+    expect(resumed.resumed).toBe(true);
+    expect(resumed.state).toBe("executing");
+    expect(resumed.execCursor).toBe("step3_ready");
+    expect(resumed.cancellable).toBe(false);
+
+    env.clock.now += 15 * MINUTE_MS;
+    const run1 = await tick();
+    expect(executeOne).toHaveBeenCalledTimes(1);
+    expect(executeOne.mock.calls[0][0].path).toBe(REQUEST_PATH);
+    const exec1 = run1.execution || {};
+    const total1 = Object.values(exec1).reduce((acc, n) => acc + n, 0);
+    expect(total1).toBe(1);
+
+    env.clock.now += 15 * MINUTE_MS;
+    await tick();
+    expect(executeOne).toHaveBeenCalledTimes(2);
+  });
+
+  test("重按續跑冪等", async () => {
+    const env = makeEnv({
+      request: makeManual({
+        execCursor: "step3_ready",
+        lockoutDoneAt: NOW - 2 * HOUR_MS,
+        lockoutRestore: makeRestoreSnapshot(),
+        drainedAt: NOW - HOUR_MS,
+        manualStep: "cursor",
+      }),
+      authUser: { disabled: true, customClaims: null },
+    });
+    const first = await callResume(env.handler);
+    expect(first.resumed).toBe(true);
+    const before = env.db.snapshot(REQUEST_PATH).data();
+    await expect(callResume(env.handler)).rejects.toMatchObject({
+      code: "failed-precondition",
+      message: ERROR_CODES.RESUME_NOT_ALLOWED,
+    });
+    expect(env.db.snapshot(REQUEST_PATH).data()).toEqual(before);
+    const successAudits = env.writeAudit.mock.calls.filter(
+      (callArgs) => callArgs[0] && callArgs[0].result === "success"
+    );
+    expect(successAudits.length).toBe(1);
+  });
+
+  test("同時按兩次續跑只有一次成功", async () => {
+    const env = makeEnv({
+      request: makeManual({
+        execCursor: "step3_ready",
+        lockoutDoneAt: NOW - 2 * HOUR_MS,
+        lockoutRestore: makeRestoreSnapshot(),
+        drainedAt: NOW - HOUR_MS,
+        manualStep: "cursor",
+      }),
+      authUser: { disabled: true, customClaims: null },
+    });
+    const results = await Promise.allSettled([
+      callResume(env.handler),
+      callResume(env.handler),
+    ]);
+    const fulfilled = results.filter((r) => r.status === "fulfilled");
+    const rejected = results.filter((r) => r.status === "rejected");
+    expect(fulfilled.length).toBe(1);
+    expect(fulfilled[0].value.resumed).toBe(true);
+    expect(rejected.length).toBe(1);
+    expect(rejected[0].reason.message).toBe(ERROR_CODES.RESUME_NOT_ALLOWED);
+    const data = env.db.snapshot(REQUEST_PATH).data();
+    expect(data.resumedAt).toBe(NOW);
+    expect(data.state).toBe("executing");
+    const successAudits = env.writeAudit.mock.calls.filter(
+      (callArgs) => callArgs[0] && callArgs[0].result === "success"
+    );
+    expect(successAudits.length).toBe(1);
+  });
+});
