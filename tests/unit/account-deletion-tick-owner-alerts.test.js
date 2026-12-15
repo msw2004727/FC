@@ -217,6 +217,55 @@ describe("W7-10b 站長提醒與期限告警", () => {
     expectNoPiiInLogs(h.logs);
   });
 
+  test("案例 4b：停等中的案件（去識別等活動結束、賽事庫等移除工作）第 25 天照常寄期限告警（顧問 §3.1806）", async () => {
+    const waitingFields = (caseId, execStep, execLocation, execScanCursor) => ({
+      caseId,
+      ...makeRecord({
+        state: "executing",
+        requestedAt: NOW - 24 * DAY_MS,
+        executionStartedAt: NOW - 1000,
+        summaryHash: "a".repeat(64),
+        summaryIssuedAt: NOW - 2000,
+      }),
+      execCursor: "step3_ready",
+      execStep,
+      execLocation,
+      execScanCursor,
+    });
+    const h = makeHarness({
+      data: {
+        [`accountDeletionRequests/${UID}`]: waitingFields(
+          CASE_ID, "deidentify", "main.registrations.closed", { v: 1, q: 0, after: null, waited: true }
+        ),
+        [`accountDeletionRequests/${UID2}`]: waitingFields(
+          CASE_ID2, "cp_removal", "cp.removal-job", { v: 1, waitingSince: NOW - HOUR_MS }
+        ),
+      },
+    });
+    // 執行器本輪只推進游標、仍在等（location_partial），不轉狀態
+    h.executeOne.mockImplementation(async (ref) => {
+      await ref.update({ execScanCursor: { v: 1, waitingSince: NOW - HOUR_MS, touched: true } });
+      return "location_partial";
+    });
+
+    const result = await h.run();
+    expect(h.executeOne).toHaveBeenCalledTimes(2);
+    expect(result.execution).toEqual({ location_partial: 2 });
+    expect(result.reminders.owner).toBe(2);
+
+    const dump = h.db.dump();
+    for (const caseId of [CASE_ID, CASE_ID2]) {
+      expect(dump[inboxOwnerPath(O1, caseId)].body).toBe(
+        `案號 ${caseId}，第 25 天，狀態：執行中。請到後台「刪除帳號申請」處理。`
+      );
+      expect(dump[inboxOwnerPath(O2, caseId)]).toBeTruthy();
+    }
+    expect(dump[`accountDeletionRequests/${UID}`].state).toBe("executing");
+    expect(dump[`accountDeletionRequests/${UID}`].execStep).toBe("deidentify");
+    expect(errorLogs(h.logs, "[accountDeletionAlert] deadline").length).toBe(2);
+    expectNoPiiInLogs(h.logs);
+  });
+
   test("案例 5：白名單不可用三種 → owner_skipped=2、log 一次、無寫；換好 cpDb 再跑照寄", async () => {
     const badCps = [
       createFakeFirestore(),
