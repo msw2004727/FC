@@ -906,6 +906,29 @@ describe("account-deletion-duty-handlers", () => {
     }
   });
 
+  test("取消報名：舊活動 _docId 與 data.id 不同時以 public eventId 呼叫取消核心", async () => {
+    const db = createFakeFirestore({
+      "events/rnd_doc_01": { id: "pub_evt_01", status: "open" },
+      "events/rnd_doc_01/registrations/r1": { userId: UID, status: "confirmed" },
+      "events/new_evt_02": { id: "new_evt_02", status: "open" },
+      "events/new_evt_02/registrations/r2": { userId: UID, status: "waitlisted" },
+      "events/no_id_03": { status: "open" },
+      "events/no_id_03/registrations/r3": { userId: UID, status: "confirmed" },
+    });
+    const { deps, cancelRegistrationsForEvent } = makeDeps(db);
+    const handler = createDutyHandler(deps);
+    const result = await handler(
+      makeCtx({
+        locationId: "main.registrations.active",
+        entry: { id: "main.registrations.active", db: "main" },
+      })
+    );
+    expect(result.done).toBe(true);
+    expect(
+      cancelRegistrationsForEvent.mock.calls.map((call) => call[0].eventId).sort()
+    ).toEqual(["new_evt_02", "no_id_03", "pub_evt_01"]);
+  });
+
   test("賽事庫等待：ready、missing／queued 等待、逾時、錯誤與不合法游標", async () => {
     const cpCtx = (scanCursor = null) =>
       makeCtx({

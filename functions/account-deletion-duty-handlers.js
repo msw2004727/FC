@@ -362,9 +362,13 @@ function createDutyHandler(deps) {
           continue;
         }
 
-        const eventId = parentRef && typeof parentRef.id === "string"
-          ? parentRef.id
-          : "";
+        // 取消核心以 public eventId 解析活動（直讀＋id 欄位查詢，R-ID-008／R-ID-010）；舊活動 _docId 與 data.id 不同時要傳 data.id
+        const eventId =
+          typeof parentData.id === "string" && parentData.id.trim() !== ""
+            ? parentData.id
+            : parentRef && typeof parentRef.id === "string"
+              ? parentRef.id
+              : "";
 
         if (!calledEvents.has(eventId)) {
           if (cancelCalls >= MAX_CANCEL_EVENTS_PER_ROUND) {
