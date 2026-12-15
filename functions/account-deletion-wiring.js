@@ -115,7 +115,7 @@ function createAccountDeletionPhaseHandlers(deps) {
     const handlers = {};
     for (const step of LOCATION_STEPS) handlers[step] = dispatch;
     // 兩個虛擬位置各自單獨掛，不放進同一個分派器（canHandleAuth、canHandleResidual 都認領 entry＝null）
-    handlers.residual_scan = residualMod.createResidualScanHandler(common);
+    handlers.residual_scan = residualMod.createResidualScanHandler({ ...common, table });
     handlers.auth = finalizeMod.createAuthStepHandler({ db: deps.db, authAdmin: deps.authAdmin });
     built = Object.freeze(handlers);
     return built;

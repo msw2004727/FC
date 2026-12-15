@@ -23,6 +23,7 @@ const {
   recordAnonIndex,
 } = require("./account-deletion-ref-handlers");
 const { ACTIVE_EVENT_STATUSES } = require("./account-deletion-duty-handlers");
+const { createDeleteLocationHandler } = require("./account-deletion-delete-handlers");
 
 const RESIDUAL_LOCATION_ID = "_residual_scan";
 const RESIDUAL_READS_PER_DOC = 2;
@@ -68,6 +69,8 @@ const RESIDUAL_ITEMS = deepFreeze([
     manualLocation: "main.events.team-reservation-summaries",
   },
   { key: "registrations", kind: "registrations_manual" },
+  // §3.1850 加強版 C：位置表 users/{uid} 底下全部子集合再刪一輪並確認為空（刪除與確認沿用刪除類處理函式）
+  { key: "user_subcollections_resweep", kind: "user_subcollections_resweep" },
   { key: "users_legacy", kind: "legacy_users_manual", manualLocation: "main.users.legacy" },
   {
     key: "course_link_rebuilt",
@@ -79,6 +82,10 @@ const RESIDUAL_ITEMS = deepFreeze([
   },
 ]);
 
+// 加強版 C：同一個子集合最多重刪幾回合仍確認不了為空，就轉人工（跨輪累計，存在游標）
+const RESWEEP_MAX_PASSES = 20;
+const RESWEEP_CODE = "residual_user_subcollection_not_empty";
+
 const ALLOWED_MANUAL_LOCATIONS = new Set([
   "main.comments.recent-likers",
   "main.events.team-reservation-summaries",
@@ -87,6 +94,23 @@ const ALLOWED_MANUAL_LOCATIONS = new Set([
   "main.registrations.closed",
   "main.teams.session-event-links",
 ]);
+
+/** 位置表裡 users/{uid} 底下的子集合列（action＝delete_user_subcollection），依 id 排序（同第 7 步順序：私訊訊息先於會話文件）。 */
+function userSubcollectionEntries(table) {
+  const entries = table && Array.isArray(table.entries) ? table.entries : [];
+  return entries
+    .filter((entry) =>
+      entry &&
+      entry.db === "main" &&
+      entry.action === "delete_user_subcollection" &&
+      typeof entry.path === "string" &&
+      entry.path.startsWith("users/{uid}/"))
+    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}
+
+function isAllowedManualLocation(locationId, subEntryIds) {
+  return ALLOWED_MANUAL_LOCATIONS.has(locationId) || subEntryIds.has(locationId);
+}
 
 function canHandleResidual(entry) {
   return entry === null || entry === undefined;
@@ -111,7 +135,7 @@ function makeResidualError(code, manualLocation) {
   return error;
 }
 
-function sanitizeError(error, uid) {
+function sanitizeError(error, uid, subEntryIds = new Set()) {
   let code = "internal";
   if (
     error &&
@@ -132,7 +156,7 @@ function sanitizeError(error, uid) {
   if (
     error &&
     typeof error.manualLocation === "string" &&
-    ALLOWED_MANUAL_LOCATIONS.has(error.manualLocation)
+    isAllowedManualLocation(error.manualLocation, subEntryIds)
   ) {
     sanitized.manualLocation = error.manualLocation;
   }
@@ -151,7 +175,23 @@ function parseCursor(scanCursor) {
     scanCursor.item < RESIDUAL_ITEMS.length &&
     (scanCursor.after === null || typeof scanCursor.after === "string")
   ) {
-    return { v: 1, item: scanCursor.item, after: scanCursor.after };
+    const parsed = { v: 1, item: scanCursor.item, after: scanCursor.after };
+    // 加強版 C 子集合再刪：sub＝第幾個子集合、passes＝該子集合已重刪回合數、subCursor＝刪除處理函式的游標
+    if (
+      Number.isInteger(scanCursor.sub) && scanCursor.sub >= 0 &&
+      Number.isInteger(scanCursor.passes) && scanCursor.passes >= 0
+    ) {
+      parsed.sub = scanCursor.sub;
+      parsed.passes = scanCursor.passes;
+      if (
+        scanCursor.subCursor &&
+        typeof scanCursor.subCursor === "object" &&
+        !Array.isArray(scanCursor.subCursor)
+      ) {
+        parsed.subCursor = { ...scanCursor.subCursor };
+      }
+    }
+    return parsed;
   }
   return { v: 1, item: 0, after: null };
 }
@@ -189,6 +229,19 @@ function createResidualScanHandler(deps) {
   const FieldValue = deps.FieldValue;
   const now = deps.now;
   const hashFn = deps.hashFn;
+
+  // 加強版 C：子集合列取自位置表（wiring 傳入的 table；沒傳就讀 repo 內位置表），刪除沿用刪除類處理函式
+  let subEntries = null;
+  let subEntryIds = new Set();
+  function getSubEntries() {
+    if (subEntries === null) {
+      const table = deps.table || require("./account-deletion-locations").loadLocationTable();
+      subEntries = userSubcollectionEntries(table);
+      subEntryIds = new Set(subEntries.map((entry) => entry.id));
+    }
+    return subEntries;
+  }
+  const deleteHandler = createDeleteLocationHandler({ db, FieldValue, FieldPath, now });
 
   function makeTransformEnv(item, uid, seed, docPath) {
     if (item.transform === "recentLikers") {
@@ -244,12 +297,21 @@ function createResidualScanHandler(deps) {
       let writes = 0;
 
       function partialResult() {
-        return {
-          done: false,
-          reads,
-          writes,
-          scanCursor: { v: 1, item: cursor.item, after: cursor.after },
-        };
+        const scanCursor = { v: 1, item: cursor.item, after: cursor.after };
+        if (Number.isInteger(cursor.sub)) {
+          scanCursor.sub = cursor.sub;
+          scanCursor.passes = cursor.passes;
+          if (cursor.subCursor) scanCursor.subCursor = { ...cursor.subCursor };
+        }
+        return { done: false, reads, writes, scanCursor };
+      }
+
+      function nextItem() {
+        cursor.item += 1;
+        cursor.after = null;
+        delete cursor.sub;
+        delete cursor.passes;
+        delete cursor.subCursor;
       }
 
       while (cursor.item < RESIDUAL_ITEMS.length) {
@@ -497,12 +559,56 @@ function createResidualScanHandler(deps) {
           continue;
         }
 
+        if (item.kind === "user_subcollections_resweep") {
+          const list = getSubEntries();
+          if (!Number.isInteger(cursor.sub)) {
+            cursor.sub = 0;
+            cursor.passes = 0;
+          }
+          while (cursor.sub < list.length) {
+            if (
+              now() + RESIDUAL_PAGE_RESERVE_MS >= deadlineMs ||
+              maxReads - reads < RESIDUAL_READS_PER_DOC ||
+              writes >= maxWrites
+            ) {
+              return partialResult();
+            }
+            const entry = list[cursor.sub];
+            if (cursor.passes >= RESWEEP_MAX_PASSES) {
+              throw makeResidualError(RESWEEP_CODE, entry.id);
+            }
+            const inner = await deleteHandler({
+              uid,
+              entry,
+              scanCursor: cursor.subCursor || null,
+              limits: { maxReads: maxReads - reads, maxWrites: maxWrites - writes },
+              deadlineMs: deadlineMs - RESIDUAL_PAGE_RESERVE_MS,
+            });
+            reads += inner.reads;
+            writes += inner.writes;
+            if (inner.done === true) {
+              cursor.sub += 1;
+              cursor.passes = 0;
+              delete cursor.subCursor;
+              continue;
+            }
+            cursor.passes += 1;
+            if (inner.scanCursor && typeof inner.scanCursor === "object") {
+              cursor.subCursor = { ...inner.scanCursor };
+            } else {
+              delete cursor.subCursor;
+            }
+          }
+          nextItem();
+          continue;
+        }
+
         throw makeResidualError("internal");
       }
 
       return { done: true, reads, writes };
     } catch (error) {
-      throw sanitizeError(error, uidForSanitize);
+      throw sanitizeError(error, uidForSanitize, subEntryIds);
     }
   };
 }
@@ -513,6 +619,8 @@ module.exports = {
   RESIDUAL_READS_PER_DOC,
   RESIDUAL_PAGE_SIZE,
   RESIDUAL_PAGE_RESERVE_MS,
+  RESWEEP_MAX_PASSES,
+  userSubcollectionEntries,
   canHandleResidual,
   createResidualScanHandler,
 };

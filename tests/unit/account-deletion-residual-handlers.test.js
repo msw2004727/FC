@@ -402,4 +402,66 @@ describe("account-deletion-residual-handlers", () => {
     expect(result.done).toBe(true);
     expect(result.writes).toBe(0);
   });
+
+  describe("§3.1850 加強版 C：users/{uid} 子集合再刪一輪", () => {
+    test("子集合列取自位置表：全部是 users/{uid}/ 底下、私訊訊息排在會話文件之前", () => {
+      const list = residual.userSubcollectionEntries(
+        require("../../functions/account-deletion-locations").loadLocationTable()
+      );
+      const ids = list.map((e) => e.id);
+      expect(ids.length).toBeGreaterThanOrEqual(12);
+      expect(ids).toContain("main.users.inbox");
+      expect(ids.indexOf("main.users.pm-thread-messages"))
+        .toBeLessThan(ids.indexOf("main.users.pm-threads"));
+      for (const e of list) expect(e.path.startsWith("users/{uid}/")).toBe(true);
+    });
+
+    test("執行途中寫進來的信、私訊副本與訊息、成就都刪掉；別人的不動；重跑冪等", async () => {
+      const db = createFakeFirestore({
+        [`users/${UID}/inbox/ned_20261214`]: { title: "t" },
+        [`users/${UID}/inbox/m2`]: { title: "t2" },
+        [`users/${UID}/pmThreads/t1`]: { peer: BOB },
+        [`users/${UID}/pmThreads/t1/messages/x1`]: { text: "x" },
+        [`users/${UID}/achievements/a1`]: { v: 1 },
+        [`users/${BOB}/inbox/m9`]: { title: "bob" },
+      });
+      const { result } = await runToDone(makeHandler(db), baseCtx());
+      expect(result.done).toBe(true);
+      const keys = Object.keys(db.dump());
+      expect(keys.filter((k) => k.startsWith(`users/${UID}/`))).toEqual([]);
+      expect(keys).toContain(`users/${BOB}/inbox/m9`);
+
+      const again = await runToDone(makeHandler(db), baseCtx());
+      expect(again.result.done).toBe(true);
+      expect(again.result.writes).toBe(0);
+    });
+
+    test("讀數上限 10 仍能分輪做完，每輪讀數不超過上限", async () => {
+      const initial = {};
+      for (let i = 0; i < 25; i += 1) initial[`users/${UID}/inbox/m${i}`] = { i };
+      const db = createFakeFirestore(initial);
+      const { result, readsList } = await runToDone(
+        makeHandler(db), baseCtx({ limits: { maxReads: 10, maxWrites: 400 } }));
+      expect(result.done).toBe(true);
+      for (const reads of readsList) expect(reads).toBeLessThanOrEqual(10);
+      expect(Object.keys(db.dump())).toEqual([]);
+    });
+
+    test("刪不乾淨（刪了仍在）→ 轉人工，新代碼 residual_user_subcollection_not_empty，位置是該子集合", async () => {
+      const db = createFakeFirestore({ [`users/${UID}/inbox/stuck`]: { title: "t" } });
+      const realBatch = db.batch.bind(db);
+      db.batch = () => {
+        const b = realBatch();
+        const realDelete = b.delete.bind(b);
+        b.delete = (ref) => (ref.path.startsWith(`users/${UID}/inbox/`) ? undefined : realDelete(ref));
+        return b;
+      };
+      const error = await expectError(() => runToDone(makeHandler(db), baseCtx()));
+      expect(error).toBeTruthy();
+      expect(error.code).toBe("residual_user_subcollection_not_empty");
+      expect(error.manualLocation).toBe("main.users.inbox");
+      expect(JSON.stringify(error)).not.toContain(UID);
+      expect(error.message).not.toContain(UID);
+    });
+  });
 });
