@@ -11,6 +11,7 @@ const {
 
 const ALICE = "U_TEST_alice001";
 const BOB = "U_TEST_bob00002";
+const CAROL = "U_TEST_carol003";
 const CASE_ID = "case_0001";
 const NOW = Date.UTC(2026, 11, 15);
 
@@ -50,14 +51,95 @@ function getEntries(table) {
   return [];
 }
 
-describe("account-deletion group owner manual handler", () => {
-  test("A 擁有者：轉需人工且文件不變、錯誤不含本人 uid", async () => {
-    const db = createFakeFirestore({
-      "pmGroups/g1": {
-        ownerUid: ALICE,
-        memberUids: [ALICE, BOB],
-      },
+function makeTransferDocs(carolUser) {
+  const docs = {
+    "pmGroups/g1": {
+      name: "球友群",
+      ownerUid: ALICE,
+      memberUids: [ALICE, BOB, CAROL],
+      status: "active",
+    },
+    [`pmGroups/g1/members/${ALICE}`]: {
+      uid: ALICE,
+      role: "owner",
+      joinedSeq: 0,
+    },
+    [`pmGroups/g1/members/${BOB}`]: {
+      uid: BOB,
+      role: "member",
+      joinedSeq: 5,
+    },
+    [`pmGroups/g1/members/${CAROL}`]: {
+      uid: CAROL,
+      role: "member",
+      joinedSeq: 0,
+    },
+    [`users/${BOB}`]: { displayName: "Bob" },
+  };
+  if (carolUser !== undefined) {
+    docs[`users/${CAROL}`] = carolUser;
+  }
+  return docs;
+}
+
+describe("account-deletion group owner handler", () => {
+  test("A 擁有者移交：最早加入的有效成員接手、寄站內信、不寫系統訊息且冪等", async () => {
+    const db = createFakeFirestore(makeTransferDocs({ displayName: "Carol" }));
+    const deps = makeDeps(db);
+    const handler = createDutyHandler(deps);
+
+    const first = await handler(makeCtx());
+    expect(first.done).toBe(true);
+
+    const dump = db.dump();
+    expect(dump["pmGroups/g1"].ownerUid).toBe(CAROL);
+    expect(dump[`pmGroups/g1/members/${CAROL}`].role).toBe("owner");
+    expect(dump["pmGroups/g1"].memberUids).toEqual([ALICE, BOB, CAROL]);
+
+    const inboxPath = `users/${CAROL}/inbox/acctdel_${CASE_ID}_pmg_g1`;
+    expect(dump[inboxPath]).toBeTruthy();
+    expect(dump[inboxPath].body).toContain("球友群");
+
+    expect(
+      Object.keys(dump).filter((path) => path.startsWith("pmGroups/g1/messages/"))
+    ).toEqual([]);
+
+    expect(deps.writeAudit).toHaveBeenCalledTimes(1);
+    expect(deps.writeAudit.mock.calls[0][0].action).toBe("pm_group_owner_transfer");
+
+    const beforeSecond = db.dump();
+    const second = await handler(makeCtx());
+    expect(second.done).toBe(true);
+    expect(second.writes).toBe(0);
+    expect(db.dump()).toEqual(beforeSecond);
+  });
+
+  test.each([
+    ["停權", { displayName: "Carol", isRestricted: true }],
+    ["刪除流程中", { displayName: "Carol", accountDeletionPending: true }],
+    ["文件不存在", undefined],
+  ])("B 跳過無效成員（%s）：改移交給 BOB", async (_label, carolUser) => {
+    const db = createFakeFirestore(makeTransferDocs(carolUser));
+    const handler = createDutyHandler(makeDeps(db));
+
+    const result = await handler(makeCtx());
+    expect(result.done).toBe(true);
+
+    const dump = db.dump();
+    expect(dump["pmGroups/g1"].ownerUid).toBe(BOB);
+    expect(dump[`pmGroups/g1/members/${BOB}`].role).toBe("owner");
+    expect(
+      dump[`users/${BOB}/inbox/acctdel_${CASE_ID}_pmg_g1`]
+    ).toBeTruthy();
+  });
+
+  test("C 找不到有效成員：丟 pm_group_no_valid_member 且資料不變、錯誤不含本人 uid", async () => {
+    const docs = makeTransferDocs({
+      displayName: "Carol",
+      isRestricted: true,
     });
+    docs[`users/${BOB}`] = { displayName: "Bob", isRestricted: true };
+    const db = createFakeFirestore(docs);
     const before = db.dump();
     const handler = createDutyHandler(makeDeps(db));
 
@@ -69,46 +151,102 @@ describe("account-deletion group owner manual handler", () => {
     }
 
     expect(caught).toBeTruthy();
-    expect(caught.code).toBe("pm_group_owner_pending");
+    expect(caught.code).toBe("pm_group_no_valid_member");
     expect(String(caught.message)).not.toContain(ALICE);
     expect(JSON.stringify(caught)).not.toContain(ALICE);
-    expect(
-      JSON.stringify({ code: caught.code, message: caught.message })
-    ).not.toContain(ALICE);
     expect(db.dump()).toEqual(before);
   });
 
-  test("B 只剩本人：丟 pm_group_last_member", async () => {
-    const db = createFakeFirestore({
+  test("D 只剩本人：分批刪除整組與子集合，不影響別人且不寄站內信", async () => {
+    const initial = {
       "pmGroups/g2": {
-        ownerUid: BOB,
+        ownerUid: ALICE,
         memberUids: [ALICE],
+        status: "active",
       },
-    });
-    const before = db.dump();
-    const handler = createDutyHandler(makeDeps(db));
-
-    let caught = null;
-    try {
-      await handler(makeCtx());
-    } catch (error) {
-      caught = error;
-    }
-
-    expect(caught).toBeTruthy();
-    expect(caught.code).toBe("pm_group_last_member");
-    expect(db.dump()).toEqual(before);
-  });
-
-  test("C 一般成員：完成且冪等、不寫入", async () => {
-    const db = createFakeFirestore({
-      "pmGroups/g3": {
-        ownerUid: BOB,
-        memberUids: [ALICE, BOB],
+      [`pmGroups/g2/members/${ALICE}`]: {
+        uid: ALICE,
+        role: "owner",
+        joinedSeq: 0,
       },
-      "pmGroups/g4": {
+      "pmGroups/g9": {
         ownerUid: BOB,
         memberUids: [BOB],
+        status: "active",
+      },
+      "pmGroups/g9/messages/m001": {
+        body: "別人的訊息",
+      },
+    };
+    for (let i = 0; i < 250; i += 1) {
+      const mid = `m${String(i).padStart(3, "0")}`;
+      initial[`pmGroups/g2/messages/${mid}`] = { body: `訊息 ${i}` };
+    }
+
+    const db = createFakeFirestore(initial);
+    const handler = createDutyHandler(makeDeps(db));
+
+    let cursor = null;
+    let lastResult = null;
+    for (let i = 0; i < 20; i += 1) {
+      const result = await handler(
+        makeCtx({
+          scanCursor: cursor,
+          limits: { maxReads: 120, maxWrites: 120 },
+        })
+      );
+      expect(result.reads).toBeLessThanOrEqual(120);
+      expect(result.writes).toBeLessThanOrEqual(120);
+      lastResult = result;
+      if (result.done) break;
+      cursor = result.scanCursor;
+      expect(cursor).toBeTruthy();
+    }
+
+    expect(lastResult).toBeTruthy();
+    expect(lastResult.done).toBe(true);
+
+    const dump = db.dump();
+    expect(
+      Object.keys(dump).some(
+        (path) => path === "pmGroups/g2" || path.startsWith("pmGroups/g2/")
+      )
+    ).toBe(false);
+    expect(dump["pmGroups/g9"]).toEqual(initial["pmGroups/g9"]);
+    expect(dump["pmGroups/g9/messages/m001"]).toEqual(
+      initial["pmGroups/g9/messages/m001"]
+    );
+    expect(Object.keys(dump).some((path) => path.includes("/inbox/"))).toBe(false);
+  });
+
+  test("E2 軟刪除且擁有者是本人：owner 階段撿到並整組刪除", async () => {
+    const db = createFakeFirestore({
+      "pmGroups/g3": {
+        ownerUid: ALICE,
+        memberUids: [],
+        status: "deleted",
+      },
+      "pmGroups/g3/messages/m1": { body: "a" },
+      "pmGroups/g3/messages/m2": { body: "b" },
+    });
+    const handler = createDutyHandler(makeDeps(db));
+
+    const result = await handler(makeCtx());
+    expect(result.done).toBe(true);
+
+    const dump = db.dump();
+    expect(
+      Object.keys(dump).some(
+        (path) => path === "pmGroups/g3" || path.startsWith("pmGroups/g3/")
+      )
+    ).toBe(false);
+  });
+
+  test("F 一般成員：不動作、冪等", async () => {
+    const db = createFakeFirestore({
+      "pmGroups/g4": {
+        ownerUid: BOB,
+        memberUids: [ALICE, BOB],
       },
     });
     const before = db.dump();
@@ -120,11 +258,12 @@ describe("account-deletion group owner manual handler", () => {
     expect(db.dump()).toEqual(before);
 
     const second = await handler(makeCtx());
-    expect(second).toEqual(first);
+    expect(second.done).toBe(true);
+    expect(second.writes).toBe(0);
     expect(db.dump()).toEqual(before);
   });
 
-  test("D 分頁：受限讀數下逐頁完成", async () => {
+  test("G 分頁：低讀數上限下逐頁完成且資料不變", async () => {
     const initial = {};
     for (let i = 1; i <= 25; i += 1) {
       const groupId = `g${String(i).padStart(2, "0")}`;
@@ -139,15 +278,14 @@ describe("account-deletion group owner manual handler", () => {
 
     let cursor = null;
     let lastResult = null;
-    for (let i = 0; i < 30; i += 1) {
+    for (let i = 0; i < 40; i += 1) {
       const result = await handler(
         makeCtx({
           scanCursor: cursor,
-          limits: { maxReads: 6, maxWrites: 400 },
+          limits: { maxReads: 50, maxWrites: 400 },
         })
       );
-      expect(result.reads).toBeLessThanOrEqual(6);
-      expect(result.writes).toBe(0);
+      expect(result.reads).toBeLessThanOrEqual(50);
       lastResult = result;
       if (result.done) break;
       cursor = result.scanCursor;
@@ -157,6 +295,17 @@ describe("account-deletion group owner manual handler", () => {
     expect(lastResult).toBeTruthy();
     expect(lastResult.done).toBe(true);
     expect(db.dump()).toEqual(before);
+  });
+
+  test("H 舊格式游標：忽略舊 after，從頭開始並完成移交", async () => {
+    const db = createFakeFirestore(makeTransferDocs({ displayName: "Carol" }));
+    const handler = createDutyHandler(makeDeps(db));
+
+    const result = await handler(
+      makeCtx({ scanCursor: { v: 1, after: "zzz" } })
+    );
+    expect(result.done).toBe(true);
+    expect(db.dump()["pmGroups/g1"].ownerUid).toBe(CAROL);
   });
 
   test("E 分派器：真位置表 transfer_ownership 全部可認領", async () => {

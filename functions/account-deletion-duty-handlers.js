@@ -5,7 +5,7 @@
  * 設計裁定出處：顧問 §3.1788 第 1、2、4 點、§3.1789（轉給第一位有效委託人）、§3.1793（新主辦同一筆寫入移出委託人名單）；設計書 3a-wiring-design 3.2 ③④。
  * 取消報名只呼叫注入的既有外殼（functions/index.js cancelEventRegistrationsForAccountDeletion，R-REG 鎖定域不在本檔重寫）；外殼交易內讀數不計入本檔 reads，以每輪呼叫次數上限限制。
  * 錯誤只帶 code，不含 uid、路徑或文件 id；本檔不寫 log。
- * transfer_ownership 步驟的 `main.pm-groups.owner` 只轉需人工（第四棒待裁第 5 題 (a)）。
+ * transfer_ownership 步驟的 `main.pm-groups.owner`：擁有者是本人且有其他成員 → 同一交易移交給最早加入的有效成員並寄站內信；找不到有效成員轉需人工；只剩本人（或已軟刪除、沒有成員）→ 整組連子集合刪除；不寫群組系統訊息（顧問 §3.1802 第 1 項）。
  */
 
 const { readCpRemovalJobStatus } = require("./account-deletion-cleanup");
@@ -14,7 +14,7 @@ const { buildInboxMessageDoc } = require("./inbox-message-doc");
 const DUTY_LOCATIONS = Object.freeze({
   "main.registrations.active": "cancel_registrations",
   "main.events.host-active": "transfer_host",
-  "main.pm-groups.owner": "group_owner_manual",
+  "main.pm-groups.owner": "group_owner",
   "cp.removal-job": "cp_removal_wait",
 });
 
@@ -24,6 +24,10 @@ const DUTY_PAGE_RESERVE_MS = 15 * 1000;
 const MAX_CANCEL_EVENTS_PER_ROUND = 10;
 const MAX_DELEGATE_CANDIDATES = 30;
 const MAX_CANCEL_NOTICE_RECIPIENTS = 200;
+const PM_GROUP_MAX_MEMBERS = 20;
+const PM_GROUP_TRANSFER_READS =
+  1 + PM_GROUP_MAX_MEMBERS + PM_GROUP_MAX_MEMBERS;
+const PM_GROUP_PURGE_PAGE = 100;
 const CP_REMOVAL_WAIT_LIMIT_MS = 24 * 60 * 60 * 1000;
 const ACCOUNT_DELETION_ACTOR = "system_account_deletion";
 
@@ -160,6 +164,38 @@ function parseAfterCursor(cursor) {
     return cursor.after;
   }
   return null;
+}
+
+function normalizeGroupOwnerCursor(cursor) {
+  if (
+    cursor &&
+    typeof cursor === "object" &&
+    cursor.v === 1 &&
+    (cursor.phase === "member" || cursor.phase === "owner") &&
+    (cursor.after === null || typeof cursor.after === "string")
+  ) {
+    return {
+      phase: cursor.phase,
+      after:
+        typeof cursor.after === "string" && cursor.after.length > 0
+          ? cursor.after
+          : null,
+    };
+  }
+  return { phase: "member", after: null };
+}
+
+function normalizeGroupOthers(memberUids, uid) {
+  if (!Array.isArray(memberUids)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const member of memberUids) {
+    if (typeof member !== "string" || member === uid) continue;
+    if (seen.has(member)) continue;
+    seen.add(member);
+    out.push(member);
+  }
+  return out;
 }
 
 function getSnapshotData(snapshot) {
@@ -610,51 +646,97 @@ function createDutyHandler(deps) {
     }
   }
 
-  async function handleGroupOwnerManual(uid, ctx) {
+  async function handleGroupOwner(uid, caseId, ctx) {
     let reads = 0;
-    let after = parseAfterCursor(ctx.scanCursor);
+    let writes = 0;
+    const initialCursor = normalizeGroupOwnerCursor(ctx.scanCursor);
+    let phase = initialCursor.phase;
+    let after = initialCursor.after;
 
-    if (!after) {
-      if (
-        ctx.limits.maxReads - reads < 1 ||
-        deps.now() + DUTY_PAGE_RESERVE_MS >= ctx.deadlineMs
-      ) {
-        return { done: false, reads, writes: 0, scanCursor: null };
+    function currentCursor() {
+      return { v: 1, phase, after };
+    }
+
+    async function purgeGroup(groupRef) {
+      const subcollections = ["messages", "members"];
+      for (const name of subcollections) {
+        if (deps.now() + DUTY_PAGE_RESERVE_MS >= ctx.deadlineMs) {
+          return false;
+        }
+        const n = Math.max(
+          0,
+          Math.min(
+            PM_GROUP_PURGE_PAGE,
+            ctx.limits.maxReads - reads - 1,
+            ctx.limits.maxWrites - writes - 1
+          )
+        );
+        if (n < 1) return false;
+
+        const snap = await groupRef
+          .collection(name)
+          .orderBy(deps.FieldPath.documentId())
+          .limit(n)
+          .get();
+        const docs = snap && Array.isArray(snap.docs) ? snap.docs : [];
+        reads += Math.max(1, docs.length);
+
+        if (docs.length > 0) {
+          const batch = deps.db.batch();
+          for (const doc of docs) {
+            batch.delete(doc.ref);
+          }
+          await batch.commit();
+          writes += docs.length;
+        }
+
+        if (docs.length >= n) {
+          return false;
+        }
       }
 
-      const ownerSnap = await deps.db
-        .collection("pmGroups")
-        .where("ownerUid", "==", uid)
-        .limit(1)
-        .get();
-      reads += 1;
-      const ownerDocs =
-        ownerSnap && Array.isArray(ownerSnap.docs) ? ownerSnap.docs : [];
-      if (ownerDocs.length > 0) {
-        throw makeHandlerError("pm_group_owner_pending");
+      if (deps.now() + DUTY_PAGE_RESERVE_MS >= ctx.deadlineMs) {
+        return false;
       }
+      if (ctx.limits.maxWrites - writes < 1) {
+        return false;
+      }
+      const batch = deps.db.batch();
+      batch.delete(groupRef);
+      await batch.commit();
+      writes += 1;
+      return true;
     }
 
     while (true) {
       if (
-        ctx.limits.maxReads - reads < 1 ||
-        deps.now() + DUTY_PAGE_RESERVE_MS >= ctx.deadlineMs
+        deps.now() + DUTY_PAGE_RESERVE_MS >= ctx.deadlineMs ||
+        ctx.limits.maxReads - reads < 1 + PM_GROUP_TRANSFER_READS
       ) {
-        return {
-          done: false,
-          reads,
-          writes: 0,
-          scanCursor: after ? { v: 1, after } : null,
-        };
+        return { done: false, reads, writes, scanCursor: currentCursor() };
       }
 
       const remaining = ctx.limits.maxReads - reads;
-      const pageSize = Math.max(1, Math.min(DUTY_PAGE_SIZE, remaining));
+      const pageSize = Math.max(
+        1,
+        Math.min(
+          DUTY_PAGE_SIZE,
+          Math.floor(remaining / (1 + PM_GROUP_TRANSFER_READS))
+        )
+      );
 
-      let query = deps.db
-        .collection("pmGroups")
-        .where("memberUids", "array-contains", uid)
-        .orderBy(deps.FieldPath.documentId());
+      let query;
+      if (phase === "member") {
+        query = deps.db
+          .collection("pmGroups")
+          .where("memberUids", "array-contains", uid)
+          .orderBy(deps.FieldPath.documentId());
+      } else {
+        query = deps.db
+          .collection("pmGroups")
+          .where("ownerUid", "==", uid)
+          .orderBy(deps.FieldPath.documentId());
+      }
       if (after) query = query.startAfter(after);
       query = query.limit(pageSize);
 
@@ -663,31 +745,223 @@ function createDutyHandler(deps) {
       reads += Math.max(1, docs.length);
 
       for (const doc of docs) {
+        const previousAfter = after;
         const data = getSnapshotData(doc) || {};
-        const docId =
+        const gid =
           doc && typeof doc.id === "string" && doc.id
             ? doc.id
             : doc && doc.ref && typeof doc.ref.id === "string"
               ? doc.ref.id
               : "";
+        const groupRef =
+          doc && doc.ref
+            ? doc.ref
+            : deps.db.collection("pmGroups").doc(gid);
+        const others = normalizeGroupOthers(data.memberUids, uid);
 
-        const members = data.memberUids;
-        if (Array.isArray(members)) {
-          const withoutUid = members.filter((member) => member !== uid);
-          if (withoutUid.length === 0) {
-            throw makeHandlerError("pm_group_last_member");
+        if (others.length === 0) {
+          const purged = await purgeGroup(groupRef);
+          if (!purged) {
+            return {
+              done: false,
+              reads,
+              writes,
+              scanCursor: { v: 1, phase, after: previousAfter },
+            };
           }
+          after = gid;
+          continue;
         }
 
         if (data.ownerUid === uid) {
-          throw makeHandlerError("pm_group_owner_pending");
+          if (
+            ctx.limits.maxReads - reads < PM_GROUP_TRANSFER_READS ||
+            ctx.limits.maxWrites - writes < 3 ||
+            deps.now() + DUTY_PAGE_RESERVE_MS >= ctx.deadlineMs
+          ) {
+            return {
+              done: false,
+              reads,
+              writes,
+              scanCursor: { v: 1, phase, after: previousAfter },
+            };
+          }
+
+          let txReads = 0;
+          const outcome = await deps.db.runTransaction(async (tx) => {
+            txReads = 0;
+            const freshSnap = await tx.get(groupRef);
+            txReads += 1;
+            const freshData = getSnapshotData(freshSnap);
+
+            if (!freshData || freshData.ownerUid !== uid) {
+              return { result: "skipped" };
+            }
+
+            const freshOthers = normalizeGroupOthers(
+              freshData.memberUids,
+              uid
+            );
+            if (freshOthers.length === 0) {
+              return { result: "skipped" };
+            }
+
+            const membersSnap = await tx.get(
+              groupRef.collection("members").limit(PM_GROUP_MAX_MEMBERS)
+            );
+            const memberDocs =
+              membersSnap && Array.isArray(membersSnap.docs)
+                ? membersSnap.docs
+                : [];
+            txReads += Math.max(1, memberDocs.length);
+
+            const allowed = new Set(freshOthers);
+            const orderedCandidates = memberDocs
+              .map((memberDoc) => {
+                const memberId =
+                  memberDoc && typeof memberDoc.id === "string"
+                    ? memberDoc.id
+                    : memberDoc &&
+                        memberDoc.ref &&
+                        typeof memberDoc.ref.id === "string"
+                      ? memberDoc.ref.id
+                      : "";
+                const memberData = getSnapshotData(memberDoc) || {};
+                const joinedSeq =
+                  typeof memberData.joinedSeq === "number" &&
+                  Number.isFinite(memberData.joinedSeq)
+                    ? memberData.joinedSeq
+                    : Number.MAX_SAFE_INTEGER;
+                return { id: memberId, joinedSeq };
+              })
+              .filter(
+                (item) => item.id && item.id !== uid && allowed.has(item.id)
+              )
+              .sort((a, b) => {
+                if (a.joinedSeq !== b.joinedSeq) {
+                  return a.joinedSeq - b.joinedSeq;
+                }
+                if (a.id < b.id) return -1;
+                if (a.id > b.id) return 1;
+                return 0;
+              })
+              .map((item) => item.id);
+
+            const candidateOrder = [];
+            const seenCandidates = new Set();
+            for (const candidate of orderedCandidates) {
+              if (seenCandidates.has(candidate)) continue;
+              seenCandidates.add(candidate);
+              candidateOrder.push(candidate);
+            }
+
+            const usersByUid = {};
+            for (const candidate of candidateOrder.slice(
+              0,
+              PM_GROUP_MAX_MEMBERS
+            )) {
+              const userRef = deps.db.collection("users").doc(candidate);
+              const userSnap = await tx.get(userRef);
+              txReads += 1;
+              usersByUid[candidate] = getSnapshotData(userSnap);
+            }
+
+            const pickedInfo = pickFirstValidDelegate({
+              uid,
+              delegateUids: candidateOrder,
+              usersByUid,
+            });
+
+            if (!pickedInfo.picked) {
+              throw makeHandlerError("pm_group_no_valid_member");
+            }
+
+            const newOwnerUid = pickedInfo.picked.uid;
+            const groupName =
+              typeof freshData.name === "string" ? freshData.name : "";
+
+            tx.set(
+              groupRef,
+              {
+                ownerUid: newOwnerUid,
+                updatedAt: deps.FieldValue.serverTimestamp(),
+              },
+              { merge: true }
+            );
+            tx.set(
+              groupRef.collection("members").doc(newOwnerUid),
+              {
+                role: "owner",
+                updatedAt: deps.FieldValue.serverTimestamp(),
+              },
+              { merge: true }
+            );
+
+            const inboxId = `acctdel_${caseId}_pmg_${gid}`;
+            const inboxRef = deps.db
+              .collection("users")
+              .doc(newOwnerUid)
+              .collection("inbox")
+              .doc(inboxId);
+            tx.set(
+              inboxRef,
+              buildInboxMessageDoc(
+                {
+                  id: inboxId,
+                  title: "私訊群組已移交給你",
+                  body: `群組「${groupName}」的原擁有者帳號已刪除，群組已改由你管理。`,
+                  type: "system",
+                  typeName: "系統",
+                  time: deps.formatTime(deps.now()),
+                  senderName: "系統",
+                  fromUid: "system",
+                  actionStatus: null,
+                  meta: { groupId: gid },
+                },
+                { createdAt: deps.FieldValue.serverTimestamp() }
+              )
+            );
+
+            return { result: "transferred", groupName };
+          });
+          reads += txReads;
+
+          if (outcome && outcome.result === "transferred") {
+            writes += 3;
+            try {
+              await deps.writeAudit({
+                action: "pm_group_owner_transfer",
+                targetType: "pm_group",
+                targetId: gid,
+                targetLabel: "",
+                result: "success",
+                source: "cloud_function",
+                meta: {
+                  caseId,
+                  groupId: gid,
+                  reason: "account_deleted",
+                },
+                actorUid: ACCOUNT_DELETION_ACTOR,
+              });
+            } catch (_) {
+              // 稽核為 best-effort，失敗不影響移交結果
+            }
+          }
+
+          after = gid;
+          continue;
         }
 
-        if (docId) after = docId;
+        after = gid;
       }
 
       if (docs.length < pageSize) {
-        return { done: true, reads, writes: 0 };
+        if (phase === "member") {
+          phase = "owner";
+          after = null;
+          continue;
+        }
+        return { done: true, reads, writes };
       }
     }
   }
@@ -777,8 +1051,8 @@ function createDutyHandler(deps) {
       if (kind === "transfer_host") {
         return await handleTransferHost(uid, caseId, ctx);
       }
-      if (kind === "group_owner_manual") {
-        return await handleGroupOwnerManual(uid, ctx);
+      if (kind === "group_owner") {
+        return await handleGroupOwner(uid, caseId, ctx);
       }
       if (kind === "cp_removal_wait") {
         return await handleCpRemovalWait(uid, ctx);
@@ -799,6 +1073,9 @@ module.exports = {
   MAX_CANCEL_EVENTS_PER_ROUND,
   MAX_DELEGATE_CANDIDATES,
   MAX_CANCEL_NOTICE_RECIPIENTS,
+  PM_GROUP_MAX_MEMBERS,
+  PM_GROUP_TRANSFER_READS,
+  PM_GROUP_PURGE_PAGE,
   CP_REMOVAL_WAIT_LIMIT_MS,
   ACCOUNT_DELETION_ACTOR,
   canHandleDuty,
