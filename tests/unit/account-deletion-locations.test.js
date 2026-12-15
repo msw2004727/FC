@@ -310,6 +310,7 @@ describe("位置表內容約定", () => {
     expect(ids).toEqual([
       "main.activity-records",
       "main.attendance-records",
+      "main.attendance-records.removed-by", // §3.1792 Q9(a)：與 W6 同用每人每場匿名值
       "main.events.host-closed",
       "main.events.owner-captain",
       "main.events.roster-snapshot-closed",
@@ -397,5 +398,54 @@ describe("檔案格式與純模組", () => {
     expect(rules).not.toMatch(/hasOnly\(\['eventId', 'commentId'[^\]]*'authorUid'/);
     const writer = fs.readFileSync(path.join(__dirname, "../../js/modules/event/event-comments-actions.js"), "utf8");
     expect(writer).toMatch(/uid: author\.uid,/);
+  });
+
+  test("W7-5 補列（§3.1792 漏列 14 處＋私訊每日額度 perPeer）：位置與處理方式釘住", () => {
+    const table = loadLocationTable();
+    expect(table.version).toBe("3a-loc-v2-20261215");
+    const get = (id) => table.entries.find((item) => item.id === id);
+    const expected = [
+      ["main.comments.recent-likers", "remove_reference", { kind: "derived", from: "main.likes" }],
+      ["main.events.team-reservation-summaries", "anonymize_author", { kind: "derived", from: "main.events.team-reservations" }],
+      ["main.events.blocked-log-by", "anonymize_author", { kind: "derived", from: "main.events.blocked-log" }],
+      ["main.messages.to-peer", "anonymize_author", { kind: "derived", from: "main.pm-threads.others-peer" }],
+      ["main.pm-threads.conversation-id", "anonymize_author", { kind: "derived", from: "main.pm-threads.others-peer" }],
+      ["main.inbox.others-follow-notice", "remove_reference", { kind: "derived", from: "main.social-graph.peers" }],
+      ["main.social-graph.peer-avatars", "remove_reference", { kind: "derived", from: "main.social-graph.peers" }],
+      ["main.pm-meta.rate-limit-peer", "remove_reference", { kind: "derived", from: "main.pm-threads.others-peer" }],
+      ["main.exp-dedupe.id-regexp", "delete_owned_docs", { kind: "doc_id_prefix", collection: "_expDedupe", prefix: "regexp_{uid}_" }],
+      ["main.exp-dedupe.id-autoexp", "delete_owned_docs", { kind: "doc_id_prefix", collection: "_expDedupe", prefix: "autoexp_{uid}_" }],
+    ];
+    for (const [id, action, query] of expected) {
+      const entry = get(id);
+      expect(entry).toBeDefined();
+      expect(entry.action).toBe(action);
+      expect(entry.query).toEqual(query);
+    }
+    const fields = (id) => get(id).query.queries.map((item) => `${item.collection}.${item.where[0].field}`);
+    expect(get("main.pm-groups.member-added-by").query.where[0].field).toBe("addedByUid");
+    expect(fields("main.tournaments.referees")).toEqual(["tournaments.refereeUids", "tournaments.refereeHeadUid"]);
+    expect(fields("main.tournaments.applications")).toEqual(["applications.requestedByUid", "applications.reviewedByUid", "applications.removedByUid"]);
+    expect(fields("main.teams.session-event-links")).toEqual(["sessionEventLinks.createdByUid", "sessionEventLinks.rebuiltByUid"]);
+    expect(fields("main.teams.course-plans.agents")).toEqual([
+      "coursePlans.rosterAgentUid", "coursePlans.responsibleAgentUid", "coursePlans.rosterAgentUids", "coursePlans.responsibleAgentUids",
+    ]);
+    expect(get("main.edu-attendance.agent").query.where).toEqual([{ field: "checkedInByUid", op: "==", value: "{uid}" }]);
+    expect(fields("main.legacy-messages.to")).toContain("messages.recipientUid");
+    expect(get("main.attendance-records.removed-by").anonScope).toBe("event");
+  });
+
+  test("doc_id_prefix 只接受「可選小寫字首_」＋{uid}＋1～2 個底線", () => {
+    const reasonFor = (prefix) => {
+      const copy = JSON.parse(JSON.stringify(json));
+      mustEntry(copy, "main.exp-dedupe.id-regexp").query.prefix = prefix;
+      const result = validateLocationTableMeta(copy);
+      return result && result.reason;
+    };
+    expect(reasonFor("regexp_{uid}_")).toBeNull();
+    expect(reasonFor("{uid}__")).toBeNull();
+    for (const bad of ["regexp_{uid}", "{uid}", "x{uid}_", "Regexp_{uid}_", "regexp_{uid}___", "a/b_{uid}_"]) {
+      expect(reasonFor(bad)).toBe("query_invalid");
+    }
   });
 });

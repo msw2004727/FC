@@ -149,7 +149,9 @@ function validateQuery(query, loc, byId) {
   if (kind === "doc_id_prefix") {
     if (!hasExactKeys(query, ["kind", "collection", "prefix"])) return false;
     if (!isCollectionId(query.collection)) return false;
-    return typeof query.prefix === "string" && query.prefix.startsWith("{uid}");
+    // §3.1792 Q14：允許「固定小寫字首_」在 {uid} 前（_expDedupe 的 regexp_／autoexp_），{uid} 後必須接 1～2 個底線，避免相近 uid 誤中
+    // （取代原「必須以 {uid} 開頭」）
+    return typeof query.prefix === "string" && /^(?:[a-z]{1,20}_)?\{uid\}_{1,2}$/.test(query.prefix);
   }
   if (kind === "split_by_parent_event") {
     if (!hasExactKeys(query, ["kind", "collection", "field", "bucket"])) return false;

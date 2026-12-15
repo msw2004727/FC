@@ -1,5 +1,5 @@
 {
-  "version": "3a-loc-v1-20261214",
+  "version": "3a-loc-v2-20261215",
   "schemaVersion": 1,
   "notes": [
     "刪除帳號資料位置表單一出處（3a 接線 W1）。每一列對應 buildDeletionPlan 的一個位置；rules 為對應的 Rules match（相對路徑，去掉根），Rules 外的伺服器集合為空陣列。",
@@ -250,6 +250,26 @@
       "note": "物件陣列查不到，只能全掃 events（W0：(default) events 958 筆）"
     },
     {
+      "id": "main.events.blocked-log-by",
+      "db": "main",
+      "path": "events/{eventId}.blockedUidsLog[].by（本人是操作的管理員）",
+      "action": "anonymize_author",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "events/{eventId}"
+        }
+      ],
+      "query": {
+        "kind": "derived",
+        "from": "main.events.blocked-log"
+      },
+      "anonScope": "record",
+      "note": "§3.1792 Q2(a)：別人的處分紀錄保留，by 換匿名值；與 blocked-log 同一輪全掃處理"
+    },
+    {
       "id": "main.events.roster-snapshot-closed",
       "db": "main",
       "path": "events/{eventId}.participantsWithUid／waitlistWithUid／participants／waitlistNames（已結束）",
@@ -416,6 +436,26 @@
       "note": "D2"
     },
     {
+      "id": "main.events.team-reservation-summaries",
+      "db": "main",
+      "path": "events/{eventId}.teamReservationSummaries[].updatedByUid／updatedByName",
+      "action": "anonymize_author",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "events/{eventId}"
+        }
+      ],
+      "query": {
+        "kind": "derived",
+        "from": "main.events.team-reservations"
+      },
+      "anonScope": "record",
+      "note": "§3.1792 補列：與子文件同一份資料的摘要陣列，本人元素 uid 換匿名值、名字換「已刪除的使用者」"
+    },
+    {
       "id": "main.registration-locks",
       "db": "main",
       "path": "events/{eventId}/registrationLocks（self_{uid}／companion_{uid}_*）",
@@ -499,8 +539,8 @@
           }
         ]
       },
-      "anonScope": "record",
-      "note": "D2 操作者戳記"
+      "anonScope": "event",
+      "note": "D2 操作者戳記；§3.1792 Q9(a)：與 W6 同用每人每場匿名值，由 W6 去識別同一次寫完"
     },
     {
       "id": "main.activity-records",
@@ -676,6 +716,29 @@
         ]
       },
       "note": "留言與回覆的按讚（按讚文件欄位是 uid，W7-4 更正原 authorUid）；刪讚與扣回 likeCount、移除 recentLikers 同一交易（W7-4）"
+    },
+    {
+      "id": "main.comments.recent-likers",
+      "db": "main",
+      "path": "events/*/comments／replies.recentLikers[]（別人留言上的按讚摘要）",
+      "action": "remove_reference",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "events/{eventId}/comments/{commentId}"
+        },
+        {
+          "file": "main",
+          "match": "events/{eventId}/comments/{commentId}/replies/{replyId}"
+        }
+      ],
+      "query": {
+        "kind": "derived",
+        "from": "main.likes"
+      },
+      "note": "§3.1792 Q4(a)：隨 main.likes 查到的按讚逐筆，同一交易刪本人元素、likeCount −1（不為負）；讚文件已不在但仍有本人元素者由殘留掃描只移除元素、不動 likeCount（§3.1793）"
     },
     {
       "id": "main.event-templates",
@@ -956,6 +1019,25 @@
       "note": "含 3c 本人封鎖名單 pmMeta/blocks"
     },
     {
+      "id": "main.pm-meta.rate-limit-peer",
+      "db": "main",
+      "path": "users/{對方}/pmMeta/rateLimit_{日期}.perPeer.{uid}",
+      "action": "remove_reference",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "users/{userId}/pmMeta/{metaId}"
+        }
+      ],
+      "query": {
+        "kind": "derived",
+        "from": "main.pm-threads.others-peer"
+      },
+      "note": "事實補漏（同 §3.1792 補列原則）：對方每日私訊額度文件以收件人 uid 為鍵，沒有 TTL 欄位也沒有清理排程，每天一份永久留存；由本人私訊對象推導，刪本人鍵"
+    },
+    {
       "id": "main.users.pm-group-threads",
       "db": "main",
       "path": "users/{uid}/pmGroupThreads",
@@ -1049,6 +1131,25 @@
       "note": "對方那一側；好友／追蹤通知 frq_／flw_ 由執行器一併處理"
     },
     {
+      "id": "main.inbox.others-follow-notice",
+      "db": "main",
+      "path": "users/{對方}/inbox/flw_{日期}.meta.followers[]",
+      "action": "remove_reference",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "users/{userId}/inbox/{msgId}"
+        }
+      ],
+      "query": {
+        "kind": "derived",
+        "from": "main.social-graph.peers"
+      },
+      "note": "§3.1792 補列：由本人關注名單推導對方信箱，本人元素移除、meta.count −1；body 固定句型不改（Q5）"
+    },
+    {
       "id": "main.pm-threads.others-peer",
       "db": "main",
       "path": "users/*/pmThreads.peerUid（對方副本）",
@@ -1075,6 +1176,26 @@
       },
       "anonScope": "record",
       "note": "peerUid 換匿名值、peerName 改「已刪除的使用者」"
+    },
+    {
+      "id": "main.pm-threads.conversation-id",
+      "db": "main",
+      "path": "users/{對方}/pmThreads/pm_<uidA>_<uidB>（文件 ID、conversationId、訊息 conversationId）",
+      "action": "anonymize_author",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "users/{userId}/pmThreads/{threadId}"
+        }
+      ],
+      "query": {
+        "kind": "derived",
+        "from": "main.pm-threads.others-peer"
+      },
+      "anonScope": "record",
+      "note": "§3.1792 Q7(a)：對方副本搬到新 ID 後刪舊；獨立一張卡、施工前一頁步驟先送顧問；未接線前處理函式回未實作、執行轉需人工。participants[] 本人元素隨 others-peer 換同一匿名值"
     },
     {
       "id": "main.messages.from-cg",
@@ -1107,6 +1228,26 @@
       },
       "anonScope": "record",
       "note": "collectionGroup 同名，筆數含本人副本、稽核副本與頂層舊站內信，為上限；執行器依路徑只改對方副本與群組訊息"
+    },
+    {
+      "id": "main.messages.to-peer",
+      "db": "main",
+      "path": "users/{對方}/pmThreads/{cId}/messages.toUid／recipientName／recipientAvatar",
+      "action": "anonymize_author",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "users/{userId}/pmThreads/{threadId}/messages/{messageId}"
+        }
+      ],
+      "query": {
+        "kind": "derived",
+        "from": "main.pm-threads.others-peer"
+      },
+      "anonScope": "record",
+      "note": "§3.1792 補列：fromUid 查不到本人當收件者的訊息；先找到對方的會話再逐筆改：toUid 換匿名值、recipientName 換「已刪除的使用者」、recipientAvatar 清空；body 不改（Q5）"
     },
     {
       "id": "main.messages.reactions",
@@ -1230,6 +1371,34 @@
         "from": "main.pm-groups.member"
       },
       "note": "由 memberUids 查到的群組逐一刪"
+    },
+    {
+      "id": "main.pm-groups.member-added-by",
+      "db": "main",
+      "path": "pmGroups/{groupId}/members/{別人}.addedByUid",
+      "action": "anonymize_author",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "pmGroups/{groupId}/members/{memberUid}"
+        }
+      ],
+      "query": {
+        "kind": "query",
+        "collection": "members",
+        "group": true,
+        "where": [
+          {
+            "field": "addedByUid",
+            "op": "==",
+            "value": "{uid}"
+          }
+        ]
+      },
+      "anonScope": "record",
+      "note": "§3.1792 補列：本人邀請別人入群留下的戳記換匿名值；collectionGroup members 依路徑只改 pmGroups 底下"
     },
     {
       "id": "main.pm-group-audit",
@@ -1640,6 +1809,70 @@
       "note": "未見身分欄位；隨俱樂部"
     },
     {
+      "id": "main.teams.course-plans.agents",
+      "db": "main",
+      "path": "teams/{teamId}/coursePlans/{planId}.rosterAgentUid(s)／responsibleAgentUid(s)",
+      "action": "remove_reference",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "teams/{teamId}/coursePlans/{planId}"
+        }
+      ],
+      "query": {
+        "kind": "query_sum",
+        "queries": [
+          {
+            "collection": "coursePlans",
+            "group": true,
+            "where": [
+              {
+                "field": "rosterAgentUid",
+                "op": "==",
+                "value": "{uid}"
+              }
+            ]
+          },
+          {
+            "collection": "coursePlans",
+            "group": true,
+            "where": [
+              {
+                "field": "responsibleAgentUid",
+                "op": "==",
+                "value": "{uid}"
+              }
+            ]
+          },
+          {
+            "collection": "coursePlans",
+            "group": true,
+            "where": [
+              {
+                "field": "rosterAgentUids",
+                "op": "array-contains",
+                "value": "{uid}"
+              }
+            ]
+          },
+          {
+            "collection": "coursePlans",
+            "group": true,
+            "where": [
+              {
+                "field": "responsibleAgentUids",
+                "op": "array-contains",
+                "value": "{uid}"
+              }
+            ]
+          }
+        ]
+      },
+      "note": "§3.1792 Q15(a)：課程代點名／負責人移除本人（單值欄位刪除、陣列移除元素）"
+    },
+    {
       "id": "main.teams.roster-snapshots",
       "db": "main",
       "path": "sessions/{sessionId}/rosterSnapshots",
@@ -1660,7 +1893,7 @@
     {
       "id": "main.teams.session-event-links",
       "db": "main",
-      "path": "coursePlans/{planId}/sessionEventLinks.createdByUid",
+      "path": "teams/{teamId}/coursePlans/{planId}/sessionEventLinks.createdByUid／rebuiltByUid",
       "action": "anonymize_author",
       "basis": "owner_decision",
       "decisionRef": null,
@@ -1671,19 +1904,34 @@
         }
       ],
       "query": {
-        "kind": "query",
-        "collection": "sessionEventLinks",
-        "group": true,
-        "where": [
+        "kind": "query_sum",
+        "queries": [
           {
-            "field": "createdByUid",
-            "op": "==",
-            "value": "{uid}"
+            "collection": "sessionEventLinks",
+            "group": true,
+            "where": [
+              {
+                "field": "createdByUid",
+                "op": "==",
+                "value": "{uid}"
+              }
+            ]
+          },
+          {
+            "collection": "sessionEventLinks",
+            "group": true,
+            "where": [
+              {
+                "field": "rebuiltByUid",
+                "op": "==",
+                "value": "{uid}"
+              }
+            ]
           }
         ]
       },
       "anonScope": "record",
-      "note": "D2"
+      "note": "D2；§3.1792 補列 rebuiltByUid（與 events/*/management/courseLink 同一份 mapping）"
     },
     {
       "id": "main.teams.enrollments.self",
@@ -1953,9 +2201,51 @@
       "note": "移除本人"
     },
     {
+      "id": "main.tournaments.referees",
+      "db": "main",
+      "path": "tournaments/{tournamentId}.referees[]／refereeUids／refereeHead／refereeHeadUid",
+      "action": "remove_reference",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "tournaments/{tournamentId}"
+        }
+      ],
+      "query": {
+        "kind": "query_sum",
+        "queries": [
+          {
+            "collection": "tournaments",
+            "group": false,
+            "where": [
+              {
+                "field": "refereeUids",
+                "op": "array-contains",
+                "value": "{uid}"
+              }
+            ]
+          },
+          {
+            "collection": "tournaments",
+            "group": false,
+            "where": [
+              {
+                "field": "refereeHeadUid",
+                "op": "==",
+                "value": "{uid}"
+              }
+            ]
+          }
+        ]
+      },
+      "note": "§3.1792 Q13(a)：已結束 uid 換匿名值、名字換「已刪除的使用者」、保留人數；未結束移除；已結束判定與活動委託人同一函式"
+    },
+    {
       "id": "main.tournaments.applications",
       "db": "main",
-      "path": "tournaments/*/applications.requestedByUid",
+      "path": "tournaments/*/applications.requestedByUid／reviewedByUid／removedByUid",
       "action": "anonymize_author",
       "basis": "owner_decision",
       "decisionRef": null,
@@ -1966,19 +2256,45 @@
         }
       ],
       "query": {
-        "kind": "query",
-        "collection": "applications",
-        "group": true,
-        "where": [
+        "kind": "query_sum",
+        "queries": [
           {
-            "field": "requestedByUid",
-            "op": "==",
-            "value": "{uid}"
+            "collection": "applications",
+            "group": true,
+            "where": [
+              {
+                "field": "requestedByUid",
+                "op": "==",
+                "value": "{uid}"
+              }
+            ]
+          },
+          {
+            "collection": "applications",
+            "group": true,
+            "where": [
+              {
+                "field": "reviewedByUid",
+                "op": "==",
+                "value": "{uid}"
+              }
+            ]
+          },
+          {
+            "collection": "applications",
+            "group": true,
+            "where": [
+              {
+                "field": "removedByUid",
+                "op": "==",
+                "value": "{uid}"
+              }
+            ]
           }
         ]
       },
       "anonScope": "record",
-      "note": "D3 已結束者匿名保留"
+      "note": "D3 已結束者匿名保留；§3.1792 補列審核者、移除者（等於本人的那組 uid 換匿名值、名字換「已刪除的使用者」）"
     },
     {
       "id": "main.tournaments.entries",
@@ -2102,7 +2418,7 @@
     {
       "id": "main.legacy-messages.to",
       "db": "main",
-      "path": "messages.toUid／targetUid",
+      "path": "messages.toUid／targetUid／recipientUid",
       "action": "delete_owned_docs",
       "basis": "own_data",
       "decisionRef": null,
@@ -2136,10 +2452,21 @@
                 "value": "{uid}"
               }
             ]
+          },
+          {
+            "collection": "messages",
+            "group": false,
+            "where": [
+              {
+                "field": "recipientUid",
+                "op": "==",
+                "value": "{uid}"
+              }
+            ]
           }
         ]
       },
-      "note": "收件人是本人：刪除（正式約 16,489 筆，單人只會命中與他有關的）"
+      "note": "收件人是本人：刪除（正式約 16,489 筆，單人只會命中與他有關的）；§3.1792 補列 recipientUid（functions/index.js 仍會寫頂層 messages）"
     },
     {
       "id": "main.legacy-messages.from",
@@ -2580,7 +2907,7 @@
     {
       "id": "main.social-graph.peers",
       "db": "main",
-      "path": "socialGraph/{對方}.entries.{uid}",
+      "path": "socialGraph/{對方}.entries／pendingIn／pendingOut／reqDay／fNoteDay.{uid}",
       "action": "remove_reference",
       "basis": "design_section5",
       "decisionRef": null,
@@ -2593,7 +2920,26 @@
       "query": {
         "kind": "scan"
       },
-      "note": "先讀本人 graph 名單，逐一到對方文件刪鍵"
+      "note": "先讀本人 graph 名單，逐一到對方文件刪鍵；§3.1792 補列 pendingIn、pendingOut、reqDay、fNoteDay，counts 重算"
+    },
+    {
+      "id": "main.social-graph.peer-avatars",
+      "db": "main",
+      "path": "socialGraph/{對方}/meta/avatars.{uid}",
+      "action": "remove_reference",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "socialGraph/{uid}/meta/{docId}"
+        }
+      ],
+      "query": {
+        "kind": "derived",
+        "from": "main.social-graph.peers"
+      },
+      "note": "§3.1792 補列：對方名單的頭像快取刪本人鍵"
     },
     {
       "id": "main.friend-requests.outgoing",
@@ -3120,6 +3466,36 @@
       "note": "Rules 外；D2"
     },
     {
+      "id": "main.exp-dedupe.id-autoexp",
+      "db": "main",
+      "path": "_expDedupe/autoexp_{uid}_*",
+      "action": "delete_owned_docs",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [],
+      "query": {
+        "kind": "doc_id_prefix",
+        "collection": "_expDedupe",
+        "prefix": "autoexp_{uid}_"
+      },
+      "note": "Rules 外；§3.1792 Q14(a)：文件 ID 含本人 uid 的去重文件（自動加分）整份刪除"
+    },
+    {
+      "id": "main.exp-dedupe.id-regexp",
+      "db": "main",
+      "path": "_expDedupe/regexp_{uid}_*",
+      "action": "delete_owned_docs",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [],
+      "query": {
+        "kind": "doc_id_prefix",
+        "collection": "_expDedupe",
+        "prefix": "regexp_{uid}_"
+      },
+      "note": "Rules 外；§3.1792 Q14(a)：文件 ID 含本人 uid 的去重文件（早鳥退款）整份刪除"
+    },
+    {
       "id": "main.edu-course-migration-runs",
       "db": "main",
       "path": "_eduCourseMigrationRuns.callerUid",
@@ -3291,7 +3667,7 @@
     {
       "id": "main.edu-attendance.agent",
       "db": "main",
-      "path": "eduAttendance 點名者欄位",
+      "path": "eduAttendance.checkedInByUid",
       "action": "anonymize_author",
       "basis": "owner_decision",
       "decisionRef": null,
@@ -3302,56 +3678,19 @@
         }
       ],
       "query": {
-        "kind": "query_sum",
-        "queries": [
+        "kind": "query",
+        "collection": "eduAttendance",
+        "group": false,
+        "where": [
           {
-            "collection": "eduAttendance",
-            "group": false,
-            "where": [
-              {
-                "field": "rosterAgentUid",
-                "op": "==",
-                "value": "{uid}"
-              }
-            ]
-          },
-          {
-            "collection": "eduAttendance",
-            "group": false,
-            "where": [
-              {
-                "field": "responsibleAgentUid",
-                "op": "==",
-                "value": "{uid}"
-              }
-            ]
-          },
-          {
-            "collection": "eduAttendance",
-            "group": false,
-            "where": [
-              {
-                "field": "rosterAgentUids",
-                "op": "array-contains",
-                "value": "{uid}"
-              }
-            ]
-          },
-          {
-            "collection": "eduAttendance",
-            "group": false,
-            "where": [
-              {
-                "field": "responsibleAgentUids",
-                "op": "array-contains",
-                "value": "{uid}"
-              }
-            ]
+            "field": "checkedInByUid",
+            "op": "==",
+            "value": "{uid}"
           }
         ]
       },
       "anonScope": "record",
-      "note": "D2"
+      "note": "D2；§3.1792 Q15(a)：eduAttendance 真正的點名者欄位是 checkedInByUid，換匿名值；原 rosterAgent* 四欄改列 main.teams.course-plans.agents"
     },
     {
       "id": "main.ops-participant-days",

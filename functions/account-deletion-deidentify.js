@@ -25,6 +25,7 @@ const COURSE_RESIDUE_LOCATION_IDS = Object.freeze([
   "main.teams.students",
   "main.teams.roster-snapshots",
   "main.teams.session-event-links",
+  "main.teams.course-plans.agents", // §3.1792 Q15(a) 新增位置（課程代點名／負責人）
   "main.edu-attendance.self",
   "main.edu-attendance.agent",
   "main.events.management",
