@@ -3,7 +3,7 @@
 /**
  * 刪除帳號執行器：步驟 recompute 的處理函式（W7 recompute；尚未接線，index.js 未動）。
  *
- * 裁定出處：顧問 §3.1802 第 2 項（先等既有人數重算觸發，等待約 25 小時，期限過後本人的鍵還在才轉需人工；等待起點存在 execScanCursor）；
+ * 裁定出處：顧問 §3.1802 第 2 項（先等既有人數重算觸發，等待約 25 小時，期限過後本人的鍵還在才轉需人工；等待起點存在 execScanCursor）、第 3 項（營運摘要 main.ops-summary 等下一次每日彙總、逾時才轉需人工）；
  * §3.1788 第 1、4 點（重查為準、冪等、每位置每輪讀數上限）。
  *
  * 本檔不 require 任何 firebase 套件；db、FieldPath、now 由 deps 注入。
@@ -12,6 +12,7 @@
 
 const RECOMPUTE_LOCATIONS = Object.freeze({
   "main.club-comp-members": "club_comp_members",
+  "main.ops-summary": "ops_summary",
 });
 const RECOMPUTE_WAIT_LIMIT_MS = 25 * 60 * 60 * 1000;
 const RECOMPUTE_PAGE_SIZE = 300;
@@ -123,6 +124,21 @@ function normalizeClubCompCursor(raw, nowMs) {
     teamIds: raw.teamIds.slice(),
     waitingSince: raw.waitingSince,
   };
+}
+
+function normalizeOpsSummaryCursor(raw, nowMs) {
+  const fallback = { v: 1, waitingSince: nowMs };
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return fallback;
+  if (raw.v !== 1) return fallback;
+  if (
+    typeof raw.waitingSince !== "number" ||
+    !Number.isFinite(raw.waitingSince) ||
+    raw.waitingSince < 0 ||
+    raw.waitingSince > nowMs
+  ) {
+    return fallback;
+  }
+  return { v: 1, waitingSince: raw.waitingSince };
 }
 
 function timeInsufficient(nowMs, deadlineMs) {
@@ -279,6 +295,71 @@ function createRecomputeHandler(deps) {
     };
   }
 
+  async function handleOpsSummary(uid, ctx) {
+    const maxReads = ctx.limits.maxReads;
+    const deadlineMs = ctx.deadlineMs;
+    const cursor = normalizeOpsSummaryCursor(ctx.scanCursor, now());
+
+    if (maxReads < 1 || timeInsufficient(now(), deadlineMs)) {
+      return {
+        done: false,
+        reads: 0,
+        writes: 0,
+        scanCursor: cursor,
+      };
+    }
+
+    const snapshot = await db
+      .collection("opsSummary")
+      .doc("noshow")
+      .get();
+    const reads = 1;
+    const exists = Boolean(snapshot && snapshot.exists);
+    const data =
+      exists && typeof snapshot.data === "function"
+        ? snapshot.data()
+        : undefined;
+
+    if (
+      !exists ||
+      !data ||
+      typeof data !== "object" ||
+      !Array.isArray(data.attention)
+    ) {
+      return { done: true, reads, writes: 0 };
+    }
+
+    const stillPresent = data.attention.some(
+      (item) =>
+        item !== null &&
+        typeof item === "object" &&
+        item.uid === uid
+    );
+    if (!stillPresent) {
+      return { done: true, reads, writes: 0 };
+    }
+
+    const generatedAtMs = data.generatedAtMs;
+    if (
+      typeof generatedAtMs === "number" &&
+      Number.isFinite(generatedAtMs) &&
+      generatedAtMs >= cursor.waitingSince
+    ) {
+      throw makeHandlerError("ops_summary_not_recomputed");
+    }
+
+    if (now() - cursor.waitingSince >= RECOMPUTE_WAIT_LIMIT_MS) {
+      throw makeHandlerError("ops_summary_not_recomputed");
+    }
+
+    return {
+      done: false,
+      reads,
+      writes: 0,
+      scanCursor: cursor,
+    };
+  }
+
   return async function handle(ctx) {
     try {
       const uid = ctx && ctx.uid;
@@ -297,6 +378,9 @@ function createRecomputeHandler(deps) {
       const locationKind = RECOMPUTE_LOCATIONS[locationId];
       if (locationKind === "club_comp_members") {
         return await handleClubCompMembers(uid, ctx);
+      }
+      if (locationKind === "ops_summary") {
+        return await handleOpsSummary(uid, ctx);
       }
 
       throw makeHandlerError("not_recompute_location");
