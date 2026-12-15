@@ -382,4 +382,20 @@ describe("檔案格式與純模組", () => {
     expect(code).not.toMatch(/console\./);
     expect(code).not.toMatch(/logger/);
   });
+
+  test("W7-4 事實更正：main.likes 以按讚文件實際欄位 uid 查詢（兩站寫入端與 Rules 都只寫 uid，不寫 authorUid）", () => {
+    const entry = loadLocationTable().entries.find((item) => item.id === "main.likes");
+    expect(entry.query).toEqual({
+      kind: "query",
+      collection: "likes",
+      group: true,
+      where: [{ field: "uid", op: "==", value: "{uid}" }],
+    });
+    const rules = fs.readFileSync(path.join(__dirname, "../../firestore.rules"), "utf8");
+    const likeKeyLists = rules.match(/hasOnly\(\['eventId', 'commentId'(?:, 'replyId')?, 'uid', 'authorName', 'authorPhoto', 'createdAt'\]\)/g) || [];
+    expect(likeKeyLists.length).toBeGreaterThanOrEqual(2);
+    expect(rules).not.toMatch(/hasOnly\(\['eventId', 'commentId'[^\]]*'authorUid'/);
+    const writer = fs.readFileSync(path.join(__dirname, "../../js/modules/event/event-comments-actions.js"), "utf8");
+    expect(writer).toMatch(/uid: author\.uid,/);
+  });
 });

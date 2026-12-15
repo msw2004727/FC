@@ -6,6 +6,7 @@ const assert = require("node:assert/strict");
 const {
   EXEC_STEPS,
   NON_LOCATION_STEPS,
+  FINALIZE_ONLY_LOCATIONS,
   PHASE_LIMITS,
   buildExecutionLocations,
   pickNext,
@@ -201,6 +202,17 @@ test("buildExecutionLocations：步驟齊全、排除項目、唯一、排序、
     assert.equal(Object.isFrozen(ids), true);
   }
   assert.equal(Object.isFrozen(locations), true);
+});
+
+test("W7-4：統計文件與佇列文件不在任何執行步驟（留給收尾同批刪）", () => {
+  const byStep = buildExecutionLocations(loadLocationTable());
+  const all = Object.values(byStep).flat();
+  assert.deepEqual([...FINALIZE_ONLY_LOCATIONS].sort(), ["main.user-attendance-stats", "main.user-attendance-stats-queue"]);
+  for (const id of FINALIZE_ONLY_LOCATIONS) {
+    assert.ok(loadLocationTable().entries.some((e) => e.id === id), id);
+    assert.equal(all.includes(id), false, id);
+  }
+  assert.ok(Object.isFrozen(FINALIZE_ONLY_LOCATIONS));
 });
 
 test("pickNext：依序挑選、跳過完成、全部完成回 null、新增較前位置仍會挑到", () => {

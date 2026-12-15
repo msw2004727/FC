@@ -669,13 +669,13 @@
         "group": true,
         "where": [
           {
-            "field": "authorUid",
+            "field": "uid",
             "op": "==",
             "value": "{uid}"
           }
         ]
       },
-      "note": "留言與回覆的按讚；按讚數是否扣回由執行器卡定"
+      "note": "留言與回覆的按讚（按讚文件欄位是 uid，W7-4 更正原 authorUid）；刪讚與扣回 likeCount、移除 recentLikers 同一交易（W7-4）"
     },
     {
       "id": "main.event-templates",

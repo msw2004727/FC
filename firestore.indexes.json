@@ -460,7 +460,7 @@
     },
     {
       "collectionGroup": "likes",
-      "fieldPath": "authorUid",
+      "fieldPath": "uid",
       "indexes": [
         { "order": "ASCENDING", "queryScope": "COLLECTION" },
         { "order": "DESCENDING", "queryScope": "COLLECTION" },

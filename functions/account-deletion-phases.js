@@ -19,6 +19,13 @@ const { EXEC_STEPS } = require("./account-deletion-execute");
 // 這兩步沒有位置，用虛擬位置 id "_" + 步驟名
 const NON_LOCATION_STEPS = Object.freeze(["residual_scan", "auth"]);
 
+// 統計文件與帶封鎖標記的佇列文件不在 delete_uid_keyed 步驟刪：要排在殘留掃描之後由收尾同一批刪（卡 C buildStatsCleanupBatch），
+// 否則佇列標記提早消失，延遲送達的觸發器會把統計重算寫回（W7-4）。
+const FINALIZE_ONLY_LOCATIONS = Object.freeze([
+  "main.user-attendance-stats",
+  "main.user-attendance-stats-queue",
+]);
+
 const PHASE_LIMITS = Object.freeze({
   maxReadsPerLocationRound: 300, // §3.1788 第 4 點
   maxWritesPerLocationRound: 400, // 設計書 2.1「每批 ≤ 400 寫入」
@@ -52,6 +59,7 @@ function buildExecutionLocations(table) {
     if (!entry || typeof entry.id !== "string") continue;
     const query = entry.query;
     if (entry.db === "cp" && query && query.kind === "cp_delegated") continue;
+    if (FINALIZE_ONLY_LOCATIONS.includes(entry.id)) continue;
 
     const phase = ACTION_PHASE[entry.action];
     if (!phase || !Object.prototype.hasOwnProperty.call(buckets, phase)) continue;
@@ -254,6 +262,7 @@ function createPhaseRunner(deps = {}) {
 module.exports = {
   EXEC_STEPS,
   NON_LOCATION_STEPS,
+  FINALIZE_ONLY_LOCATIONS,
   PHASE_LIMITS,
   buildExecutionLocations,
   pickNext,

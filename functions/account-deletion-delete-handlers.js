@@ -1,0 +1,684 @@
+"use strict";
+
+/**
+ * 刪除帳號執行器：刪除類位置的處理函式。
+ *
+ * 本檔不 require 任何 firebase 套件；db、FieldValue、FieldPath、now 全部由 deps 注入。
+ * 契約：
+ * - done: true 只能在重新查詢後確定查不到本人資料時回傳。
+ * - 同一位置重跑必須冪等。
+ * - 丟出的錯誤只帶 code，訊息與 code 不得含 uid、文件路徑或文件 id。
+ */
+
+const DELETE_ACTIONS = Object.freeze([
+  "delete_owned_docs",
+  "delete_uid_keyed",
+  "delete_user_subcollection",
+  "delete_user_doc",
+]);
+
+const W7_6_SCAN_LOCATIONS = Object.freeze([
+  "main.teams.roster-snapshots",
+  "main.shot-game-rankings",
+  "main.kick-game-rankings",
+]);
+
+const PARENT_DOC_CHECK = Object.freeze({
+  "main.shot-game-scores": "shotGameScores",
+  "main.kick-game-scores": "kickGameScores",
+});
+
+const ALLOWED_KINDS = Object.freeze([
+  "doc",
+  "collection",
+  "query",
+  "query_sum",
+  "doc_id_prefix",
+]);
+
+const SPECIAL_LOCATION_IDS = Object.freeze([
+  "main.likes",
+  "main.users.pm-thread-messages",
+  "main.pm-groups.member-docs",
+  "main.friend-requests.incoming",
+]);
+
+const CURSOR_LOCATION_IDS = Object.freeze([
+  "main.users.pm-thread-messages",
+  "main.pm-groups.member-docs",
+  "main.friend-requests.incoming",
+]);
+
+function canHandleDelete(entry) {
+  if (!entry || typeof entry !== "object") return false;
+  if (entry.db !== "main") return false;
+  if (!DELETE_ACTIONS.includes(entry.action)) return false;
+  if (W7_6_SCAN_LOCATIONS.includes(entry.id)) return false;
+  if (SPECIAL_LOCATION_IDS.includes(entry.id)) return true;
+
+  const kind = entry.query && entry.query.kind;
+  return ALLOWED_KINDS.includes(kind);
+}
+
+function makeError(code) {
+  const error = new Error("delete handler error");
+  error.code = code;
+  return error;
+}
+
+function isValidUid(uid) {
+  return (
+    typeof uid === "string" &&
+    uid.length >= 1 &&
+    uid.length <= 128 &&
+    !uid.includes("/") &&
+    uid.trim() === uid
+  );
+}
+
+function getCursorAfter(scanCursor) {
+  if (
+    scanCursor &&
+    typeof scanCursor === "object" &&
+    typeof scanCursor.after === "string"
+  ) {
+    return scanCursor.after;
+  }
+  return null;
+}
+
+function cursorObject(after) {
+  return after !== null && after !== undefined ? { after } : undefined;
+}
+
+function isCursorLocation(locationId) {
+  return CURSOR_LOCATION_IDS.includes(locationId);
+}
+
+function sanitizeError(error, uid) {
+  let code = "internal";
+  if (
+    error &&
+    (typeof error.code === "string" || typeof error.code === "number")
+  ) {
+    code = error.code;
+  }
+  if (typeof code === "string" && uid && code.includes(uid)) {
+    code = "internal";
+  }
+  const sanitized = new Error("delete handler failed");
+  sanitized.code = code;
+  return sanitized;
+}
+
+function createDeleteLocationHandler(deps) {
+  if (!deps || typeof deps !== "object") {
+    throw new TypeError("createDeleteLocationHandler: missing deps");
+  }
+  for (const key of ["db", "FieldValue", "FieldPath", "now"]) {
+    if (deps[key] === undefined || deps[key] === null) {
+      throw new TypeError(`createDeleteLocationHandler: missing ${key}`);
+    }
+  }
+
+  const db = deps.db;
+  const FieldPath = deps.FieldPath;
+  const now = deps.now;
+
+  function subst(value, uid) {
+    if (typeof value !== "string") return value;
+    return value.split("{uid}").join(uid);
+  }
+
+  function substValue(value, uid) {
+    if (Array.isArray(value)) {
+      return value.map((item) => substValue(item, uid));
+    }
+    if (typeof value === "string") return subst(value, uid);
+    return value;
+  }
+
+  function makeState(ctx) {
+    const limits = ctx.limits || {};
+    return {
+      maxReads: limits.maxReads,
+      maxWrites: limits.maxWrites,
+      deadlineMs: ctx.deadlineMs,
+      reads: 0,
+      writes: 0,
+    };
+  }
+
+  function overBudget(state) {
+    return (
+      state.reads >= state.maxReads ||
+      state.writes >= state.maxWrites ||
+      now() >= state.deadlineMs
+    );
+  }
+
+  function baseN(state) {
+    return Math.max(1, Math.min(state.maxReads, state.maxWrites));
+  }
+
+  function effectiveQueryLimit(state, base) {
+    const remainingReads = state.maxReads - state.reads;
+    const remainingWrites = state.maxWrites - state.writes;
+    const limit = Math.min(base, remainingReads, remainingWrites);
+    return limit >= 1 ? Math.floor(limit) : 0;
+  }
+
+  function addQueryRead(state, docs) {
+    const count = Array.isArray(docs) ? docs.length : 0;
+    state.reads += count > 0 ? count : 1;
+  }
+
+  async function deleteRefs(refs, state) {
+    for (let i = 0; i < refs.length; i += 400) {
+      const chunk = refs.slice(i, i + 400);
+      const batch = db.batch();
+      for (const ref of chunk) {
+        batch.delete(ref);
+      }
+      await batch.commit();
+      state.writes += chunk.length;
+    }
+  }
+
+  async function deleteQueryToEmpty(makeQuery, state, deletedSet) {
+    if (overBudget(state)) return { done: false, budget: true };
+
+    const n = baseN(state);
+    const limit = effectiveQueryLimit(state, n);
+    if (limit < 1) return { done: false, budget: true };
+
+    const snapshot = await makeQuery().select().limit(limit).get();
+    const docs =
+      snapshot && Array.isArray(snapshot.docs) ? snapshot.docs : [];
+    addQueryRead(state, docs);
+
+    const refs = [];
+    for (const doc of docs) {
+      const path = doc && doc.ref && doc.ref.path;
+      if (!path) continue;
+      if (deletedSet && deletedSet.has(path)) continue;
+      if (deletedSet) deletedSet.add(path);
+      refs.push(doc.ref);
+    }
+
+    if (refs.length > 0) {
+      await deleteRefs(refs, state);
+    }
+
+    if (docs.length < limit) {
+      if (overBudget(state)) return { done: false, budget: true };
+      const confirmSnapshot = await makeQuery().select().limit(1).get();
+      const confirmDocs =
+        confirmSnapshot && Array.isArray(confirmSnapshot.docs)
+          ? confirmSnapshot.docs
+          : [];
+      addQueryRead(state, confirmDocs);
+      if (confirmDocs.length === 0) return { done: true };
+      return { done: false };
+    }
+
+    return { done: false };
+  }
+
+  async function ensureDocAbsent(path, state) {
+    if (overBudget(state)) return { done: false, budget: true };
+
+    const ref = db.doc(path);
+    const first = await ref.get();
+    state.reads += 1;
+
+    if (first && first.exists === true) {
+      await deleteRefs([ref], state);
+    }
+
+    if (overBudget(state)) return { done: false, budget: true };
+
+    const second = await ref.get();
+    state.reads += 1;
+    return { done: !(second && second.exists === true) };
+  }
+
+  function buildQueryFromSpec(spec, uid) {
+    const collection = subst(spec.collection, uid);
+    let query = spec.group
+      ? db.collectionGroup(collection)
+      : db.collection(collection);
+
+    const whereList = Array.isArray(spec.where) ? spec.where : [];
+    for (const clause of whereList) {
+      if (!clause) continue;
+      const value = substValue(clause.value, uid);
+      query = query.where(clause.field, clause.op, value);
+    }
+    return query;
+  }
+
+  async function handleQuerySum(entry, state, uid) {
+    const deletedSet = new Set();
+    const queries =
+      entry.query && Array.isArray(entry.query.queries)
+        ? entry.query.queries
+        : [];
+
+    for (const spec of queries) {
+      if (overBudget(state)) return { done: false };
+      const result = await deleteQueryToEmpty(
+        () => buildQueryFromSpec(spec, uid),
+        state,
+        deletedSet
+      );
+      if (!result.done) return { done: false };
+    }
+
+    return { done: true };
+  }
+
+  async function handleDocIdPrefix(entry, state, uid) {
+    const collection = subst(entry.query.collection, uid);
+    const prefix = subst(entry.query.prefix, uid);
+    const makeQuery = () =>
+      db
+        .collection(collection)
+        .where(FieldPath.documentId(), ">=", prefix)
+        .where(FieldPath.documentId(), "<", prefix + "\uf8ff");
+
+    const result = await deleteQueryToEmpty(makeQuery, state, new Set());
+    return { done: result.done };
+  }
+
+  async function handleLikes(entry, state, uid) {
+    const base = Math.max(1, Math.min(state.maxReads, state.maxWrites));
+    const m = Math.max(1, Math.floor(base / 2));
+
+    if (overBudget(state)) return { done: false };
+
+    // 查詢條件取位置表單一出處（main.likes：collectionGroup likes、uid == 本人）
+    const makeQuery = () => buildQueryFromSpec(entry.query, uid);
+
+    const snapshot = await makeQuery().select().limit(m).get();
+    const docs =
+      snapshot && Array.isArray(snapshot.docs) ? snapshot.docs : [];
+    addQueryRead(state, docs);
+
+    for (const doc of docs) {
+      const likeRef = doc.ref;
+      const parentRef =
+        likeRef.parent && likeRef.parent.parent ? likeRef.parent.parent : null;
+
+      let writesThis = 0;
+
+      await db.runTransaction(async (tx) => {
+        const likeSnap = await tx.get(likeRef);
+        const parentSnap = parentRef ? await tx.get(parentRef) : null;
+
+        state.reads += parentRef ? 2 : 1;
+
+        if (!likeSnap || likeSnap.exists !== true) {
+          writesThis = 0;
+          return;
+        }
+
+        tx.delete(likeRef);
+        writesThis = 1;
+
+        if (parentSnap && parentSnap.exists === true) {
+          const data = parentSnap.data() || {};
+          const oldCount = data.likeCount;
+          const likeCount =
+            Number.isSafeInteger(oldCount) && oldCount >= 0
+              ? Math.max(0, oldCount - 1)
+              : 0;
+
+          // recentLikers（按讚者名字頭像摘要）屬 W7-5 去識別範圍，本卡不動（PM 12-15 指示）。
+          tx.update(parentRef, { likeCount });
+          writesThis = 2;
+        }
+      });
+
+      state.writes += writesThis;
+    }
+
+    if (docs.length < m) {
+      if (overBudget(state)) return { done: false };
+      const confirmSnapshot = await makeQuery().select().limit(1).get();
+      const confirmDocs =
+        confirmSnapshot && Array.isArray(confirmSnapshot.docs)
+          ? confirmSnapshot.docs
+          : [];
+      addQueryRead(state, confirmDocs);
+      if (confirmDocs.length === 0) return { done: true };
+      return { done: false };
+    }
+
+    return { done: false };
+  }
+
+  async function handlePmThreadMessages(state, uid, scanCursor) {
+    const after = getCursorAfter(scanCursor);
+    const n = baseN(state);
+
+    if (overBudget(state)) {
+      return { done: false, scanCursor: cursorObject(after) };
+    }
+
+    const limit = effectiveQueryLimit(state, n);
+    if (limit < 1) {
+      return { done: false, scanCursor: cursorObject(after) };
+    }
+
+    const collectionPath = `users/${uid}/pmThreads`;
+    let query = db
+      .collection(collectionPath)
+      .orderBy(FieldPath.documentId());
+    if (after !== null) query = query.startAfter(after);
+
+    const snapshot = await query.select().limit(limit).get();
+    const docs =
+      snapshot && Array.isArray(snapshot.docs) ? snapshot.docs : [];
+    addQueryRead(state, docs);
+
+    let lastCompleted = after;
+
+    for (const doc of docs) {
+      if (overBudget(state)) {
+        return { done: false, scanCursor: cursorObject(lastCompleted) };
+      }
+
+      const threadId = doc.ref.id;
+      const messagesPath = `users/${uid}/pmThreads/${threadId}/messages`;
+      const result = await deleteCollectionPath(messagesPath, state);
+      if (!result.done) {
+        return { done: false, scanCursor: cursorObject(lastCompleted) };
+      }
+
+      lastCompleted = threadId;
+    }
+
+    if (docs.length < limit) {
+      return { done: true };
+    }
+
+    return { done: false, scanCursor: cursorObject(lastCompleted) };
+  }
+
+  async function deleteCollectionPath(path, state) {
+    return deleteQueryToEmpty(() => db.collection(path), state, new Set());
+  }
+
+  async function deleteMemberDocIfExists(groupId, state, uid) {
+    if (overBudget(state)) return { budget: true, confirmed: false };
+
+    const ref = db.doc(`pmGroups/${groupId}/members/${uid}`);
+    const snapshot = await ref.get();
+    state.reads += 1;
+
+    if (snapshot && snapshot.exists === true) {
+      await deleteRefs([ref], state);
+    }
+
+    return { budget: false, confirmed: true };
+  }
+
+  async function handlePmGroupsMemberDocs(state, uid, scanCursor) {
+    const after = getCursorAfter(scanCursor);
+    const n = baseN(state);
+    const seenGroups = new Set();
+
+    if (overBudget(state)) {
+      return { done: false, scanCursor: cursorObject(after) };
+    }
+
+    // 來源一：pmGroups 的 memberUids 含本人
+    const limit1 = effectiveQueryLimit(state, n);
+    if (limit1 < 1) {
+      return { done: false, scanCursor: cursorObject(after) };
+    }
+
+    const snapshot1 = await db
+      .collection("pmGroups")
+      .where("memberUids", "array-contains", uid)
+      .select()
+      .limit(limit1)
+      .get();
+    const docs1 =
+      snapshot1 && Array.isArray(snapshot1.docs) ? snapshot1.docs : [];
+    addQueryRead(state, docs1);
+
+    for (const doc of docs1) {
+      const groupId = doc.ref.id;
+      if (seenGroups.has(groupId)) continue;
+      seenGroups.add(groupId);
+
+      if (overBudget(state)) {
+        return { done: false, scanCursor: cursorObject(after) };
+      }
+
+      const result = await deleteMemberDocIfExists(groupId, state, uid);
+      if (result.budget) {
+        return { done: false, scanCursor: cursorObject(after) };
+      }
+    }
+
+    // 來源二：users/{uid}/pmGroupThreads 的文件 id
+    if (overBudget(state)) {
+      return { done: false, scanCursor: cursorObject(after) };
+    }
+
+    const limit2 = effectiveQueryLimit(state, n);
+    if (limit2 < 1) {
+      return { done: false, scanCursor: cursorObject(after) };
+    }
+
+    let query2 = db
+      .collection(`users/${uid}/pmGroupThreads`)
+      .orderBy(FieldPath.documentId());
+    if (after !== null) query2 = query2.startAfter(after);
+
+    const snapshot2 = await query2.select().limit(limit2).get();
+    const docs2 =
+      snapshot2 && Array.isArray(snapshot2.docs) ? snapshot2.docs : [];
+    addQueryRead(state, docs2);
+
+    let lastSecond = after;
+
+    for (const doc of docs2) {
+      if (overBudget(state)) {
+        return { done: false, scanCursor: cursorObject(lastSecond) };
+      }
+
+      const groupId = doc.ref.id;
+      if (!seenGroups.has(groupId)) {
+        seenGroups.add(groupId);
+        const result = await deleteMemberDocIfExists(groupId, state, uid);
+        if (result.budget) {
+          return { done: false, scanCursor: cursorObject(lastSecond) };
+        }
+      }
+
+      lastSecond = groupId;
+    }
+
+    if (docs2.length < limit2) {
+      return { done: true };
+    }
+
+    return { done: false, scanCursor: cursorObject(lastSecond) };
+  }
+
+  async function handleFriendRequestsIncoming(state, uid, scanCursor) {
+    const after = getCursorAfter(scanCursor);
+
+    if (overBudget(state)) {
+      return { done: false, scanCursor: cursorObject(after) };
+    }
+
+    const socialRef = db.doc(`socialGraph/${uid}`);
+    const socialSnap = await socialRef.get();
+    state.reads += 1;
+
+    if (!socialSnap || socialSnap.exists !== true) {
+      return { done: true };
+    }
+
+    const data = socialSnap.data() || {};
+    const peerSet = new Set();
+
+    for (const mapName of ["entries", "pendingIn", "pendingOut"]) {
+      const map = data[mapName];
+      if (!map || typeof map !== "object" || Array.isArray(map)) continue;
+
+      for (const key of Object.keys(map)) {
+        if (
+          typeof key === "string" &&
+          key.length >= 1 &&
+          key.length <= 128 &&
+          !key.includes("/") &&
+          !key.includes("__")
+        ) {
+          peerSet.add(key);
+        }
+      }
+    }
+
+    const peers = Array.from(peerSet)
+      .sort()
+      .filter((peer) => after === null || peer > after);
+
+    let lastProcessed = after;
+
+    for (const peer of peers) {
+      if (overBudget(state)) {
+        return { done: false, scanCursor: cursorObject(lastProcessed) };
+      }
+
+      const ref = db.doc(`friendRequests/${peer}__${uid}`);
+      const snapshot = await ref.get();
+      state.reads += 1;
+
+      if (snapshot && snapshot.exists === true) {
+        await deleteRefs([ref], state);
+      }
+
+      lastProcessed = peer;
+    }
+
+    return { done: true };
+  }
+
+  async function handle(ctx) {
+    const uid = ctx && ctx.uid;
+
+    try {
+      if (!ctx || !canHandleDelete(ctx.entry)) {
+        throw makeError("not_implemented");
+      }
+      if (!isValidUid(uid)) {
+        throw makeError("invalid_uid");
+      }
+
+      const entry = ctx.entry;
+      const state = makeState(ctx);
+
+      if (overBudget(state)) {
+        const result = { done: false, reads: 0, writes: 0 };
+        if (isCursorLocation(entry.id)) {
+          const after = getCursorAfter(ctx.scanCursor);
+          if (after !== null) result.scanCursor = { after };
+        }
+        return result;
+      }
+
+      let outcome;
+
+      if (entry.id === "main.likes") {
+        outcome = await handleLikes(entry, state, uid);
+      } else if (entry.id === "main.users.pm-thread-messages") {
+        outcome = await handlePmThreadMessages(
+          state,
+          uid,
+          ctx.scanCursor
+        );
+      } else if (entry.id === "main.pm-groups.member-docs") {
+        outcome = await handlePmGroupsMemberDocs(
+          state,
+          uid,
+          ctx.scanCursor
+        );
+      } else if (entry.id === "main.friend-requests.incoming") {
+        outcome = await handleFriendRequestsIncoming(
+          state,
+          uid,
+          ctx.scanCursor
+        );
+      } else {
+        const kind = entry.query && entry.query.kind;
+
+        if (kind === "doc") {
+          const path = subst(entry.query.path, uid);
+          const result = await ensureDocAbsent(path, state);
+          outcome = { done: result.done };
+        } else if (kind === "collection") {
+          const path = subst(entry.query.path, uid);
+          const result = await deleteCollectionPath(path, state);
+
+          if (!result.done) {
+            outcome = { done: false };
+          } else {
+            const parentCollection = PARENT_DOC_CHECK[entry.id];
+            if (parentCollection) {
+              const parentResult = await ensureDocAbsent(
+                `${parentCollection}/${uid}`,
+                state
+              );
+              outcome = { done: parentResult.done };
+            } else {
+              outcome = { done: true };
+            }
+          }
+        } else if (kind === "query") {
+          const result = await deleteQueryToEmpty(
+            () => buildQueryFromSpec(entry.query, uid),
+            state,
+            new Set()
+          );
+          outcome = { done: result.done };
+        } else if (kind === "query_sum") {
+          outcome = await handleQuerySum(entry, state, uid);
+        } else if (kind === "doc_id_prefix") {
+          outcome = await handleDocIdPrefix(entry, state, uid);
+        } else {
+          throw makeError("not_implemented");
+        }
+      }
+
+      const result = {
+        done: outcome.done === true,
+        reads: state.reads,
+        writes: state.writes,
+      };
+
+      if (outcome.scanCursor !== undefined) {
+        result.scanCursor = outcome.scanCursor;
+      }
+
+      return result;
+    } catch (error) {
+      throw sanitizeError(error, uid);
+    }
+  }
+
+  return handle;
+}
+
+module.exports = {
+  DELETE_ACTIONS,
+  W7_6_SCAN_LOCATIONS,
+  PARENT_DOC_CHECK,
+  canHandleDelete,
+  createDeleteLocationHandler,
+};
