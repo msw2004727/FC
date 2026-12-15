@@ -80,6 +80,10 @@ async function runRounds(handler, entry, limits, options) {
   throw new Error("runRounds: did not finish within maxRounds");
 }
 
+function gidPad(num) {
+  return "g" + String(num).padStart(4, "0");
+}
+
 function tidPad(num) {
   return "t" + String(num).padStart(4, "0");
 }
@@ -209,6 +213,70 @@ test("pm-thread-messages：無效 thread 游標視為只有 after", async () => 
   expect(
     dump[`users/${UID}/pmThreads/t0003/messages/m1`]
   ).toBeUndefined();
+});
+
+test("pm-groups.member-docs：400 群組分頁 + 只靠來源二", async () => {
+  const data = {};
+  for (let i = 1; i <= 400; i += 1) {
+    const gid = gidPad(i);
+    data[`pmGroups/${gid}`] = { memberUids: [UID, BOB] };
+    data[`pmGroups/${gid}/members/${UID}`] = { role: "member" };
+    data[`pmGroups/${gid}/members/${BOB}`] = { role: "member" };
+    if (i <= 50) {
+      data[`users/${UID}/pmGroupThreads/${gid}`] = { lastRead: 1 };
+    }
+  }
+  const extra = ["g9001", "g9002", "g9003"];
+  for (const gid of extra) {
+    data[`pmGroups/${gid}`] = { memberUids: [BOB] };
+    data[`pmGroups/${gid}/members/${UID}`] = { role: "member" };
+    data[`pmGroups/${gid}/members/${BOB}`] = { role: "member" };
+    data[`users/${UID}/pmGroupThreads/${gid}`] = { lastRead: 1 };
+  }
+
+  const db = createFakeFirestore(data);
+  const handler = makeHandler(db);
+  const entry = getEntry("main.pm-groups.member-docs");
+
+  await runRounds(handler, entry, LIMITS);
+
+  const dump = db.dump();
+  for (let i = 1; i <= 400; i += 1) {
+    const gid = gidPad(i);
+    expect(dump[`pmGroups/${gid}/members/${UID}`]).toBeUndefined();
+    expect(dump[`pmGroups/${gid}/members/${BOB}`]).toBeDefined();
+    expect(dump[`pmGroups/${gid}`]).toBeDefined();
+  }
+  for (const gid of extra) {
+    expect(dump[`pmGroups/${gid}/members/${UID}`]).toBeUndefined();
+    expect(dump[`pmGroups/${gid}/members/${BOB}`]).toBeDefined();
+    expect(dump[`pmGroups/${gid}`]).toBeDefined();
+  }
+});
+
+test("pm-groups.member-docs：舊格式游標視為從頭開始", async () => {
+  const data = {};
+  for (let i = 1; i <= 150; i += 1) {
+    const gid = gidPad(i);
+    data[`pmGroups/${gid}`] = { memberUids: [UID, BOB] };
+    data[`pmGroups/${gid}/members/${UID}`] = { role: "member" };
+    data[`pmGroups/${gid}/members/${BOB}`] = { role: "member" };
+  }
+
+  const db = createFakeFirestore(data);
+  const handler = makeHandler(db);
+  const entry = getEntry("main.pm-groups.member-docs");
+
+  await runRounds(handler, entry, LIMITS, {
+    scanCursor: { after: "g0100" },
+  });
+
+  const dump = db.dump();
+  for (let i = 1; i <= 150; i += 1) {
+    const gid = gidPad(i);
+    expect(dump[`pmGroups/${gid}/members/${UID}`]).toBeUndefined();
+    expect(dump[`pmGroups/${gid}/members/${BOB}`]).toBeDefined();
+  }
 });
 
 test("handle：deadline 早退保留游標", async () => {

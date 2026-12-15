@@ -50,6 +50,10 @@ const LIKE_READS_PER_DOC = 3;
 const PM_THREAD_LIST_PAGE_MAX = 100;
 const PM_THREAD_MIN_READS = 3;
 
+// pmGroups member-docs 分頁：清單頁上限 150 及最少剩餘讀數
+const PM_GROUP_LIST_PAGE_MAX = 150;
+const PM_GROUP_MIN_READS = 2;
+
 const CURSOR_LOCATION_IDS = Object.freeze([
   "main.users.pm-thread-messages",
   "main.pm-groups.member-docs",
@@ -121,6 +125,30 @@ function getPmThreadCursor(scanCursor) {
     }
   }
   return { after, thread };
+}
+
+function getPmGroupsCursor(scanCursor) {
+  let source = "member_uids";
+  let after = null;
+  if (
+    scanCursor &&
+    typeof scanCursor === "object" &&
+    !Array.isArray(scanCursor)
+  ) {
+    if (
+      scanCursor.source === "member_uids" ||
+      scanCursor.source === "group_threads"
+    ) {
+      source = scanCursor.source;
+      if (
+        typeof scanCursor.after === "string" &&
+        scanCursor.after.length > 0
+      ) {
+        after = scanCursor.after;
+      }
+    }
+  }
+  return { source, after };
 }
 
 function isCursorLocation(locationId) {
@@ -511,89 +539,86 @@ function createDeleteLocationHandler(deps) {
   }
 
   async function handlePmGroupsMemberDocs(state, uid, scanCursor) {
-    const after = getCursorAfter(scanCursor);
-    const n = baseN(state);
+    const parsed = getPmGroupsCursor(scanCursor);
+    let source = parsed.source;
+    let after = parsed.after;
+
     const seenGroups = new Set();
 
-    if (overBudget(state)) {
-      return { done: false, scanCursor: cursorObject(after) };
+    function makeCursor() {
+      const obj = { source };
+      if (after !== null) obj.after = after;
+      return obj;
     }
 
-    // 來源一：pmGroups 的 memberUids 含本人
-    const limit1 = effectiveQueryLimit(state, n);
-    if (limit1 < 1) {
-      return { done: false, scanCursor: cursorObject(after) };
+    if (
+      state.maxReads - state.reads < PM_GROUP_MIN_READS ||
+      overBudget(state)
+    ) {
+      return { done: false, scanCursor: makeCursor() };
     }
 
-    const snapshot1 = await db
-      .collection("pmGroups")
-      .where("memberUids", "array-contains", uid)
-      .select()
-      .limit(limit1)
-      .get();
-    const docs1 =
-      snapshot1 && Array.isArray(snapshot1.docs) ? snapshot1.docs : [];
-    addQueryRead(state, docs1);
-
-    for (const doc of docs1) {
-      const groupId = doc.ref.id;
-      if (seenGroups.has(groupId)) continue;
-      seenGroups.add(groupId);
-
-      if (overBudget(state)) {
-        return { done: false, scanCursor: cursorObject(after) };
+    while (true) {
+      if (
+        state.maxReads - state.reads < PM_GROUP_MIN_READS ||
+        overBudget(state)
+      ) {
+        return { done: false, scanCursor: makeCursor() };
       }
 
-      const result = await deleteMemberDocIfExists(groupId, state, uid);
-      if (result.budget) {
-        return { done: false, scanCursor: cursorObject(after) };
+      const remainingReads = state.maxReads - state.reads;
+      const pageSize = Math.max(
+        1,
+        Math.min(
+          PM_GROUP_LIST_PAGE_MAX,
+          Math.floor(remainingReads / 2)
+        )
+      );
+
+      let query;
+      if (source === "member_uids") {
+        query = db
+          .collection("pmGroups")
+          .where("memberUids", "array-contains", uid)
+          .orderBy(FieldPath.documentId());
+      } else {
+        query = db
+          .collection(`users/${uid}/pmGroupThreads`)
+          .orderBy(FieldPath.documentId());
       }
-    }
+      if (after !== null) query = query.startAfter(after);
 
-    // 來源二：users/{uid}/pmGroupThreads 的文件 id
-    if (overBudget(state)) {
-      return { done: false, scanCursor: cursorObject(after) };
-    }
+      const snapshot = await query.select().limit(pageSize).get();
+      const docs =
+        snapshot && Array.isArray(snapshot.docs) ? snapshot.docs : [];
+      addQueryRead(state, docs);
 
-    const limit2 = effectiveQueryLimit(state, n);
-    if (limit2 < 1) {
-      return { done: false, scanCursor: cursorObject(after) };
-    }
-
-    let query2 = db
-      .collection(`users/${uid}/pmGroupThreads`)
-      .orderBy(FieldPath.documentId());
-    if (after !== null) query2 = query2.startAfter(after);
-
-    const snapshot2 = await query2.select().limit(limit2).get();
-    const docs2 =
-      snapshot2 && Array.isArray(snapshot2.docs) ? snapshot2.docs : [];
-    addQueryRead(state, docs2);
-
-    let lastSecond = after;
-
-    for (const doc of docs2) {
-      if (overBudget(state)) {
-        return { done: false, scanCursor: cursorObject(lastSecond) };
-      }
-
-      const groupId = doc.ref.id;
-      if (!seenGroups.has(groupId)) {
-        seenGroups.add(groupId);
-        const result = await deleteMemberDocIfExists(groupId, state, uid);
-        if (result.budget) {
-          return { done: false, scanCursor: cursorObject(lastSecond) };
+      for (const doc of docs) {
+        if (overBudget(state)) {
+          return { done: false, scanCursor: makeCursor() };
         }
+
+        const groupId = doc.ref.id;
+        if (!seenGroups.has(groupId)) {
+          seenGroups.add(groupId);
+          const result = await deleteMemberDocIfExists(groupId, state, uid);
+          if (result.budget) {
+            return { done: false, scanCursor: makeCursor() };
+          }
+        }
+
+        after = groupId;
       }
 
-      lastSecond = groupId;
+      if (docs.length < pageSize) {
+        if (source === "member_uids") {
+          source = "group_threads";
+          after = null;
+          continue;
+        }
+        return { done: true };
+      }
     }
-
-    if (docs2.length < limit2) {
-      return { done: true };
-    }
-
-    return { done: false, scanCursor: cursorObject(lastSecond) };
   }
 
   async function handleFriendRequestsIncoming(state, uid, scanCursor) {
@@ -772,6 +797,8 @@ module.exports = {
   LIKE_READS_PER_DOC,
   PM_THREAD_LIST_PAGE_MAX,
   PM_THREAD_MIN_READS,
+  PM_GROUP_LIST_PAGE_MAX,
+  PM_GROUP_MIN_READS,
   canHandleDelete,
   createDeleteLocationHandler,
 };
