@@ -233,7 +233,7 @@ function collectCompanionKeys({ uid, registrations, attendanceRecords, activityR
 
 function processRegistrations({
   uid,
-  eventDocId,
+  pathFor,
   registrations,
   E,
   companionAnon,
@@ -313,7 +313,7 @@ function processRegistrations({
     }
 
     if (Object.keys(patch).length > 0) {
-      writes.push({ path: `events/${eventDocId}/registrations/${item.id}`, data: patch });
+      writes.push({ path: pathFor("registrations", item.id), data: patch });
       counts.registrations += 1;
     }
   }
@@ -321,7 +321,7 @@ function processRegistrations({
 
 function processAttendanceRecords({
   uid,
-  eventDocId,
+  pathFor,
   attendanceRecords,
   E,
   companionAnon,
@@ -369,7 +369,7 @@ function processAttendanceRecords({
     if (isRemover) setIfChanged(patch, "removedByUid", E, data.removedByUid);
 
     if (Object.keys(patch).length > 0) {
-      writes.push({ path: `events/${eventDocId}/attendanceRecords/${item.id}`, data: patch });
+      writes.push({ path: pathFor("attendanceRecords", item.id), data: patch });
       counts.attendanceRecords += 1;
     }
   }
@@ -377,7 +377,7 @@ function processAttendanceRecords({
 
 function processActivityRecords({
   uid,
-  eventDocId,
+  pathFor,
   activityRecords,
   E,
   companionAnon,
@@ -413,7 +413,7 @@ function processActivityRecords({
     }
 
     if (Object.keys(patch).length > 0) {
-      writes.push({ path: `events/${eventDocId}/activityRecords/${item.id}`, data: patch });
+      writes.push({ path: pathFor("activityRecords", item.id), data: patch });
       counts.activityRecords += 1;
     }
   }
@@ -551,6 +551,97 @@ function canMarkDeletionCompleted({ residueCounts } = {}) {
   return { ok: remaining.length === 0, remaining };
 }
 
+// 同行者／課程欄位的活動範圍匿名值（由 buildEventDeidentifyWrites 原閉包原樣抽出，舊頂層卡共用；子集合輸出不變，路徑快照釘住）
+function makeEventScopedAnonymizers({ seed, publicEventId, hashFn }) {
+  const companionCache = new Map();
+  const companionAnon = (key) => {
+    const safeKey = String(key == null ? "" : key);
+    if (companionCache.has(safeKey)) return companionCache.get(safeKey);
+    const input = `fc-anon-cmp-v1|${seed.length}:${seed}|evt:${publicEventId.length}:${publicEventId}|cmp:${safeKey.length}:${safeKey}`;
+    const value = ANON_ID_PREFIX + hashChecked(hashFn, input).slice(0, 32);
+    companionCache.set(safeKey, value);
+    return value;
+  };
+
+  const courseCache = new Map();
+  const courseAnon = (value) => {
+    const original = String(value == null ? "" : value);
+    if (courseCache.has(original)) return courseCache.get(original);
+    const input = `fc-anon-crs-v1|${seed.length}:${seed}|evt:${publicEventId.length}:${publicEventId}|crs:${original.length}:${original}`;
+    const anon = ANON_ID_PREFIX + hashChecked(hashFn, input).slice(0, 32);
+    courseCache.set(original, anon);
+    return anon;
+  };
+  return { companionAnon, courseAnon };
+}
+
+const LEGACY_RECORD_COLLECTIONS = Object.freeze(["registrations", "attendanceRecords", "activityRecords"]);
+const LEGACY_EVENT_ID_MAX_LENGTH = 200;
+const LEGACY_EVENT_ID_BAD_RE = /[\s\/\u0000-\u001f\u007f​-‍﻿]/;
+
+function isValidLegacyEventId(value) {
+  return (
+    typeof value === "string"
+    && value !== ""
+    && value.length <= LEGACY_EVENT_ID_MAX_LENGTH
+    && !LEGACY_EVENT_ID_BAD_RE.test(value)
+  );
+}
+
+/**
+ * 舊頂層集合（registrations／attendanceRecords／activityRecords 根集合，舊站 A）單一文件去識別（顧問 §3.1808 第 1 題 (b)）。
+ * - 父活動不存在，位置表裁定一律算已結束：套用與子集合「已結束」完全相同的欄位規則（processRegistrations／processAttendanceRecords／processActivityRecords）。
+ * - 匿名範圍用文件的 eventId（即 public eventId），同一人同一場活動與子集合得到同一匿名值。
+ * - eventId 缺漏或不合法：MANUAL legacy_event_id，零寫入。
+ * - 寫入路徑只會是 `{collection}/{docId}`。
+ */
+function buildLegacyRecordDeidentifyWrite({
+  uid,
+  seed,
+  hashFn,
+  collection,
+  docId,
+  data,
+} = {}) {
+  if (typeof uid !== "string" || uid.trim() === "") throw new TypeError("uid must be a non-empty string");
+  if (!LEGACY_RECORD_COLLECTIONS.includes(collection)) throw new TypeError("collection must be a legacy record collection");
+  if (typeof docId !== "string" || docId === "" || docId.includes("/")) throw new TypeError("docId must be a non-empty id");
+
+  const record = data && typeof data === "object" ? data : {};
+  const items = [{ id: docId, data: record }];
+  const lists = {
+    registrations: collection === "registrations" ? items : [],
+    attendanceRecords: collection === "attendanceRecords" ? items : [],
+    activityRecords: collection === "activityRecords" ? items : [],
+  };
+
+  if (!hasAnyRelated({ uid, eventData: null, ...lists })) {
+    return makeResult({ status: DEIDENTIFY_STATUS.NOOP, eventDocId: null, publicEventId: null });
+  }
+  if (!isValidLegacyEventId(record.eventId)) {
+    return makeResult({ status: DEIDENTIFY_STATUS.MANUAL, reason: "legacy_event_id", eventDocId: null, publicEventId: null });
+  }
+
+  const publicEventId = record.eventId;
+  const E = deriveEventScopedAnonymousId({ seed, eventId: publicEventId, hashFn });
+  const { companionAnon, courseAnon } = makeEventScopedAnonymizers({ seed, publicEventId, hashFn });
+  const pathFor = (col, id) => `${col}/${id}`;
+  const writes = [];
+  const counts = isEmptyCounts();
+  const common = { uid, pathFor, E, companionAnon, courseAnon, partialBeforeStart: false, writes, counts };
+  if (collection === "registrations") processRegistrations({ ...common, registrations: lists.registrations });
+  else if (collection === "attendanceRecords") processAttendanceRecords({ ...common, attendanceRecords: lists.attendanceRecords });
+  else processActivityRecords({ ...common, activityRecords: lists.activityRecords });
+
+  return makeResult({
+    status: writes.length > 0 ? DEIDENTIFY_STATUS.READY : DEIDENTIFY_STATUS.NOOP,
+    eventDocId: null,
+    publicEventId,
+    writes,
+    counts,
+  });
+}
+
 function buildEventDeidentifyWrites({
   uid,
   seed,
@@ -597,25 +688,8 @@ function buildEventDeidentifyWrites({
     });
   }
 
-  const companionCache = new Map();
-  const companionAnon = (key) => {
-    const safeKey = String(key == null ? "" : key);
-    if (companionCache.has(safeKey)) return companionCache.get(safeKey);
-    const input = `fc-anon-cmp-v1|${seed.length}:${seed}|evt:${publicEventId.length}:${publicEventId}|cmp:${safeKey.length}:${safeKey}`;
-    const value = ANON_ID_PREFIX + hashChecked(hashFn, input).slice(0, 32);
-    companionCache.set(safeKey, value);
-    return value;
-  };
-
-  const courseCache = new Map();
-  const courseAnon = (value) => {
-    const original = String(value == null ? "" : value);
-    if (courseCache.has(original)) return courseCache.get(original);
-    const input = `fc-anon-crs-v1|${seed.length}:${seed}|evt:${publicEventId.length}:${publicEventId}|crs:${original.length}:${original}`;
-    const anon = ANON_ID_PREFIX + hashChecked(hashFn, input).slice(0, 32);
-    courseCache.set(original, anon);
-    return anon;
-  };
+  const { companionAnon, courseAnon } = makeEventScopedAnonymizers({ seed, publicEventId, hashFn });
+  const pathFor = (collection, docId) => `events/${eventDocId}/${collection}/${docId}`;
 
   let partialBeforeStart = false;
 
@@ -659,7 +733,7 @@ function buildEventDeidentifyWrites({
     const earlyCounts = isEmptyCounts();
     processRegistrations({
       uid,
-      eventDocId,
+      pathFor,
       registrations,
       E,
       companionAnon,
@@ -695,7 +769,7 @@ function buildEventDeidentifyWrites({
     const earlyCounts = isEmptyCounts();
     processRegistrations({
       uid,
-      eventDocId,
+      pathFor,
       registrations,
       E,
       companionAnon,
@@ -745,7 +819,7 @@ function buildEventDeidentifyWrites({
 
   processRegistrations({
     uid,
-    eventDocId,
+    pathFor,
     registrations,
     E,
     companionAnon,
@@ -757,7 +831,7 @@ function buildEventDeidentifyWrites({
 
   processAttendanceRecords({
     uid,
-    eventDocId,
+    pathFor,
     attendanceRecords,
     E,
     companionAnon,
@@ -769,7 +843,7 @@ function buildEventDeidentifyWrites({
 
   processActivityRecords({
     uid,
-    eventDocId,
+    pathFor,
     activityRecords,
     E,
     companionAnon,
@@ -796,6 +870,9 @@ module.exports = {
   IN_PROGRESS_MANUAL_MS,
   COURSE_RESIDUE_LOCATION_IDS,
   buildEventDeidentifyWrites,
+  buildLegacyRecordDeidentifyWrite,
+  isValidLegacyEventId,
+  LEGACY_RECORD_COLLECTIONS,
   eventEndMillis,
   EVENT_TIMING,
   classifyEventTiming,
