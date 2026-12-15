@@ -17565,6 +17565,11 @@ function isCompanionPseudoUid(value) {
   return String(value || "").trim().startsWith("comp_");
 }
 
+// 刪除帳號去識別後的匿名值（anon_…）是預期格式，UID 健檢辨識後略過、不列異常（顧問 §3.1808 第 3 題）。
+function isAccountDeletionAnonUid(value) {
+  return String(value || "").trim().startsWith(ACCOUNT_DELETION_ANON_PREFIX);
+}
+
 function isActiveAuditStatus(status) {
   const safeStatus = String(status || "").trim().toLowerCase();
   return safeStatus !== "cancelled" && safeStatus !== "removed";
@@ -17695,7 +17700,7 @@ function scanUidFieldSection(section, docs, specs, options = {}) {
         }
         return;
       }
-      if (!isLineUid(safeValue)) {
+      if (!isLineUid(safeValue) && !isAccountDeletionAnonUid(safeValue)) {
         addUidHealthIssue(section, "error", "invalid_uid_field", `${field} 不是 LINE UID`, compactUidHealthSample(doc, data, {
           field,
           value: safeValue,
@@ -17825,7 +17830,7 @@ function buildRegistrationUidHealthSection(regDocs) {
           value: uid,
         }));
       }
-    } else if (!isLineUid(userId)) {
+    } else if (!isLineUid(userId) && !isAccountDeletionAnonUid(userId)) {
       addUidHealthIssue(section, "error", "invalid_registration_user_id", "registrations.userId 不是 LINE UID", compactUidHealthSample(doc, data, {
         field: "userId",
         value: userId,
@@ -17884,7 +17889,7 @@ function buildActivityRecordUidHealthSection(activityDocs) {
     const uid = normalizeAuditString(data.uid, 120);
     if (!uid) {
       addUidHealthIssue(section, "error", "missing_activity_uid", "activityRecords.uid 缺少值", compactUidHealthSample(doc, data, { field: "uid" }));
-    } else if (!isLineUid(uid)) {
+    } else if (!isLineUid(uid) && !isAccountDeletionAnonUid(uid)) {
       addUidHealthIssue(section, "error", "invalid_activity_uid", "activityRecords.uid 不是 LINE UID", compactUidHealthSample(doc, data, {
         field: "uid",
         value: uid,
@@ -17918,7 +17923,7 @@ function buildAttendanceUidHealthSection(attDocs) {
       addUidHealthIssue(section, "error", "missing_attendance_uid", "attendanceRecords.uid 缺少值", compactUidHealthSample(doc, data, { field: "uid" }));
       return;
     }
-    if (!isLineUid(uid)) {
+    if (!isLineUid(uid) && !isAccountDeletionAnonUid(uid)) {
       const severity = isCompanionPseudoUid(uid) ? "warning" : "error";
       const type = isCompanionPseudoUid(uid) ? "attendance_comp_uid" : "invalid_attendance_uid";
       if (isCompanionPseudoUid(uid)) compUidCount += 1;
@@ -18095,7 +18100,7 @@ function buildEventProjectionUidHealthSection(projectionDocs) {
         });
         if (!uid) {
           addUidHealthIssue(section, "warning", "projection_missing_uid", `${field}.uid 缺少值`, sample);
-        } else if (!isLineUid(uid)) {
+        } else if (!isLineUid(uid) && !isAccountDeletionAnonUid(uid)) {
           addUidHealthIssue(section, isCompanionPseudoUid(uid) ? "warning" : "error", "projection_invalid_uid", `${field}.uid 不是 LINE UID`, sample);
         }
       });

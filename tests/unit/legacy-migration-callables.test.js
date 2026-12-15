@@ -97,3 +97,59 @@ test('dry-run 也把去識別文件算成略過，不列入待修或無法映射
   expect(res.collections.attendanceRecords).toMatchObject({ fixed: 0, unmapped: 0, deidentifiedSkipped: 1, fixedSamples: [], unmappedSamples: [] });
   expect(fake.get('attendanceRecords/a2').uid).toBe(ANON);
 });
+
+describe('UID 健檢：刪除帳號匿名值辨識後略過', () => {
+  let internals;
+  beforeAll(() => {
+    internals = loadFunctionsIndex({
+      exposeInternals: [
+        'buildRegistrationUidHealthSection',
+        'buildActivityRecordUidHealthSection',
+        'buildAttendanceUidHealthSection',
+        'buildEventProjectionUidHealthSection',
+        'buildGenericUidHealthSection',
+      ],
+    }).exports.__internals;
+  });
+
+  function subDoc(col, id, data) {
+    return { id, ref: { path: `events/ev1/${col}/${id}`, parent: { parent: { id: 'ev1' } } }, data: () => data };
+  }
+
+  function issueTypes(section) {
+    return section.issues.map((issue) => issue.type);
+  }
+
+  test('報名、活動紀錄、簽到的 anon_ 值不列異常；其他非 LINE UID 仍列 error', () => {
+    const reg = internals.buildRegistrationUidHealthSection([
+      subDoc('registrations', 'r1', { userId: ANON, status: 'confirmed', eventId: 'ev1' }),
+    ]);
+    expect(reg.issues).toEqual([]);
+    const regBad = internals.buildRegistrationUidHealthSection([
+      subDoc('registrations', 'r2', { userId: 'Alice', status: 'confirmed', eventId: 'ev1' }),
+    ]);
+    expect(issueTypes(regBad)).toContain('invalid_registration_user_id');
+
+    const act = internals.buildActivityRecordUidHealthSection([subDoc('activityRecords', 'a1', { uid: ANON })]);
+    expect(act.issues).toEqual([]);
+    const actBad = internals.buildActivityRecordUidHealthSection([subDoc('activityRecords', 'a2', { uid: 'Alice' })]);
+    expect(issueTypes(actBad)).toContain('invalid_activity_uid');
+
+    const att = internals.buildAttendanceUidHealthSection([subDoc('attendanceRecords', 't1', { uid: ANON, participantType: 'self' })]);
+    expect(att.issues).toEqual([]);
+    const attBad = internals.buildAttendanceUidHealthSection([subDoc('attendanceRecords', 't2', { uid: 'Alice' })]);
+    expect(issueTypes(attBad)).toContain('invalid_attendance_uid');
+  });
+
+  test('活動文件委託人與投影名單的 anon_ 值也略過', () => {
+    const events = internals.buildGenericUidHealthSection('events', 'events', [
+      { id: 'ev1', ref: { path: 'events/ev1' }, data: () => ({ creatorUid: ANON, delegateUids: [ANON, U_ALICE] }) },
+    ], ['creatorUid', { field: 'delegateUids', kind: 'array' }]);
+    expect(events.issues).toEqual([]);
+
+    const projection = internals.buildEventProjectionUidHealthSection([
+      { id: 'p1', ref: { path: 'eventProjections/p1' }, data: () => ({ eventId: 'ev1', participantsWithUid: [{ uid: ANON, name: DELETED_NAME }], waitlistWithUid: [] }) },
+    ]);
+    expect(projection.issues).toEqual([]);
+  });
+});
