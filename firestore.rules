@@ -3007,7 +3007,8 @@ service cloud.firestore {
     //  登入可讀；admin、受限的 admin.auto_exp.entry 或 admin.notif.toggle 可寫
     // ═══════════════════════════════════════════
     match /siteConfig/{docId} {
-      allow read: if isAuth();
+      // 3b3c：審查帳號不讀站台設定（顧問 §3.1862）；一般會員不變。
+      allow read: if reviewOk() && (isAuth());
       allow create: if reviewOk() && (docId != 'realtimeConfig' && (isAdmin()
         || canManageAutoExpSiteConfig(docId)
         || canCreateNotificationFeatureFlags(docId)));
@@ -3052,7 +3053,7 @@ service cloud.firestore {
     //  登入可讀；管理員可寫
     // ═══════════════════════════════════════════
     match /notifTemplates/{templateId} {
-      allow read: if isAuth();
+      allow read: if reviewOk() && (isAuth());
       allow create, update: if reviewOk() && (isAdmin());
       allow delete: if false;
     }
@@ -3157,13 +3158,13 @@ service cloud.firestore {
     //  登入可讀；super_admin 可寫
     // ═══════════════════════════════════════════
     match /customRoles/{roleId} {
-      allow read: if isAuth();
+      allow read: if reviewOk() && (isAuth());
       // 3b：審查帳號角色名保留，用戶端（含後台）不得建立或修改；刪除照舊（清掉誤建的文件）。
       allow create, update: if reviewOk() && (isSuperAdmin() && roleId != 'reviewer');
       allow delete: if reviewOk() && (isSuperAdmin());
     }
     match /rolePermissions/{roleId} {
-      allow read: if isAuth();
+      allow read: if reviewOk() && (isAuth());
       // 3b：審查帳號角色名保留，用戶端（含後台）不得建立或修改；刪除照舊（清掉誤建的文件）。
       allow create, update: if reviewOk() && (isSuperAdmin() && roleId != 'reviewer');
       allow delete: if reviewOk() && (isSuperAdmin());
@@ -3254,11 +3255,11 @@ service cloud.firestore {
       }
     }
     match /roleActivityCapabilities/{roleId} {
-      allow read: if isAuth();
+      allow read: if reviewOk() && (isAuth());
       allow write: if reviewOk() && (isSuperAdmin());
     }
     match /permissions/{permId} {
-      allow read: if isAuth();
+      allow read: if reviewOk() && (isAuth());
       allow write: if reviewOk() && (isSuperAdmin());
     }
 
@@ -3498,7 +3499,7 @@ service cloud.firestore {
     }
     // inv_settings — 全域設定（auth、權限），不分庫存
     match /inv_settings/{docId} {
-      allow get: if request.auth != null;
+      allow get: if reviewOk() && (request.auth != null);
       allow list: if isInventoryAdmin();
       allow write: if reviewOk() && (isInventoryAdmin());
     }
@@ -3525,7 +3526,7 @@ service cloud.firestore {
         allow write: if reviewOk() && (isInventoryAdmin());
       }
       match /announcements/{docId} {
-        allow read: if request.auth != null;
+        allow read: if reviewOk() && (request.auth != null);
         allow create, update, delete: if reviewOk() && (isInventoryAdmin());
       }
       match /logs/{docId} {
@@ -3562,7 +3563,7 @@ service cloud.firestore {
       allow write: if reviewOk() && (isInventoryAdmin());
     }
     match /inv_announcements/{docId} {
-      allow read: if request.auth != null;
+      allow read: if reviewOk() && (request.auth != null);
       allow create, update, delete: if reviewOk() && (isInventoryAdmin());
     }
     match /inv_logs/{docId} {

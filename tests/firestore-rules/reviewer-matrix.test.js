@@ -9,7 +9,7 @@
 const fs = require('fs');
 const path = require('path');
 const { initializeTestEnvironment, assertFails, assertSucceeds } = require('@firebase/rules-unit-testing');
-const { doc, getDoc, setDoc, updateDoc, deleteDoc, serverTimestamp, setLogLevel } = require('firebase/firestore');
+const { doc, getDoc, getDocs, collection, setDoc, updateDoc, deleteDoc, serverTimestamp, setLogLevel } = require('firebase/firestore');
 const { BASE_CAPS, profile, event, seedBase } = require('./t090a-fixtures');
 const { parseAllows } = require('./reviewer-rules-parse');
 
@@ -152,14 +152,14 @@ const EXPECTED = [
   ["/newsArticles/{articleId}", "read", "public"],
   ["/siteThemes/{themeId}", "read", "public"],
   ["/siteThemes/{themeId}", "create,update", "gated"],
-  ["/siteConfig/{docId}", "read", "open"],
+  ["/siteConfig/{docId}", "read", "gated"],
   ["/siteConfig/{docId}", "create", "gated"],
   ["/siteConfig/{docId}", "update", "gated"],
   ["/socialGraph/{uid}", "get", "open"],
   ["/socialGraph/{uid}/meta/{docId}", "get", "open"],
   ["/gameConfigs/{configId}", "read", "public"],
   ["/gameConfigs/{configId}", "create,update", "gated"],
-  ["/notifTemplates/{templateId}", "read", "open"],
+  ["/notifTemplates/{templateId}", "read", "gated"],
   ["/notifTemplates/{templateId}", "create,update", "gated"],
   ["/expLogs/{logId}", "read", "gated"],
   ["/teamExpLogs/{logId}", "read", "gated"],
@@ -176,10 +176,10 @@ const EXPECTED = [
   ["/participantQueryShares/{shareId}", "create,update,delete", "gated"],
   ["/participantQueryShares/{shareId}/shareItems/{itemId}", "get,list", "open"],
   ["/participantQueryShares/{shareId}/shareItems/{itemId}", "create,update,delete", "gated"],
-  ["/customRoles/{roleId}", "read", "open"],
+  ["/customRoles/{roleId}", "read", "gated"],
   ["/customRoles/{roleId}", "create,update", "gated"],
   ["/customRoles/{roleId}", "delete", "gated"],
-  ["/rolePermissions/{roleId}", "read", "open"],
+  ["/rolePermissions/{roleId}", "read", "gated"],
   ["/rolePermissions/{roleId}", "create,update", "gated"],
   ["/rolePermissions/{roleId}", "delete", "gated"],
   ["/userPermissionGrants/{uid}", "read", "open"],
@@ -187,9 +187,9 @@ const EXPECTED = [
   ["/userPermissionGrants/{uid}", "delete", "gated"],
   ["/userPermissionGrantAudit/{uid}/entries/{entryId}", "read", "open"],
   ["/userPermissionGrantAudit/{uid}/entries/{entryId}", "write", "gated"],
-  ["/roleActivityCapabilities/{roleId}", "read", "open"],
+  ["/roleActivityCapabilities/{roleId}", "read", "gated"],
   ["/roleActivityCapabilities/{roleId}", "write", "gated"],
-  ["/permissions/{permId}", "read", "open"],
+  ["/permissions/{permId}", "read", "gated"],
   ["/permissions/{permId}", "write", "gated"],
   ["/adminMessages/{msgId}", "read", "open"],
   ["/adminMessages/{msgId}", "create", "gated"],
@@ -215,7 +215,7 @@ const EXPECTED = [
   ["/changelog/{docId}", "read", "open"],
   ["/seoSnapshots/{dateId}", "read", "open"],
   ["/ciUsageSnapshots/{dateId}", "read", "open"],
-  ["/inv_settings/{docId}", "get", "open"],
+  ["/inv_settings/{docId}", "get", "gated"],
   ["/inv_settings/{docId}", "list", "open"],
   ["/inv_settings/{docId}", "write", "gated"],
   ["/inv_stores/{storeId}", "read", "open"],
@@ -227,7 +227,7 @@ const EXPECTED = [
   ["/inv_stores/{storeId}/transactions/{docId}", "update", "gated"],
   ["/inv_stores/{storeId}/stocktakes/{docId}", "read", "open"],
   ["/inv_stores/{storeId}/stocktakes/{docId}", "write", "gated"],
-  ["/inv_stores/{storeId}/announcements/{docId}", "read", "open"],
+  ["/inv_stores/{storeId}/announcements/{docId}", "read", "gated"],
   ["/inv_stores/{storeId}/announcements/{docId}", "create,update,delete", "gated"],
   ["/inv_stores/{storeId}/logs/{docId}", "read", "open"],
   ["/inv_stores/{storeId}/logs/{docId}", "create", "gated"],
@@ -240,7 +240,7 @@ const EXPECTED = [
   ["/inv_transactions/{docId}", "update", "gated"],
   ["/inv_stocktakes/{docId}", "read", "open"],
   ["/inv_stocktakes/{docId}", "write", "gated"],
-  ["/inv_announcements/{docId}", "read", "open"],
+  ["/inv_announcements/{docId}", "read", "gated"],
   ["/inv_announcements/{docId}", "create,update,delete", "gated"],
   ["/inv_logs/{docId}", "read", "open"],
   ["/inv_logs/{docId}", "create", "gated"],
@@ -515,15 +515,35 @@ describe('讀取 R1：只縮別人的資料', () => {
     await assertSucceeds(getDoc(doc(db(RV, live()), ...p.split('/'))));
     await assertFails(getDoc(doc(db(RV, expired()), ...p.split('/'))));
   });
+  // 3b3c（顧問 §3.1862 甲）：九個設定類集合對審查帳號關閉，一般會員照舊可讀。
   test.each([
     ['角色權限', 'rolePermissions/user'],
     ['角色能力', 'roleActivityCapabilities/user'],
     ['自訂角色', 'customRoles/coach_x'],
     ['權限清單', 'permissions/p1'],
     ['站台設定', 'siteConfig/c1'],
-    ['公開活動', 'events/ev_pub'],
-  ])('設定類與公開資料維持可讀：%s', async (_l, p) => {
-    await assertSucceeds(getDoc(doc(db(RV, live()), ...p.split('/'))));
+    ['通知範本', 'notifTemplates/t1'],
+    ['庫存設定', 'inv_settings/config'],
+    ['分店庫存公告', 'inv_stores/s1/announcements/n1'],
+    ['庫存公告', 'inv_announcements/n1'],
+  ])('設定類：審查帳號（未過期、過期）拒、一般會員可：%s', async (_l, p) => {
+    // 只補 seedWorld 沒建的文件，不覆寫既有的角色能力等種子。
+    if (/^(notifTemplates|inv_)/.test(p)) await seed(p, { v: 1 });
+    await assertFails(getDoc(doc(db(RV, live()), ...p.split('/'))));
+    await assertFails(getDoc(doc(db(RV, expired()), ...p.split('/'))));
+    await assertSucceeds(getDoc(doc(db('owner'), ...p.split('/'))));
+  });
+  test('設定類集合查詢：審查帳號拒、一般會員可', async () => {
+    await seed('siteConfig/c1', { v: 1 });
+    await seed('customRoles/coach_x', { name: 'x' });
+    await seed('notifTemplates/t1', { key: 'k' });
+    for (const coll of ['customRoles', 'notifTemplates']) {
+      await assertFails(getDocs(collection(db(RV, live()), coll)));
+      await assertSucceeds(getDocs(collection(db('owner'), coll)));
+    }
+  });
+  test('公開活動維持可讀', async () => {
+    await assertSucceeds(getDoc(doc(db(RV, live()), 'events', 'ev_pub')));
   });
 });
 
