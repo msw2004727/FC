@@ -162,6 +162,75 @@ describe("出缺席紀錄", () => {
   });
 });
 
+// §3.1822 第 1 項：位置表 main.teams.enrollments.self 只靠 selfUid／parentUid 查詢，cancelledByUid 不另開列、不另建索引。
+// 前提「cancelledByUid＝本人 ⇒ 該份報名 selfUid 或 parentUid 也是本人」以現有寫入端釘住：
+// 唯一寫 cancelledByUid 的課程流程（cancelCourseEnrollment）先過 isStudentOwnedByUid 才寫；報名建立時 selfUid／parentUid 由學員文件複製。
+describe("前提：課程報名 cancelledByUid 只會是學員本人或家長（§3.1822 第 1 項）", () => {
+  const fs = require("fs");
+  const path = require("path");
+  const { isStudentOwnedByUid, buildCourseEnrollmentPayload } = require("../../functions/edu-course-enrollment-core");
+  const indexSource = fs.readFileSync(path.join(__dirname, "../../functions/index.js"), "utf8");
+
+  function callableSource(name) {
+    const start = indexSource.indexOf(`exports.${name} = onCall(`);
+    expect(start).toBeGreaterThanOrEqual(0);
+    const end = indexSource.indexOf("\nexports.", start + 1);
+    return indexSource.slice(start, end === -1 ? undefined : end);
+  }
+
+  test("cancelCourseEnrollment：先核 isStudentOwnedByUid(student, callerUid)，通過才寫 cancelledByUid: callerUid", () => {
+    const source = callableSource("cancelCourseEnrollment");
+    const guard = source.indexOf("if (!isStudentOwnedByUid(student, callerUid))");
+    const throwForbidden = source.indexOf('createEduCourseHttpsError("STUDENT_FORBIDDEN"', guard);
+    const write = source.indexOf("cancelledByUid: callerUid");
+    expect(guard).toBeGreaterThan(0);
+    expect(throwForbidden).toBeGreaterThan(guard);
+    expect(write).toBeGreaterThan(throwForbidden);
+    expect(source.split("cancelledByUid").length - 1).toBe(1);
+  });
+
+  test("Functions 與 A 前端寫 cancelledByUid 的地方只有兩處：課程 cancelCourseEnrollment、賽事報名審核（tournaments applications，非本列）", () => {
+    const writers = indexSource.split("\n").filter((line) => /cancelledByUid\s*(:|=(?!=))/.test(line));
+    expect(writers).toHaveLength(2);
+    const tournamentStart = indexSource.indexOf("tournamentRef.collection(\"applications\")");
+    expect(tournamentStart).toBeGreaterThan(0);
+    const courseCallable = callableSource("cancelCourseEnrollment");
+    expect(courseCallable).toContain("cancelledByUid: callerUid");
+    const otherFiles = [];
+    const walk = (dir) => {
+      for (const name of fs.readdirSync(dir)) {
+        const full = path.join(dir, name);
+        if (fs.statSync(full).isDirectory()) {
+          if (name !== "node_modules") walk(full);
+        } else if (name.endsWith(".js") && full !== path.join(__dirname, "../../functions/index.js")) {
+          if (/cancelledByUid\s*(:|=(?!=))/.test(fs.readFileSync(full, "utf8"))) otherFiles.push(path.relative(path.join(__dirname, "../.."), full).replace(/\\/g, "/"));
+        }
+      }
+    };
+    walk(path.join(__dirname, "../../functions"));
+    walk(path.join(__dirname, "../../js"));
+    // 刪除帳號本身寫的是匿名值，不是 callerUid
+    expect(otherFiles).toEqual(["functions/account-deletion-course.js"]);
+  });
+
+  test("isStudentOwnedByUid：只有 selfUid 或 parentUid 等於本人才通過", () => {
+    expect(isStudentOwnedByUid({ selfUid: UID, parentUid: OTHER }, UID)).toBe(true);
+    expect(isStudentOwnedByUid({ selfUid: OTHER, parentUid: UID }, UID)).toBe(true);
+    expect(isStudentOwnedByUid({ selfUid: OTHER, parentUid: "U_x" }, UID)).toBe(false);
+    expect(isStudentOwnedByUid({ createdByUid: UID }, UID)).toBe(false);
+  });
+
+  test("報名建立時 selfUid／parentUid 由學員文件複製，所以本人取消的報名必被 selfUid 或 parentUid 查詢找到", () => {
+    const payload = buildCourseEnrollmentPayload({ id: "e1", student: { id: "stu_1", name: "小明", selfUid: null, parentUid: UID }, callerUid: UID, nowIso: "2026-12-15T00:00:00.000Z" });
+    expect(payload.parentUid).toBe(UID);
+    expect(payload.selfUid).toBeNull();
+    // 由此推得：cancelledByUid＝本人 → 取消當下學員 selfUid／parentUid 有本人 → 與報名上的 selfUid／parentUid 一致（學員事後被改家長才會例外，見位置表 note）
+    const r = build(COURSE_KIND.ENROLLMENT, { ...payload, status: "cancelled", cancelledByUid: UID }, { plan: { exists: true, data: {} } });
+    expect(r.patch.parentUid).toBe(ANON);
+    expect(r.patch.cancelledByUid).toBe(ANON);
+  });
+});
+
 describe("輸入", () => {
   test("不是本人 → NOOP；參數不合法丟 TypeError", () => {
     expect(build(COURSE_KIND.STUDENT, { selfUid: OTHER, parentUid: "U_x" }).status).toBe(COURSE_PATCH_STATUS.NOOP);

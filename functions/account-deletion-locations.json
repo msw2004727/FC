@@ -1915,7 +1915,7 @@
         ]
       },
       "anonScope": "record",
-      "note": "子女學員跟家長一起處理：進行中先退出、姓名刪除、已結束留匿名佔位；涵蓋此欄 cancelledByUid（同一份報名處理時一起換，不另開列、不另建索引，§3.1819 第 7 點）"
+      "note": "子女學員跟家長一起處理：進行中先退出、姓名刪除、已結束留匿名佔位；涵蓋此欄 cancelledByUid（同一份報名處理時一起換，不另開列、不另建索引，§3.1819 第 7 點）；前提：cancelledByUid＝本人 ⇒ selfUid 或 parentUid 也是本人（cancelCourseEnrollment 先核 isStudentOwnedByUid、報名建立時由學員複製，學員事後改家長才例外；測試 account-deletion-course.test 釘住，§3.1822）"
     },
     {
       "id": "main.teams.enrollments.reviewer",
