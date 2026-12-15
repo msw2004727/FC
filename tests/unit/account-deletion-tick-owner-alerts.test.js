@@ -7,6 +7,7 @@ const {
 const {
   computeDayN,
   planOwnerAlertKinds,
+  isConfirmationOverdue,
 } = require("../../functions/account-deletion-reminders");
 const { taipeiDayKey } = require("../../functions/notification-fields");
 
@@ -18,6 +19,7 @@ const CASE_ID = "DR-1115-ABCD";
 const CASE_ID2 = "DR-1115-BCDE";
 const NOW = 1700000000000;
 const DAY_MS = 24 * 60 * 60 * 1000;
+const HOUR_MS = 60 * 60 * 1000;
 const dayKey = taipeiDayKey(NOW);
 
 const SMALL_TABLE = {
@@ -434,5 +436,215 @@ describe("W7-10b 站長提醒與期限告警", () => {
         NOW
       )
     ).toEqual([]);
+  });
+});
+
+describe("W7-10 待確認逾期提醒（§3.1804 第 3 題）", () => {
+  test("案例 1：待確認且無摘要 → 站長各一封、confirmation_overdue log", async () => {
+    const h = makeHarness({
+      data: {
+        [`accountDeletionRequests/${UID}`]: {
+          caseId: CASE_ID,
+          ...makeRecord({
+            state: "awaiting_confirmation",
+            requestedAt: NOW - 9 * DAY_MS,
+            summaryHash: null,
+            summaryIssuedAt: null,
+          }),
+        },
+      },
+    });
+    const result = await h.run();
+    const dump = h.db.dump();
+
+    const p1 = inboxOwnerPath(O1);
+    const p2 = inboxOwnerPath(O2);
+    expect(dump[p1]).toBeTruthy();
+    expect(dump[p2]).toBeTruthy();
+    expect(dump[p1].body).toBe(
+      "案號 DR-1115-ABCD，第 10 天，狀態：待站長確認。請到後台「刪除帳號申請」處理。"
+    );
+    expect(dump[p2].body).toBe(dump[p1].body);
+    expect(result.reminders.owner).toBe(1);
+
+    const logs = errorLogs(h.logs, "[accountDeletionAlert] confirmation_overdue");
+    expect(logs.length).toBe(1);
+    expect(logs[0][2]).toStrictEqual({ caseId: CASE_ID });
+    expect(errorLogs(h.logs, "[accountDeletionAlert] deadline").length).toBe(0);
+    expect(h.logs.filter(([level]) => level === "error").length).toBe(1);
+    expectNoPiiInLogs(h.logs);
+  });
+
+  test("案例 2：確認碼有效期內（71 小時）不提醒、不讀賽事庫", async () => {
+    const h = makeHarness({
+      data: {
+        [`accountDeletionRequests/${UID}`]: {
+          caseId: CASE_ID,
+          ...makeRecord({
+            state: "awaiting_confirmation",
+            requestedAt: NOW - 9 * DAY_MS,
+            summaryHash: "b".repeat(64),
+            summaryIssuedAt: NOW - 71 * HOUR_MS,
+          }),
+        },
+      },
+    });
+    const spy = jest.spyOn(h.cpDb, "collection");
+    const result = await h.run();
+    const dump = h.db.dump();
+
+    expect(dump[inboxOwnerPath(O1)]).toBeUndefined();
+    expect(dump[inboxOwnerPath(O2)]).toBeUndefined();
+    expect(spy).toHaveBeenCalledTimes(0);
+    expect(errorLogs(h.logs, "[accountDeletionAlert] confirmation_overdue").length).toBe(0);
+    expect(result.reminders.owner).toBeUndefined();
+    expectNoPiiInLogs(h.logs);
+  });
+
+  test("案例 3：剛好 72 小時 → 本輪作廢摘要且寄出提醒", async () => {
+    const h = makeHarness({
+      data: {
+        [`accountDeletionRequests/${UID}`]: {
+          caseId: CASE_ID,
+          ...makeRecord({
+            state: "awaiting_confirmation",
+            requestedAt: NOW - 9 * DAY_MS,
+            summaryHash: "b".repeat(64),
+            summaryIssuedAt: NOW - 72 * HOUR_MS,
+          }),
+        },
+      },
+    });
+    const result = await h.run();
+    const dump = h.db.dump();
+    const req = dump[`accountDeletionRequests/${UID}`];
+
+    expect(req.summaryHash).toBe(null);
+    expect(dump[inboxOwnerPath(O1)]).toBeTruthy();
+    expect(dump[inboxOwnerPath(O2)]).toBeTruthy();
+    expect(errorLogs(h.logs, "[accountDeletionAlert] confirmation_overdue").length).toBe(1);
+    expect(result.reminders.owner).toBe(1);
+    expectNoPiiInLogs(h.logs);
+  });
+
+  test("案例 4：期限告警與待確認逾期同日合併成一封，log 依序兩筆", async () => {
+    const h = makeHarness({
+      data: {
+        [`accountDeletionRequests/${UID}`]: {
+          caseId: CASE_ID,
+          ...makeRecord({
+            state: "awaiting_confirmation",
+            requestedAt: NOW - 25 * DAY_MS,
+            summaryHash: null,
+            summaryIssuedAt: null,
+          }),
+        },
+      },
+    });
+    const result = await h.run();
+    const dump = h.db.dump();
+
+    const ownerInboxKeys = Object.keys(dump).filter((p) => p.startsWith("users/U_OWNER_"));
+    expect(ownerInboxKeys.length).toBe(2);
+    expect(dump[inboxOwnerPath(O1)]).toBeTruthy();
+    expect(dump[inboxOwnerPath(O2)]).toBeTruthy();
+    expect(dump[`accountDeletionRequests/${UID}`].ownerReminderKey).toBe(
+      `${CASE_ID}_${dayKey}`
+    );
+    expect(result.reminders.owner).toBe(1);
+
+    const deadlineLogs = errorLogs(h.logs, "[accountDeletionAlert] deadline");
+    const confirmLogs = errorLogs(h.logs, "[accountDeletionAlert] confirmation_overdue");
+    expect(deadlineLogs.length).toBe(1);
+    expect(confirmLogs.length).toBe(1);
+    expect(deadlineLogs[0][2]).toStrictEqual({ caseId: CASE_ID });
+    expect(confirmLogs[0][2]).toStrictEqual({ caseId: CASE_ID });
+
+    const alertLogs = h.logs.filter(([, message]) => message.startsWith("[accountDeletionAlert] "));
+    expect(alertLogs.map(([, message]) => message)).toEqual([
+      "[accountDeletionAlert] deadline",
+      "[accountDeletionAlert] confirmation_overdue",
+    ]);
+
+    await h.run();
+    const dump2 = h.db.dump();
+    const ownerInboxKeys2 = Object.keys(dump2).filter((p) => p.startsWith("users/U_OWNER_"));
+    expect(ownerInboxKeys2.length).toBe(2);
+    expect(errorLogs(h.logs, "[accountDeletionAlert] deadline").length).toBe(1);
+    expect(errorLogs(h.logs, "[accountDeletionAlert] confirmation_overdue").length).toBe(1);
+    expectNoPiiInLogs(h.logs);
+  });
+
+  test("案例 5：同日已有 ownerReminderKey → 待確認逾期也不再寄、不讀賽事庫", async () => {
+    const h = makeHarness({
+      data: {
+        [`accountDeletionRequests/${UID}`]: {
+          caseId: CASE_ID,
+          ...makeRecord({
+            state: "awaiting_confirmation",
+            requestedAt: NOW - 24 * DAY_MS,
+            summaryHash: null,
+            summaryIssuedAt: null,
+          }),
+          ownerReminderKey: `${CASE_ID}_${dayKey}`,
+        },
+      },
+    });
+    const spy = jest.spyOn(h.cpDb, "collection");
+    const result = await h.run();
+    const dump = h.db.dump();
+
+    expect(spy).toHaveBeenCalledTimes(0);
+    expect(dump[inboxOwnerPath(O1)]).toBeUndefined();
+    expect(dump[inboxOwnerPath(O2)]).toBeUndefined();
+    expect(result.reminders.owner).toBeUndefined();
+    expect(errorLogs(h.logs, "[accountDeletionAlert] deadline").length).toBe(0);
+    expect(errorLogs(h.logs, "[accountDeletionAlert] confirmation_overdue").length).toBe(0);
+    expectNoPiiInLogs(h.logs);
+  });
+
+  test("案例 6：isConfirmationOverdue 純函式邊界", () => {
+    const base = makeRecord({
+      state: "awaiting_confirmation",
+      requestedAt: NOW - 9 * DAY_MS,
+      summaryHash: null,
+      summaryIssuedAt: null,
+    });
+
+    ["cooling_off", "pending_duties", "executing", "manual_review", "completed", "withdrawn"]
+      .forEach((state) => {
+        expect(isConfirmationOverdue({ ...base, state }, NOW)).toBe(false);
+      });
+    expect(isConfirmationOverdue({ ...base, summaryIssuedAt: null }, NOW)).toBe(true);
+    expect(isConfirmationOverdue({
+      ...base,
+      summaryIssuedAt: NOW - 72 * HOUR_MS,
+    }, NOW)).toBe(true);
+    expect(isConfirmationOverdue({
+      ...base,
+      summaryIssuedAt: NOW - 72 * HOUR_MS + 1,
+    }, NOW)).toBe(false);
+  });
+
+  test("案例 7：logger 紀錄不含 UID、O1、O2", async () => {
+    const h = makeHarness({
+      data: {
+        [`accountDeletionRequests/${UID}`]: {
+          caseId: CASE_ID,
+          ...makeRecord({
+            state: "awaiting_confirmation",
+            requestedAt: NOW - 9 * DAY_MS,
+            summaryHash: null,
+            summaryIssuedAt: null,
+          }),
+        },
+      },
+    });
+    await h.run();
+    const text = JSON.stringify(h.logs);
+    expect(text).not.toContain(UID);
+    expect(text).not.toContain(O1);
+    expect(text).not.toContain(O2);
+    expectNoPiiInLogs(h.logs);
   });
 });

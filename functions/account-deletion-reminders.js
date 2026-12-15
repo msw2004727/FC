@@ -7,7 +7,7 @@
 
 const { buildInboxMessageDoc } = require("./inbox-message-doc");
 const { formatTaipeiDateTime, taipeiDayKey } = require("./notification-fields");
-const { getDeadlines, DAY_MS } = require("./account-deletion-state");
+const { getDeadlines, DAY_MS, HOUR_MS, CONFIRMATION_VALID_HOURS } = require("./account-deletion-state");
 const { CASE_ID_RE } = require("./account-deletion-config");
 
 const DUTY_FINAL_NOTICE_LEAD_MS = 3 * DAY_MS;
@@ -27,6 +27,7 @@ const OPEN_STATES = Object.freeze([
 ]);
 const ALERT_LOG_MESSAGES = Object.freeze({
   deadline: "[accountDeletionAlert] deadline",
+  confirmation_overdue: "[accountDeletionAlert] confirmation_overdue",
 });
 const OWNER_REMINDER_COPY = Object.freeze({
   title: "刪除帳號申請提醒",
@@ -115,7 +116,13 @@ function ownerStateLabel(record) {
   return "未知";
 }
 
-// 依序 push 各類告警（下一卡再加別種）
+function isConfirmationOverdue(record, nowMs) {
+  if (!record || record.state !== "awaiting_confirmation") return false;
+  if (record.summaryIssuedAt === null) return true;
+  return nowMs >= record.summaryIssuedAt + CONFIRMATION_VALID_HOURS * HOUR_MS;
+}
+
+// 依序 push 各類告警；deadline 固定在 confirmation_overdue 之前
 function planOwnerAlertKinds(data, record, nowMs) {
   const kinds = [];
   if (!data || typeof data.caseId !== "string" || !CASE_ID_RE.test(data.caseId)) {
@@ -126,6 +133,9 @@ function planOwnerAlertKinds(data, record, nowMs) {
   const dayN = computeDayN(record.requestedAt, nowMs);
   if (dayN !== null && dayN >= DEADLINE_ALERT_FROM_DAY) {
     kinds.push("deadline");
+  }
+  if (isConfirmationOverdue(record, nowMs)) {
+    kinds.push("confirmation_overdue");
   }
   return kinds;
 }
@@ -221,6 +231,7 @@ module.exports = {
   computeDayN,
   ownerStateLabel,
   planOwnerAlertKinds,
+  isConfirmationOverdue,
   ownerReminderKey,
   isOwnerAlertDue,
   buildOwnerReminder,
