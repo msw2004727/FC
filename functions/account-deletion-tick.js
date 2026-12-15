@@ -45,6 +45,12 @@ function loadModules() {
     collectDeletionSnapshot: snapshot.collectDeletionSnapshot,
     buildSelfNotice: reminders.buildSelfNotice,
     isDutyFinalNoticeDue: reminders.isDutyFinalNoticeDue,
+    isOwnerAlertDue: reminders.isOwnerAlertDue,
+    planOwnerAlertKinds: reminders.planOwnerAlertKinds,
+    ownerReminderKey: reminders.ownerReminderKey,
+    buildOwnerReminder: reminders.buildOwnerReminder,
+    readOwnerUids: reminders.readOwnerUids,
+    ALERT_LOG_MESSAGES: reminders.ALERT_LOG_MESSAGES,
   };
   return lazyModules;
 }
@@ -58,6 +64,8 @@ function createAccountDeletionTickHandler(deps = {}) {
   const logger = deps.logger;
   const now = deps.now;
   const FieldValue = deps.FieldValue || null;
+  // 賽事庫 asia-main（選填）；站長提醒信只在同時注入 FieldValue 與 cpDb 時寄，接線卡要注入
+  const cpDb = deps.cpDb || null;
   const loadTable = typeof deps.loadTable === "function"
     ? deps.loadTable
     : () => loadModules().loadLocationTable();
@@ -236,8 +244,12 @@ function createAccountDeletionTickHandler(deps = {}) {
       }
     }
 
-    // 第二輪：duty_final 提醒（只在有注入 FieldValue 時執行）
+    // 第二輪：duty_final 提醒與站長提醒（只在有注入 FieldValue 時執行）
     if (FieldValue !== null) {
+      // 站長白名單整輪只讀一次，第一次需要時 lazy 讀取
+      let ownerAllowlistResolved = false;
+      let ownerAllowlist = null;
+      let ownerUnavailableLogged = false;
       for (const doc of docs) {
         const data = typeof doc.data === "function" ? (doc.data() || {}) : {};
         const record = {};
@@ -245,43 +257,109 @@ function createAccountDeletionTickHandler(deps = {}) {
         if (mods.validateRecord(record) !== null) continue;
 
         const nowMs = Number(now());
-        if (!mods.isDutyFinalNoticeDue(data, record, nowMs)) continue;
+
+        // duty_final（不改既有行為；不成立時繼續往下處理站長提醒）
+        if (mods.isDutyFinalNoticeDue(data, record, nowMs)) {
+          try {
+            const sentResult = await db.runTransaction(async (tx) => {
+              const freshSnap = await tx.get(doc.ref);
+              if (!freshSnap || freshSnap.exists !== true) return { sent: false };
+              const freshData = freshSnap.data() || {};
+              if (freshData.caseId !== data.caseId) return { sent: false };
+              const freshRecord = {};
+              for (const key of mods.RECORD_KEYS) freshRecord[key] = freshData[key];
+              if (!mods.isDutyFinalNoticeDue(freshData, freshRecord, nowMs)) {
+                return { sent: false };
+              }
+              const notice = mods.buildSelfNotice({
+                kind: "duty_final",
+                caseId: freshData.caseId,
+                nowMs,
+                FieldValue,
+              });
+              tx.set(
+                db.collection("users").doc(doc.id).collection("inbox").doc(notice.inboxId),
+                notice.doc
+              );
+              tx.update(doc.ref, {
+                dutyFinalNoticeCaseId: freshData.caseId,
+                dutyFinalNoticeAt: nowMs,
+              });
+              return { sent: true };
+            });
+            if (sentResult && sentResult.sent === true) {
+              reminders.duty_final = (reminders.duty_final || 0) + 1;
+            }
+          } catch (error) {
+            reminders.failed = (reminders.failed || 0) + 1;
+            logger.error("[accountDeletionTick] reminder failed", {
+              caseId: data.caseId !== undefined ? data.caseId : null,
+              kind: "duty_final",
+              code: error && error.code !== undefined ? error.code : null,
+            });
+          }
+        }
+
+        // 站長提醒：只有 FieldValue 與 cpDb 都注入時才處理
+        if (cpDb === null) continue;
+        if (!mods.isOwnerAlertDue(data, record, nowMs)) continue;
+
+        if (!ownerAllowlistResolved) {
+          ownerAllowlist = await mods.readOwnerUids(cpDb);
+          ownerAllowlistResolved = true;
+        }
+        if (ownerAllowlist === null) {
+          if (!ownerUnavailableLogged) {
+            ownerUnavailableLogged = true;
+            logger.error("[accountDeletionTick] owner allowlist unavailable");
+          }
+          reminders.owner_skipped = (reminders.owner_skipped || 0) + 1;
+          continue;
+        }
 
         try {
           const sentResult = await db.runTransaction(async (tx) => {
             const freshSnap = await tx.get(doc.ref);
-            if (!freshSnap || freshSnap.exists !== true) return { sent: false };
+            if (!freshSnap || freshSnap.exists !== true) return { kinds: [] };
             const freshData = freshSnap.data() || {};
-            if (freshData.caseId !== data.caseId) return { sent: false };
+            if (freshData.caseId !== data.caseId) return { kinds: [] };
             const freshRecord = {};
             for (const key of mods.RECORD_KEYS) freshRecord[key] = freshData[key];
-            if (!mods.isDutyFinalNoticeDue(freshData, freshRecord, nowMs)) {
-              return { sent: false };
+            if (mods.validateRecord(freshRecord) !== null) return { kinds: [] };
+            const kinds = mods.planOwnerAlertKinds(freshData, freshRecord, nowMs);
+            if (kinds.length === 0) return { kinds: [] };
+            if (freshData.ownerReminderKey === mods.ownerReminderKey(freshData.caseId, nowMs)) {
+              return { kinds: [] };
             }
-            const notice = mods.buildSelfNotice({
-              kind: "duty_final",
+            const reminder = mods.buildOwnerReminder({
               caseId: freshData.caseId,
+              record: freshRecord,
               nowMs,
               FieldValue,
             });
-            tx.set(
-              db.collection("users").doc(doc.id).collection("inbox").doc(notice.inboxId),
-              notice.doc
-            );
+            for (const ownerUid of ownerAllowlist) {
+              tx.set(
+                db.collection("users").doc(ownerUid).collection("inbox").doc(reminder.inboxId),
+                reminder.doc
+              );
+            }
             tx.update(doc.ref, {
-              dutyFinalNoticeCaseId: freshData.caseId,
-              dutyFinalNoticeAt: nowMs,
+              ownerReminderKey: mods.ownerReminderKey(freshData.caseId, nowMs),
+              ownerReminderAt: nowMs,
             });
-            return { sent: true };
+            return { kinds };
           });
-          if (sentResult && sentResult.sent === true) {
-            reminders.duty_final = (reminders.duty_final || 0) + 1;
+          if (sentResult && Array.isArray(sentResult.kinds) && sentResult.kinds.length > 0) {
+            for (const kind of sentResult.kinds) {
+              logger.error(mods.ALERT_LOG_MESSAGES[kind], { caseId: data.caseId });
+            }
+            reminders.owner = (reminders.owner || 0) + 1;
           }
         } catch (error) {
           reminders.failed = (reminders.failed || 0) + 1;
           logger.error("[accountDeletionTick] reminder failed", {
             caseId: data.caseId !== undefined ? data.caseId : null,
-            kind: "duty_final",
+            kind: "owner",
             code: error && error.code !== undefined ? error.code : null,
           });
         }

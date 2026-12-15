@@ -6,11 +6,32 @@
  */
 
 const { buildInboxMessageDoc } = require("./inbox-message-doc");
-const { formatTaipeiDateTime } = require("./notification-fields");
+const { formatTaipeiDateTime, taipeiDayKey } = require("./notification-fields");
 const { getDeadlines, DAY_MS } = require("./account-deletion-state");
 const { CASE_ID_RE } = require("./account-deletion-config");
 
 const DUTY_FINAL_NOTICE_LEAD_MS = 3 * DAY_MS;
+
+// 賽事庫 asia-main，與 account-deletion-admin.js 確認／續跑核對的白名單同一份，§3.1804 不另立名單
+const OWNER_ALLOWLIST_COLLECTION = "cpOwnerConfig";
+const OWNER_ALLOWLIST_DOC = "removal";
+const OWNER_REMINDER_MAX_RECIPIENTS = 10;
+// §3.1788 第 8 點 (c)：第 25 天起每天告警
+const DEADLINE_ALERT_FROM_DAY = 25;
+const OPEN_STATES = Object.freeze([
+  "cooling_off",
+  "pending_duties",
+  "awaiting_confirmation",
+  "executing",
+  "manual_review",
+]);
+const ALERT_LOG_MESSAGES = Object.freeze({
+  deadline: "[accountDeletionAlert] deadline",
+});
+const OWNER_REMINDER_COPY = Object.freeze({
+  title: "刪除帳號申請提醒",
+  body: "案號 {caseId}，第 {dayN} 天，狀態：{state}。請到後台「刪除帳號申請」處理。",
+});
 
 const SELF_NOTICES = Object.freeze({
   duty_manual: Object.freeze({
@@ -73,9 +94,135 @@ function isDutyFinalNoticeDue(data, record, nowMs) {
   return true;
 }
 
+// 送出當天為第 1 天，與後台清單 dayN 同算法
+function computeDayN(requestedAt, nowMs) {
+  if (!Number.isSafeInteger(requestedAt) || requestedAt < 0) return null;
+  if (!Number.isSafeInteger(nowMs) || nowMs < 0) return null;
+  if (nowMs < requestedAt) return null;
+  return Math.floor((nowMs - requestedAt) / DAY_MS) + 1;
+}
+
+function ownerStateLabel(record) {
+  if (!record) return "未知";
+  if (record.state === "cooling_off") return "冷靜期";
+  if (record.state === "pending_duties") return "待處理職務";
+  if (record.state === "awaiting_confirmation") return "待站長確認";
+  if (record.state === "executing") return "執行中";
+  if (record.state === "manual_review") {
+    if (record.manualFrom === "pending_duties") return "需人工（職務逾期）";
+    if (record.manualFrom === "executing") return "需人工（執行中斷）";
+  }
+  return "未知";
+}
+
+// 依序 push 各類告警（下一卡再加別種）
+function planOwnerAlertKinds(data, record, nowMs) {
+  const kinds = [];
+  if (!data || typeof data.caseId !== "string" || !CASE_ID_RE.test(data.caseId)) {
+    return kinds;
+  }
+  if (!record || OPEN_STATES.indexOf(record.state) === -1) return kinds;
+  if (getDeadlines(record) === null) return kinds;
+  const dayN = computeDayN(record.requestedAt, nowMs);
+  if (dayN !== null && dayN >= DEADLINE_ALERT_FROM_DAY) {
+    kinds.push("deadline");
+  }
+  return kinds;
+}
+
+function ownerReminderKey(caseId, nowMs) {
+  return `${caseId}_${taipeiDayKey(nowMs)}`;
+}
+
+function isOwnerAlertDue(data, record, nowMs) {
+  const kinds = planOwnerAlertKinds(data, record, nowMs);
+  if (kinds.length === 0) return false;
+  return data.ownerReminderKey !== ownerReminderKey(data.caseId, nowMs);
+}
+
+function buildOwnerReminder({ caseId, record, nowMs, FieldValue }) {
+  if (typeof caseId !== "string" || !CASE_ID_RE.test(caseId)) {
+    throw new TypeError("buildOwnerReminder: invalid caseId");
+  }
+  if (!Number.isSafeInteger(nowMs) || nowMs < 0) {
+    throw new TypeError("buildOwnerReminder: invalid nowMs");
+  }
+  if (!FieldValue || typeof FieldValue.serverTimestamp !== "function") {
+    throw new TypeError("buildOwnerReminder: missing FieldValue.serverTimestamp");
+  }
+  if (!record || typeof record !== "object") {
+    throw new TypeError("buildOwnerReminder: invalid record");
+  }
+  const dayN = computeDayN(record.requestedAt, nowMs);
+  if (dayN === null) {
+    throw new TypeError("buildOwnerReminder: invalid dayN");
+  }
+  const inboxId = `acctdel_${caseId}_owner_${taipeiDayKey(nowMs)}`;
+  const stateLabel = ownerStateLabel(record);
+  // 每信只帶案號、第幾天、狀態；不得含被刪者 uid 或名字
+  const title = OWNER_REMINDER_COPY.title;
+  const body = OWNER_REMINDER_COPY.body
+    .replace("{caseId}", caseId)
+    .replace("{dayN}", String(dayN))
+    .replace("{state}", stateLabel);
+  const doc = buildInboxMessageDoc({
+    id: inboxId,
+    title,
+    body,
+    type: "system",
+    typeName: "系統",
+    time: formatTaipeiDateTime(nowMs),
+    senderName: "系統",
+    fromUid: "system",
+    actionStatus: null,
+    meta: { caseId },
+  }, { createdAt: FieldValue.serverTimestamp() });
+  return { inboxId, doc };
+}
+
+async function readOwnerUids(cpDb) {
+  try {
+    const snap = await cpDb.collection(OWNER_ALLOWLIST_COLLECTION)
+      .doc(OWNER_ALLOWLIST_DOC)
+      .get();
+    if (!snap || snap.exists !== true) return null;
+    const data = snap.data() || {};
+    if (!Array.isArray(data.uids)) return null;
+    const seen = new Set();
+    const result = [];
+    for (const raw of data.uids) {
+      if (typeof raw !== "string") continue;
+      if (raw.length < 1 || raw.length > 128) continue;
+      if (raw.indexOf("/") !== -1) continue;
+      if (seen.has(raw)) continue;
+      seen.add(raw);
+      result.push(raw);
+      if (result.length >= OWNER_REMINDER_MAX_RECIPIENTS) break;
+    }
+    if (result.length === 0) return null;
+    return result;
+  } catch (error) {
+    return null;
+  }
+}
+
 module.exports = {
   DUTY_FINAL_NOTICE_LEAD_MS,
   SELF_NOTICES,
   buildSelfNotice,
   isDutyFinalNoticeDue,
+  OWNER_ALLOWLIST_COLLECTION,
+  OWNER_ALLOWLIST_DOC,
+  OWNER_REMINDER_MAX_RECIPIENTS,
+  DEADLINE_ALERT_FROM_DAY,
+  OPEN_STATES,
+  ALERT_LOG_MESSAGES,
+  OWNER_REMINDER_COPY,
+  computeDayN,
+  ownerStateLabel,
+  planOwnerAlertKinds,
+  ownerReminderKey,
+  isOwnerAlertDue,
+  buildOwnerReminder,
+  readOwnerUids,
 };
