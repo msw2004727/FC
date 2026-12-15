@@ -2091,7 +2091,8 @@ describe('QA 測試模式', () => {
       const hash = crypto.createHash('sha256').update(block, 'utf8').digest('hex');
 
       // 刻意修改 LINE 登入時才更新此雜湊。（2026-11-27 賽事名單原始暱稱：簽 token 後存 LINE 暱稱，顧問 §3.903）
-      expect(hash).toBe('711c7fe4fcf47cac959263a548d1a3d423eb9359b7da2ddfe5cae162cbb710e5');
+      // 2026-12-14 刪除帳號 W4：ensureAuthUser 後加帳號停用即拒絕（ACCOUNT_DELETION_IN_PROGRESS）。
+      expect(hash).toBe('478ca154a43f11be6479ee12614a3d14bce34ce0197a948fc648b8138b814650');
       expect(block).toContain('authAdmin.createCustomToken(lineUserId)');
       expect(block).not.toMatch(/\bqa[A-Za-z]*\b/);
     });

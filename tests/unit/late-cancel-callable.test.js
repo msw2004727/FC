@@ -804,7 +804,8 @@ describe("source contract", () => {
   });
 
   test("cancelRegistration 區段含必要接線", () => {
-    const start = indexSource.indexOf("exports.cancelRegistration = onCall(");
+    // 3a W5：交易本體抽到 runCancelRegistrationCore，區段改從核心起算（取代 exports.cancelRegistration 錨點）
+    const start = indexSource.indexOf("async function runCancelRegistrationCore(");
     const next = indexSource.indexOf("\nexports.", start + 1);
     const section = indexSource.slice(start, next === -1 ? undefined : next);
     expect(section).toContain("lateCancel.evaluateLateCancel(");
@@ -820,7 +821,8 @@ describe("source contract", () => {
     // 本次 diff 只新增 lateCancel.evaluateLateCancel 的判定段（純函式，無 DB 讀），
     // 故新增行不代表任何 .get／.getAll。以 source contract 直接斷言：
     // 從 evaluateLateCancel 呼叫到 regUpdate.lateCancel = true 之間不得有讀取呼叫。
-    const start = indexSource.indexOf("exports.cancelRegistration = onCall(");
+    // 3a W5：交易本體抽到 runCancelRegistrationCore，區段改從核心起算（取代 exports.cancelRegistration 錨點）
+    const start = indexSource.indexOf("async function runCancelRegistrationCore(");
     const next = indexSource.indexOf("\nexports.", start + 1);
     const section = indexSource.slice(start, next === -1 ? undefined : next);
 

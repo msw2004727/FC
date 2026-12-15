@@ -1,0 +1,14 @@
+{
+  "storage": {
+    "rules": "storage.w12.rules"
+  },
+  "emulators": {
+    "firestore": { "host": "127.0.0.1", "port": 8297 },
+    "storage": { "host": "127.0.0.1", "port": 9297 },
+    "auth": { "host": "127.0.0.1", "port": 9497 },
+    "hub": { "host": "127.0.0.1", "port": 4497 },
+    "logging": { "host": "127.0.0.1", "port": 4597 },
+    "ui": { "enabled": false },
+    "singleProjectMode": true
+  }
+}

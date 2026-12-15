@@ -1,0 +1,634 @@
+"use strict";
+
+/**
+ * 刪除帳號本人 Callable（W3）。
+ * 冷啟動規則：模組頂層只 require crypto、account-deletion-config、notification-fields；
+ * 其他模組在第一次使用時才載入並快取。
+ */
+
+const crypto = require("crypto");
+const {
+  ACCOUNT_DELETION_REQUESTS,
+  CASE_ID_RE,
+  readAccountDeletionEnabled,
+} = require("./account-deletion-config");
+const { maskUid, taipeiDayKey, formatTaipeiDateTime } = require("./notification-fields");
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+const ACCOUNT_DELETION_SELF_OPTIONS = Object.freeze({
+  region: "asia-east1",
+  minInstances: 0,
+  maxInstances: 5,
+  timeoutSeconds: 30,
+  memory: "256MiB",
+});
+
+const SELF_ACTIONS = Object.freeze(["status", "submit", "withdraw", "listMyComments"]);
+const REAUTH_MAX_AGE_MS = 5 * 60 * 1000;
+const SUBMIT_LIMITS = Object.freeze({
+  minIntervalMs: 60000,
+  maxPer24h: 3,
+  dailyCap: 50,
+});
+const LINE_NOTICE_ENABLED = false;
+const NOTICE_VERSION_RE = /^v[0-9]{1,3}-[0-9]{8}$/;
+const CASE_ID_CHARSET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+
+const ERROR_CODES = Object.freeze({
+  UNAUTHENTICATED: "UNAUTHENTICATED",
+  UNKNOWN_ACTION: "UNKNOWN_ACTION",
+  ACCOUNT_NOT_ELIGIBLE: "ACCOUNT_NOT_ELIGIBLE",
+  DISABLED: "DISABLED",
+  INVALID_ARGUMENT: "INVALID_ARGUMENT",
+  REAUTH_REQUIRED: "REAUTH_REQUIRED",
+  RATE_LIMITED: "RATE_LIMITED",
+  DAILY_CAP: "DAILY_CAP",
+  SUBMIT_REJECTED: "SUBMIT_REJECTED",
+  RECORD_INVALID: "RECORD_INVALID",
+  ALREADY_PROCESSING: "ALREADY_PROCESSING",
+  WITHDRAW_REJECTED: "WITHDRAW_REJECTED",
+  INTERNAL_ERROR: "INTERNAL_ERROR",
+});
+
+const ACTIVE_STATES = Object.freeze([
+  "cooling_off",
+  "pending_duties",
+  "awaiting_confirmation",
+  "manual_review",
+  "executing",
+]);
+
+function sha256Hex(text) {
+  return crypto.createHash("sha256").update(text).digest("hex");
+}
+
+function publicStatusOf(record) {
+  if (record === null || record === undefined) return "none";
+  switch (record.state) {
+    case "cooling_off":
+      return "submitted";
+    case "pending_duties":
+      return "on_hold";
+    case "awaiting_confirmation":
+      return "reviewing";
+    case "manual_review":
+      if (record.manualFrom === "pending_duties") return "on_hold";
+      if (record.manualFrom === "executing") return "processing";
+      return "none";
+    case "executing":
+      return "processing";
+    case "withdrawn":
+      return "withdrawn";
+    case "completed":
+      return "none";
+    default:
+      return "none";
+  }
+}
+
+function canWithdraw(record) {
+  if (record === null || record === undefined) return false;
+  if (record.state === "cooling_off"
+    || record.state === "pending_duties"
+    || record.state === "awaiting_confirmation") {
+    return true;
+  }
+  return record.state === "manual_review" && record.manualFrom === "pending_duties";
+}
+
+function generateCaseId({ nowMs, randomInt }) {
+  const mmdd = taipeiDayKey(nowMs).slice(4);
+  let suffix = "";
+  for (let i = 0; i < 4; i += 1) {
+    const index = randomInt(0, CASE_ID_CHARSET.length);
+    suffix += CASE_ID_CHARSET.charAt(index);
+  }
+  return `DR-${mmdd}-${suffix}`;
+}
+
+function evaluateSubmitRate({ stamps, nowMs }) {
+  const dayAgo = nowMs - DAY_MS;
+  const list = Array.isArray(stamps) ? stamps : [];
+  const recent = list
+    .filter((stamp) => Number.isSafeInteger(stamp) && stamp > dayAgo && stamp <= nowMs)
+    .sort((left, right) => left - right);
+  if (recent.length > 0) {
+    const last = recent[recent.length - 1];
+    if (nowMs - last < SUBMIT_LIMITS.minIntervalMs) {
+      return { ok: false, code: "RATE_LIMITED" };
+    }
+  }
+  if (recent.length >= SUBMIT_LIMITS.maxPer24h) {
+    return { ok: false, code: "RATE_LIMITED" };
+  }
+  return { ok: true, recent };
+}
+
+function pickRecord(data, recordKeys) {
+  const record = {};
+  for (const key of recordKeys) record[key] = data ? data[key] : undefined;
+  return record;
+}
+
+function caseView(record, data) {
+  if (record === null || record === undefined
+    || record.state === "completed" || record.state === "withdrawn") {
+    const withdrawn = Boolean(record && record.state === "withdrawn");
+    return {
+      caseId: withdrawn && data ? (data.caseId !== undefined ? data.caseId : null) : null,
+      status: withdrawn ? "withdrawn" : "none",
+      canWithdraw: false,
+      submittedAt: null,
+      withdrawableUntil: null,
+      dueAt: null,
+      holdReason: null,
+    };
+  }
+  const status = publicStatusOf(record);
+  let holdReason = null;
+  if (status === "on_hold") {
+    holdReason = record.state === "pending_duties" ? "duties_outstanding" : "manual_review";
+  }
+  return {
+    caseId: data && data.caseId !== undefined ? data.caseId : null,
+    status,
+    canWithdraw: canWithdraw(record),
+    submittedAt: record.requestedAt,
+    withdrawableUntil: record.requestedAt + 7 * DAY_MS,
+    dueAt: record.requestedAt + 30 * DAY_MS,
+    holdReason,
+  };
+}
+
+function isAlreadyExists(error) {
+  return Boolean(error)
+    && (error.code === 6
+      || error.code === "already-exists"
+      || /ALREADY_EXISTS/.test(String(error.message)));
+}
+
+async function batchDelete(db, refs) {
+  if (!Array.isArray(refs) || refs.length === 0) return;
+  for (let i = 0; i < refs.length; i += 400) {
+    const chunk = refs.slice(i, i + 400);
+    if (chunk.length === 0) continue;
+    if (typeof db.batch === "function") {
+      const batch = db.batch();
+      for (const ref of chunk) batch.delete(ref);
+      await batch.commit();
+    } else {
+      for (const ref of chunk) await ref.delete();
+    }
+  }
+}
+
+let lazyModules = null;
+
+function loadModules() {
+  if (lazyModules !== null) return lazyModules;
+  const state = require("./account-deletion-state");
+  const plan = require("./account-deletion-plan");
+  const locations = require("./account-deletion-locations");
+  const inbox = require("./inbox-message-doc");
+  const push = require("./web-push-config");
+  lazyModules = {
+    RECORD_KEYS: state.RECORD_KEYS,
+    validateRecord: state.validateRecord,
+    transition: state.transition,
+    computeSeedCommitment: plan.computeSeedCommitment,
+    isExcludedUid: locations.isExcludedUid,
+    loadLocationTable: locations.loadLocationTable,
+    buildInboxMessageDoc: inbox.buildInboxMessageDoc,
+    WEB_PUSH_COLLECTIONS: push.WEB_PUSH_COLLECTIONS,
+  };
+  return lazyModules;
+}
+
+const REQUIRED_DEPS = Object.freeze([
+  "db",
+  "FieldValue",
+  "FieldPath",
+  "HttpsError",
+  "logger",
+  "now",
+  "randomBytes",
+  "randomInt",
+]);
+
+function createAccountDeletionSelfHandler(deps = {}) {
+  for (const key of REQUIRED_DEPS) {
+    if (!deps[key]) throw new TypeError(`createAccountDeletionSelfHandler: missing ${key}`);
+  }
+  const db = deps.db;
+  const FieldValue = deps.FieldValue;
+  const HttpsError = deps.HttpsError;
+  const logger = deps.logger;
+  const now = deps.now;
+  const randomBytes = deps.randomBytes;
+  const randomInt = deps.randomInt;
+  const hashFn = typeof deps.hashFn === "function" ? deps.hashFn : sha256Hex;
+  const loadTable = typeof deps.loadTable === "function"
+    ? deps.loadTable
+    : () => loadModules().loadLocationTable();
+
+  function httpsError(kind, code) {
+    return new HttpsError(kind, code, { code });
+  }
+
+  function warnSideEffect(message, uid, caseId, error) {
+    logger.warn(message, {
+      uid: maskUid(uid),
+      caseId: caseId !== undefined ? caseId : null,
+      code: error && error.code !== undefined ? error.code : null,
+    });
+  }
+
+  async function writeInbox(uid, caseId, suffix, title, body, nowMs, mods) {
+    const messageId = `acctdel_${caseId}_${suffix}`;
+    const inboxRef = db.collection("users").doc(uid).collection("inbox").doc(messageId);
+    const doc = mods.buildInboxMessageDoc({
+      id: messageId,
+      title,
+      body,
+      type: "system",
+      typeName: "系統",
+      time: formatTaipeiDateTime(nowMs),
+      senderName: "系統",
+      fromUid: "system",
+      actionStatus: null,
+      meta: { caseId },
+    }, { createdAt: FieldValue.serverTimestamp() });
+    try {
+      await inboxRef.create(doc);
+    } catch (error) {
+      if (!isAlreadyExists(error)) throw error;
+    }
+  }
+
+  async function handleSubmit(request, uid, data, mods, nowMs) {
+    if (data.confirm !== true) {
+      throw httpsError("invalid-argument", ERROR_CODES.INVALID_ARGUMENT);
+    }
+    if (typeof data.noticeVersion !== "string" || !NOTICE_VERSION_RE.test(data.noticeVersion)) {
+      throw httpsError("invalid-argument", ERROR_CODES.INVALID_ARGUMENT);
+    }
+
+    const authTime = request.auth && request.auth.token ? request.auth.token.auth_time : undefined;
+    if (typeof authTime !== "number" || !Number.isFinite(authTime)) {
+      throw httpsError("failed-precondition", ERROR_CODES.REAUTH_REQUIRED);
+    }
+    const authMs = authTime * 1000;
+    if (nowMs - authMs > REAUTH_MAX_AGE_MS || authMs > nowMs + 60000) {
+      throw httpsError("failed-precondition", ERROR_CODES.REAUTH_REQUIRED);
+    }
+
+    const reqRef = db.collection(ACCOUNT_DELETION_REQUESTS).doc(uid);
+    const dayKey = taipeiDayKey(nowMs);
+    const dailyRef = db.collection("accountDeletionLimits").doc(`daily-${dayKey}`);
+
+    let outcome;
+    try {
+      outcome = await db.runTransaction(async (tx) => {
+        const reqSnap = await tx.get(reqRef);
+        const dailySnap = await tx.get(dailyRef);
+
+        let existingData = null;
+        let record = null;
+        if (reqSnap && reqSnap.exists === true) {
+          existingData = reqSnap.data() || {};
+          record = pickRecord(existingData, mods.RECORD_KEYS);
+          if (mods.validateRecord(record) !== null) {
+            return { reject: "RECORD_INVALID" };
+          }
+        }
+
+        if (record !== null && ACTIVE_STATES.includes(record.state)) {
+          return {
+            created: false,
+            case: caseView(record, existingData),
+            caseId: existingData && existingData.caseId !== undefined ? existingData.caseId : null,
+          };
+        }
+
+        const stamps = existingData && Array.isArray(existingData.submitStamps)
+          ? existingData.submitStamps
+          : [];
+        const rate = evaluateSubmitRate({ stamps, nowMs });
+        if (!rate.ok) return { reject: rate.code };
+
+        const dailyCount = dailySnap && dailySnap.exists === true
+          ? Number((dailySnap.data() || {}).count || 0)
+          : 0;
+        if (Number.isFinite(dailyCount) && dailyCount >= SUBMIT_LIMITS.dailyCap) {
+          return { reject: "DAILY_CAP" };
+        }
+
+        const tr = mods.transition({ record, event: { type: "submit" }, nowMs });
+        if (tr.ok !== true) return { reject: "SUBMIT_REJECTED" };
+
+        const caseId = generateCaseId({ nowMs, randomInt });
+        if (!CASE_ID_RE.test(caseId)) return { reject: "RECORD_INVALID" };
+
+        const seed = randomBytes(32).toString("hex");
+        const seedCommitment = mods.computeSeedCommitment({ seed, hashFn });
+        const newRecord = tr.record;
+        const newData = {
+          state: newRecord.state,
+          requestedAt: newRecord.requestedAt,
+          summaryHash: newRecord.summaryHash,
+          summaryIssuedAt: newRecord.summaryIssuedAt,
+          executionStartedAt: newRecord.executionStartedAt,
+          manualFrom: newRecord.manualFrom,
+          withdrawnBy: newRecord.withdrawnBy,
+          completedAt: newRecord.completedAt,
+          caseId,
+          seed,
+          seedCommitment,
+          noticeVersion: data.noticeVersion,
+          source: "fcb",
+          submitStamps: [...rate.recent, nowMs],
+          schemaVersion: 1,
+        };
+        tx.set(reqRef, newData);
+        tx.set(dailyRef, { count: FieldValue.increment(1) }, { merge: true });
+        return { created: true, case: caseView(newRecord, newData), caseId };
+      });
+    } catch (error) {
+      if (error instanceof HttpsError) throw error;
+      logger.error("[accountDeletionSelf] submit transaction failed", {
+        uid: maskUid(uid),
+        code: error && error.code !== undefined ? error.code : null,
+      });
+      throw httpsError("internal", ERROR_CODES.INTERNAL_ERROR);
+    }
+
+    if (outcome && outcome.reject) {
+      if (outcome.reject === "RATE_LIMITED") {
+        throw httpsError("resource-exhausted", ERROR_CODES.RATE_LIMITED);
+      }
+      if (outcome.reject === "DAILY_CAP") {
+        throw httpsError("resource-exhausted", ERROR_CODES.DAILY_CAP);
+      }
+      if (outcome.reject === "SUBMIT_REJECTED") {
+        throw httpsError("failed-precondition", ERROR_CODES.SUBMIT_REJECTED);
+      }
+      throw httpsError("internal", ERROR_CODES.RECORD_INVALID);
+    }
+
+    const caseId = outcome.caseId;
+    if (outcome.created === true) {
+      try {
+        const userRef = db.collection("users").doc(uid);
+        const userSnap = await userRef.get();
+        if (userSnap && userSnap.exists === true) {
+          await userRef.update({ accountDeletionPending: true });
+        }
+      } catch (error) {
+        warnSideEffect("[accountDeletionSelf] user flag failed", uid, caseId, error);
+      }
+
+      try {
+        const snap = await db.collection(mods.WEB_PUSH_COLLECTIONS.subscriptions)
+          .where("uid", "==", uid)
+          .get();
+        const refs = snap && Array.isArray(snap.docs) ? snap.docs.map((doc) => doc.ref) : [];
+        await batchDelete(db, refs);
+      } catch (error) {
+        warnSideEffect("[accountDeletionSelf] web push delete failed", uid, caseId, error);
+      }
+
+      try {
+        const snap = await db.collection("linePushQueue")
+          .where("uid", "==", uid)
+          .where("status", "==", "pending")
+          .get();
+        const refs = snap && Array.isArray(snap.docs) ? snap.docs.map((doc) => doc.ref) : [];
+        await batchDelete(db, refs);
+      } catch (error) {
+        warnSideEffect("[accountDeletionSelf] line queue delete failed", uid, caseId, error);
+      }
+
+      try {
+        const body = `案號 ${caseId}。7 天冷靜期內與站方開始處理前都可以撤回；`
+          + "30 天內完成並通知。如果不是你本人送出，請立即撤回。";
+        await writeInbox(uid, caseId, "submitted", "已收到刪除帳號申請", body, nowMs, mods);
+      } catch (error) {
+        warnSideEffect("[accountDeletionSelf] inbox write failed", uid, caseId, error);
+      }
+    }
+
+    logger.info("[accountDeletionSelf] submit", {
+      uid: maskUid(uid),
+      caseId,
+      created: outcome.created,
+    });
+    return { created: outcome.created, case: outcome.case };
+  }
+
+  async function handleWithdraw(uid, nowMs, mods) {
+    const reqRef = db.collection(ACCOUNT_DELETION_REQUESTS).doc(uid);
+    let outcome;
+    try {
+      outcome = await db.runTransaction(async (tx) => {
+        const snap = await tx.get(reqRef);
+        if (!snap || snap.exists !== true) {
+          return { withdrawn: false, case: caseView(null, null) };
+        }
+        const docData = snap.data() || {};
+        const record = pickRecord(docData, mods.RECORD_KEYS);
+        if (mods.validateRecord(record) !== null) return { reject: "RECORD_INVALID" };
+        if (record.state === "withdrawn" || record.state === "completed") {
+          return { withdrawn: false, case: caseView(record, docData) };
+        }
+        const tr = mods.transition({ record, event: { type: "withdraw" }, nowMs });
+        if (tr.ok !== true) {
+          const processing = record.state === "executing"
+            || (record.state === "manual_review" && record.manualFrom === "executing");
+          return { reject: processing ? "ALREADY_PROCESSING" : "WITHDRAW_REJECTED" };
+        }
+        const updates = {};
+        for (const key of mods.RECORD_KEYS) updates[key] = tr.record[key];
+        tx.update(reqRef, updates);
+        return {
+          withdrawn: true,
+          case: caseView(tr.record, docData),
+          caseId: docData && docData.caseId !== undefined ? docData.caseId : null,
+        };
+      });
+    } catch (error) {
+      if (error instanceof HttpsError) throw error;
+      logger.error("[accountDeletionSelf] withdraw transaction failed", {
+        uid: maskUid(uid),
+        code: error && error.code !== undefined ? error.code : null,
+      });
+      throw httpsError("internal", ERROR_CODES.INTERNAL_ERROR);
+    }
+
+    if (outcome && outcome.reject) {
+      if (outcome.reject === "ALREADY_PROCESSING") {
+        throw httpsError("failed-precondition", ERROR_CODES.ALREADY_PROCESSING);
+      }
+      if (outcome.reject === "WITHDRAW_REJECTED") {
+        throw httpsError("failed-precondition", ERROR_CODES.WITHDRAW_REJECTED);
+      }
+      throw httpsError("internal", ERROR_CODES.RECORD_INVALID);
+    }
+
+    if (outcome.withdrawn === true) {
+      const caseId = outcome.caseId;
+      try {
+        const userRef = db.collection("users").doc(uid);
+        const userSnap = await userRef.get();
+        if (userSnap && userSnap.exists === true) {
+          await userRef.update({ accountDeletionPending: FieldValue.delete() });
+        }
+      } catch (error) {
+        warnSideEffect("[accountDeletionSelf] user flag clear failed", uid, caseId, error);
+      }
+
+      try {
+        const body = `案號 ${caseId} 已撤回，帳號照常使用。網頁推播需要在裝置上重新開啟。`;
+        await writeInbox(uid, caseId, "withdrawn", "已撤回刪除帳號申請", body, nowMs, mods);
+      } catch (error) {
+        warnSideEffect("[accountDeletionSelf] withdraw inbox write failed", uid, caseId, error);
+      }
+    }
+
+    return { withdrawn: outcome.withdrawn, case: outcome.case };
+  }
+
+  function parseMyCommentItem(doc, kind) {
+    const refPath = doc && doc.ref && typeof doc.ref.path === "string" ? doc.ref.path : "";
+    const segments = refPath.split("/");
+    if (kind === "comment") {
+      if (segments.length !== 4 || segments[0] !== "events" || segments[2] !== "comments") return null;
+    } else {
+      if (segments.length !== 6 || segments[0] !== "events" || segments[2] !== "comments"
+        || segments[4] !== "replies") {
+        return null;
+      }
+    }
+    const data = typeof doc.data === "function" ? (doc.data() || {}) : {};
+    const body = typeof data.body === "string" ? data.body.trim() : "";
+    const snippet = Array.from(body).slice(0, 80).join("");
+    let createdAtMs = null;
+    const createdAt = data.createdAt;
+    if (createdAt && typeof createdAt.toMillis === "function") {
+      createdAtMs = createdAt.toMillis();
+    } else if (typeof createdAt === "number") {
+      createdAtMs = createdAt;
+    }
+    return {
+      kind,
+      eventId: segments[1],
+      commentId: segments[3],
+      replyId: kind === "reply" ? segments[5] : null,
+      snippet,
+      deleted: data.deleted === true,
+      createdAtMs,
+    };
+  }
+
+  function compareItems(left, right) {
+    if (left.createdAtMs === null && right.createdAtMs === null) return 0;
+    if (left.createdAtMs === null) return 1;
+    if (right.createdAtMs === null) return -1;
+    return right.createdAtMs - left.createdAtMs;
+  }
+
+  async function handleListMyComments(uid) {
+    const commentsSnap = await db.collectionGroup("comments")
+      .where("authorUid", "==", uid)
+      .limit(101)
+      .get();
+    const repliesSnap = await db.collectionGroup("replies")
+      .where("authorUid", "==", uid)
+      .limit(101)
+      .get();
+    const commentsDocs = commentsSnap && Array.isArray(commentsSnap.docs) ? commentsSnap.docs : [];
+    const repliesDocs = repliesSnap && Array.isArray(repliesSnap.docs) ? repliesSnap.docs : [];
+    const truncated = commentsDocs.length > 100 || repliesDocs.length > 100;
+    const items = [];
+    for (const doc of commentsDocs.slice(0, 100)) {
+      const item = parseMyCommentItem(doc, "comment");
+      if (item) items.push(item);
+    }
+    for (const doc of repliesDocs.slice(0, 100)) {
+      const item = parseMyCommentItem(doc, "reply");
+      if (item) items.push(item);
+    }
+    items.sort(compareItems);
+    return { items, truncated };
+  }
+
+  return async function handle(request) {
+    const rawUid = request && request.auth ? request.auth.uid : undefined;
+    const uid = typeof rawUid === "string" ? rawUid : "";
+    if (!uid) {
+      throw httpsError("unauthenticated", ERROR_CODES.UNAUTHENTICATED);
+    }
+
+    const data = request ? request.data : undefined;
+    if (data === null || typeof data !== "object" || Array.isArray(data)
+      || !SELF_ACTIONS.includes(data.action)) {
+      throw httpsError("invalid-argument", ERROR_CODES.UNKNOWN_ACTION);
+    }
+
+    const mods = loadModules();
+    const table = loadTable();
+    if (mods.isExcludedUid(uid, table)) {
+      throw httpsError("permission-denied", ERROR_CODES.ACCOUNT_NOT_ELIGIBLE);
+    }
+
+    const action = data.action;
+    // 總開關只擋新申請與留言清單；查狀態與撤回永遠可用（關閉期間本人仍能撤回，設計書第四節）
+    if (action === "submit" || action === "listMyComments") {
+      const enabled = await readAccountDeletionEnabled(db);
+      if (enabled !== true) {
+        throw httpsError("unavailable", ERROR_CODES.DISABLED);
+      }
+    }
+
+    const nowMs = Number(now());
+    if (!Number.isFinite(nowMs)) {
+      throw httpsError("internal", ERROR_CODES.INTERNAL_ERROR);
+    }
+
+    if (action === "status") {
+      const snap = await db.collection(ACCOUNT_DELETION_REQUESTS).doc(uid).get();
+      if (!snap || snap.exists !== true) {
+        return caseView(null, null);
+      }
+      const docData = snap.data() || {};
+      const record = pickRecord(docData, mods.RECORD_KEYS);
+      if (mods.validateRecord(record) !== null) {
+        throw httpsError("internal", ERROR_CODES.RECORD_INVALID);
+      }
+      return caseView(record, docData);
+    }
+
+    if (action === "submit") {
+      return handleSubmit(request, uid, data, mods, nowMs);
+    }
+    if (action === "withdraw") {
+      return handleWithdraw(uid, nowMs, mods);
+    }
+    return handleListMyComments(uid);
+  };
+}
+
+module.exports = {
+  ACCOUNT_DELETION_SELF_OPTIONS,
+  SELF_ACTIONS,
+  REAUTH_MAX_AGE_MS,
+  SUBMIT_LIMITS,
+  LINE_NOTICE_ENABLED,
+  NOTICE_VERSION_RE,
+  CASE_ID_CHARSET,
+  ERROR_CODES,
+  publicStatusOf,
+  generateCaseId,
+  evaluateSubmitRate,
+  createAccountDeletionSelfHandler,
+};

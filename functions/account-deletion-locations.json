@@ -1,0 +1,5404 @@
+{
+  "version": "3a-loc-v5-20261215",
+  "schemaVersion": 1,
+  "notes": [
+    "刪除帳號資料位置表單一出處（3a 接線 W1）。每一列對應 buildDeletionPlan 的一個位置；rules 為對應的 Rules match（相對路徑，去掉根），Rules 外的伺服器集合為空陣列。",
+    "query 只給試算（account-deletion-snapshot.js）用：只做 count() 或依 uid 的小查詢，不讀內容原文。",
+    "賽事庫（db=cp）一律由 adminRemoveUserData 處理，主庫試算不計數（cp_delegated），T4 由 FC-B 合併既有賽事庫試算。",
+    "anonScope：event＝每人每場一個匿名值（T2，以 evt:<public eventId> 導出）；record＝每筆不同。",
+    "pending_decision＋unverified 的列在查證前會讓所有計畫不可執行（③B C2，fail-closed）。"
+  ],
+  "exclusions": {
+    "reservedUidPatterns": [
+      "^U0{28}009[0-9]$",
+      "^U0{28}[0-9]{4}$"
+    ],
+    "demoEventIdPrefix": "rv-demo-event-",
+    "note": "審查保留 uid（0090～0099，3b）與 QA 保留格式不在刪除範圍：試算與申請一律拒絕。示範活動 events/rv-demo-event-* 的主辦是保留 uid，一般使用者不能報名，不會出現在任何人的刪除範圍。"
+  },
+  "storageBuckets": [
+    "{project}.firebasestorage.app",
+    "{project}-asia-east1"
+  ],
+  "nonDataRulesMatches": [
+    {
+      "file": "main",
+      "match": "{path=**}/registrations/{regId}",
+      "kind": "collection_group_read",
+      "seeLocations": [
+        "main.registrations.active",
+        "main.registrations.closed"
+      ]
+    },
+    {
+      "file": "main",
+      "match": "{path=**}/attendanceRecords/{recId}",
+      "kind": "collection_group_read",
+      "seeLocations": [
+        "main.attendance-records"
+      ]
+    },
+    {
+      "file": "main",
+      "match": "{path=**}/activityRecords/{recId}",
+      "kind": "collection_group_read",
+      "seeLocations": [
+        "main.activity-records"
+      ]
+    },
+    {
+      "file": "main",
+      "match": "{path=**}/profilePrivate/{docId}",
+      "kind": "collection_group_read",
+      "seeLocations": [
+        "main.users.profile-private"
+      ]
+    },
+    {
+      "file": "main",
+      "match": "{collection}/{docId}",
+      "kind": "catch_all",
+      "seeLocations": []
+    }
+  ],
+  "entries": [
+    {
+      "id": "main.events.host-active",
+      "db": "main",
+      "path": "events/{eventId}（creatorUid＝本人、未結束）",
+      "action": "transfer_host_or_cancel",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "events/{eventId}"
+        }
+      ],
+      "query": {
+        "kind": "query",
+        "collection": "events",
+        "group": false,
+        "where": [
+          {
+            "field": "creatorUid",
+            "op": "==",
+            "value": "{uid}"
+          },
+          {
+            "field": "status",
+            "op": "in",
+            "value": [
+              "upcoming",
+              "open",
+              "full"
+            ]
+          }
+        ]
+      },
+      "note": "有委託人轉委託人，沒有才改 status=cancelled（不刪活動）；第十四節"
+    },
+    {
+      "id": "main.events.host-closed",
+      "db": "main",
+      "path": "events/{eventId}（creatorUid＝本人、ended／cancelled）",
+      "action": "deidentify_placeholder",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "events/{eventId}"
+        }
+      ],
+      "query": {
+        "kind": "query",
+        "collection": "events",
+        "group": false,
+        "where": [
+          {
+            "field": "creatorUid",
+            "op": "==",
+            "value": "{uid}"
+          },
+          {
+            "field": "status",
+            "op": "in",
+            "value": [
+              "ended",
+              "cancelled"
+            ]
+          }
+        ]
+      },
+      "anonScope": "event",
+      "note": "保留活動；creatorUid 換匿名值、主辦名與頭像清掉（5.5、T2 每人每場一值）"
+    },
+    {
+      "id": "main.events.owner-captain",
+      "db": "main",
+      "path": "events/{eventId}.ownerUid／captainUid",
+      "action": "deidentify_placeholder",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "events/{eventId}"
+        }
+      ],
+      "query": {
+        "kind": "query_sum",
+        "queries": [
+          {
+            "collection": "events",
+            "group": false,
+            "where": [
+              {
+                "field": "ownerUid",
+                "op": "==",
+                "value": "{uid}"
+              }
+            ]
+          },
+          {
+            "collection": "events",
+            "group": false,
+            "where": [
+              {
+                "field": "captainUid",
+                "op": "==",
+                "value": "{uid}"
+              }
+            ]
+          }
+        ]
+      },
+      "anonScope": "event",
+      "note": "多與 creatorUid 同一份，筆數為上限；執行時去重；未結束者隨轉委託或取消處理"
+    },
+    {
+      "id": "main.events.delegates",
+      "db": "main",
+      "path": "events/{eventId}.delegateUids／delegates",
+      "action": "remove_reference",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "events/{eventId}"
+        }
+      ],
+      "query": {
+        "kind": "query",
+        "collection": "events",
+        "group": false,
+        "where": [
+          {
+            "field": "delegateUids",
+            "op": "array-contains",
+            "value": "{uid}"
+          }
+        ]
+      },
+      "note": "委託人名單移除本人（delegates 物件陣列一併改）"
+    },
+    {
+      "id": "main.events.blocked",
+      "db": "main",
+      "path": "events/{eventId}.blockedUids",
+      "action": "remove_reference",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "events/{eventId}"
+        }
+      ],
+      "query": {
+        "kind": "query",
+        "collection": "events",
+        "group": false,
+        "where": [
+          {
+            "field": "blockedUids",
+            "op": "array-contains",
+            "value": "{uid}"
+          }
+        ]
+      },
+      "note": "處分全刪；也是 activePenaltyCount 的來源之一"
+    },
+    {
+      "id": "main.events.blocked-log",
+      "db": "main",
+      "path": "events/{eventId}.blockedUidsLog[]",
+      "action": "remove_reference",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "events/{eventId}"
+        }
+      ],
+      "query": {
+        "kind": "scan"
+      },
+      "note": "物件陣列查不到，只能全掃 events（W0：(default) events 958 筆）"
+    },
+    {
+      "id": "main.events.blocked-log-by",
+      "db": "main",
+      "path": "events/{eventId}.blockedUidsLog[].by（本人是操作的管理員）",
+      "action": "anonymize_author",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "events/{eventId}"
+        }
+      ],
+      "query": {
+        "kind": "derived",
+        "from": "main.events.blocked-log"
+      },
+      "anonScope": "record",
+      "note": "§3.1792 Q2(a)：別人的處分紀錄保留，by 換匿名值；與 blocked-log 同一輪全掃處理"
+    },
+    {
+      "id": "main.events.roster-snapshot-closed",
+      "db": "main",
+      "path": "events/{eventId}.participantsWithUid／waitlistWithUid／participants／waitlistNames（已結束）",
+      "action": "deidentify_placeholder",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "events/{eventId}"
+        }
+      ],
+      "query": {
+        "kind": "derived",
+        "from": "main.registrations.closed"
+      },
+      "anonScope": "event",
+      "note": "已結束活動名單快照去識別；未結束活動由取消核心重算，不另列"
+    },
+    {
+      "id": "main.events.management",
+      "db": "main",
+      "path": "events/{eventId}/management/{docId}.createdByUid／rebuiltByUid",
+      "action": "anonymize_author",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "events/{eventId}/management/{managementDocId}"
+        }
+      ],
+      "query": {
+        "kind": "query_sum",
+        "queries": [
+          {
+            "collection": "management",
+            "group": true,
+            "where": [
+              {
+                "field": "createdByUid",
+                "op": "==",
+                "value": "{uid}"
+              }
+            ]
+          },
+          {
+            "collection": "management",
+            "group": true,
+            "where": [
+              {
+                "field": "rebuiltByUid",
+                "op": "==",
+                "value": "{uid}"
+              }
+            ]
+          }
+        ]
+      },
+      "anonScope": "record",
+      "note": "D2 操作者戳記換匿名值；courseLink 文件的 rebuiltByUid 是本人時，同一交易一併改 teams/{teamId}/coursePlans/{planId}/sessionEventLinks/{sessionId} 的 rebuiltByUid（§3.1802 第 4 項）"
+    },
+    {
+      "id": "main.registrations.active",
+      "db": "main",
+      "path": "{path=**}/registrations（未結束活動）",
+      "action": "cancel_via_core",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "events/{eventId}/registrations/{regId}"
+        }
+      ],
+      "query": {
+        "kind": "split_by_parent_event",
+        "collection": "registrations",
+        "field": "userId",
+        "bucket": "active"
+      },
+      "note": "走抽出的取消核心（5.6，R-REG 鎖定域另卡）；會遞補、重算名單；不記臨時取消點"
+    },
+    {
+      "id": "main.registrations.closed",
+      "db": "main",
+      "path": "{path=**}/registrations（已結束活動與頂層舊集合）",
+      "action": "deidentify_placeholder",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "events/{eventId}/registrations/{regId}"
+        },
+        {
+          "file": "main",
+          "match": "registrations/{regId}"
+        }
+      ],
+      "query": {
+        "kind": "split_by_parent_event",
+        "collection": "registrations",
+        "field": "userId",
+        "bucket": "closed"
+      },
+      "anonScope": "event",
+      "note": "去識別留匿名佔位；userName、同行者名清掉；頂層舊集合（舊站 A，正式約 1,353 筆）的父活動不存在，一律算已結束"
+    },
+    {
+      "id": "main.registrations.course-owner",
+      "db": "main",
+      "path": "{path=**}/registrations.courseOwnerUids",
+      "action": "anonymize_author",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "events/{eventId}/registrations/{regId}"
+        }
+      ],
+      "query": {
+        "kind": "query",
+        "collection": "registrations",
+        "group": true,
+        "where": [
+          {
+            "field": "courseOwnerUids",
+            "op": "array-contains",
+            "value": "{uid}"
+          }
+        ]
+      },
+      "anonScope": "record",
+      "note": "D2；coursePriorityDisplacedBy 型別未查證，執行器去識別時一併檢查"
+    },
+    {
+      "id": "main.events.team-reservations",
+      "db": "main",
+      "path": "events/{eventId}/teamReservations.updatedByUid／updatedByName",
+      "action": "anonymize_author",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "events/{eventId}/teamReservations/{reservationId}"
+        }
+      ],
+      "query": {
+        "kind": "query",
+        "collection": "teamReservations",
+        "group": true,
+        "where": [
+          {
+            "field": "updatedByUid",
+            "op": "==",
+            "value": "{uid}"
+          }
+        ]
+      },
+      "anonScope": "record",
+      "note": "D2"
+    },
+    {
+      "id": "main.events.team-reservation-summaries",
+      "db": "main",
+      "path": "events/{eventId}.teamReservationSummaries[].updatedByUid／updatedByName",
+      "action": "anonymize_author",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "events/{eventId}"
+        }
+      ],
+      "query": {
+        "kind": "derived",
+        "from": "main.events.team-reservations"
+      },
+      "anonScope": "record",
+      "note": "§3.1792 補列：與子文件同一份資料的摘要陣列，本人元素 uid 換匿名值、名字換「已刪除的使用者」"
+    },
+    {
+      "id": "main.registration-locks",
+      "db": "main",
+      "path": "events/{eventId}/registrationLocks（self_{uid}／companion_{uid}_*）",
+      "action": "delete_owned_docs",
+      "basis": "own_data",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "events/{eventId}/registrationLocks/{lockId}"
+        }
+      ],
+      "query": {
+        "kind": "query",
+        "collection": "registrationLocks",
+        "group": true,
+        "where": [
+          {
+            "field": "userId",
+            "op": "==",
+            "value": "{uid}"
+          }
+        ]
+      },
+      "note": "取消核心只刪未來活動的鎖，已結束活動的鎖在這裡刪"
+    },
+    {
+      "id": "main.attendance-records",
+      "db": "main",
+      "path": "{path=**}/attendanceRecords.uid",
+      "action": "deidentify_placeholder",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "events/{eventId}/attendanceRecords/{recId}"
+        },
+        {
+          "file": "main",
+          "match": "attendanceRecords/{recordId}"
+        }
+      ],
+      "query": {
+        "kind": "query",
+        "collection": "attendanceRecords",
+        "group": true,
+        "where": [
+          {
+            "field": "uid",
+            "op": "==",
+            "value": "{uid}"
+          }
+        ]
+      },
+      "anonScope": "event",
+      "note": "含頂層舊集合；userName、companionName 清掉（R-STAT-003 同名補查）"
+    },
+    {
+      "id": "main.attendance-records.removed-by",
+      "db": "main",
+      "path": "{path=**}/attendanceRecords.removedByUid",
+      "action": "anonymize_author",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "events/{eventId}/attendanceRecords/{recId}"
+        }
+      ],
+      "query": {
+        "kind": "query",
+        "collection": "attendanceRecords",
+        "group": true,
+        "where": [
+          {
+            "field": "removedByUid",
+            "op": "==",
+            "value": "{uid}"
+          }
+        ]
+      },
+      "anonScope": "event",
+      "note": "D2 操作者戳記；§3.1792 Q9(a)：與 W6 同用每人每場匿名值，由 W6 去識別同一次寫完；§3.1796：由 W6 接線卡驅動（W7 的 ref 處理函式不處理本列）"
+    },
+    {
+      "id": "main.activity-records",
+      "db": "main",
+      "path": "{path=**}/activityRecords.uid",
+      "action": "deidentify_placeholder",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "events/{eventId}/activityRecords/{recId}"
+        },
+        {
+          "file": "main",
+          "match": "activityRecords/{recordId}"
+        }
+      ],
+      "query": {
+        "kind": "query",
+        "collection": "activityRecords",
+        "group": true,
+        "where": [
+          {
+            "field": "uid",
+            "op": "==",
+            "value": "{uid}"
+          }
+        ]
+      },
+      "anonScope": "event",
+      "note": "含頂層舊集合；未來活動的紀錄在取消後一併去識別"
+    },
+    {
+      "id": "main.comments.author",
+      "db": "main",
+      "path": "events/{eventId}/comments.authorUid",
+      "action": "anonymize_author",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "events/{eventId}/comments/{commentId}"
+        }
+      ],
+      "query": {
+        "kind": "query",
+        "collection": "comments",
+        "group": true,
+        "where": [
+          {
+            "field": "authorUid",
+            "op": "==",
+            "value": "{uid}"
+          }
+        ]
+      },
+      "anonScope": "record",
+      "note": "內容保留，作者改「已刪除的使用者」，名字頭像拿掉；含 3c 已軟刪除者"
+    },
+    {
+      "id": "main.comments.deleted-by",
+      "db": "main",
+      "path": "events/{eventId}/comments.deletedByUid",
+      "action": "anonymize_author",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "events/{eventId}/comments/{commentId}"
+        }
+      ],
+      "query": {
+        "kind": "query",
+        "collection": "comments",
+        "group": true,
+        "where": [
+          {
+            "field": "deletedByUid",
+            "op": "==",
+            "value": "{uid}"
+          }
+        ]
+      },
+      "anonScope": "record",
+      "note": "D2"
+    },
+    {
+      "id": "main.replies.author",
+      "db": "main",
+      "path": "comments/{commentId}/replies.authorUid",
+      "action": "anonymize_author",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "events/{eventId}/comments/{commentId}/replies/{replyId}"
+        }
+      ],
+      "query": {
+        "kind": "query",
+        "collection": "replies",
+        "group": true,
+        "where": [
+          {
+            "field": "authorUid",
+            "op": "==",
+            "value": "{uid}"
+          }
+        ]
+      },
+      "anonScope": "record",
+      "note": "同留言"
+    },
+    {
+      "id": "main.replies.deleted-by",
+      "db": "main",
+      "path": "comments/{commentId}/replies.deletedByUid",
+      "action": "anonymize_author",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "events/{eventId}/comments/{commentId}/replies/{replyId}"
+        }
+      ],
+      "query": {
+        "kind": "query",
+        "collection": "replies",
+        "group": true,
+        "where": [
+          {
+            "field": "deletedByUid",
+            "op": "==",
+            "value": "{uid}"
+          }
+        ]
+      },
+      "anonScope": "record",
+      "note": "D2"
+    },
+    {
+      "id": "main.likes",
+      "db": "main",
+      "path": "{path=**}/likes/{uid}",
+      "action": "delete_owned_docs",
+      "basis": "own_data",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "events/{eventId}/comments/{commentId}/replies/{replyId}/likes/{uid}"
+        },
+        {
+          "file": "main",
+          "match": "events/{eventId}/comments/{commentId}/likes/{uid}"
+        }
+      ],
+      "query": {
+        "kind": "query",
+        "collection": "likes",
+        "group": true,
+        "where": [
+          {
+            "field": "uid",
+            "op": "==",
+            "value": "{uid}"
+          }
+        ]
+      },
+      "note": "留言與回覆的按讚（按讚文件欄位是 uid，W7-4 更正原 authorUid）；刪讚與扣回 likeCount、移除 recentLikers 同一交易（W7-4）"
+    },
+    {
+      "id": "main.comments.recent-likers",
+      "db": "main",
+      "path": "events/*/comments／replies.recentLikers[]（別人留言上的按讚摘要）",
+      "action": "remove_reference",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "events/{eventId}/comments/{commentId}"
+        },
+        {
+          "file": "main",
+          "match": "events/{eventId}/comments/{commentId}/replies/{replyId}"
+        }
+      ],
+      "query": {
+        "kind": "derived",
+        "from": "main.likes"
+      },
+      "note": "§3.1792 Q4(a)：隨 main.likes 查到的按讚逐筆，同一交易刪本人元素、likeCount −1（不為負）；讚文件已不在但仍有本人元素者由殘留掃描只移除元素、不動 likeCount（§3.1793）"
+    },
+    {
+      "id": "main.event-templates",
+      "db": "main",
+      "path": "eventTemplates/{templateId}.ownerUid",
+      "action": "delete_owned_docs",
+      "basis": "own_data",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "eventTemplates/{templateId}"
+        }
+      ],
+      "query": {
+        "kind": "query",
+        "collection": "eventTemplates",
+        "group": false,
+        "where": [
+          {
+            "field": "ownerUid",
+            "op": "==",
+            "value": "{uid}"
+          }
+        ]
+      },
+      "note": "連同 Storage 範本圖（storage.event-template-images）"
+    },
+    {
+      "id": "main.users.doc",
+      "db": "main",
+      "path": "users/{uid}",
+      "action": "delete_user_doc",
+      "basis": "own_data",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "users/{userId}"
+        }
+      ],
+      "query": {
+        "kind": "doc",
+        "path": "users/{uid}"
+      },
+      "note": "處分欄位一併刪；最後才刪（取消未來報名之後）"
+    },
+    {
+      "id": "main.users.legacy",
+      "db": "main",
+      "path": "users/*（舊格式，uid／lineUserId 欄位＝本人）",
+      "action": "delete_user_doc",
+      "basis": "own_data",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "users/{userId}"
+        }
+      ],
+      "query": {
+        "kind": "query_sum",
+        "queries": [
+          {
+            "collection": "users",
+            "group": false,
+            "where": [
+              {
+                "field": "uid",
+                "op": "==",
+                "value": "{uid}"
+              }
+            ]
+          },
+          {
+            "collection": "users",
+            "group": false,
+            "where": [
+              {
+                "field": "lineUserId",
+                "op": "==",
+                "value": "{uid}"
+              }
+            ]
+          }
+        ]
+      },
+      "note": "含主文件本身，筆數為上限；執行時去重"
+    },
+    {
+      "id": "main.users.identity-private",
+      "db": "main",
+      "path": "users/{uid}/identityPrivate",
+      "action": "delete_user_subcollection",
+      "basis": "own_data",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "users/{userId}/identityPrivate/{settingsId}"
+        }
+      ],
+      "query": {
+        "kind": "collection",
+        "path": "users/{uid}/identityPrivate"
+      },
+      "note": "第二身分設定"
+    },
+    {
+      "id": "main.users.profile-private",
+      "db": "main",
+      "path": "users/{uid}/profilePrivate",
+      "action": "delete_user_subcollection",
+      "basis": "own_data",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "users/{userId}/profilePrivate/{docId}"
+        }
+      ],
+      "query": {
+        "kind": "collection",
+        "path": "users/{uid}/profilePrivate"
+      },
+      "note": "電話、Email"
+    },
+    {
+      "id": "main.users.achievements",
+      "db": "main",
+      "path": "users/{uid}/achievements",
+      "action": "delete_user_subcollection",
+      "basis": "own_data",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "users/{userId}/achievements/{achId}"
+        }
+      ],
+      "query": {
+        "kind": "collection",
+        "path": "users/{uid}/achievements"
+      },
+      "note": "本人資料"
+    },
+    {
+      "id": "main.users.auto-exp-tracking",
+      "db": "main",
+      "path": "users/{uid}/autoExpTracking",
+      "action": "delete_user_subcollection",
+      "basis": "own_data",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "users/{userId}/autoExpTracking/{ruleKey}"
+        }
+      ],
+      "query": {
+        "kind": "collection",
+        "path": "users/{uid}/autoExpTracking"
+      },
+      "note": "本人資料"
+    },
+    {
+      "id": "main.users.game",
+      "db": "main",
+      "path": "users/{uid}/game",
+      "action": "delete_user_subcollection",
+      "basis": "own_data",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "users/{userId}/game/{docId}"
+        }
+      ],
+      "query": {
+        "kind": "collection",
+        "path": "users/{uid}/game"
+      },
+      "note": "本人資料"
+    },
+    {
+      "id": "main.users.game-public",
+      "db": "main",
+      "path": "users/{uid}/gamePublic",
+      "action": "delete_user_subcollection",
+      "basis": "own_data",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "users/{userId}/gamePublic/{docId}"
+        }
+      ],
+      "query": {
+        "kind": "collection",
+        "path": "users/{uid}/gamePublic"
+      },
+      "note": "本人資料"
+    },
+    {
+      "id": "main.users.game-inbox",
+      "db": "main",
+      "path": "users/{uid}/gameInbox",
+      "action": "delete_user_subcollection",
+      "basis": "own_data",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "users/{userId}/gameInbox/{msgId}"
+        }
+      ],
+      "query": {
+        "kind": "collection",
+        "path": "users/{uid}/gameInbox"
+      },
+      "note": "本人資料"
+    },
+    {
+      "id": "main.users.inbox",
+      "db": "main",
+      "path": "users/{uid}/inbox",
+      "action": "delete_user_subcollection",
+      "basis": "own_data",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "users/{userId}/inbox/{msgId}"
+        }
+      ],
+      "query": {
+        "kind": "collection",
+        "path": "users/{uid}/inbox"
+      },
+      "note": "本人信箱整份"
+    },
+    {
+      "id": "main.users.pm-threads",
+      "db": "main",
+      "path": "users/{uid}/pmThreads",
+      "action": "delete_user_subcollection",
+      "basis": "own_data",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "users/{userId}/pmThreads/{threadId}"
+        }
+      ],
+      "query": {
+        "kind": "collection",
+        "path": "users/{uid}/pmThreads"
+      },
+      "note": "本人私訊副本"
+    },
+    {
+      "id": "main.users.pm-meta",
+      "db": "main",
+      "path": "users/{uid}/pmMeta",
+      "action": "delete_user_subcollection",
+      "basis": "own_data",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "users/{userId}/pmMeta/{metaId}"
+        }
+      ],
+      "query": {
+        "kind": "collection",
+        "path": "users/{uid}/pmMeta"
+      },
+      "note": "含 3c 本人封鎖名單 pmMeta/blocks"
+    },
+    {
+      "id": "main.pm-meta.rate-limit-peer",
+      "db": "main",
+      "path": "users/{對方}/pmMeta/rateLimit_{日期}.perPeer.{uid}",
+      "action": "remove_reference",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "users/{userId}/pmMeta/{metaId}"
+        }
+      ],
+      "query": {
+        "kind": "derived",
+        "from": "main.pm-threads.others-peer"
+      },
+      "note": "事實補漏（同 §3.1792 補列原則）：對方每日私訊額度文件以收件人 uid 為鍵，沒有 TTL 欄位也沒有清理排程，每天一份永久留存；由本人私訊對象推導，刪本人鍵"
+    },
+    {
+      "id": "main.users.pm-group-threads",
+      "db": "main",
+      "path": "users/{uid}/pmGroupThreads",
+      "action": "delete_user_subcollection",
+      "basis": "own_data",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "users/{userId}/pmGroupThreads/{groupId}"
+        }
+      ],
+      "query": {
+        "kind": "collection",
+        "path": "users/{uid}/pmGroupThreads"
+      },
+      "note": "本人資料"
+    },
+    {
+      "id": "main.users.pm-thread-messages",
+      "db": "main",
+      "path": "users/{uid}/pmThreads/*/messages",
+      "action": "delete_user_subcollection",
+      "basis": "own_data",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "users/{userId}/pmThreads/{threadId}/messages/{messageId}"
+        }
+      ],
+      "query": {
+        "kind": "scan"
+      },
+      "note": "本人私訊副本底下的訊息，遞迴刪除；筆數執行時才知道"
+    },
+    {
+      "id": "main.inbox.others-from",
+      "db": "main",
+      "path": "users/*/inbox.fromUid（別人信箱）",
+      "action": "anonymize_author",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "users/{userId}/inbox/{msgId}"
+        }
+      ],
+      "query": {
+        "kind": "query",
+        "collection": "inbox",
+        "group": true,
+        "where": [
+          {
+            "field": "fromUid",
+            "op": "==",
+            "value": "{uid}"
+          }
+        ]
+      },
+      "anonScope": "record",
+      "note": "對方那一側：內容保留，寄件者改「已刪除的使用者」"
+    },
+    {
+      "id": "main.inbox.others-applicant",
+      "db": "main",
+      "path": "users/*/inbox.meta.applicantUid",
+      "action": "anonymize_author",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "users/{userId}/inbox/{msgId}"
+        }
+      ],
+      "query": {
+        "kind": "query",
+        "collection": "inbox",
+        "group": true,
+        "where": [
+          {
+            "field": "meta.applicantUid",
+            "op": "==",
+            "value": "{uid}"
+          }
+        ]
+      },
+      "anonScope": "record",
+      "note": "對方那一側；好友／追蹤通知 frq_／flw_ 由執行器一併處理"
+    },
+    {
+      "id": "main.inbox.others-follow-notice",
+      "db": "main",
+      "path": "users/{對方}/inbox/flw_{日期}.meta.followers[]",
+      "action": "remove_reference",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "users/{userId}/inbox/{msgId}"
+        }
+      ],
+      "query": {
+        "kind": "derived",
+        "from": "main.social-graph.peers"
+      },
+      "note": "§3.1792 補列：由本人關注名單推導對方信箱，本人元素移除、meta.count −1；body 固定句型不改（Q5）"
+    },
+    {
+      "id": "main.pm-threads.others-peer",
+      "db": "main",
+      "path": "users/*/pmThreads.peerUid（對方副本）",
+      "action": "anonymize_author",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "users/{userId}/pmThreads/{threadId}"
+        }
+      ],
+      "query": {
+        "kind": "query",
+        "collection": "pmThreads",
+        "group": true,
+        "where": [
+          {
+            "field": "peerUid",
+            "op": "==",
+            "value": "{uid}"
+          }
+        ]
+      },
+      "anonScope": "record",
+      "note": "§3.1794／§3.1795：peerUid、fromUid、文件 ID 不動；peerName 換字典 key 匿名顯示值、peerAvatar 換既有預設圖、加 peerDeleted: true；同會話訊息的名字頭像一併換"
+    },
+    {
+      "id": "main.pm-threads.conversation-id",
+      "db": "main",
+      "path": "users/{對方}/pmThreads/pm_<uidA>_<uidB>（文件 ID、conversationId、訊息 conversationId）",
+      "action": "none",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "users/{userId}/pmThreads/{threadId}"
+        }
+      ],
+      "query": {
+        "kind": "none"
+      },
+      "note": "§3.1794 Q7 站長定案（取代 §3.1792 Q7(a) 搬 ID）：對方副本的文件 ID、conversationId 與 peerUid 不動，列入「刪除後仍保留的資料」；名字頭像改匿名顯示值與 peerDeleted 由 main.pm-threads.others-peer 處理"
+    },
+    {
+      "id": "main.messages.from-cg",
+      "db": "main",
+      "path": "{path=**}/messages.fromUid（私訊對方副本、群組訊息）",
+      "action": "anonymize_author",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "users/{userId}/pmThreads/{threadId}/messages/{messageId}"
+        },
+        {
+          "file": "main",
+          "match": "pmGroups/{groupId}/messages/{messageId}"
+        }
+      ],
+      "query": {
+        "kind": "query",
+        "collection": "messages",
+        "group": true,
+        "where": [
+          {
+            "field": "fromUid",
+            "op": "==",
+            "value": "{uid}"
+          }
+        ]
+      },
+      "anonScope": "record",
+      "note": "collectionGroup 同名，筆數含本人副本、稽核副本與頂層舊站內信，為上限；執行器依路徑只改對方副本與群組訊息"
+    },
+    {
+      "id": "main.messages.to-peer",
+      "db": "main",
+      "path": "users/{對方}/pmThreads/{cId}/messages.toUid／recipientName／recipientAvatar",
+      "action": "anonymize_author",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "users/{userId}/pmThreads/{threadId}/messages/{messageId}"
+        }
+      ],
+      "query": {
+        "kind": "derived",
+        "from": "main.pm-threads.others-peer"
+      },
+      "anonScope": "record",
+      "note": "§3.1792 補列：fromUid 查不到本人當收件者的訊息；先找到對方的會話再逐筆改：recipientName 換「已刪除的使用者」、recipientAvatar 清空；body 不改（Q5）；toUid 比照 §3.1795「fromUid／peerUid 不動」暫不動（W7-5c 起，待顧問確認）"
+    },
+    {
+      "id": "main.messages.reactions",
+      "db": "main",
+      "path": "{path=**}/messages.reactions.{uid}",
+      "action": "remove_reference",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "users/{userId}/pmThreads/{threadId}/messages/{messageId}"
+        },
+        {
+          "file": "main",
+          "match": "pmGroups/{groupId}/messages/{messageId}"
+        }
+      ],
+      "query": {
+        "kind": "scan"
+      },
+      "note": "以 uid 為鍵的 map，查不到，只能掃描"
+    },
+    {
+      "id": "main.pm-groups.owner",
+      "db": "main",
+      "path": "pmGroups/{groupId}.ownerUid",
+      "action": "transfer_group_owner",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "pmGroups/{groupId}"
+        }
+      ],
+      "query": {
+        "kind": "query",
+        "collection": "pmGroups",
+        "group": false,
+        "where": [
+          {
+            "field": "ownerUid",
+            "op": "==",
+            "value": "{uid}"
+          }
+        ]
+      },
+      "note": "D8 移交給最早加入的成員；在移除成員之前"
+    },
+    {
+      "id": "main.pm-groups.member",
+      "db": "main",
+      "path": "pmGroups/{groupId}.memberUids／memberColors",
+      "action": "remove_reference",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "pmGroups/{groupId}"
+        }
+      ],
+      "query": {
+        "kind": "query",
+        "collection": "pmGroups",
+        "group": false,
+        "where": [
+          {
+            "field": "memberUids",
+            "op": "array-contains",
+            "value": "{uid}"
+          }
+        ]
+      },
+      "note": "memberUids 移除、memberColors 刪鍵"
+    },
+    {
+      "id": "main.pm-groups.last-from",
+      "db": "main",
+      "path": "pmGroups/{groupId}.lastMessageFromUid／lastMessageFromName",
+      "action": "anonymize_author",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "pmGroups/{groupId}"
+        }
+      ],
+      "query": {
+        "kind": "query",
+        "collection": "pmGroups",
+        "group": false,
+        "where": [
+          {
+            "field": "lastMessageFromUid",
+            "op": "==",
+            "value": "{uid}"
+          }
+        ]
+      },
+      "anonScope": "record",
+      "note": "對方那一側"
+    },
+    {
+      "id": "main.pm-groups.member-docs",
+      "db": "main",
+      "path": "pmGroups/{groupId}/members/{uid}",
+      "action": "delete_owned_docs",
+      "basis": "own_data",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "pmGroups/{groupId}/members/{memberUid}"
+        }
+      ],
+      "query": {
+        "kind": "derived",
+        "from": "main.pm-groups.member"
+      },
+      "note": "由 memberUids 查到的群組逐一刪"
+    },
+    {
+      "id": "main.pm-groups.member-added-by",
+      "db": "main",
+      "path": "pmGroups/{groupId}/members/{別人}.addedByUid",
+      "action": "anonymize_author",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "pmGroups/{groupId}/members/{memberUid}"
+        }
+      ],
+      "query": {
+        "kind": "query",
+        "collection": "members",
+        "group": true,
+        "where": [
+          {
+            "field": "addedByUid",
+            "op": "==",
+            "value": "{uid}"
+          }
+        ]
+      },
+      "anonScope": "record",
+      "note": "§3.1792 補列：本人邀請別人入群留下的戳記換匿名值；collectionGroup members 依路徑只改 pmGroups 底下"
+    },
+    {
+      "id": "main.pm-group-audit",
+      "db": "main",
+      "path": "pmGroupAudit/{groupId}",
+      "action": "none",
+      "basis": "auto",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "pmGroupAudit/{groupId}"
+        }
+      ],
+      "query": {
+        "kind": "none"
+      },
+      "note": "無 uid；180 天自動刪"
+    },
+    {
+      "id": "main.pm-group-audit.messages",
+      "db": "main",
+      "path": "pmGroupAudit/{groupId}/messages",
+      "action": "auto_expire",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "pmGroupAudit/{groupId}/messages/{messageId}"
+        }
+      ],
+      "query": {
+        "kind": "uncounted"
+      },
+      "note": "D1 管理稽核保留到自動到期（180 天）"
+    },
+    {
+      "id": "main.teams.chair",
+      "db": "main",
+      "path": "teams/{teamId}.captainUid",
+      "action": "blocking_duty",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "teams/{teamId}"
+        }
+      ],
+      "query": {
+        "kind": "query",
+        "collection": "teams",
+        "group": false,
+        "where": [
+          {
+            "field": "captainUid",
+            "op": "==",
+            "value": "{uid}"
+          }
+        ]
+      },
+      "note": "主席未移交不能完成（14 天寬限）"
+    },
+    {
+      "id": "main.teams.implicit-chair",
+      "db": "main",
+      "path": "teams/{teamId}.creatorUid／ownerUid（captainUid 為空）",
+      "action": "blocking_duty",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "teams/{teamId}"
+        }
+      ],
+      "query": {
+        "kind": "query_empty_field",
+        "queries": [
+          {
+            "collection": "teams",
+            "group": false,
+            "where": [
+              {
+                "field": "creatorUid",
+                "op": "==",
+                "value": "{uid}"
+              }
+            ]
+          },
+          {
+            "collection": "teams",
+            "group": false,
+            "where": [
+              {
+                "field": "ownerUid",
+                "op": "==",
+                "value": "{uid}"
+              }
+            ]
+          }
+        ],
+        "emptyField": "captainUid"
+      },
+      "note": "captainUid 為空時 creatorUid／ownerUid 視為主席（team-deletion.js 同規則）"
+    },
+    {
+      "id": "main.teams.creator-owner",
+      "db": "main",
+      "path": "teams/{teamId}.creatorUid／ownerUid（非主席）",
+      "action": "anonymize_author",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "teams/{teamId}"
+        }
+      ],
+      "query": {
+        "kind": "query_sum",
+        "queries": [
+          {
+            "collection": "teams",
+            "group": false,
+            "where": [
+              {
+                "field": "creatorUid",
+                "op": "==",
+                "value": "{uid}"
+              }
+            ]
+          },
+          {
+            "collection": "teams",
+            "group": false,
+            "where": [
+              {
+                "field": "ownerUid",
+                "op": "==",
+                "value": "{uid}"
+              }
+            ]
+          }
+        ]
+      },
+      "anonScope": "record",
+      "note": "D2；筆數含 implicit-chair 那幾筆，為上限"
+    },
+    {
+      "id": "main.teams.leader-coach",
+      "db": "main",
+      "path": "teams/{teamId}.leaderUids／leaderUid／coachUids",
+      "action": "remove_reference",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "teams/{teamId}"
+        }
+      ],
+      "query": {
+        "kind": "query_sum",
+        "queries": [
+          {
+            "collection": "teams",
+            "group": false,
+            "where": [
+              {
+                "field": "leaderUids",
+                "op": "array-contains",
+                "value": "{uid}"
+              }
+            ]
+          },
+          {
+            "collection": "teams",
+            "group": false,
+            "where": [
+              {
+                "field": "leaderUid",
+                "op": "==",
+                "value": "{uid}"
+              }
+            ]
+          },
+          {
+            "collection": "teams",
+            "group": false,
+            "where": [
+              {
+                "field": "coachUids",
+                "op": "array-contains",
+                "value": "{uid}"
+              }
+            ]
+          }
+        ]
+      },
+      "note": "其他職位移除"
+    },
+    {
+      "id": "main.teams.feed-field",
+      "db": "main",
+      "path": "teams/{teamId}.feed[]",
+      "action": "anonymize_author",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "teams/{teamId}"
+        }
+      ],
+      "query": {
+        "kind": "scan"
+      },
+      "anonScope": "record",
+      "note": "顯示用陣列欄位，只能掃描；寫入者未查到"
+    },
+    {
+      "id": "main.teams.feed-posts",
+      "db": "main",
+      "path": "teams/{teamId}/feed.uid",
+      "action": "anonymize_author",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "teams/{teamId}/feed/{postId}"
+        }
+      ],
+      "query": {
+        "kind": "query",
+        "collection": "feed",
+        "group": true,
+        "where": [
+          {
+            "field": "uid",
+            "op": "==",
+            "value": "{uid}"
+          }
+        ]
+      },
+      "anonScope": "record",
+      "note": "貼文保留、作者換匿名值、名字拿掉（正式全庫 1 筆）"
+    },
+    {
+      "id": "main.teams.feed-reactions",
+      "db": "main",
+      "path": "teams/{teamId}/feed.reactions.*[]",
+      "action": "remove_reference",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "teams/{teamId}/feed/{postId}"
+        }
+      ],
+      "query": {
+        "kind": "scan"
+      },
+      "note": "map 內 uid 陣列，只能掃描"
+    },
+    {
+      "id": "main.teams.feed-comments",
+      "db": "main",
+      "path": "teams/{teamId}/feed.comments[]",
+      "action": "anonymize_author",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "teams/{teamId}/feed/{postId}"
+        }
+      ],
+      "query": {
+        "kind": "scan"
+      },
+      "anonScope": "record",
+      "note": "留言物件陣列，物件欄位名未查到；只能掃描"
+    },
+    {
+      "id": "main.teams.groups",
+      "db": "main",
+      "path": "teams/{teamId}/groups/{groupId}",
+      "action": "none",
+      "basis": "auto",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "teams/{teamId}/groups/{groupId}"
+        }
+      ],
+      "query": {
+        "kind": "none"
+      },
+      "note": "3a W3 查證：只有分組名、說明、年齡、時段等，無 uid（js/firebase-crud.js createEduGroup）；成員關係存在 students.groupIds"
+    },
+    {
+      "id": "main.teams.subgroups.member",
+      "db": "main",
+      "path": "teams/{teamId}/subgroups.memberUids",
+      "action": "remove_reference",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "teams/{teamId}/subgroups/{sgId}"
+        }
+      ],
+      "query": {
+        "kind": "query",
+        "collection": "subgroups",
+        "group": true,
+        "where": [
+          {
+            "field": "memberUids",
+            "op": "array-contains",
+            "value": "{uid}"
+          }
+        ]
+      },
+      "note": "移除本人"
+    },
+    {
+      "id": "main.teams.subgroups.creator",
+      "db": "main",
+      "path": "teams/{teamId}/subgroups.createdByUid",
+      "action": "anonymize_author",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "teams/{teamId}/subgroups/{sgId}"
+        }
+      ],
+      "query": {
+        "kind": "query",
+        "collection": "subgroups",
+        "group": true,
+        "where": [
+          {
+            "field": "createdByUid",
+            "op": "==",
+            "value": "{uid}"
+          }
+        ]
+      },
+      "anonScope": "record",
+      "note": "D2"
+    },
+    {
+      "id": "main.teams.join-requests",
+      "db": "main",
+      "path": "teams/{teamId}/joinRequests/{uid}",
+      "action": "delete_owned_docs",
+      "basis": "own_data",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "teams/{teamId}/joinRequests/{applicantUid}"
+        }
+      ],
+      "query": {
+        "kind": "query",
+        "collection": "joinRequests",
+        "group": true,
+        "where": [
+          {
+            "field": "uid",
+            "op": "==",
+            "value": "{uid}"
+          }
+        ]
+      },
+      "note": "文件 ID＝uid，CG 查 uid 欄位"
+    },
+    {
+      "id": "main.teams.course-plans",
+      "db": "main",
+      "path": "teams/{teamId}/coursePlans、sessions",
+      "action": "none",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "teams/{teamId}/coursePlans/{planId}"
+        },
+        {
+          "file": "main",
+          "match": "teams/{teamId}/coursePlans/{planId}/sessions/{sessionId}"
+        }
+      ],
+      "query": {
+        "kind": "none"
+      },
+      "note": "未見身分欄位；隨俱樂部"
+    },
+    {
+      "id": "main.teams.course-plans.agents",
+      "db": "main",
+      "path": "teams/{teamId}/coursePlans/{planId}.rosterAgentUid(s)／responsibleAgentUid(s)",
+      "action": "remove_reference",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "teams/{teamId}/coursePlans/{planId}"
+        }
+      ],
+      "query": {
+        "kind": "scan"
+      },
+      "note": "§3.1792 Q15(a)：課程代點名／負責人移除本人（單值欄位刪除、陣列移除元素）；§3.1802 第 4 項：不另建索引，改全掃 teams/*/coursePlans，分頁每輪 ≤ 300 讀（含交易重讀）"
+    },
+    {
+      "id": "main.teams.roster-snapshots",
+      "db": "main",
+      "path": "sessions/{sessionId}/rosterSnapshots",
+      "action": "delete_owned_docs",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "teams/{teamId}/coursePlans/{planId}/sessions/{sessionId}/rosterSnapshots/{snapshotId}"
+        }
+      ],
+      "query": {
+        "kind": "scan"
+      },
+      "note": "課程名單快取，刪後下次重建；含本人或子女的快照要掃描找出"
+    },
+    {
+      "id": "main.teams.session-event-links",
+      "db": "main",
+      "path": "teams/{teamId}/coursePlans/{planId}/sessionEventLinks.createdByUid／rebuiltByUid",
+      "action": "anonymize_author",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "teams/{teamId}/coursePlans/{planId}/sessionEventLinks/{sessionId}"
+        }
+      ],
+      "query": {
+        "kind": "query_sum",
+        "queries": [
+          {
+            "collection": "sessionEventLinks",
+            "group": true,
+            "where": [
+              {
+                "field": "createdByUid",
+                "op": "==",
+                "value": "{uid}"
+              }
+            ]
+          }
+        ]
+      },
+      "anonScope": "record",
+      "note": "D2；rebuiltByUid 不另建索引，§3.1802 第 4 項改由 main.events.management 處理 courseLink 對應文件時同一交易推導（同一份 mapping）"
+    },
+    {
+      "id": "main.teams.enrollments.self",
+      "db": "main",
+      "path": "coursePlans/{planId}/enrollments.selfUid／parentUid",
+      "action": "deidentify_placeholder",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "teams/{teamId}/coursePlans/{planId}/enrollments/{enrollId}"
+        }
+      ],
+      "query": {
+        "kind": "query_sum",
+        "queries": [
+          {
+            "collection": "enrollments",
+            "group": true,
+            "where": [
+              {
+                "field": "selfUid",
+                "op": "==",
+                "value": "{uid}"
+              }
+            ]
+          },
+          {
+            "collection": "enrollments",
+            "group": true,
+            "where": [
+              {
+                "field": "parentUid",
+                "op": "==",
+                "value": "{uid}"
+              }
+            ]
+          }
+        ]
+      },
+      "anonScope": "record",
+      "note": "子女學員跟家長一起處理：進行中先退出、姓名刪除、已結束留匿名佔位；涵蓋此欄 cancelledByUid（同一份報名處理時一起換，不另開列、不另建索引，§3.1819 第 7 點）；前提：cancelledByUid＝本人 ⇒ selfUid 或 parentUid 也是本人（cancelCourseEnrollment 先核 isStudentOwnedByUid、報名建立時由學員複製，學員事後改家長才例外；測試 account-deletion-course.test 釘住，§3.1822）"
+    },
+    {
+      "id": "main.teams.enrollments.reviewer",
+      "db": "main",
+      "path": "coursePlans/{planId}/enrollments.reviewerUid／createdByUid",
+      "action": "anonymize_author",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "teams/{teamId}/coursePlans/{planId}/enrollments/{enrollId}"
+        }
+      ],
+      "query": {
+        "kind": "query_sum",
+        "queries": [
+          {
+            "collection": "enrollments",
+            "group": true,
+            "where": [
+              {
+                "field": "reviewerUid",
+                "op": "==",
+                "value": "{uid}"
+              }
+            ]
+          },
+          {
+            "collection": "enrollments",
+            "group": true,
+            "where": [
+              {
+                "field": "createdByUid",
+                "op": "==",
+                "value": "{uid}"
+              }
+            ]
+          }
+        ]
+      },
+      "anonScope": "record",
+      "note": "D2"
+    },
+    {
+      "id": "main.teams.students",
+      "db": "main",
+      "path": "teams/{teamId}/students.selfUid／parentUid",
+      "action": "deidentify_placeholder",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "teams/{teamId}/students/{studentId}"
+        }
+      ],
+      "query": {
+        "kind": "query_sum",
+        "queries": [
+          {
+            "collection": "students",
+            "group": true,
+            "where": [
+              {
+                "field": "selfUid",
+                "op": "==",
+                "value": "{uid}"
+              }
+            ]
+          },
+          {
+            "collection": "students",
+            "group": true,
+            "where": [
+              {
+                "field": "parentUid",
+                "op": "==",
+                "value": "{uid}"
+              }
+            ]
+          }
+        ]
+      },
+      "anonScope": "record",
+      "note": "子女學員跟家長一起處理"
+    },
+    {
+      "id": "main.teams.subgroup-invites",
+      "db": "main",
+      "path": "teams/{teamId}/subgroupInvites.createdByUid／revokedByUid",
+      "action": "anonymize_author",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [],
+      "query": {
+        "kind": "query_sum",
+        "queries": [
+          {
+            "collection": "subgroupInvites",
+            "group": true,
+            "where": [
+              {
+                "field": "createdByUid",
+                "op": "==",
+                "value": "{uid}"
+              }
+            ]
+          },
+          {
+            "collection": "subgroupInvites",
+            "group": true,
+            "where": [
+              {
+                "field": "revokedByUid",
+                "op": "==",
+                "value": "{uid}"
+              }
+            ]
+          }
+        ]
+      },
+      "anonScope": "record",
+      "note": "Rules 外（伺服器專用）；D2"
+    },
+    {
+      "id": "main.teams.subgroup-invite-meta",
+      "db": "main",
+      "path": "teams/{teamId}/subgroupInviteMeta",
+      "action": "none",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [],
+      "query": {
+        "kind": "none"
+      },
+      "note": "Rules 外；無 uid"
+    },
+    {
+      "id": "main.tournaments.host",
+      "db": "main",
+      "path": "tournaments/{tournamentId}.creatorUid",
+      "action": "blocking_duty",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "tournaments/{tournamentId}"
+        }
+      ],
+      "query": {
+        "kind": "query",
+        "collection": "tournaments",
+        "group": false,
+        "where": [
+          {
+            "field": "creatorUid",
+            "op": "==",
+            "value": "{uid}"
+          },
+          {
+            "field": "ended",
+            "op": "==",
+            "value": false
+          }
+        ]
+      },
+      "note": "3a W4 查證：舊友誼賽以 ended 旗標判定（建立時寫 false，主辦按「結束賽事」寫 true、重開寫回 false；functions/index.js createTournament、js/modules/tournament/tournament-manage.js）；只擋 ended == false 的主辦賽事。前端 isTournamentEnded 另把最後比賽日 +24 小時視為結束，這裡不採用（保守：日期已過但未按結束的仍擋，寬限逾期轉人工）"
+    },
+    {
+      "id": "main.tournaments.host-ended",
+      "db": "main",
+      "path": "tournaments/{tournamentId}.creatorUid／creatorName／organizer／organizerDisplay",
+      "action": "anonymize_author",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "tournaments/{tournamentId}"
+        }
+      ],
+      "query": {
+        "kind": "query",
+        "collection": "tournaments",
+        "group": false,
+        "where": [
+          {
+            "field": "creatorUid",
+            "op": "==",
+            "value": "{uid}"
+          }
+        ]
+      },
+      "anonScope": "record",
+      "note": "3a W4：已結束的主辦賽事（D3 匿名保留）。不加 ended 條件，缺 ended 欄位的早期文件也會被處理；執行時職務已清零，所以查到的都是已結束者"
+    },
+    {
+      "id": "main.tournaments.delegates",
+      "db": "main",
+      "path": "tournaments/{tournamentId}.delegateUids",
+      "action": "remove_reference",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "tournaments/{tournamentId}"
+        }
+      ],
+      "query": {
+        "kind": "query",
+        "collection": "tournaments",
+        "group": false,
+        "where": [
+          {
+            "field": "delegateUids",
+            "op": "array-contains",
+            "value": "{uid}"
+          }
+        ]
+      },
+      "note": "移除本人"
+    },
+    {
+      "id": "main.tournaments.referees",
+      "db": "main",
+      "path": "tournaments/{tournamentId}.referees[]／refereeUids／refereeHead／refereeHeadUid",
+      "action": "remove_reference",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "tournaments/{tournamentId}"
+        }
+      ],
+      "query": {
+        "kind": "query_sum",
+        "queries": [
+          {
+            "collection": "tournaments",
+            "group": false,
+            "where": [
+              {
+                "field": "refereeUids",
+                "op": "array-contains",
+                "value": "{uid}"
+              }
+            ]
+          },
+          {
+            "collection": "tournaments",
+            "group": false,
+            "where": [
+              {
+                "field": "refereeHeadUid",
+                "op": "==",
+                "value": "{uid}"
+              }
+            ]
+          }
+        ]
+      },
+      "note": "§3.1792 Q13(a)：已結束 uid 換匿名值、名字換「已刪除的使用者」、保留人數；未結束移除；已結束判定與活動委託人同一函式"
+    },
+    {
+      "id": "main.tournaments.applications",
+      "db": "main",
+      "path": "tournaments/*/applications.requestedByUid／reviewedByUid／removedByUid",
+      "action": "anonymize_author",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "tournaments/{tournamentId}/applications/{applicationId}"
+        }
+      ],
+      "query": {
+        "kind": "scan"
+      },
+      "anonScope": "record",
+      "note": "D3 已結束者匿名保留；§3.1792 補列審核者、移除者；§3.1802 第 4 項：不另建 collectionGroup 索引，改全掃 tournaments/*/applications（requestedByUid／reviewedByUid／removedByUid 一併處理）"
+    },
+    {
+      "id": "main.tournaments.entries",
+      "db": "main",
+      "path": "tournaments/*/entries/{teamId}",
+      "action": "anonymize_author",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "tournaments/{tournamentId}/entries/{teamId}"
+        }
+      ],
+      "query": {
+        "kind": "query",
+        "collection": "entries",
+        "group": true,
+        "where": [
+          {
+            "field": "approvedByUid",
+            "op": "==",
+            "value": "{uid}"
+          }
+        ]
+      },
+      "note": "3a W3 查證：approvedByUid／approvedByName 為核准者（functions/index.js createTournament、reviewFriendlyTournamentApplication）；D3 已結束者匿名保留；collectionGroup entries 也含其他同名子集合，結果依路徑過濾",
+      "anonScope": "record"
+    },
+    {
+      "id": "main.tournaments.entries-roster",
+      "db": "main",
+      "path": "tournaments/*/entries/{teamId}.memberRoster[]",
+      "action": "remove_reference",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "tournaments/{tournamentId}/entries/{teamId}"
+        }
+      ],
+      "query": {
+        "kind": "scan"
+      },
+      "note": "3a W3 查證：前端 upsertTournamentEntry 可把 memberRoster[]（uid、name）寫進 entry（js/firebase-crud.js），目前沒有畫面呼叫；物件陣列無法查詢，只能掃描"
+    },
+    {
+      "id": "main.tournaments.entry-members",
+      "db": "main",
+      "path": "tournaments/*/entries/*/members/{uid}",
+      "action": "deidentify_placeholder",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "tournaments/{tournamentId}/entries/{teamId}/members/{memberUid}"
+        }
+      ],
+      "query": {
+        "kind": "scan"
+      },
+      "anonScope": "record",
+      "note": "文件 ID＝uid、無 uid 欄位，只能逐賽事掃描"
+    },
+    {
+      "id": "main.tournaments.matches",
+      "db": "main",
+      "path": "tournaments/*/matches.recordedByUid／refereeHeadUid／refereeUids",
+      "action": "anonymize_author",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "tournaments/{tournamentId}/matches/{matchId}"
+        }
+      ],
+      "query": {
+        "kind": "query_sum",
+        "queries": [
+          {
+            "collection": "matches",
+            "group": true,
+            "where": [
+              {
+                "field": "recordedByUid",
+                "op": "==",
+                "value": "{uid}"
+              }
+            ]
+          },
+          {
+            "collection": "matches",
+            "group": true,
+            "where": [
+              {
+                "field": "refereeHeadUid",
+                "op": "==",
+                "value": "{uid}"
+              }
+            ]
+          },
+          {
+            "collection": "matches",
+            "group": true,
+            "where": [
+              {
+                "field": "refereeUids",
+                "op": "array-contains",
+                "value": "{uid}"
+              }
+            ]
+          }
+        ]
+      },
+      "anonScope": "record",
+      "note": "與頂層 matches 同名，結果依路徑過濾"
+    },
+    {
+      "id": "main.legacy-messages.to",
+      "db": "main",
+      "path": "messages.toUid／targetUid／recipientUid",
+      "action": "delete_owned_docs",
+      "basis": "own_data",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "messages/{msgId}"
+        }
+      ],
+      "query": {
+        "kind": "query_sum",
+        "queries": [
+          {
+            "collection": "messages",
+            "group": false,
+            "where": [
+              {
+                "field": "toUid",
+                "op": "==",
+                "value": "{uid}"
+              }
+            ]
+          },
+          {
+            "collection": "messages",
+            "group": false,
+            "where": [
+              {
+                "field": "targetUid",
+                "op": "==",
+                "value": "{uid}"
+              }
+            ]
+          },
+          {
+            "collection": "messages",
+            "group": false,
+            "where": [
+              {
+                "field": "recipientUid",
+                "op": "==",
+                "value": "{uid}"
+              }
+            ]
+          }
+        ]
+      },
+      "note": "收件人是本人：刪除（正式約 16,489 筆，單人只會命中與他有關的）；§3.1792 補列 recipientUid（functions/index.js 仍會寫頂層 messages）"
+    },
+    {
+      "id": "main.legacy-messages.from",
+      "db": "main",
+      "path": "messages.fromUid／senderUid",
+      "action": "anonymize_author",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "messages/{msgId}"
+        }
+      ],
+      "query": {
+        "kind": "query_sum",
+        "queries": [
+          {
+            "collection": "messages",
+            "group": false,
+            "where": [
+              {
+                "field": "fromUid",
+                "op": "==",
+                "value": "{uid}"
+              }
+            ]
+          },
+          {
+            "collection": "messages",
+            "group": false,
+            "where": [
+              {
+                "field": "senderUid",
+                "op": "==",
+                "value": "{uid}"
+              }
+            ]
+          }
+        ]
+      },
+      "anonScope": "record",
+      "note": "寄件人是本人：內容保留、寄件者換匿名值"
+    },
+    {
+      "id": "main.legacy-messages.read-hidden",
+      "db": "main",
+      "path": "messages.readBy／hiddenBy",
+      "action": "remove_reference",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "messages/{msgId}"
+        }
+      ],
+      "query": {
+        "kind": "query_sum",
+        "queries": [
+          {
+            "collection": "messages",
+            "group": false,
+            "where": [
+              {
+                "field": "readBy",
+                "op": "array-contains",
+                "value": "{uid}"
+              }
+            ]
+          },
+          {
+            "collection": "messages",
+            "group": false,
+            "where": [
+              {
+                "field": "hiddenBy",
+                "op": "array-contains",
+                "value": "{uid}"
+              }
+            ]
+          }
+        ]
+      },
+      "note": "移除本人；讀過全站廣播時命中筆數最多"
+    },
+    {
+      "id": "main.shop-items",
+      "db": "main",
+      "path": "shopItems（擁有者欄位）",
+      "action": "delete_owned_docs",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "shopItems/{itemId}"
+        }
+      ],
+      "query": {
+        "kind": "query_sum",
+        "queries": [
+          {
+            "collection": "shopItems",
+            "group": false,
+            "where": [
+              {
+                "field": "sellerUid",
+                "op": "==",
+                "value": "{uid}"
+              }
+            ]
+          },
+          {
+            "collection": "shopItems",
+            "group": false,
+            "where": [
+              {
+                "field": "ownerUid",
+                "op": "==",
+                "value": "{uid}"
+              }
+            ]
+          },
+          {
+            "collection": "shopItems",
+            "group": false,
+            "where": [
+              {
+                "field": "creatorUid",
+                "op": "==",
+                "value": "{uid}"
+              }
+            ]
+          },
+          {
+            "collection": "shopItems",
+            "group": false,
+            "where": [
+              {
+                "field": "uid",
+                "op": "==",
+                "value": "{uid}"
+              }
+            ]
+          },
+          {
+            "collection": "shopItems",
+            "group": false,
+            "where": [
+              {
+                "field": "userId",
+                "op": "==",
+                "value": "{uid}"
+              }
+            ]
+          }
+        ]
+      },
+      "note": "D4 刊登中商品刪除；多欄位相加為上限"
+    },
+    {
+      "id": "main.trades",
+      "db": "main",
+      "path": "trades（擁有者欄位）",
+      "action": "anonymize_author",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "trades/{tradeId}"
+        }
+      ],
+      "query": {
+        "kind": "query_sum",
+        "queries": [
+          {
+            "collection": "trades",
+            "group": false,
+            "where": [
+              {
+                "field": "fromUid",
+                "op": "==",
+                "value": "{uid}"
+              }
+            ]
+          },
+          {
+            "collection": "trades",
+            "group": false,
+            "where": [
+              {
+                "field": "toUid",
+                "op": "==",
+                "value": "{uid}"
+              }
+            ]
+          },
+          {
+            "collection": "trades",
+            "group": false,
+            "where": [
+              {
+                "field": "buyerUid",
+                "op": "==",
+                "value": "{uid}"
+              }
+            ]
+          },
+          {
+            "collection": "trades",
+            "group": false,
+            "where": [
+              {
+                "field": "sellerUid",
+                "op": "==",
+                "value": "{uid}"
+              }
+            ]
+          },
+          {
+            "collection": "trades",
+            "group": false,
+            "where": [
+              {
+                "field": "ownerUid",
+                "op": "==",
+                "value": "{uid}"
+              }
+            ]
+          },
+          {
+            "collection": "trades",
+            "group": false,
+            "where": [
+              {
+                "field": "creatorUid",
+                "op": "==",
+                "value": "{uid}"
+              }
+            ]
+          },
+          {
+            "collection": "trades",
+            "group": false,
+            "where": [
+              {
+                "field": "uid",
+                "op": "==",
+                "value": "{uid}"
+              }
+            ]
+          },
+          {
+            "collection": "trades",
+            "group": false,
+            "where": [
+              {
+                "field": "userId",
+                "op": "==",
+                "value": "{uid}"
+              }
+            ]
+          }
+        ]
+      },
+      "anonScope": "record",
+      "note": "D4 已成立交易匿名保留；多欄位相加為上限"
+    },
+    {
+      "id": "main.admin-messages.target",
+      "db": "main",
+      "path": "adminMessages.targetUid",
+      "action": "delete_owned_docs",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "adminMessages/{msgId}"
+        }
+      ],
+      "query": {
+        "kind": "query",
+        "collection": "adminMessages",
+        "group": false,
+        "where": [
+          {
+            "field": "targetUid",
+            "op": "==",
+            "value": "{uid}"
+          }
+        ]
+      },
+      "note": "D5 完成時一併刪除"
+    },
+    {
+      "id": "main.admin-messages.processing",
+      "db": "main",
+      "path": "adminMessages.processingBy",
+      "action": "anonymize_author",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "adminMessages/{msgId}"
+        }
+      ],
+      "query": {
+        "kind": "query",
+        "collection": "adminMessages",
+        "group": false,
+        "where": [
+          {
+            "field": "processingBy",
+            "op": "==",
+            "value": "{uid}"
+          }
+        ]
+      },
+      "anonScope": "record",
+      "note": "D2 本人當處理者"
+    },
+    {
+      "id": "main.contact-messages",
+      "db": "main",
+      "path": "contactMessages.uid",
+      "action": "delete_owned_docs",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "contactMessages/{id}"
+        }
+      ],
+      "query": {
+        "kind": "query",
+        "collection": "contactMessages",
+        "group": false,
+        "where": [
+          {
+            "field": "uid",
+            "op": "==",
+            "value": "{uid}"
+          }
+        ]
+      },
+      "note": "D5 完成時一併刪除"
+    },
+    {
+      "id": "main.contact-message-limits",
+      "db": "main",
+      "path": "contactMessageLimits/{uid}",
+      "action": "delete_uid_keyed",
+      "basis": "own_data",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "contactMessageLimits/{uid}"
+        }
+      ],
+      "query": {
+        "kind": "doc",
+        "path": "contactMessageLimits/{uid}"
+      },
+      "note": "本人資料"
+    },
+    {
+      "id": "main.tournament-cards",
+      "db": "main",
+      "path": "tournamentCards.createdBy",
+      "action": "anonymize_author",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "tournamentCards/{cardId}"
+        }
+      ],
+      "query": {
+        "kind": "query",
+        "collection": "tournamentCards",
+        "group": false,
+        "where": [
+          {
+            "field": "createdBy",
+            "op": "==",
+            "value": "{uid}"
+          }
+        ]
+      },
+      "anonScope": "record",
+      "note": "D2"
+    },
+    {
+      "id": "main.social-graph.own",
+      "db": "main",
+      "path": "socialGraph/{uid}",
+      "action": "delete_uid_keyed",
+      "basis": "own_data",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "socialGraph/{uid}"
+        }
+      ],
+      "query": {
+        "kind": "doc",
+        "path": "socialGraph/{uid}"
+      },
+      "note": "本人文件"
+    },
+    {
+      "id": "main.social-graph.meta",
+      "db": "main",
+      "path": "socialGraph/{uid}/meta",
+      "action": "delete_uid_keyed",
+      "basis": "own_data",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "socialGraph/{uid}/meta/{docId}"
+        }
+      ],
+      "query": {
+        "kind": "collection",
+        "path": "socialGraph/{uid}/meta"
+      },
+      "note": "本人資料"
+    },
+    {
+      "id": "main.social-graph.peers",
+      "db": "main",
+      "path": "socialGraph/{對方}.entries／pendingIn／pendingOut／reqDay／fNoteDay.{uid}",
+      "action": "remove_reference",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "socialGraph/{uid}"
+        }
+      ],
+      "query": {
+        "kind": "scan"
+      },
+      "note": "先讀本人 graph 名單，逐一到對方文件刪鍵；§3.1792 補列 pendingIn、pendingOut、reqDay、fNoteDay，counts 重算"
+    },
+    {
+      "id": "main.social-graph.peer-avatars",
+      "db": "main",
+      "path": "socialGraph/{對方}/meta/avatars.{uid}",
+      "action": "remove_reference",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "socialGraph/{uid}/meta/{docId}"
+        }
+      ],
+      "query": {
+        "kind": "derived",
+        "from": "main.social-graph.peers"
+      },
+      "note": "§3.1792 補列：對方名單的頭像快取刪本人鍵"
+    },
+    {
+      "id": "main.friend-requests.outgoing",
+      "db": "main",
+      "path": "friendRequests/{uid}__*",
+      "action": "delete_owned_docs",
+      "basis": "own_data",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "friendRequests/{reqId}"
+        }
+      ],
+      "query": {
+        "kind": "doc_id_prefix",
+        "collection": "friendRequests",
+        "prefix": "{uid}__"
+      },
+      "note": "雙向刪除（本方向）"
+    },
+    {
+      "id": "main.friend-requests.incoming",
+      "db": "main",
+      "path": "friendRequests/*__{uid}",
+      "action": "delete_owned_docs",
+      "basis": "own_data",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "friendRequests/{reqId}"
+        }
+      ],
+      "query": {
+        "kind": "scan"
+      },
+      "note": "反方向不能前綴查，由本人 socialGraph 名單逐一 get"
+    },
+    {
+      "id": "main.profile-popularity",
+      "db": "main",
+      "path": "profilePopularity/{uid}",
+      "action": "delete_uid_keyed",
+      "basis": "own_data",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "profilePopularity/{uid}"
+        }
+      ],
+      "query": {
+        "kind": "doc",
+        "path": "profilePopularity/{uid}"
+      },
+      "note": "本人資料"
+    },
+    {
+      "id": "main.profile-popularity.viewers-own",
+      "db": "main",
+      "path": "profilePopularity/{uid}/viewers",
+      "action": "delete_uid_keyed",
+      "basis": "own_data",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "profilePopularity/{uid}/viewers/{viewerUid}"
+        }
+      ],
+      "query": {
+        "kind": "collection",
+        "path": "profilePopularity/{uid}/viewers"
+      },
+      "note": "本人名片整個子集合"
+    },
+    {
+      "id": "main.profile-popularity.viewers-others",
+      "db": "main",
+      "path": "profilePopularity/*/viewers.viewerUid（別人名片）",
+      "action": "delete_owned_docs",
+      "basis": "own_data",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "profilePopularity/{uid}/viewers/{viewerUid}"
+        }
+      ],
+      "query": {
+        "kind": "query",
+        "collection": "viewers",
+        "group": true,
+        "where": [
+          {
+            "field": "viewerUid",
+            "op": "==",
+            "value": "{uid}"
+          }
+        ]
+      },
+      "note": "本人當瀏覽者的紀錄；筆數含本人名片底下的（不會有），為上限"
+    },
+    {
+      "id": "main.shot-game-scores",
+      "db": "main",
+      "path": "shotGameScores/{uid}/attempts",
+      "action": "delete_uid_keyed",
+      "basis": "own_data",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "shotGameScores/{uid}/attempts/{attemptId}"
+        }
+      ],
+      "query": {
+        "kind": "collection",
+        "path": "shotGameScores/{uid}/attempts"
+      },
+      "note": "本人資料；父文件一併確認"
+    },
+    {
+      "id": "main.shot-game-rankings",
+      "db": "main",
+      "path": "shotGameRankings/*/entries/{uid}",
+      "action": "delete_owned_docs",
+      "basis": "own_data",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "shotGameRankings/{periodBucket}/entries/{entryUid}"
+        }
+      ],
+      "query": {
+        "kind": "scan"
+      },
+      "note": "逐一列期別文件再 get entries/{uid}"
+    },
+    {
+      "id": "main.kick-game-scores",
+      "db": "main",
+      "path": "kickGameScores/{uid}/attempts",
+      "action": "delete_uid_keyed",
+      "basis": "own_data",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "kickGameScores/{uid}/attempts/{attemptId}"
+        }
+      ],
+      "query": {
+        "kind": "collection",
+        "path": "kickGameScores/{uid}/attempts"
+      },
+      "note": "本人資料；父文件一併確認"
+    },
+    {
+      "id": "main.kick-game-rankings",
+      "db": "main",
+      "path": "kickGameRankings/*/entries/{uid}",
+      "action": "delete_owned_docs",
+      "basis": "own_data",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "kickGameRankings/{periodBucket}/entries/{entryUid}"
+        }
+      ],
+      "query": {
+        "kind": "scan"
+      },
+      "note": "逐一列期別文件再 get entries/{uid}"
+    },
+    {
+      "id": "main.exp-logs",
+      "db": "main",
+      "path": "expLogs.uid",
+      "action": "delete_owned_docs",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "expLogs/{logId}"
+        }
+      ],
+      "query": {
+        "kind": "query",
+        "collection": "expLogs",
+        "group": false,
+        "where": [
+          {
+            "field": "uid",
+            "op": "==",
+            "value": "{uid}"
+          }
+        ]
+      },
+      "note": "D1 題 2a 本人自己的紀錄刪除"
+    },
+    {
+      "id": "main.team-exp-logs",
+      "db": "main",
+      "path": "teamExpLogs.uid",
+      "action": "delete_owned_docs",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "teamExpLogs/{logId}"
+        }
+      ],
+      "query": {
+        "kind": "query",
+        "collection": "teamExpLogs",
+        "group": false,
+        "where": [
+          {
+            "field": "uid",
+            "op": "==",
+            "value": "{uid}"
+          }
+        ]
+      },
+      "note": "D1 題 2a；欄位語意未逐欄核（沿用 research-3a）；俱樂部總分不從明細加總，刪除不影響 teamExp"
+    },
+    {
+      "id": "main.error-logs",
+      "db": "main",
+      "path": "errorLogs.uid",
+      "action": "delete_owned_docs",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "errorLogs/{docId}"
+        }
+      ],
+      "query": {
+        "kind": "query",
+        "collection": "errorLogs",
+        "group": false,
+        "where": [
+          {
+            "field": "uid",
+            "op": "==",
+            "value": "{uid}"
+          }
+        ]
+      },
+      "note": "D1 題 2a"
+    },
+    {
+      "id": "main.operation-logs",
+      "db": "main",
+      "path": "operationLogs.actorUid／uid／userId",
+      "action": "auto_expire",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "operationLogs/{logId}"
+        }
+      ],
+      "query": {
+        "kind": "query_sum",
+        "queries": [
+          {
+            "collection": "operationLogs",
+            "group": false,
+            "where": [
+              {
+                "field": "actorUid",
+                "op": "==",
+                "value": "{uid}"
+              }
+            ]
+          },
+          {
+            "collection": "operationLogs",
+            "group": false,
+            "where": [
+              {
+                "field": "uid",
+                "op": "==",
+                "value": "{uid}"
+              }
+            ]
+          },
+          {
+            "collection": "operationLogs",
+            "group": false,
+            "where": [
+              {
+                "field": "userId",
+                "op": "==",
+                "value": "{uid}"
+              }
+            ]
+          }
+        ]
+      },
+      "note": "D1 操作稽核保留到 180 天清除；清除由 cleanupLogRetention 排程做，目前是只統計版，切真刪版前不會實際到期"
+    },
+    {
+      "id": "main.audit-entries",
+      "db": "main",
+      "path": "auditLogsByDay/*/auditEntries.actorUid",
+      "action": "auto_expire",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "auditLogsByDay/{dayKey}/auditEntries/{logId}"
+        }
+      ],
+      "query": {
+        "kind": "query",
+        "collection": "auditEntries",
+        "group": true,
+        "where": [
+          {
+            "field": "actorUid",
+            "op": "==",
+            "value": "{uid}"
+          }
+        ]
+      },
+      "note": "D1 題 2b，180 天 TTL（W0 匯出未見正式 TTL，待核）"
+    },
+    {
+      "id": "main.pm-audit-logs",
+      "db": "main",
+      "path": "pmAuditLogs.actorUid／targetUid",
+      "action": "auto_expire",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "pmAuditLogs/{logId}"
+        }
+      ],
+      "query": {
+        "kind": "query_sum",
+        "queries": [
+          {
+            "collection": "pmAuditLogs",
+            "group": false,
+            "where": [
+              {
+                "field": "actorUid",
+                "op": "==",
+                "value": "{uid}"
+              }
+            ]
+          },
+          {
+            "collection": "pmAuditLogs",
+            "group": false,
+            "where": [
+              {
+                "field": "targetUid",
+                "op": "==",
+                "value": "{uid}"
+              }
+            ]
+          }
+        ]
+      },
+      "note": "D1 題 2b，180 天自動清"
+    },
+    {
+      "id": "main.pm-audit-conversations",
+      "db": "main",
+      "path": "pmAuditConversations（含 messages）",
+      "action": "auto_expire",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "pmAuditConversations/{conversationId}"
+        },
+        {
+          "file": "main",
+          "match": "pmAuditConversations/{conversationId}/messages/{messageId}"
+        }
+      ],
+      "query": {
+        "kind": "uncounted"
+      },
+      "note": "D1 題 2b 私訊稽核副本，最長約 180 天"
+    },
+    {
+      "id": "main.user-permission-grants",
+      "db": "main",
+      "path": "userPermissionGrants/{uid}",
+      "action": "delete_uid_keyed",
+      "basis": "own_data",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "userPermissionGrants/{uid}"
+        }
+      ],
+      "query": {
+        "kind": "doc",
+        "path": "userPermissionGrants/{uid}"
+      },
+      "note": "執行第一步就刪（排在刪 users 之前）"
+    },
+    {
+      "id": "main.user-permission-grant-audit",
+      "db": "main",
+      "path": "userPermissionGrantAudit/{uid}（含 entries）",
+      "action": "auto_expire",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "userPermissionGrantAudit/{uid}"
+        },
+        {
+          "file": "main",
+          "match": "userPermissionGrantAudit/{uid}/entries/{entryId}"
+        }
+      ],
+      "query": {
+        "kind": "doc",
+        "path": "userPermissionGrantAudit/{uid}"
+      },
+      "note": "D1 題 2b 權限授予稽核保留；repo 未見 TTL，「自動到期」尚無機制，待另案"
+    },
+    {
+      "id": "main.change-watch",
+      "db": "main",
+      "path": "changeWatchEntries／changeWatchByDay",
+      "action": "auto_expire",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [],
+      "query": {
+        "kind": "query",
+        "collection": "changeWatchEntries",
+        "group": false,
+        "where": [
+          {
+            "field": "actorId",
+            "op": "==",
+            "value": "{uid}"
+          }
+        ]
+      },
+      "note": "Rules 外；D1，entries 180 天 TTL（W0 匯出未見正式 TTL，待核）；S3 刪除流程自身的寫入不記快照"
+    },
+    {
+      "id": "main.migration-backups",
+      "db": "main",
+      "path": "_migrationBackups.callerUid",
+      "action": "auto_expire",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [],
+      "query": {
+        "kind": "query",
+        "collection": "_migrationBackups",
+        "group": false,
+        "where": [
+          {
+            "field": "callerUid",
+            "op": "==",
+            "value": "{uid}"
+          }
+        ]
+      },
+      "note": "Rules 外；D1；repo 未見 TTL，待另案"
+    },
+    {
+      "id": "main.reg-dedupe",
+      "db": "main",
+      "path": "_regDedupe",
+      "action": "auto_expire",
+      "basis": "auto",
+      "decisionRef": null,
+      "rules": [],
+      "query": {
+        "kind": "uncounted"
+      },
+      "note": "Rules 外；文件 id 含 uid，有 TTL"
+    },
+    {
+      "id": "main.exp-dedupe",
+      "db": "main",
+      "path": "_expDedupe.callerUid",
+      "action": "anonymize_author",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [],
+      "query": {
+        "kind": "query",
+        "collection": "_expDedupe",
+        "group": false,
+        "where": [
+          {
+            "field": "callerUid",
+            "op": "==",
+            "value": "{uid}"
+          }
+        ]
+      },
+      "anonScope": "record",
+      "note": "Rules 外；D2"
+    },
+    {
+      "id": "main.exp-dedupe.id-autoexp",
+      "db": "main",
+      "path": "_expDedupe/autoexp_{uid}_*",
+      "action": "delete_owned_docs",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [],
+      "query": {
+        "kind": "doc_id_prefix",
+        "collection": "_expDedupe",
+        "prefix": "autoexp_{uid}_"
+      },
+      "note": "Rules 外；§3.1792 Q14(a)：文件 ID 含本人 uid 的去重文件（自動加分）整份刪除"
+    },
+    {
+      "id": "main.exp-dedupe.id-regexp",
+      "db": "main",
+      "path": "_expDedupe/regexp_{uid}_*",
+      "action": "delete_owned_docs",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [],
+      "query": {
+        "kind": "doc_id_prefix",
+        "collection": "_expDedupe",
+        "prefix": "regexp_{uid}_"
+      },
+      "note": "Rules 外；§3.1792 Q14(a)：文件 ID 含本人 uid 的去重文件（早鳥退款）整份刪除"
+    },
+    {
+      "id": "main.edu-course-migration-runs",
+      "db": "main",
+      "path": "_eduCourseMigrationRuns.callerUid",
+      "action": "anonymize_author",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [],
+      "query": {
+        "kind": "query",
+        "collection": "_eduCourseMigrationRuns",
+        "group": false,
+        "where": [
+          {
+            "field": "callerUid",
+            "op": "==",
+            "value": "{uid}"
+          }
+        ]
+      },
+      "anonScope": "record",
+      "note": "Rules 外；D2"
+    },
+    {
+      "id": "main.user-corrections",
+      "db": "main",
+      "path": "userCorrections/{uid}",
+      "action": "delete_uid_keyed",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "userCorrections/{uid}"
+        }
+      ],
+      "query": {
+        "kind": "doc",
+        "path": "userCorrections/{uid}"
+      },
+      "note": "處分全刪"
+    },
+    {
+      "id": "main.user-attendance-stats",
+      "db": "main",
+      "path": "userAttendanceStats/{uid}",
+      "action": "delete_uid_keyed",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "userAttendanceStats/{uid}"
+        }
+      ],
+      "query": {
+        "kind": "doc",
+        "path": "userAttendanceStats/{uid}"
+      },
+      "note": "處分全刪；排在去識別之後，殘留掃描再查（統計佇列會重建，T3）"
+    },
+    {
+      "id": "main.user-attendance-stats-queue",
+      "db": "main",
+      "path": "userAttendanceStatsQueue/{uid}",
+      "action": "delete_uid_keyed",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "userAttendanceStatsQueue/{uid}"
+        }
+      ],
+      "query": {
+        "kind": "doc",
+        "path": "userAttendanceStatsQueue/{uid}"
+      },
+      "note": "同上"
+    },
+    {
+      "id": "main.late-cancel-marks",
+      "db": "main",
+      "path": "lateCancelMarks.uid",
+      "action": "delete_owned_docs",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "lateCancelMarks/{markId}"
+        }
+      ],
+      "query": {
+        "kind": "query",
+        "collection": "lateCancelMarks",
+        "group": false,
+        "where": [
+          {
+            "field": "uid",
+            "op": "==",
+            "value": "{uid}"
+          }
+        ]
+      },
+      "note": "處分全刪"
+    },
+    {
+      "id": "main.team-owner-guards",
+      "db": "main",
+      "path": "teamOwnerGuards/{uid}",
+      "action": "delete_uid_keyed",
+      "basis": "own_data",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "teamOwnerGuards/{uid}"
+        }
+      ],
+      "query": {
+        "kind": "doc",
+        "path": "teamOwnerGuards/{uid}"
+      },
+      "note": "本人資料"
+    },
+    {
+      "id": "main.edu-attendance.self",
+      "db": "main",
+      "path": "eduAttendance.selfUid／parentUid",
+      "action": "deidentify_placeholder",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "eduAttendance/{recordId}"
+        }
+      ],
+      "query": {
+        "kind": "query_sum",
+        "queries": [
+          {
+            "collection": "eduAttendance",
+            "group": false,
+            "where": [
+              {
+                "field": "selfUid",
+                "op": "==",
+                "value": "{uid}"
+              }
+            ]
+          },
+          {
+            "collection": "eduAttendance",
+            "group": false,
+            "where": [
+              {
+                "field": "parentUid",
+                "op": "==",
+                "value": "{uid}"
+              }
+            ]
+          }
+        ]
+      },
+      "anonScope": "record",
+      "note": "本人或子女：已結束出席留匿名佔位"
+    },
+    {
+      "id": "main.edu-attendance.agent",
+      "db": "main",
+      "path": "eduAttendance.checkedInByUid",
+      "action": "anonymize_author",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "eduAttendance/{recordId}"
+        }
+      ],
+      "query": {
+        "kind": "query",
+        "collection": "eduAttendance",
+        "group": false,
+        "where": [
+          {
+            "field": "checkedInByUid",
+            "op": "==",
+            "value": "{uid}"
+          }
+        ]
+      },
+      "anonScope": "record",
+      "note": "D2；§3.1792 Q15(a)：eduAttendance 真正的點名者欄位是 checkedInByUid，換匿名值；原 rosterAgent* 四欄改列 main.teams.course-plans.agents"
+    },
+    {
+      "id": "main.ops-participant-days",
+      "db": "main",
+      "path": "opsParticipantDays.events[].checkedInUids",
+      "action": "deidentify_placeholder",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "opsParticipantDays/{dateKey}"
+        }
+      ],
+      "query": {
+        "kind": "scan"
+      },
+      "anonScope": "record",
+      "note": "D7 逐日掃描換匿名值；筆數＝上線以來天數"
+    },
+    {
+      "id": "main.ops-daily-stats",
+      "db": "main",
+      "path": "opsDailyStats.eventsBrief[].creatorUid／creator",
+      "action": "deidentify_placeholder",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "opsDailyStats/{dateKey}"
+        }
+      ],
+      "query": {
+        "kind": "scan"
+      },
+      "anonScope": "record",
+      "note": "D7 逐日掃描換匿名值"
+    },
+    {
+      "id": "main.ops-summary",
+      "db": "main",
+      "path": "opsSummary/noshow.host_noshow_high[]",
+      "action": "recompute_derived",
+      "basis": "auto",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "opsSummary/{docId}"
+        }
+      ],
+      "query": {
+        "kind": "scan"
+      },
+      "note": "排程重算後消失；重算頻率未查到，殘留掃描確認"
+    },
+    {
+      "id": "main.club-comp-members",
+      "db": "main",
+      "path": "clubCompMembers/{teamId}.members.{uid}",
+      "action": "recompute_derived",
+      "basis": "auto",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "clubCompMembers/{teamId}"
+        }
+      ],
+      "query": {
+        "kind": "scan"
+      },
+      "note": "users 文件刪除觸發重算；要先記下本人所屬 teamIds"
+    },
+    {
+      "id": "main.share-items",
+      "db": "main",
+      "path": "participantQueryShares/*/shareItems.userName",
+      "action": "remove_reference",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "participantQueryShares/{shareId}/shareItems/{itemId}"
+        }
+      ],
+      "query": {
+        "kind": "scan"
+      },
+      "note": "D11 立刻移除名字；只有名字、沒有 uid，執行器以送出當下顯示名稱比對，同名者風險由執行器卡處理"
+    },
+    {
+      "id": "main.share-parents",
+      "db": "main",
+      "path": "participantQueryShares/{shareId}",
+      "action": "none",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "participantQueryShares/{shareId}"
+        }
+      ],
+      "query": {
+        "kind": "none"
+      },
+      "note": "未見 uid"
+    },
+    {
+      "id": "main.line-push-queue",
+      "db": "main",
+      "path": "linePushQueue.uid",
+      "action": "delete_owned_docs",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "linePushQueue/{docId}"
+        }
+      ],
+      "query": {
+        "kind": "query",
+        "collection": "linePushQueue",
+        "group": false,
+        "where": [
+          {
+            "field": "uid",
+            "op": "==",
+            "value": "{uid}"
+          }
+        ]
+      },
+      "note": "申請當下停推播；未送出者刪除"
+    },
+    {
+      "id": "main.notification-guard-counters",
+      "db": "main",
+      "path": "notificationGuardCounters",
+      "action": "auto_expire",
+      "basis": "auto",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "notificationGuardCounters/{docId}"
+        }
+      ],
+      "query": {
+        "kind": "uncounted"
+      },
+      "note": "文件 ID 含 subject 雜湊，有 TTL"
+    },
+    {
+      "id": "main.line-push-dedupe",
+      "db": "main",
+      "path": "linePushDedupe",
+      "action": "auto_expire",
+      "basis": "auto",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "linePushDedupe/{docId}"
+        }
+      ],
+      "query": {
+        "kind": "uncounted"
+      },
+      "note": "文件 ID＝sha(uid＋鍵)，有 TTL"
+    },
+    {
+      "id": "main.web-push-subscriptions",
+      "db": "main",
+      "path": "webPushSubscriptions.uid",
+      "action": "delete_owned_docs",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [],
+      "query": {
+        "kind": "query",
+        "collection": "webPushSubscriptions",
+        "group": false,
+        "where": [
+          {
+            "field": "uid",
+            "op": "==",
+            "value": "{uid}"
+          }
+        ]
+      },
+      "note": "Rules 外；申請當下刪"
+    },
+    {
+      "id": "main.web-push-queue",
+      "db": "main",
+      "path": "webPushQueue.recipientUid",
+      "action": "auto_expire",
+      "basis": "auto",
+      "decisionRef": null,
+      "rules": [],
+      "query": {
+        "kind": "query",
+        "collection": "webPushQueue",
+        "group": false,
+        "where": [
+          {
+            "field": "recipientUid",
+            "op": "==",
+            "value": "{uid}"
+          }
+        ]
+      },
+      "note": "Rules 外；TTL"
+    },
+    {
+      "id": "main.web-push-daily",
+      "db": "main",
+      "path": "webPushDaily",
+      "action": "auto_expire",
+      "basis": "auto",
+      "decisionRef": null,
+      "rules": [],
+      "query": {
+        "kind": "uncounted"
+      },
+      "note": "Rules 外；id 含 uid 雜湊，TTL"
+    },
+    {
+      "id": "main.event-projections",
+      "db": "main",
+      "path": "eventProjections",
+      "action": "none",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [],
+      "query": {
+        "kind": "none"
+      },
+      "note": "正式 0 筆（2026-12-14 查）、無寫入者；殘留掃描保留一次存在性檢查（顧問 §3.1719）"
+    },
+    {
+      "id": "main.inventory",
+      "db": "main",
+      "path": "inv_*（uid／adminUids 欄位）",
+      "action": "manual_out_of_scope",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "inv_settings/{docId}"
+        },
+        {
+          "file": "main",
+          "match": "inv_stores/{storeId}/transactions/{docId}"
+        },
+        {
+          "file": "main",
+          "match": "inv_stores/{storeId}/logs/{docId}"
+        },
+        {
+          "file": "main",
+          "match": "inv_transfers/{transferId}"
+        },
+        {
+          "file": "main",
+          "match": "inv_transactions/{docId}"
+        },
+        {
+          "file": "main",
+          "match": "inv_logs/{docId}"
+        }
+      ],
+      "query": {
+        "kind": "uncounted"
+      },
+      "note": "D6 不自動處理、屆時人工；T6 不加索引、不計數（摘要顯示「人工處理、未計數」）"
+    },
+    {
+      "id": "main.inventory-none",
+      "db": "main",
+      "path": "inv_*（無 uid）",
+      "action": "none",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "inv_stores/{storeId}"
+        },
+        {
+          "file": "main",
+          "match": "inv_stores/{storeId}/products/{docId}"
+        },
+        {
+          "file": "main",
+          "match": "inv_stores/{storeId}/stocktakes/{docId}"
+        },
+        {
+          "file": "main",
+          "match": "inv_stores/{storeId}/announcements/{docId}"
+        },
+        {
+          "file": "main",
+          "match": "inv_products/{docId}"
+        },
+        {
+          "file": "main",
+          "match": "inv_stocktakes/{docId}"
+        },
+        {
+          "file": "main",
+          "match": "inv_announcements/{docId}"
+        }
+      ],
+      "query": {
+        "kind": "none"
+      },
+      "note": "未見 uid"
+    },
+    {
+      "id": "main.block-edges.blocker",
+      "db": "main",
+      "path": "blockEdges.blockerUid（本人封鎖別人）",
+      "action": "delete_owned_docs",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [],
+      "query": {
+        "kind": "query",
+        "collection": "blockEdges",
+        "group": false,
+        "where": [
+          {
+            "field": "blockerUid",
+            "op": "==",
+            "value": "{uid}"
+          }
+        ]
+      },
+      "note": "3c；本人封鎖名單 users/{uid}/pmMeta/blocks 隨 main.users.pm-meta 刪"
+    },
+    {
+      "id": "main.block-edges.blocked",
+      "db": "main",
+      "path": "blockEdges.blockedUid（別人封鎖本人）",
+      "action": "remove_reference",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [],
+      "query": {
+        "kind": "query",
+        "collection": "blockEdges",
+        "group": false,
+        "where": [
+          {
+            "field": "blockedUid",
+            "op": "==",
+            "value": "{uid}"
+          }
+        ]
+      },
+      "note": "3c 站長已定一併移除；與對方名單同一批寫入"
+    },
+    {
+      "id": "main.block-lists.others",
+      "db": "main",
+      "path": "users/{封鎖者}/pmMeta/blocks.list.{uid}（名稱 n、頭像 p 快照）",
+      "action": "remove_reference",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "users/{userId}/pmMeta/{metaId}"
+        }
+      ],
+      "query": {
+        "kind": "derived",
+        "from": "main.block-edges.blocked"
+      },
+      "note": "先查邊得到封鎖者，刪對方名單那一列（含名稱與頭像快照）、count−1"
+    },
+    {
+      "id": "main.reports.reporter",
+      "db": "main",
+      "path": "reports.reporterUid",
+      "action": "anonymize_author",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [],
+      "query": {
+        "kind": "query",
+        "collection": "reports",
+        "group": false,
+        "where": [
+          {
+            "field": "reporterUid",
+            "op": "==",
+            "value": "{uid}"
+          }
+        ]
+      },
+      "anonScope": "record",
+      "note": "3c；換匿名值保留到 expireAt（180 天）"
+    },
+    {
+      "id": "main.reports.reported",
+      "db": "main",
+      "path": "reports.reportedUid",
+      "action": "delete_owned_docs",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [],
+      "query": {
+        "kind": "query",
+        "collection": "reports",
+        "group": false,
+        "where": [
+          {
+            "field": "reportedUid",
+            "op": "==",
+            "value": "{uid}"
+          }
+        ]
+      },
+      "note": "3c 檢舉本人的紀錄刪除；仍 open 的在摘要記筆數"
+    },
+    {
+      "id": "main.report-targets.reported",
+      "db": "main",
+      "path": "reportTargets.reportedUid",
+      "action": "delete_owned_docs",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [],
+      "query": {
+        "kind": "query",
+        "collection": "reportTargets",
+        "group": false,
+        "where": [
+          {
+            "field": "reportedUid",
+            "op": "==",
+            "value": "{uid}"
+          }
+        ]
+      },
+      "note": "3c"
+    },
+    {
+      "id": "main.report-throttle",
+      "db": "main",
+      "path": "reportThrottle/{uid}",
+      "action": "delete_uid_keyed",
+      "basis": "own_data",
+      "decisionRef": null,
+      "rules": [],
+      "query": {
+        "kind": "doc",
+        "path": "reportThrottle/{uid}"
+      },
+      "note": "3c 頻率文件"
+    },
+    {
+      "id": "main.moderation-config",
+      "db": "main",
+      "path": "moderationConfig/runtime",
+      "action": "none",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [],
+      "query": {
+        "kind": "none"
+      },
+      "note": "3c 開關，無 uid"
+    },
+    {
+      "id": "main.account-deletion-requests",
+      "db": "main",
+      "path": "accountDeletionRequests/{uid}",
+      "action": "none",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [],
+      "query": {
+        "kind": "none"
+      },
+      "note": "流程自身管理：完成時改寫成收據並刪除本文件；文件 ID＝uid（A 申請制設計 2.1）；案號 caseId 格式 DR-MMDD-XXXX"
+    },
+    {
+      "id": "main.account-deletion-limits",
+      "db": "main",
+      "path": "accountDeletionLimits/daily-YYYYMMDD",
+      "action": "none",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [],
+      "query": {
+        "kind": "none"
+      },
+      "note": "全站每日計數，無 uid"
+    },
+    {
+      "id": "main.account-deletion-receipts",
+      "db": "main",
+      "path": "accountDeletionReceipts/{caseId}",
+      "action": "none",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [],
+      "query": {
+        "kind": "none"
+      },
+      "note": "舉證最小紀錄（無 uid、名字）；保留 365 天後 TTL 自動刪（站長已定），TTL 政策屬正式設定、另行放行"
+    },
+    {
+      "id": "main.account-deletion-config",
+      "db": "main",
+      "path": "accountDeletionConfig/runtime",
+      "action": "none",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [],
+      "query": {
+        "kind": "none"
+      },
+      "note": "enabled 開關；讀不到即視為關閉，只有 Admin SDK 可寫"
+    },
+    {
+      "id": "main.announcements",
+      "db": "main",
+      "path": "announcements",
+      "action": "none",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "announcements/{annId}"
+        }
+      ],
+      "query": {
+        "kind": "none"
+      },
+      "note": "無 uid"
+    },
+    {
+      "id": "main.achievements",
+      "db": "main",
+      "path": "achievements",
+      "action": "none",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "achievements/{achId}"
+        }
+      ],
+      "query": {
+        "kind": "none"
+      },
+      "note": "無 uid"
+    },
+    {
+      "id": "main.badges",
+      "db": "main",
+      "path": "badges",
+      "action": "none",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "badges/{badgeId}"
+        }
+      ],
+      "query": {
+        "kind": "none"
+      },
+      "note": "無 uid"
+    },
+    {
+      "id": "main.banners",
+      "db": "main",
+      "path": "banners",
+      "action": "none",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "banners/{bannerId}"
+        }
+      ],
+      "query": {
+        "kind": "none"
+      },
+      "note": "無 uid"
+    },
+    {
+      "id": "main.floating-ads",
+      "db": "main",
+      "path": "floatingAds",
+      "action": "none",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "floatingAds/{adId}"
+        }
+      ],
+      "query": {
+        "kind": "none"
+      },
+      "note": "無 uid"
+    },
+    {
+      "id": "main.sponsors",
+      "db": "main",
+      "path": "sponsors",
+      "action": "none",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "sponsors/{sponsorId}"
+        }
+      ],
+      "query": {
+        "kind": "none"
+      },
+      "note": "無 uid"
+    },
+    {
+      "id": "main.popup-ads",
+      "db": "main",
+      "path": "popupAds",
+      "action": "none",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "popupAds/{adId}"
+        }
+      ],
+      "query": {
+        "kind": "none"
+      },
+      "note": "無 uid"
+    },
+    {
+      "id": "main.news-articles",
+      "db": "main",
+      "path": "newsArticles",
+      "action": "none",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "newsArticles/{articleId}"
+        }
+      ],
+      "query": {
+        "kind": "none"
+      },
+      "note": "無 uid"
+    },
+    {
+      "id": "main.site-themes",
+      "db": "main",
+      "path": "siteThemes",
+      "action": "none",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "siteThemes/{themeId}"
+        }
+      ],
+      "query": {
+        "kind": "none"
+      },
+      "note": "無 uid"
+    },
+    {
+      "id": "main.site-config",
+      "db": "main",
+      "path": "siteConfig",
+      "action": "none",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "siteConfig/{docId}"
+        }
+      ],
+      "query": {
+        "kind": "none"
+      },
+      "note": "未見 uid（各設定文件未逐份核）"
+    },
+    {
+      "id": "main.game-configs",
+      "db": "main",
+      "path": "gameConfigs",
+      "action": "none",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "gameConfigs/{configId}"
+        }
+      ],
+      "query": {
+        "kind": "none"
+      },
+      "note": "無 uid"
+    },
+    {
+      "id": "main.notif-templates",
+      "db": "main",
+      "path": "notifTemplates",
+      "action": "none",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "notifTemplates/{templateId}"
+        }
+      ],
+      "query": {
+        "kind": "none"
+      },
+      "note": "無 uid"
+    },
+    {
+      "id": "main.custom-roles",
+      "db": "main",
+      "path": "customRoles",
+      "action": "none",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "customRoles/{roleId}"
+        }
+      ],
+      "query": {
+        "kind": "none"
+      },
+      "note": "無 uid"
+    },
+    {
+      "id": "main.role-permissions",
+      "db": "main",
+      "path": "rolePermissions",
+      "action": "none",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "rolePermissions/{roleId}"
+        }
+      ],
+      "query": {
+        "kind": "none"
+      },
+      "note": "無 uid"
+    },
+    {
+      "id": "main.role-activity-capabilities",
+      "db": "main",
+      "path": "roleActivityCapabilities",
+      "action": "none",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "roleActivityCapabilities/{roleId}"
+        }
+      ],
+      "query": {
+        "kind": "none"
+      },
+      "note": "無 uid"
+    },
+    {
+      "id": "main.permissions",
+      "db": "main",
+      "path": "permissions",
+      "action": "none",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "permissions/{permId}"
+        }
+      ],
+      "query": {
+        "kind": "none"
+      },
+      "note": "無 uid"
+    },
+    {
+      "id": "main.legacy-matches",
+      "db": "main",
+      "path": "matches",
+      "action": "none",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "matches/{matchId}"
+        }
+      ],
+      "query": {
+        "kind": "none"
+      },
+      "note": "無 uid"
+    },
+    {
+      "id": "main.legacy-standings",
+      "db": "main",
+      "path": "standings",
+      "action": "none",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "standings/{standingId}"
+        }
+      ],
+      "query": {
+        "kind": "none"
+      },
+      "note": "無 uid"
+    },
+    {
+      "id": "main.usage-metrics",
+      "db": "main",
+      "path": "usageMetrics",
+      "action": "none",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "usageMetrics/{dateKey}"
+        }
+      ],
+      "query": {
+        "kind": "none"
+      },
+      "note": "無 uid"
+    },
+    {
+      "id": "main.translate-usage",
+      "db": "main",
+      "path": "translateUsage",
+      "action": "none",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "translateUsage/{monthKey}"
+        }
+      ],
+      "query": {
+        "kind": "none"
+      },
+      "note": "無 uid"
+    },
+    {
+      "id": "main.changelog",
+      "db": "main",
+      "path": "changelog",
+      "action": "none",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "changelog/{docId}"
+        }
+      ],
+      "query": {
+        "kind": "none"
+      },
+      "note": "無 uid"
+    },
+    {
+      "id": "main.seo-snapshots",
+      "db": "main",
+      "path": "seoSnapshots",
+      "action": "none",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "seoSnapshots/{dateId}"
+        }
+      ],
+      "query": {
+        "kind": "none"
+      },
+      "note": "無 uid"
+    },
+    {
+      "id": "main.ci-usage-snapshots",
+      "db": "main",
+      "path": "ciUsageSnapshots",
+      "action": "none",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "ciUsageSnapshots/{dateId}"
+        }
+      ],
+      "query": {
+        "kind": "none"
+      },
+      "note": "無 uid"
+    },
+    {
+      "id": "main.club-comp-stats",
+      "db": "main",
+      "path": "clubCompStats",
+      "action": "none",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "clubCompStats/{teamId}"
+        }
+      ],
+      "query": {
+        "kind": "none"
+      },
+      "note": "無 uid"
+    },
+    {
+      "id": "main.search-index",
+      "db": "main",
+      "path": "searchIndex",
+      "action": "none",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "searchIndex/{docId}"
+        }
+      ],
+      "query": {
+        "kind": "none"
+      },
+      "note": "無 uid（blockedUids 只轉旗標）"
+    },
+    {
+      "id": "main.server-misc-none",
+      "db": "main",
+      "path": "eventAttendanceFlags、eventCommentNotify、eventViewCountMarkers、newEventPending、sportNewEventDaily、loginHandoffs、qaTestMode、qaTestAuthThrottle、scoreboard*、sportsApiProUsage、siteStats、webPushControl",
+      "action": "none",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [],
+      "query": {
+        "kind": "none"
+      },
+      "note": "Rules 外；無 uid 或只有雜湊 id／TTL（eventViewCountMarkers 雜湊可由 uid 重算但不處理，card-2 1.4）"
+    },
+    {
+      "id": "main.ops-monitor",
+      "db": "main",
+      "path": "opsMonitorState／opsMonitorConfig",
+      "action": "auto_expire",
+      "basis": "auto",
+      "decisionRef": null,
+      "rules": [],
+      "query": {
+        "kind": "uncounted"
+      },
+      "note": "3a W3 查證：opsMonitorState.recentErrors[].uid 是最近一個監看視窗的錯誤樣本，每次檢查整欄重寫（functions/index.js recentErrors: errors.slice(0, 10)），自然汰換；config.smokeUid 是站方設定的測試帳號；opsMonitorConfig 無程式寫入"
+    },
+    {
+      "id": "storage.identity-avatar",
+      "db": "storage",
+      "path": "images/users/{uid}/",
+      "action": "delete_storage",
+      "basis": "own_data",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "storage",
+          "match": "images/users/{uid}/identities/secondary/{fileName}"
+        }
+      ],
+      "query": {
+        "kind": "storage_prefix",
+        "prefix": "images/users/{uid}/"
+      },
+      "note": "第二身分頭像"
+    },
+    {
+      "id": "storage.event-template-images",
+      "db": "storage",
+      "path": "images/eventTemplates/{uid}_*",
+      "action": "delete_storage",
+      "basis": "own_data",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "storage",
+          "match": "images/{allPaths=**}"
+        }
+      ],
+      "query": {
+        "kind": "storage_prefix",
+        "prefix": "images/eventTemplates/{uid}_"
+      },
+      "note": "活動範本圖；images/ 其餘為活動、俱樂部、賽事資產，不屬個人資料、保留"
+    },
+    {
+      "id": "storage.pdf-uploads",
+      "db": "storage",
+      "path": "uploads/pdf/{uid}/",
+      "action": "delete_storage",
+      "basis": "own_data",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "storage",
+          "match": "uploads/pdf/{uid}/{fileName}"
+        }
+      ],
+      "query": {
+        "kind": "storage_prefix",
+        "prefix": "uploads/pdf/{uid}/"
+      },
+      "note": "賽事規則 PDF 暫存殘留"
+    },
+    {
+      "id": "storage.competition-files",
+      "db": "storage",
+      "path": "files/competitions/{cid}/",
+      "action": "none",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "storage",
+          "match": "files/competitions/{cid}/{fileName}"
+        }
+      ],
+      "query": {
+        "kind": "none"
+      },
+      "note": "路徑不含 uid，保留"
+    },
+    {
+      "id": "cp.removal-job",
+      "db": "cp",
+      "path": "cpRemovalJobs（adminRemoveUserData，reasonCode account_deleted）",
+      "action": "cp_removal",
+      "basis": "existing_cp_removal",
+      "decisionRef": null,
+      "rules": [],
+      "query": {
+        "kind": "constant",
+        "value": 1
+      },
+      "note": "賽事庫唯一的執行步驟；主庫執行器確認 cpRemovalJobs 完成或只剩等待項才往下走"
+    },
+    {
+      "id": "cp.config",
+      "db": "cp",
+      "path": "cpConfig/{docId}",
+      "action": "none",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "cp",
+          "match": "cpConfig/{docId}"
+        }
+      ],
+      "query": {
+        "kind": "none"
+      },
+      "note": "無 uid（launch 設定）"
+    },
+    {
+      "id": "cp.testers",
+      "db": "cp",
+      "path": "cpConfig/{docId}/testers/{testerUid}",
+      "action": "cp_removal",
+      "basis": "own_data",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "cp",
+          "match": "cpConfig/{docId}/testers/{testerUid}"
+        }
+      ],
+      "query": {
+        "kind": "cp_delegated"
+      },
+      "note": "既有 removal 不處理，W9 補"
+    },
+    {
+      "id": "cp.competitions",
+      "db": "cp",
+      "path": "competitions/{cid}",
+      "action": "cp_removal",
+      "basis": "existing_cp_removal",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "cp",
+          "match": "competitions/{cid}"
+        }
+      ],
+      "query": {
+        "kind": "cp_delegated"
+      },
+      "note": "hostDisplay、notices[].by；主辦分兩段"
+    },
+    {
+      "id": "cp.texts",
+      "db": "cp",
+      "path": "competitions/{cid}/texts/{textId}",
+      "action": "none",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "cp",
+          "match": "competitions/{cid}/texts/{textId}"
+        }
+      ],
+      "query": {
+        "kind": "none"
+      },
+      "note": "未見身分欄位（未逐欄核）"
+    },
+    {
+      "id": "cp.divisions",
+      "db": "cp",
+      "path": "competitions/{cid}/divisions/{dvId}",
+      "action": "none",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "cp",
+          "match": "competitions/{cid}/divisions/{dvId}"
+        }
+      ],
+      "query": {
+        "kind": "none"
+      },
+      "note": "無"
+    },
+    {
+      "id": "cp.entries",
+      "db": "cp",
+      "path": "competitions/{cid}/entries/{enId}",
+      "action": "none",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "cp",
+          "match": "competitions/{cid}/entries/{enId}"
+        }
+      ],
+      "query": {
+        "kind": "none"
+      },
+      "note": "無 uid（隊名、隊徽）"
+    },
+    {
+      "id": "cp.roster",
+      "db": "cp",
+      "path": "competitions/{cid}/roster/{plId}",
+      "action": "cp_removal",
+      "basis": "existing_cp_removal",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "cp",
+          "match": "competitions/{cid}/roster/{plId}"
+        }
+      ],
+      "query": {
+        "kind": "cp_delegated"
+      },
+      "note": "名單階段刪除，之後去識別"
+    },
+    {
+      "id": "cp.standings",
+      "db": "cp",
+      "path": "competitions/{cid}/standings/{stId}",
+      "action": "cp_removal",
+      "basis": "existing_cp_removal",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "cp",
+          "match": "competitions/{cid}/standings/{stId}"
+        }
+      ],
+      "query": {
+        "kind": "cp_delegated"
+      },
+      "note": "manualOverride.by 清 null"
+    },
+    {
+      "id": "cp.summary",
+      "db": "cp",
+      "path": "competitions/{cid}/summary/{shardId}",
+      "action": "none",
+      "basis": "auto",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "cp",
+          "match": "competitions/{cid}/summary/{shardId}"
+        }
+      ],
+      "query": {
+        "kind": "none"
+      },
+      "note": "3a W3 查證：只有場次、比分、隊名與隊徽（functions-cp/src/cp/summary.ts 白名單投影），無 uid、無球員名"
+    },
+    {
+      "id": "cp.stats",
+      "db": "cp",
+      "path": "competitions/{cid}/stats/{dvId}",
+      "action": "cp_removal",
+      "basis": "existing_cp_removal",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "cp",
+          "match": "competitions/{cid}/stats/{dvId}"
+        }
+      ],
+      "query": {
+        "kind": "cp_delegated"
+      },
+      "note": "球員名改「球員」"
+    },
+    {
+      "id": "cp.entry-private",
+      "db": "cp",
+      "path": "competitions/{cid}/entryPrivate/{enId}",
+      "action": "cp_removal",
+      "basis": "existing_cp_removal",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "cp",
+          "match": "competitions/{cid}/entryPrivate/{enId}"
+        }
+      ],
+      "query": {
+        "kind": "cp_delegated"
+      },
+      "note": "registeredByUid 立即清；聯絡資料賽事結束後清"
+    },
+    {
+      "id": "cp.roster-private",
+      "db": "cp",
+      "path": "competitions/{cid}/rosterPrivate/{plId}",
+      "action": "cp_removal",
+      "basis": "existing_cp_removal",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "cp",
+          "match": "competitions/{cid}/rosterPrivate/{plId}"
+        }
+      ],
+      "query": {
+        "kind": "cp_delegated"
+      },
+      "note": "刪除或去識別"
+    },
+    {
+      "id": "cp.staff",
+      "db": "cp",
+      "path": "competitions/{cid}/staff/{staffUid}",
+      "action": "cp_removal",
+      "basis": "existing_cp_removal",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "cp",
+          "match": "competitions/{cid}/staff/{staffUid}"
+        }
+      ],
+      "query": {
+        "kind": "cp_delegated"
+      },
+      "note": "指派有效就等，之後刪；主辦等到結束"
+    },
+    {
+      "id": "cp.invites",
+      "db": "cp",
+      "path": "competitions/{cid}/invites/{ivId}",
+      "action": "cp_removal",
+      "basis": "existing_cp_removal",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "cp",
+          "match": "competitions/{cid}/invites/{ivId}"
+        }
+      ],
+      "query": {
+        "kind": "cp_delegated"
+      },
+      "note": "未到期保留，到期後改假名"
+    },
+    {
+      "id": "cp.audits",
+      "db": "cp",
+      "path": "competitions/{cid}/audits/{auditId}",
+      "action": "cp_removal",
+      "basis": "existing_cp_removal",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "cp",
+          "match": "competitions/{cid}/audits/{auditId}"
+        }
+      ],
+      "query": {
+        "kind": "cp_delegated"
+      },
+      "note": "改該場假名"
+    },
+    {
+      "id": "cp.reports",
+      "db": "cp",
+      "path": "competitions/{cid}/reports/{reportId}",
+      "action": "cp_removal",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "cp",
+          "match": "competitions/{cid}/reports/{reportId}"
+        }
+      ],
+      "query": {
+        "kind": "cp_delegated"
+      },
+      "note": "D10 檢舉人換匿名值、保留到到期；既有 removal 不處理，W9 補"
+    },
+    {
+      "id": "cp.cheer",
+      "db": "cp",
+      "path": "competitions/{cid}/cheer/{docId}",
+      "action": "none",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "cp",
+          "match": "competitions/{cid}/cheer/{docId}"
+        }
+      ],
+      "query": {
+        "kind": "none"
+      },
+      "note": "只有計數"
+    },
+    {
+      "id": "cp.cheerers",
+      "db": "cp",
+      "path": "competitions/{cid}/cheerers/{cheererUid}",
+      "action": "cp_removal",
+      "basis": "existing_cp_removal",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "cp",
+          "match": "competitions/{cid}/cheerers/{cheererUid}"
+        }
+      ],
+      "query": {
+        "kind": "cp_delegated"
+      },
+      "note": "刪除"
+    },
+    {
+      "id": "cp.matches",
+      "db": "cp",
+      "path": "competitions/{cid}/matches/{mt}",
+      "action": "none",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "cp",
+          "match": "competitions/{cid}/matches/{mt}"
+        }
+      ],
+      "query": {
+        "kind": "none"
+      },
+      "note": "無 uid"
+    },
+    {
+      "id": "cp.timeline",
+      "db": "cp",
+      "path": "competitions/{cid}/matches/{mt}/timeline/{eventId}",
+      "action": "none",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "cp",
+          "match": "competitions/{cid}/matches/{mt}/timeline/{eventId}"
+        }
+      ],
+      "query": {
+        "kind": "none"
+      },
+      "note": "比賽紀錄保留；sid 在 control/scorer 刪掉後連不回"
+    },
+    {
+      "id": "cp.card-links",
+      "db": "cp",
+      "path": "competitions/{cid}/matches/{mt}/cardLinks/{ySeq}",
+      "action": "none",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "cp",
+          "match": "competitions/{cid}/matches/{mt}/cardLinks/{ySeq}"
+        }
+      ],
+      "query": {
+        "kind": "none"
+      },
+      "note": "無"
+    },
+    {
+      "id": "cp.voids",
+      "db": "cp",
+      "path": "competitions/{cid}/matches/{mt}/voids/{targetSeq}",
+      "action": "none",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "cp",
+          "match": "competitions/{cid}/matches/{mt}/voids/{targetSeq}"
+        }
+      ],
+      "query": {
+        "kind": "none"
+      },
+      "note": "無"
+    },
+    {
+      "id": "cp.control",
+      "db": "cp",
+      "path": "competitions/{cid}/matches/{mt}/control/{ctlId}",
+      "action": "cp_removal",
+      "basis": "existing_cp_removal",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "cp",
+          "match": "competitions/{cid}/matches/{mt}/control/{ctlId}"
+        }
+      ],
+      "query": {
+        "kind": "cp_delegated"
+      },
+      "note": "scorer.uid 相符就刪"
+    },
+    {
+      "id": "cp.mine",
+      "db": "cp",
+      "path": "cpMine/{mineUid}/items/{itemId}",
+      "action": "cp_removal",
+      "basis": "existing_cp_removal",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "cp",
+          "match": "cpMine/{mineUid}/items/{itemId}"
+        }
+      ],
+      "query": {
+        "kind": "cp_delegated"
+      },
+      "note": "沒有等待時刪"
+    },
+    {
+      "id": "cp.clubs",
+      "db": "cp",
+      "path": "cpClubs/{teamId}",
+      "action": "recompute_derived",
+      "basis": "auto",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "cp",
+          "match": "cpClubs/{teamId}"
+        }
+      ],
+      "query": {
+        "kind": "cp_delegated"
+      },
+      "note": "主庫 teams 改了就整份重寫"
+    },
+    {
+      "id": "cp.clubs.members",
+      "db": "cp",
+      "path": "cpClubs/{teamId}/members/{memberUid}",
+      "action": "none",
+      "basis": "auto",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "cp",
+          "match": "cpClubs/{teamId}/members/{memberUid}"
+        }
+      ],
+      "query": {
+        "kind": "none"
+      },
+      "note": "3a W3 查證：從沒有程式寫入（functions-cp/src/cp/context.ts、main-profile.ts 註明，顧問 §3.839；成員改看主站 users.teamIds）；Rules 全拒"
+    },
+    {
+      "id": "cp.host-quota",
+      "db": "cp",
+      "path": "cpHostQuota/{hostUid}",
+      "action": "cp_removal",
+      "basis": "existing_cp_removal",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "cp",
+          "match": "cpHostQuota/{hostUid}"
+        }
+      ],
+      "query": {
+        "kind": "cp_delegated"
+      },
+      "note": "account_deleted 時刪"
+    },
+    {
+      "id": "cp.outbox",
+      "db": "cp",
+      "path": "cpOutbox/{outId}",
+      "action": "cp_removal",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "cp",
+          "match": "cpOutbox/{outId}"
+        }
+      ],
+      "query": {
+        "kind": "cp_delegated"
+      },
+      "note": "pending 中的本人通知刪除；結束狀態已自動刪 toUid"
+    },
+    {
+      "id": "cp.audits-top",
+      "db": "cp",
+      "path": "cpAudits/{auditId}",
+      "action": "auto_expire",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "cp",
+          "match": "cpAudits/{auditId}"
+        }
+      ],
+      "query": {
+        "kind": "cp_delegated"
+      },
+      "note": "D1 題 2b 保留 365 天"
+    },
+    {
+      "id": "cp.line-throttle",
+      "db": "cp",
+      "path": "cpLineThrottle/{throttleId}",
+      "action": "cp_removal",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "cp",
+          "match": "cpLineThrottle/{throttleId}"
+        }
+      ],
+      "query": {
+        "kind": "cp_delegated"
+      },
+      "note": "雜湊 id 可由 uid 重算；既有 removal 是否涵蓋未查證，W9 核"
+    },
+    {
+      "id": "cp.removal-jobs",
+      "db": "cp",
+      "path": "cpRemovalJobs/{jobId}",
+      "action": "cp_removal",
+      "basis": "auto",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "cp",
+          "match": "cpRemovalJobs/{jobId}"
+        }
+      ],
+      "query": {
+        "kind": "cp_delegated"
+      },
+      "note": "完成即刪 uid"
+    },
+    {
+      "id": "cp.report-purge",
+      "db": "cp",
+      "path": "cpReportPurge/{purgeId}",
+      "action": "cp_removal",
+      "basis": "existing_cp_removal",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "cp",
+          "match": "cpReportPurge/{purgeId}"
+        }
+      ],
+      "query": {
+        "kind": "cp_delegated"
+      },
+      "note": "跟著檢舉處理"
+    },
+    {
+      "id": "cp.daily-state",
+      "db": "cp",
+      "path": "cpDailyState/{stateId}",
+      "action": "none",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "cp",
+          "match": "cpDailyState/{stateId}"
+        }
+      ],
+      "query": {
+        "kind": "none"
+      },
+      "note": "排程游標"
+    },
+    {
+      "id": "cp.owner-config",
+      "db": "cp",
+      "path": "cpOwnerConfig/{configId}",
+      "action": "none",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "cp",
+          "match": "cpOwnerConfig/{configId}"
+        }
+      ],
+      "query": {
+        "kind": "none"
+      },
+      "note": "removal.uids 為站長白名單；白名單成員本人刪帳號需人工先移出"
+    },
+    {
+      "id": "cp.club-contrib",
+      "db": "cp",
+      "path": "cpClubContrib/{contribId}",
+      "action": "recompute_derived",
+      "basis": "auto",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "cp",
+          "match": "cpClubContrib/{contribId}"
+        }
+      ],
+      "query": {
+        "kind": "cp_delegated"
+      },
+      "note": "依去識別後名單重算"
+    },
+    {
+      "id": "cp.club-agg",
+      "db": "cp",
+      "path": "cpClubAgg/{teamId}",
+      "action": "recompute_derived",
+      "basis": "auto",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "cp",
+          "match": "cpClubAgg/{teamId}"
+        }
+      ],
+      "query": {
+        "kind": "cp_delegated"
+      },
+      "note": "同上"
+    },
+    {
+      "id": "cp.club-dirty",
+      "db": "cp",
+      "path": "cpClubDirty/{dirtyId}",
+      "action": "none",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "cp",
+          "match": "cpClubDirty/{dirtyId}"
+        }
+      ],
+      "query": {
+        "kind": "none"
+      },
+      "note": "無"
+    },
+    {
+      "id": "cp.withdraw-jobs",
+      "db": "cp",
+      "path": "cpWithdrawJobs",
+      "action": "auto_expire",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [],
+      "query": {
+        "kind": "cp_delegated"
+      },
+      "note": "Rules 外；D1 actor 為雜湊"
+    },
+    {
+      "id": "cp.view-marks",
+      "db": "cp",
+      "path": "cpViewMarks",
+      "action": "auto_expire",
+      "basis": "auto",
+      "decisionRef": null,
+      "rules": [],
+      "query": {
+        "kind": "cp_delegated"
+      },
+      "note": "Rules 外；TTL「另送 GATED」，正式是否生效未查到"
+    },
+    {
+      "id": "cp.divisions-removed",
+      "db": "cp",
+      "path": "competitions/{cid}/divisionsRemoved",
+      "action": "none",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [],
+      "query": {
+        "kind": "none"
+      },
+      "note": "Rules 外；無"
+    }
+  ]
+}

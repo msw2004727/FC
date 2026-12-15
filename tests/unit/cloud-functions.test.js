@@ -582,12 +582,17 @@ function readSourceBetween(startNeedle, endNeedle) {
   return source.slice(start, end === -1 ? source.length : end);
 }
 
+// 3a W5：cancelRegistration 交易本體抽到 runCancelRegistrationCore；原始碼契約改讀「核心＋刪帳號入口＋callable 外殼」整段
+function readCancelRegistrationSource() {
+  return readSourceBetween('async function runCancelRegistrationCore(', '\nexports.clearLateCancelRed');
+}
+
 function readCancelRegistrationTransactionSource() {
-  const fnSource = readCloudFunctionSource('cancelRegistration');
-  // 測試同步更新：按鈕加速②交易耗時改 try/finally，宣告與賦值分開（let result; try { result = await …}）。
-  const txStart = fnSource.indexOf('result = await db.runTransaction');
+  const fnSource = readSourceBetween('async function runCancelRegistrationCore(', 'async function cancelEventRegistrationsForAccountDeletion');
+  // 測試同步更新（3a W5）：交易本體在核心內，改找 return db.runTransaction，結尾為核心內兩格縮排的 });
+  const txStart = fnSource.indexOf('return db.runTransaction');
   expect(txStart).toBeGreaterThanOrEqual(0);
-  const txEnd = fnSource.indexOf('\n    });', txStart);
+  const txEnd = fnSource.indexOf('\n  });', txStart);
   expect(txEnd).toBeGreaterThan(txStart);
   return fnSource.slice(txStart, txEnd);
 }
@@ -1488,7 +1493,7 @@ describe('event id lookup source', () => {
 
   test('registration callables use the shared event id bridge', () => {
     expect(readCloudFunctionSource('registerForEvent')).toContain('getEventDocByPublicIdInTransaction(transaction, eventId)');
-    expect(readCloudFunctionSource('cancelRegistration')).toContain('getEventDocByPublicIdInTransaction(transaction, eventId)');
+    expect(readCancelRegistrationSource()).toContain('getEventDocByPublicIdInTransaction(transaction, eventId)');
     expect(readCloudFunctionSource('adjustTeamReservation')).toContain('getEventDocByPublicIdInTransaction(transaction, safeEventId)');
   });
 });
@@ -1528,8 +1533,9 @@ describe('registration callable source contracts', () => {
   });
 
   test('cancelRegistration updates registrations, activityRecords, locks, and waitlist promotion in one transaction', () => {
-    const source = readCloudFunctionSource('cancelRegistration');
-    expect(source).toContain('result = await db.runTransaction');
+    const source = readCancelRegistrationSource();
+    expect(source).toContain('result = await runCancelRegistrationCore(');
+    expect(source).toContain('return db.runTransaction');
     expect(source).toContain('eventDoc.ref.collection("registrations")');
     expect(source).toContain('eventDoc.ref.collection("activityRecords")');
     expect(source).toContain('findActivityRecordForRegistration(allArs, reg)');
@@ -1549,7 +1555,7 @@ describe('registration callable source contracts', () => {
   });
 
   test('non-course promotion paths do not promote course-owned waitlist candidates', () => {
-    const cancelSource = readCloudFunctionSource('cancelRegistration');
+    const cancelSource = readCancelRegistrationSource();
     expect(cancelSource).toContain('excludeCourseLinkedCandidates: isCourseLinkedEventData(ed)');
 
     const helperSource = readSourceBetween(
@@ -1916,7 +1922,7 @@ describe('cancelRegistration CF transaction ordering', () => {
   });
 
   test('allows assigned single-event roster managers to touch confirmed registrations', () => {
-    const source = readCloudFunctionSource('cancelRegistration');
+    const source = readCancelRegistrationSource();
     expect(source).toContain('canManageSingleEventRosterForAccess(');
     expect(source).toContain('permissionCheckRegs');
     expect(source).not.toContain('CONFIRMED_MANAGER_RESTRICTED');
@@ -1925,7 +1931,7 @@ describe('cancelRegistration CF transaction ordering', () => {
   });
 
   test('T-087: dedupe is read first and created last inside the transaction; no out-of-transaction dedupe write', () => {
-    const fnSource = readCloudFunctionSource('cancelRegistration');
+    const fnSource = readCancelRegistrationSource();
     const txSource = readCancelRegistrationTransactionSource();
     expect(fnSource).toContain('registrationGuards.buildRegistrationDedupeRef(db, "cancel", callerUid, requestId)');
     expect(fnSource).not.toContain('await dedupRef.create(');
@@ -1949,7 +1955,7 @@ describe('cancelRegistration CF transaction ordering', () => {
   });
 
   test('treats already-cancelled targets as idempotent no-ops', () => {
-    const source = readCloudFunctionSource('cancelRegistration');
+    const source = readCancelRegistrationSource();
     expect(source).toContain('const alreadyCancelledRegs = []');
     expect(source).toContain('alreadyCancelled: alreadyCancelledRegs.map');
     expect(source).toContain('alreadyCancelled: result.alreadyCancelled || []');

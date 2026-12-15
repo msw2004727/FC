@@ -1,0 +1,284 @@
+// Jest Snapshot v1, https://goo.gl/fbAQLP
+
+exports[`buildEventDeidentifyWrites 子集合寫入路徑快照（舊頂層卡改動前） 已結束：三類全部欄位 1`] = `
+{
+  "counts": {
+    "activityRecords": 4,
+    "attendanceRecords": 4,
+    "events": 1,
+    "registrations": 4,
+  },
+  "eventDocId": "pathDoc",
+  "manualAfterMs": null,
+  "publicEventId": "pathEvt",
+  "reason": null,
+  "status": "ready",
+  "waitUntilMs": null,
+  "writes": [
+    {
+      "data": {
+        "participants": [
+          "已刪除的使用者",
+          "已刪除的使用者",
+          "別人",
+        ],
+        "participantsWithUid": [
+          {
+            "name": "已刪除的使用者",
+            "uid": "anon_45212b2967e54b1219a40cc8095b9b3f",
+          },
+          {
+            "name": "已刪除的使用者",
+            "uid": "anon_b2e3c447f49ed1d3fc615587874ef9db",
+          },
+          {
+            "name": "別人",
+            "uid": "Uother0000000000000000000000000001",
+          },
+        ],
+      },
+      "path": "events/pathDoc",
+    },
+    {
+      "data": {
+        "displayBadges": {
+          "__accountDeletionDeleteField": true,
+        },
+        "identitySnapshot": {
+          "displayName": "已刪除的使用者",
+          "identityId": "i1",
+        },
+        "name": "已刪除的使用者",
+        "requestId": "anon_45212b2967e54b1219a40cc8095b9b3f",
+        "uid": "anon_45212b2967e54b1219a40cc8095b9b3f",
+        "userId": "anon_45212b2967e54b1219a40cc8095b9b3f",
+        "userName": "已刪除的使用者",
+      },
+      "path": "events/pathDoc/registrations/r-self",
+    },
+    {
+      "data": {
+        "companionId": "anon_b2e3c447f49ed1d3fc615587874ef9db",
+        "companionName": "已刪除的使用者",
+        "userId": "anon_45212b2967e54b1219a40cc8095b9b3f",
+      },
+      "path": "events/pathDoc/registrations/r-companion",
+    },
+    {
+      "data": {
+        "courseStudentDocId": "anon_dc0fc54a9981f1d2c7a5ab7a98d8fca1",
+        "courseStudentId": "anon_14e9d00dd49ab76d2b140ab881b06c43",
+        "courseStudentName": "已刪除的使用者",
+        "linkedAttendanceKey": "anon_1348c878804b276c5b2cdfd572ec656f",
+        "ownerUid": "anon_45212b2967e54b1219a40cc8095b9b3f",
+        "userId": "anon_45212b2967e54b1219a40cc8095b9b3f",
+      },
+      "path": "events/pathDoc/registrations/r-course",
+    },
+    {
+      "data": {
+        "courseOwnerUids": [
+          "Uother0000000000000000000000000001",
+          "anon_45212b2967e54b1219a40cc8095b9b3f",
+        ],
+      },
+      "path": "events/pathDoc/registrations/r-owner-list",
+    },
+    {
+      "data": {
+        "note": "",
+        "uid": "anon_45212b2967e54b1219a40cc8095b9b3f",
+        "userName": "已刪除的使用者",
+      },
+      "path": "events/pathDoc/attendanceRecords/a-self",
+    },
+    {
+      "data": {
+        "companionId": "anon_b2e3c447f49ed1d3fc615587874ef9db",
+        "companionName": "已刪除的使用者",
+        "uid": "anon_45212b2967e54b1219a40cc8095b9b3f",
+        "userName": "已刪除的使用者",
+      },
+      "path": "events/pathDoc/attendanceRecords/a-companion",
+    },
+    {
+      "data": {
+        "courseStudentDocId": "anon_dc0fc54a9981f1d2c7a5ab7a98d8fca1",
+        "courseStudentId": "anon_14e9d00dd49ab76d2b140ab881b06c43",
+        "courseStudentName": "已刪除的使用者",
+        "linkedAttendanceKey": "anon_1348c878804b276c5b2cdfd572ec656f",
+        "uid": "anon_45212b2967e54b1219a40cc8095b9b3f",
+      },
+      "path": "events/pathDoc/attendanceRecords/a-course",
+    },
+    {
+      "data": {
+        "removedByUid": "anon_45212b2967e54b1219a40cc8095b9b3f",
+      },
+      "path": "events/pathDoc/attendanceRecords/a-removed-by",
+    },
+    {
+      "data": {
+        "uid": "anon_45212b2967e54b1219a40cc8095b9b3f",
+      },
+      "path": "events/pathDoc/activityRecords/ac-self",
+    },
+    {
+      "data": {
+        "uid": "anon_45212b2967e54b1219a40cc8095b9b3f",
+      },
+      "path": "events/pathDoc/activityRecords/ac-cancelled",
+    },
+    {
+      "data": {
+        "companionId": "anon_b2e3c447f49ed1d3fc615587874ef9db",
+        "companionName": "已刪除的使用者",
+        "uid": "anon_45212b2967e54b1219a40cc8095b9b3f",
+      },
+      "path": "events/pathDoc/activityRecords/ac-companion",
+    },
+    {
+      "data": {
+        "courseStudentId": "anon_14e9d00dd49ab76d2b140ab881b06c43",
+        "courseStudentName": "已刪除的使用者",
+        "uid": "anon_45212b2967e54b1219a40cc8095b9b3f",
+      },
+      "path": "events/pathDoc/activityRecords/ac-course",
+    },
+  ],
+}
+`;
+
+exports[`buildEventDeidentifyWrites 子集合寫入路徑快照（舊頂層卡改動前） 已結束：本人主辦 1`] = `
+{
+  "counts": {
+    "activityRecords": 0,
+    "attendanceRecords": 0,
+    "events": 1,
+    "registrations": 0,
+  },
+  "eventDocId": "pathDoc",
+  "manualAfterMs": null,
+  "publicEventId": "pathEvt",
+  "reason": null,
+  "status": "ready",
+  "waitUntilMs": null,
+  "writes": [
+    {
+      "data": {
+        "contact": "",
+        "creator": "已刪除的使用者",
+        "creatorName": "已刪除的使用者",
+        "creatorUid": "anon_45212b2967e54b1219a40cc8095b9b3f",
+        "delegateUids": [
+          "anon_45212b2967e54b1219a40cc8095b9b3f",
+          "Uother0000000000000000000000000001",
+        ],
+        "participants": [
+          "已刪除的使用者",
+          "同行者",
+          "別人",
+        ],
+        "participantsWithUid": [
+          {
+            "name": "已刪除的使用者",
+            "uid": "anon_45212b2967e54b1219a40cc8095b9b3f",
+          },
+          {
+            "name": "同行者",
+            "uid": "Udeleted0000000000000000000000001_同行者",
+          },
+          {
+            "name": "別人",
+            "uid": "Uother0000000000000000000000000001",
+          },
+        ],
+      },
+      "path": "events/pathDoc",
+    },
+  ],
+}
+`;
+
+exports[`buildEventDeidentifyWrites 子集合寫入路徑快照（舊頂層卡改動前） 未開始：只有已取消與課程 1`] = `
+{
+  "counts": {
+    "activityRecords": 2,
+    "attendanceRecords": 1,
+    "events": 0,
+    "registrations": 2,
+  },
+  "eventDocId": "pathDoc",
+  "manualAfterMs": null,
+  "publicEventId": "pathEvt",
+  "reason": null,
+  "status": "ready",
+  "waitUntilMs": null,
+  "writes": [
+    {
+      "data": {
+        "userId": "anon_45212b2967e54b1219a40cc8095b9b3f",
+        "userName": "已刪除的使用者",
+      },
+      "path": "events/pathDoc/registrations/r-cancel",
+    },
+    {
+      "data": {
+        "courseStudentId": "anon_d2a252098ec75062cb30b9a48649afa4",
+        "userId": "anon_45212b2967e54b1219a40cc8095b9b3f",
+      },
+      "path": "events/pathDoc/registrations/r-course-active",
+    },
+    {
+      "data": {
+        "uid": "anon_45212b2967e54b1219a40cc8095b9b3f",
+        "userName": "已刪除的使用者",
+      },
+      "path": "events/pathDoc/attendanceRecords/a-own",
+    },
+    {
+      "data": {
+        "uid": "anon_45212b2967e54b1219a40cc8095b9b3f",
+      },
+      "path": "events/pathDoc/activityRecords/ac-cancel",
+    },
+    {
+      "data": {
+        "courseStudentId": "anon_d2a252098ec75062cb30b9a48649afa4",
+        "uid": "anon_45212b2967e54b1219a40cc8095b9b3f",
+      },
+      "path": "events/pathDoc/activityRecords/ac-course",
+    },
+  ],
+}
+`;
+
+exports[`buildEventDeidentifyWrites 子集合寫入路徑快照（舊頂層卡改動前） 進行中：三類全部欄位 1`] = `
+{
+  "counts": {
+    "activityRecords": 0,
+    "attendanceRecords": 0,
+    "events": 0,
+    "registrations": 1,
+  },
+  "eventDocId": "pathDoc",
+  "manualAfterMs": 1796216400000,
+  "publicEventId": "pathEvt",
+  "reason": "in_progress",
+  "status": "wait",
+  "waitUntilMs": 1795633200000,
+  "writes": [
+    {
+      "data": {
+        "courseStudentDocId": "anon_dc0fc54a9981f1d2c7a5ab7a98d8fca1",
+        "courseStudentId": "anon_14e9d00dd49ab76d2b140ab881b06c43",
+        "courseStudentName": "已刪除的使用者",
+        "linkedAttendanceKey": "anon_1348c878804b276c5b2cdfd572ec656f",
+        "ownerUid": "anon_45212b2967e54b1219a40cc8095b9b3f",
+        "userId": "anon_45212b2967e54b1219a40cc8095b9b3f",
+      },
+      "path": "events/pathDoc/registrations/r-course",
+    },
+  ],
+}
+`;

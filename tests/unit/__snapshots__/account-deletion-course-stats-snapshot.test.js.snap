@@ -1,0 +1,212 @@
+// Jest Snapshot v1, https://goo.gl/fbAQLP
+
+exports[`3a 課程卡：課程出席統計行為快照（改動前） 學員總覽、課堂名單、俱樂部人數 1`] = `
+{
+  "overviewByStudent": {
+    "stu_child": {
+      "byGroupDate": {},
+      "byPlanDate": {
+        "planA|2026-11-01": {
+          "kind": "signin",
+          "recordId": "a1",
+        },
+        "planA|2026-11-08": {
+          "kind": "signin",
+          "recordId": "a3",
+        },
+        "planA|2027-01-10": {
+          "kind": "leave",
+          "recordId": "a8",
+        },
+      },
+      "bySession": {
+        "planA|s1": {
+          "kind": "signin",
+          "recordId": "a1",
+        },
+        "planA|s2": {
+          "kind": "signin",
+          "recordId": "a3",
+        },
+        "planA|s4": {
+          "kind": "leave",
+          "recordId": "a8",
+        },
+      },
+      "perPlan": {
+        "planA": {
+          "inPlan": true,
+          "lessons": [
+            "s1:attended",
+            "s2:attended",
+            "s3:missing",
+            "s4:upcoming",
+          ],
+          "startDate": "2026-09-01",
+          "summary": {
+            "attendanceRate": 67,
+            "attended": 2,
+            "leave": 0,
+            "missing": 1,
+            "pastTotal": 3,
+            "total": 4,
+            "upcoming": 1,
+          },
+        },
+        "planB": {
+          "inPlan": false,
+          "lessons": [
+            "t1:missing",
+            "t2:missing",
+          ],
+          "startDate": "2026-09-01",
+          "summary": {
+            "attendanceRate": 0,
+            "attended": 0,
+            "leave": 0,
+            "missing": 2,
+            "pastTotal": 2,
+            "total": 2,
+            "upcoming": 0,
+          },
+        },
+      },
+    },
+    "stu_other": {
+      "byGroupDate": {
+        "g1|2026-11-01": {
+          "kind": "signin",
+          "recordId": "a5",
+        },
+      },
+      "byPlanDate": {
+        "planA|2026-11-01": {
+          "kind": "signin",
+          "recordId": "a5",
+        },
+      },
+      "bySession": {},
+      "perPlan": {
+        "planA": {
+          "inPlan": true,
+          "lessons": [
+            "s1:attended",
+            "s2:missing",
+            "s3:missing",
+            "s4:upcoming",
+          ],
+          "startDate": "2026-09-01",
+          "summary": {
+            "attendanceRate": 33,
+            "attended": 1,
+            "leave": 0,
+            "missing": 2,
+            "pastTotal": 3,
+            "total": 4,
+            "upcoming": 1,
+          },
+        },
+        "planB": {
+          "inPlan": false,
+          "lessons": [
+            "t1:missing",
+            "t2:missing",
+          ],
+          "startDate": "2026-09-01",
+          "summary": {
+            "attendanceRate": 0,
+            "attended": 0,
+            "leave": 0,
+            "missing": 2,
+            "pastTotal": 2,
+            "total": 2,
+            "upcoming": 0,
+          },
+        },
+      },
+    },
+    "stu_self": {
+      "byGroupDate": {},
+      "byPlanDate": {
+        "planB|2026-11-02": {
+          "kind": "registered",
+          "recordId": "a6",
+        },
+        "planB|2026-11-09": {
+          "kind": "signin",
+          "recordId": "a7",
+        },
+      },
+      "bySession": {
+        "planB|t1": {
+          "kind": "registered",
+          "recordId": "a6",
+        },
+        "planB|t2": {
+          "kind": "signin",
+          "recordId": "a7",
+        },
+      },
+      "perPlan": {
+        "planA": {
+          "inPlan": false,
+          "lessons": [
+            "s1:missing",
+            "s2:missing",
+            "s3:missing",
+            "s4:upcoming",
+          ],
+          "startDate": "2026-10-01",
+          "summary": {
+            "attendanceRate": 0,
+            "attended": 0,
+            "leave": 0,
+            "missing": 3,
+            "pastTotal": 3,
+            "total": 4,
+            "upcoming": 1,
+          },
+        },
+        "planB": {
+          "inPlan": true,
+          "lessons": [
+            "t1:missing",
+            "t2:attended",
+          ],
+          "startDate": "2026-10-01",
+          "summary": {
+            "attendanceRate": 50,
+            "attended": 1,
+            "leave": 0,
+            "missing": 1,
+            "pastTotal": 2,
+            "total": 2,
+            "upcoming": 0,
+          },
+        },
+      },
+    },
+  },
+  "roster": {
+    "planA|s1": {
+      "stu_child": "signin",
+      "stu_other": "signin",
+    },
+    "planA|s2": {
+      "stu_child": "signin",
+    },
+    "planA|s3": {},
+    "planA|s4": {
+      "stu_child": "leave",
+    },
+    "planB|t1": {
+      "stu_self": "registered",
+    },
+    "planB|t2": {
+      "stu_self": "signin",
+    },
+  },
+  "teamMembers": 5,
+  "teamNotes": [],
+}
+`;

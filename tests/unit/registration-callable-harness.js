@@ -122,6 +122,8 @@ function createFakeFirestore(seed = {}) {
     writes: [],
     transactionAttempts: 0,
     reads: { tx: 0, direct: 0 },
+    // 3b D1：行為快照用，依序記下每次讀取的對象（查詢記集合路徑與條件）
+    readLog: [],
     beforeTransactionCommit: null,
   };
   const bump = (p) => { versionCounter += 1; versions.set(p, versionCounter); };
@@ -179,6 +181,7 @@ function createFakeFirestore(seed = {}) {
       limit: (count) => next({ limit: count }),
       get: async () => {
         state.reads.direct += 1;
+        state.readLog.push({ via: "direct", query: collectionPath, filters: spec.filters || [], limit: spec.limit || null });
         return runQuery(collectionPath, spec);
       },
     };
@@ -220,6 +223,7 @@ function createFakeFirestore(seed = {}) {
       _isDocRef: true,
       get: async () => {
         state.reads.direct += 1;
+        state.readLog.push({ via: "direct", path: p });
         return snapshot(p);
       },
       set: async (data, options) => { assertNoUndefined(data); return applyOps([{ op: "set", path: p, data, merge: !!options?.merge }], "direct"); },
@@ -276,6 +280,9 @@ function createFakeFirestore(seed = {}) {
           get: async (target) => {
             if (wrote) throw new Error("transaction reads must come before writes");
             state.reads.tx += 1;
+            state.readLog.push(target?._isQuery
+              ? { via: "tx", attempt, query: target._collectionPath, filters: target._spec.filters || [], limit: target._spec.limit || null }
+              : { via: "tx", attempt, path: target.path });
             // 讓並發的另一個請求有機會在讀與 commit 之間插入。
             await Promise.resolve();
             if (target?._isQuery) {
@@ -395,8 +402,11 @@ function loadFunctionsIndex(options = {}) {
     error: (...args) => harness.logs.push(["error", ...args]),
     debug: () => {},
   };
+  const exposeInternals = Array.isArray(options.exposeInternals) && options.exposeInternals.length > 0
+    ? `\nmodule.exports.__internals = { ${options.exposeInternals.join(", ")} };`
+    : "";
   const wrapper = vm.runInThisContext(
-    `(function (exports, require, module, __filename, __dirname, console) {${source}\n})`,
+    `(function (exports, require, module, __filename, __dirname, console) {${source}${exposeInternals}\n})`,
     { filename: file }
   );
   const mod = { exports: {} };

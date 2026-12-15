@@ -157,8 +157,20 @@ async function rebuildUserAttendanceSummary({ db, Timestamp, uid }) {
   return payload;
 }
 
+// 3a 刪除帳號 W6（顧問 T3）：去識別後的匿名值不是真實使用者，不排統計重算，避免產生 userAttendanceStats/anon_… 文件。
+// 前綴與 account-deletion-plan.js 的 ANON_ID_PREFIX 同值（測試對照）。
+const ACCOUNT_DELETION_ANON_PREFIX = "anon_";
+// 3a 刪除帳號卡 C（顧問 §3.1764）：刪除執行中的封鎖標記寫在 userAttendanceStatsQueue/{uid} 上，處理器只看佇列文件判斷，
+// 一般使用者零額外讀取；名稱避開 enqueue 每次覆寫的 generation／lastReason／requestedAt。
+const ACCOUNT_DELETION_HOLD_FIELD = "accountDeletionHold";
+
+function isAccountDeletionHeld(data) {
+  return !!data && data[ACCOUNT_DELETION_HOLD_FIELD] === true;
+}
+
 async function enqueueUserAttendanceStats({ db, FieldValue, uids, reason }) {
-  const targets = [...new Set((uids || []).map(safeUid).filter(Boolean))];
+  const targets = [...new Set((uids || []).map(safeUid)
+    .filter((uid) => uid && !uid.startsWith(ACCOUNT_DELETION_ANON_PREFIX)))];
   for (const group of chunks(targets, WRITE_BATCH_SIZE)) {
     const batch = db.batch();
     group.forEach((uid) => {
@@ -459,17 +471,22 @@ function createUserAttendanceStatsExports({
         if (!event?.data?.after?.exists) return;
         if (dropStaleRetryEvent("rebuildUserAttendanceStatsFromQueue", event)) return;
         const uid = safeUid(event.params?.uid);
-        const generation = Number(event.data.after.data()?.generation || 0);
+        const afterData = event.data.after.data();
+        const generation = Number(afterData?.generation || 0);
         if (!uid || !generation) return;
+        // 卡 C：被刪除封鎖的佇列文件正常結束（不丟錯＝不重試），不讀、不算、不寫，文件留著保住標記。
+        if (isAccountDeletionHeld(afterData)) return;
         const queueRef = db.collection(QUEUE_COLLECTION).doc(uid);
         // O4：一次報名同時寫 registration 與 activityRecord，佇列連被寫兩次；計算前先看佇列是否已是較新世代或已處理完，
         // 是就交給較新的那次事件算。條件與下方交易的丟棄條件相同，只是提早到讀整份歷史之前。
         const currentSnap = await queueRef.get();
         if (!currentSnap.exists || Number(currentSnap.data()?.generation || 0) !== generation) return;
+        if (isAccountDeletionHeld(currentSnap.data())) return;
         const payload = await calculateUserAttendanceSummary({ db, Timestamp, uid });
         await db.runTransaction(async (transaction) => {
           const queueSnap = await transaction.get(queueRef);
           if (!queueSnap.exists || Number(queueSnap.data()?.generation || 0) !== generation) return;
+          if (isAccountDeletionHeld(queueSnap.data())) return;
           transaction.set(db.collection(SUMMARY_COLLECTION).doc(uid), payload);
           transaction.delete(queueRef);
         });
@@ -516,6 +533,8 @@ function createUserAttendanceStatsExports({
 }
 
 module.exports = {
+  ACCOUNT_DELETION_ANON_PREFIX,
+  ACCOUNT_DELETION_HOLD_FIELD,
   ATTENDANCE_FLAG_COLLECTION,
   MAX_RETRY_EVENT_AGE_MS,
   QUEUE_COLLECTION,

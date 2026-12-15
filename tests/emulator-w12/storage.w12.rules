@@ -1,0 +1,9 @@
+rules_version = '2';
+// W12 模擬器專用：只讓 Storage 模擬器能啟動；測試全程用 Admin SDK（不經規則），用戶端一律拒絕。
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}
