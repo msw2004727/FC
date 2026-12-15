@@ -331,7 +331,7 @@ test("冪等：done 之後再跑一次，writes 0、資料不變", async () => {
   expect(after).toEqual(before);
 });
 
-test("按讚：扣回 likeCount（不為負、冪等）、recentLikers 不動（屬 W7-5）與交易失敗", async () => {
+test("按讚：扣回 likeCount（不為負、冪等）、同交易移除 recentLikers 本人元素（W7-5 Q4）與交易失敗", async () => {
   const c1 = "posts/p1/comments/c1";
   const r1 = "posts/p1/comments/c1/replies/r1";
   const c2 = "posts/p1/comments/c2";
@@ -371,16 +371,16 @@ test("按讚：扣回 likeCount（不為負、冪等）、recentLikers 不動（
 
   let dump = db.dump();
   expect(dump[c1].likeCount).toBe(2);
-  expect(dump[c1].recentLikers).toEqual([{ uid: UID }, { uid: BOB }]);
+  expect(dump[c1].recentLikers).toEqual([{ uid: BOB }]);
   expect(dump[`${c1}/likes/${UID}`]).toBeUndefined();
   expect(dump[`${c1}/likes/${BOB}`]).toBeDefined();
 
   expect(dump[r1].likeCount).toBe(0);
-  expect(dump[r1].recentLikers).toEqual([{ uid: UID }]);
+  expect(dump[r1].recentLikers).toEqual([]);
   expect(dump[`${r1}/likes/${UID}`]).toBeUndefined();
 
   expect(dump[c2].likeCount).toBe(0);
-  expect(dump[c2].recentLikers).toEqual([{ uid: UID }]);
+  expect(dump[c2].recentLikers).toEqual([]);
   expect(dump[`${c2}/likes/${UID}`]).toBeUndefined();
 
   expect(dump[c3].likeCount).toBe(0);
@@ -422,6 +422,7 @@ test("按讚：扣回 likeCount（不為負、冪等）、recentLikers 不動（
   const txDump = txDb.dump();
   expect(txDump[`${cTx}/likes/${UID}`]).toBeDefined();
   expect(txDump[cTx].likeCount).toBe(3);
+  expect(txDump[cTx].recentLikers).toEqual([{ uid: UID }, { uid: BOB }]);
 });
 
 test("pm-thread-messages：游標續跑與別人的資料不動", async () => {

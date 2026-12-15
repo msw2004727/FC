@@ -334,8 +334,15 @@ function createDeleteLocationHandler(deps) {
               ? Math.max(0, oldCount - 1)
               : 0;
 
-          // recentLikers（按讚者名字頭像摘要）屬 W7-5 去識別範圍，本卡不動（PM 12-15 指示）。
-          tx.update(parentRef, { likeCount });
+          // W7-5 Q4(a)（顧問 §3.1792）：按讚者摘要 recentLikers 的本人元素與扣讚數、刪按讚同一交易；
+          // 按讚文件已不存在時整筆不寫（上方提早 return），重跑不重複扣。
+          const oldLikers = data.recentLikers;
+          const recentLikers = Array.isArray(oldLikers)
+            ? oldLikers.filter((item) => !(item && item.uid === uid))
+            : oldLikers;
+          const update = { likeCount };
+          if (Array.isArray(oldLikers)) update.recentLikers = recentLikers;
+          tx.update(parentRef, update);
           writesThis = 2;
         }
       });
