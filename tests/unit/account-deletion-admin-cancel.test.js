@@ -2110,4 +2110,169 @@ describe("W7 manualStep 與步驟 ③ 續跑（顧問 §3.1773）", () => {
     );
     expect(successAudits.length).toBe(1);
   });
+
+  test("步驟 ③ 續跑保留位置進度，下一輪排程從同一位置與游標接續", async () => {
+    const env = makeEnv({
+      request: makeManual({
+        execCursor: "step3_ready",
+        lockoutDoneAt: NOW - 2 * HOUR_MS,
+        lockoutRestore: makeRestoreSnapshot(),
+        drainedAt: NOW - HOUR_MS,
+        manualStep: "auth",
+        manualLocation: "main.users",
+        execDone: ["_residual_scan"],
+        execStep: "auth",
+        execLocation: "_auth",
+        execScanCursor: "cur-1",
+        leaseUntil: NOW - 20 * MINUTE_MS,
+      }),
+      authUser: { disabled: true, customClaims: null },
+    });
+    const authHandler = jest.fn(async () => ({
+      done: false,
+      reads: 1,
+      writes: 0,
+      scanCursor: "cur-2",
+    }));
+    const residualHandler = jest.fn(async () => {
+      throw new Error("should not run");
+    });
+    const phaseHandlers = { residual_scan: residualHandler, auth: authHandler };
+    const phaseExecutor = createAccountDeletionExecutor({
+      db: env.db,
+      authAdmin: env.auth,
+      FieldValue,
+      logger: env.logger,
+      now: () => env.clock.now,
+      phaseHandlers,
+      loadTable: () => ({ version: "t", entries: [] }),
+    });
+    const executeOne = jest.fn((ref) => phaseExecutor(ref));
+    const tick = createAccountDeletionTickHandler({
+      db: env.db,
+      FieldPath: { documentId: () => "__name__" },
+      logger: env.logger,
+      now: () => env.clock.now,
+      executeOne,
+      loadTable: () => ({ version: "t", entries: [] }),
+      collectSnapshot: async () => ({ counts: {} }),
+    });
+
+    await tick();
+    expect(executeOne).not.toHaveBeenCalled();
+
+    const resumed = await callResume(env.handler);
+    expect(resumed.resumed).toBe(true);
+    expect(resumed.state).toBe("executing");
+    expect(resumed.execCursor).toBe("step3_ready");
+    expect(resumed.cancellable).toBe(false);
+
+    const afterResume = env.db.snapshot(REQUEST_PATH).data();
+    expect(afterResume.execDone).toEqual(["_residual_scan"]);
+    expect(afterResume.execStep).toBe("auth");
+    expect(afterResume.execLocation).toBe("_auth");
+    expect(afterResume.execScanCursor).toBe("cur-1");
+    expect(afterResume.leaseUntil).toBeUndefined();
+    expect(afterResume.manualStep).toBeUndefined();
+    expect(afterResume.manualLocation).toBeUndefined();
+
+    env.clock.now += 15 * MINUTE_MS;
+    const run1 = await tick();
+    expect(run1.execution).toEqual({ [EXEC_OUTCOMES.PHASE_PROGRESS]: 1 });
+    expect(authHandler).toHaveBeenCalledTimes(1);
+    expect(authHandler).toHaveBeenCalledWith(
+      expect.objectContaining({
+        step: "auth",
+        locationId: "_auth",
+        scanCursor: "cur-1",
+      })
+    );
+    expect(residualHandler).not.toHaveBeenCalled();
+
+    const afterRun1 = env.db.snapshot(REQUEST_PATH).data();
+    expect(afterRun1.execScanCursor).toBe("cur-2");
+    expect(afterRun1.execStep).toBe("auth");
+    expect(afterRun1.execLocation).toBe("_auth");
+    expect(afterRun1.execDone).toEqual(["_residual_scan"]);
+    expect(afterRun1.leaseUntil).toBeUndefined();
+    expect(afterRun1.state).toBe("executing");
+
+    env.clock.now += 15 * MINUTE_MS;
+    await tick();
+    expect(authHandler).toHaveBeenCalledTimes(2);
+    expect(authHandler.mock.calls[1][0].scanCursor).toBe("cur-2");
+  });
+
+  test("排程已推進後再按續跑：被拒、進度不倒退、稽核只一筆", async () => {
+    const env = makeEnv({
+      request: makeManual({
+        execCursor: "step3_ready",
+        lockoutDoneAt: NOW - 2 * HOUR_MS,
+        lockoutRestore: makeRestoreSnapshot(),
+        drainedAt: NOW - HOUR_MS,
+        manualStep: "auth",
+        manualLocation: "main.users",
+        execDone: ["_residual_scan"],
+        execStep: "auth",
+        execLocation: "_auth",
+        execScanCursor: "cur-1",
+        leaseUntil: NOW - 20 * MINUTE_MS,
+      }),
+      authUser: { disabled: true, customClaims: null },
+    });
+    const authHandler = jest.fn(async () => ({
+      done: false,
+      reads: 1,
+      writes: 0,
+      scanCursor: "cur-2",
+    }));
+    const residualHandler = jest.fn(async () => {
+      throw new Error("should not run");
+    });
+    const phaseHandlers = { residual_scan: residualHandler, auth: authHandler };
+    const phaseExecutor = createAccountDeletionExecutor({
+      db: env.db,
+      authAdmin: env.auth,
+      FieldValue,
+      logger: env.logger,
+      now: () => env.clock.now,
+      phaseHandlers,
+      loadTable: () => ({ version: "t", entries: [] }),
+    });
+    const executeOne = jest.fn((ref) => phaseExecutor(ref));
+    const tick = createAccountDeletionTickHandler({
+      db: env.db,
+      FieldPath: { documentId: () => "__name__" },
+      logger: env.logger,
+      now: () => env.clock.now,
+      executeOne,
+      loadTable: () => ({ version: "t", entries: [] }),
+      collectSnapshot: async () => ({ counts: {} }),
+    });
+
+    const resumed = await callResume(env.handler);
+    expect(resumed.resumed).toBe(true);
+
+    env.clock.now += 15 * MINUTE_MS;
+    await tick();
+    expect(authHandler).toHaveBeenCalledTimes(1);
+
+    const before = env.db.snapshot(REQUEST_PATH).data();
+    await expect(callResume(env.handler)).rejects.toMatchObject({
+      code: "failed-precondition",
+      message: ERROR_CODES.RESUME_NOT_ALLOWED,
+    });
+    expect(env.db.snapshot(REQUEST_PATH).data()).toEqual(before);
+    expect(env.db.snapshot(REQUEST_PATH).data().execScanCursor).toBe("cur-2");
+
+    const successAudits = env.writeAudit.mock.calls.filter(
+      (callArgs) => callArgs[0] && callArgs[0].result === "success"
+    );
+    expect(successAudits.length).toBe(1);
+
+    env.clock.now += 15 * MINUTE_MS;
+    await tick();
+    expect(authHandler).toHaveBeenCalledTimes(2);
+    expect(authHandler.mock.calls[1][0].scanCursor).toBe("cur-2");
+  });
 });
