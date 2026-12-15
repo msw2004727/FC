@@ -3803,6 +3803,23 @@ service cloud.firestore {
           && request.resource.data.createdAt == request.time
           && request.resource.data.updatedAt == request.time;
       }
+      // 3c 作者自刪留言（軟刪除）：只看 resource／request.resource，不用 get()，放在 update 第一個分支。
+      // 清空內文與作者顯示資料；只能刪一次；不檢查活動是否仍開放留言（結束後也能刪自己的）。
+      function commentAuthorSoftDeleteIsSafe() {
+        let changed = request.resource.data.diff(resource.data).affectedKeys();
+        return resource.data.authorUid == request.auth.uid
+          && resource.data.deleted != true
+          && changed.hasOnly(['deleted', 'deletedAt', 'deletedByUid', 'body',
+                              'authorName', 'authorPhoto', 'identitySnapshot', 'updatedAt'])
+          && request.resource.data.deleted == true
+          && request.resource.data.deletedAt == request.time
+          && request.resource.data.deletedByUid == request.auth.uid
+          && request.resource.data.body == ''
+          && request.resource.data.authorName == ''
+          && request.resource.data.authorPhoto == ''
+          && !('identitySnapshot' in request.resource.data)
+          && request.resource.data.updatedAt == request.time;
+      }
       function commentManagerUpdateIsSafe() {
         let changed = request.resource.data.diff(resource.data).affectedKeys();
         return changed.hasOnly(['replyLocked', 'deleted', 'deletedAt', 'deletedByUid', 'updatedAt'])
@@ -3866,7 +3883,8 @@ service cloud.firestore {
         && eventAcceptsCommentWrites()
         && commentCreateIsSafe());
       allow update: if reviewOk() && (isAuth()
-        && ((isCommentManager()
+        && (commentAuthorSoftDeleteIsSafe()
+          || (isCommentManager()
             && commentManagerUpdateIsSafe())
           || commentLikeSummaryUpdateIsSafe()));
       allow delete: if reviewOk() && (isCommentManager());
@@ -3915,6 +3933,23 @@ service cloud.firestore {
             && parent != null
             && parent.deleted != true
             && parent.replyLocked != true;
+        }
+        // 3c 作者自刪回覆（軟刪除）：只看 resource／request.resource，不用 get()，放在 update 第一個分支。
+        // 清空內文與作者顯示資料；只能刪一次；不檢查活動是否仍開放留言（結束後也能刪自己的）。
+        function replyAuthorSoftDeleteIsSafe() {
+          let changed = request.resource.data.diff(resource.data).affectedKeys();
+          return resource.data.authorUid == request.auth.uid
+            && resource.data.deleted != true
+            && changed.hasOnly(['deleted', 'deletedAt', 'deletedByUid', 'body',
+                                'authorName', 'authorPhoto', 'identitySnapshot', 'updatedAt'])
+            && request.resource.data.deleted == true
+            && request.resource.data.deletedAt == request.time
+            && request.resource.data.deletedByUid == request.auth.uid
+            && request.resource.data.body == ''
+            && request.resource.data.authorName == ''
+            && request.resource.data.authorPhoto == ''
+            && !('identitySnapshot' in request.resource.data)
+            && request.resource.data.updatedAt == request.time;
         }
         function replyManagerUpdateIsSafe() {
           let changed = request.resource.data.diff(resource.data).affectedKeys();
@@ -3978,7 +4013,8 @@ service cloud.firestore {
           && canReadParentComment()
           && replyCreateIsSafe());
         allow update: if reviewOk() && (isAuth()
-          && ((isCommentManager()
+          && (replyAuthorSoftDeleteIsSafe()
+            || (isCommentManager()
               && replyManagerUpdateIsSafe())
             || replyLikeSummaryUpdateIsSafe()));
         allow delete: if reviewOk() && (isCommentManager());
@@ -4120,14 +4156,17 @@ service cloud.firestore {
       allow read, write: if false;
     }
     // collectionGroup wildcard rules（僅 read，供 Phase 3 collectionGroup 查詢使用）
+    // 3b 示範活動（顧問 §3.1760）：未過期的審查帳號只可讀 userId 等於自己的報名（FC-B 以 where userId == uid 查本場與全歷史）。
+    // 這條遞迴比對也涵蓋 events/{eventId}/registrations 的單筆與單場查詢；全歷史是 collectionGroup，路徑條件證明不了，所以不加活動 id 限制。
     match /{path=**}/registrations/{regId} {
-      allow read: if reviewOk() && (request.auth != null);
+      allow read: if (reviewOk() && (request.auth != null)) || (reviewerLive() && resource.data.userId == request.auth.uid);
     }
+    // 3b（顧問 §3.1766）：未過期的審查帳號只可讀 uid 等於自己的出席／活動紀錄（FC-B 個人頁以 where uid == uid 查；R-STAT-002 兩者身分欄位是 uid）。
     match /{path=**}/attendanceRecords/{recId} {
-      allow read: if reviewOk() && (request.auth != null);
+      allow read: if (reviewOk() && (request.auth != null)) || (reviewerLive() && resource.data.uid == request.auth.uid);
     }
     match /{path=**}/activityRecords/{recId} {
-      allow read: if reviewOk() && (request.auth != null);
+      allow read: if (reviewOk() && (request.auth != null)) || (reviewerLive() && resource.data.uid == request.auth.uid);
     }
 
     // 會員資料讀取強化：管理員名單一次讀取私密子文件。collectionGroup 依名稱全域生效，見 users/{userId}/profilePrivate 註解。

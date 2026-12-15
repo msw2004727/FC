@@ -25,7 +25,7 @@ const expired = () => ({ reviewer: true, reviewerExpiresAt: Date.now() - 60e3, r
 
 // [完整路徑, 動作, 分類]；分類定義見 reviewer-rules-parse.js。
 const EXPECTED = [
-﻿  ["/events/{eventId}", "read", "public"],
+  ["/events/{eventId}", "read", "public"],
   ["/events/{eventId}", "create", "open"],
   ["/events/{eventId}", "update", "open"],
   ["/events/{eventId}", "update", "open"],
@@ -277,9 +277,9 @@ const EXPECTED = [
   ["/userAttendanceStats/{uid}", "read", "r1self"],
   ["/profilePopularity/{uid}", "get", "public"],
   ["/contactMessages/{id}", "read", "open"],
-  ["/{path=**}/registrations/{regId}", "read", "gated"],
-  ["/{path=**}/attendanceRecords/{recId}", "read", "gated"],
-  ["/{path=**}/activityRecords/{recId}", "read", "gated"],
+  ["/{path=**}/registrations/{regId}", "read", "r1selfdoc"],
+  ["/{path=**}/attendanceRecords/{recId}", "read", "r1selfdoc"],
+  ["/{path=**}/activityRecords/{recId}", "read", "r1selfdoc"],
   ["/{path=**}/profilePrivate/{docId}", "list", "open"],
   ["/opsSummary/{docId}", "get", "open"],
   ["/opsParticipantDays/{dateKey}", "get,list", "open"],
