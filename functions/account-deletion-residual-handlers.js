@@ -339,6 +339,7 @@ function createResidualScanHandler(deps) {
 
               await db.runTransaction(async (tx) => {
                 txReads = 0;
+                didWrite = false;
                 const freshSnap = await tx.get(doc.ref);
                 txReads += 1;
                 if (!freshSnap || freshSnap.exists !== true) return;

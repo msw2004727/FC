@@ -123,6 +123,33 @@ describe("account-deletion-residual-handlers", () => {
     expect(dump2["events/e1/comments/c1/replies/r1"].recentLikers).toEqual([]);
   });
 
+  test("交易重試：第一次嘗試要寫、重試時本人已不在，寫入數歸零不多計（第 ⑥ 批審查）", async () => {
+    const path = "events/e1/comments/c1";
+    const db = createFakeFirestore({
+      [path]: { recentLikers: [{ uid: UID }, { uid: BOB }] },
+    });
+    const origRun = db.runTransaction.bind(db);
+    db.runTransaction = async (fn) =>
+      origRun(async (tx) => {
+        const discard = {
+          get: (ref) => tx.get(ref),
+          set: () => {},
+          update: () => {},
+          delete: () => {},
+          create: () => {},
+        };
+        await fn(discard);
+        const batch = db.batch();
+        batch.update(db.doc(path), { recentLikers: [{ uid: BOB }] });
+        await batch.commit();
+        return fn(tx);
+      });
+    const { result } = await runToDone(makeHandler(db), baseCtx());
+    expect(result.done).toBe(true);
+    expect(result.writes).toBe(0);
+    expect(db.dump()[path].recentLikers).toEqual([{ uid: BOB }]);
+  });
+
   test("路徑不符不碰（teams/*/comments 不處理）", async () => {
     const db = createFakeFirestore({
       "teams/t1/comments/c9": {

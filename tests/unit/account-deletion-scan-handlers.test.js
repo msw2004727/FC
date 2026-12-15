@@ -736,6 +736,33 @@ describe("account-deletion-scan-handlers", () => {
     expect(txSpy).toHaveBeenCalledTimes(2);
   });
 
+  test("17b. 交易重試：第一次嘗試要寫、重試時本人已不在，寫入數歸零不多計（第 ⑥ 批審查）", async () => {
+    const path = "pmGroups/g1/messages/m2";
+    const db = createFakeFirestore({
+      [path]: { reactions: { [UID]: "ok", [BOB]: "like" } },
+    });
+    const origRun = db.runTransaction.bind(db);
+    db.runTransaction = async (fn) =>
+      origRun(async (tx) => {
+        const discard = {
+          get: (ref) => tx.get(ref),
+          set: () => {},
+          update: () => {},
+          delete: () => {},
+          create: () => {},
+        };
+        await fn(discard);
+        const batch = db.batch();
+        batch.update(db.doc(path), { reactions: { [BOB]: "like" } });
+        await batch.commit();
+        return fn(tx);
+      });
+    const result = await makeHandler(db)(baseCtx("main.messages.reactions"));
+    expect(result.done).toBe(true);
+    expect(result.writes).toBe(0);
+    expect(db.dump()[path].reactions).toEqual({ [BOB]: "like" });
+  });
+
   test("18. entry-members 逐 parent 搬移 uid doc 到匿名 id", async () => {
     const db = createFakeFirestore({
       "tournaments/t1": { ended: true },
