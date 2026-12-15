@@ -88,6 +88,39 @@ function eventEndMillis(raw) {
   return end;
 }
 
+const EVENT_TIMING = Object.freeze({
+  UNPARSABLE: "unparsable",
+  BEFORE_START: "before_start",
+  IN_PROGRESS: "in_progress",
+  POST_END_GRACE: "post_end_grace",
+  ENDED: "ended",
+});
+
+/**
+ * 活動「已結束」判定單一出處（顧問 §3.1792 Q1(a)／Q13(a)）：W6 去識別與 W7-5 移除參照（委託人等）都呼叫這裡，不得另寫判定。
+ * 由 buildEventDeidentifyWrites 原內嵌判斷原樣抽出（行為不變，W6 既有測試釘住）。
+ * - unparsable：狀態非 ended／cancelled 且日期解析不出開始時間
+ * - before_start：狀態非終止且尚未開始
+ * - in_progress：狀態非終止且已開始（不論是否已過結束時間；狀態未收尾者照舊等待）
+ * - post_end_grace：狀態已終止，但仍在開始～結束後 6 小時之間
+ * - ended：其餘終止狀態
+ */
+function classifyEventTiming(eventData, nowMs) {
+  const data = eventData && typeof eventData === "object" ? eventData : {};
+  const start = eventStartMillis(data.date);
+  const end = eventEndMillis(data.date);
+  const statusText = text(data.status);
+  const terminal = statusText === "ended" || statusText === "cancelled";
+  let phase;
+  if (!terminal && start == null) phase = EVENT_TIMING.UNPARSABLE;
+  else if (!terminal && nowMs < start) phase = EVENT_TIMING.BEFORE_START;
+  else if (!terminal) phase = EVENT_TIMING.IN_PROGRESS;
+  else if (start != null && end != null && start <= nowMs && nowMs < end + POST_END_GRACE_MS) {
+    phase = EVENT_TIMING.POST_END_GRACE;
+  } else phase = EVENT_TIMING.ENDED;
+  return { phase, start, end, terminal };
+}
+
 function isCompanionRecord(data) {
   return !!data && (text(data.participantType) === "companion" || hasValue(data.companionId));
 }
@@ -538,12 +571,10 @@ function buildEventDeidentifyWrites({
     });
   }
 
-  const start = eventStartMillis(eventData.date);
-  const end = eventEndMillis(eventData.date);
-  const statusText = text(eventData.status);
-  const terminal = statusText === "ended" || statusText === "cancelled";
+  const timing = classifyEventTiming(eventData, nowMs);
+  const { end } = timing;
 
-  if (!terminal && start == null) {
+  if (timing.phase === EVENT_TIMING.UNPARSABLE) {
     return makeResult({
       status: DEIDENTIFY_STATUS.MANUAL,
       reason: "unparsable_date",
@@ -554,7 +585,7 @@ function buildEventDeidentifyWrites({
 
   let partialBeforeStart = false;
 
-  if (!terminal && nowMs < start) {
+  if (timing.phase === EVENT_TIMING.BEFORE_START) {
     let hasActiveOwnRegistration = false;
     let activeHasCourse = false;
     for (const item of registrations) {
@@ -590,7 +621,7 @@ function buildEventDeidentifyWrites({
     }
 
     partialBeforeStart = true;
-  } else if (!terminal && nowMs >= start) {
+  } else if (timing.phase === EVENT_TIMING.IN_PROGRESS) {
     const manualAfterMs = end + IN_PROGRESS_MANUAL_MS;
     if (nowMs >= manualAfterMs) {
       return makeResult({
@@ -609,7 +640,7 @@ function buildEventDeidentifyWrites({
       waitUntilMs: end + POST_END_GRACE_MS,
       manualAfterMs,
     });
-  } else if (terminal && start != null && end != null && start <= nowMs && nowMs < end + POST_END_GRACE_MS) {
+  } else if (timing.phase === EVENT_TIMING.POST_END_GRACE) {
     return makeResult({
       status: DEIDENTIFY_STATUS.WAIT,
       reason: "post_end_grace",
@@ -720,5 +751,7 @@ module.exports = {
   COURSE_RESIDUE_LOCATION_IDS,
   buildEventDeidentifyWrites,
   eventEndMillis,
+  EVENT_TIMING,
+  classifyEventTiming,
   canMarkDeletionCompleted,
 };

@@ -964,3 +964,23 @@ describe("account-deletion-deidentify", () => {
     }
   });
 });
+
+describe("classifyEventTiming（已結束判定單一出處，§3.1792 Q1(a)／Q13(a)）", () => {
+  const { classifyEventTiming, EVENT_TIMING } = require("../../functions/account-deletion-deidentify");
+  const date = "2026/12/10 10:00~12:00";
+  const start = eventStartMillis(date);
+  const HOUR = 60 * 60 * 1000;
+
+  test("五種階段與 W6 原判定一致", () => {
+    expect(classifyEventTiming({ status: "open", date: "亂寫" }, start).phase).toBe(EVENT_TIMING.UNPARSABLE);
+    expect(classifyEventTiming({ status: "open", date }, start - 1).phase).toBe(EVENT_TIMING.BEFORE_START);
+    expect(classifyEventTiming({ status: "open", date }, start).phase).toBe(EVENT_TIMING.IN_PROGRESS);
+    expect(classifyEventTiming({ status: "open", date }, start + 30 * 24 * HOUR).phase).toBe(EVENT_TIMING.IN_PROGRESS);
+    expect(classifyEventTiming({ status: "ended", date }, start + 2 * HOUR).phase).toBe(EVENT_TIMING.POST_END_GRACE);
+    expect(classifyEventTiming({ status: "ended", date }, start + 8 * HOUR).phase).toBe(EVENT_TIMING.ENDED);
+    expect(classifyEventTiming({ status: "cancelled", date }, start - 1).phase).toBe(EVENT_TIMING.ENDED);
+    expect(classifyEventTiming({ status: "ended", date: "亂寫" }, start).phase).toBe(EVENT_TIMING.ENDED);
+    expect(classifyEventTiming(null, start).phase).toBe(EVENT_TIMING.UNPARSABLE);
+    expect(Object.isFrozen(EVENT_TIMING)).toBe(true);
+  });
+});
