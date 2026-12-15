@@ -139,6 +139,8 @@ function buildCourseDocPatch(input) {
     if (d.cancelledByUid === uid) patch.cancelledByUid = anon;
     if (!parentOnly) {
       setName(patch, d, "studentName");
+      // §3.1822 第 2 項：報名層的教練備註可能寫著孩子的狀況，整份處理時與學員文件一致清成 ''（buildCourseEnrollmentPayload 初值）
+      if (hasOwn(d, "coachNotes") && d.coachNotes !== "") patch.coachNotes = "";
       const plan = safe.plan && typeof safe.plan === "object" ? safe.plan : { exists: false };
       // §3.1819 第 1 點：一律沿用 isCoursePlanEnded（沒有 endDate 算進行中）；課程文件不存在時沒有名額可釋出，只換身分欄位
       const ongoing = plan.exists === true && !isCoursePlanEnded(plan.data || {}, new Date(nowMs));

@@ -97,6 +97,20 @@ describe("課程報名", () => {
     expect(unverified).toMatchObject({ status: COURSE_PATCH_STATUS.MANUAL, reason: "course_student_self_unverified" });
   });
 
+  test("整份處理時報名層 coachNotes 一併清成 ''；已是空字串或沒有此欄不寫；只換家長時不動（§3.1822 第 2 項）", () => {
+    const withNotes = build(COURSE_KIND.ENROLLMENT, { selfUid: UID, studentName: "大明", status: "approved", coachNotes: "膝蓋舊傷" }, { plan: plan("2026-12-01") });
+    expect(withNotes.patch).toEqual({ selfUid: ANON, studentName: P, coachNotes: "" });
+    const ongoing = build(COURSE_KIND.ENROLLMENT, { parentUid: UID, studentName: "小明", status: "pending", coachNotes: "怕水" }, { plan: plan() });
+    expect(ongoing.patch.coachNotes).toBe("");
+    expect(ongoing.patch.status).toBe("cancelled");
+    expect(build(COURSE_KIND.ENROLLMENT, { selfUid: UID, studentName: "大明", status: "cancelled", coachNotes: "" }, { plan: plan() }).patch)
+      .toEqual({ selfUid: ANON, studentName: P });
+    expect(build(COURSE_KIND.ENROLLMENT, { selfUid: UID, studentName: "大明", status: "cancelled" }, { plan: plan() }).patch)
+      .toEqual({ selfUid: ANON, studentName: P });
+    const parentOnly = build(COURSE_KIND.ENROLLMENT, { selfUid: OTHER, parentUid: UID, studentName: "小明", status: "approved", coachNotes: "x" }, { selfAccountValid: true, plan: plan() });
+    expect(parentOnly.patch).toEqual({ parentUid: ANON });
+  });
+
   test("本人是學員、家長是別的帳號：家長欄原樣保留", () => {
     const r = build(COURSE_KIND.ENROLLMENT, { selfUid: UID, parentUid: OTHER, studentName: "大明", status: "cancelled" }, { plan: plan() });
     expect(r.patch).toEqual({ selfUid: ANON, studentName: P });
