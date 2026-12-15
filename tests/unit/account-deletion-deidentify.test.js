@@ -983,4 +983,20 @@ describe("classifyEventTiming（已結束判定單一出處，§3.1792 Q1(a)／Q
     expect(classifyEventTiming(null, start).phase).toBe(EVENT_TIMING.UNPARSABLE);
     expect(Object.isFrozen(EVENT_TIMING)).toBe(true);
   });
+
+  test("W7-5d 舊友誼賽（kind tournament）：ended 旗標或最後比賽日過 24 小時為 ended，其餘 in_progress；不帶 options 行為不變", () => {
+    const T = { kind: "tournament" };
+    const day = Date.UTC(2026, 11, 10);
+    expect(classifyEventTiming({ ended: true }, day, T)).toEqual({ phase: EVENT_TIMING.ENDED, start: null, end: null, terminal: true });
+    expect(classifyEventTiming({ ended: false }, day, T).phase).toBe(EVENT_TIMING.IN_PROGRESS);
+    expect(classifyEventTiming({}, day, T).phase).toBe(EVENT_TIMING.IN_PROGRESS);
+    expect(classifyEventTiming(null, day, T).phase).toBe(EVENT_TIMING.IN_PROGRESS);
+    const dates = { ended: false, matchDates: ["2026-12-01", "2026-12-09"] };
+    expect(classifyEventTiming(dates, Date.UTC(2026, 11, 10) - 1, T).phase).toBe(EVENT_TIMING.IN_PROGRESS);
+    expect(classifyEventTiming(dates, Date.UTC(2026, 11, 10) + 1, T).phase).toBe(EVENT_TIMING.ENDED);
+    expect(classifyEventTiming({ matchDates: ["亂寫"] }, day, T).phase).toBe(EVENT_TIMING.IN_PROGRESS);
+    // 不帶 options：ended 旗標不影響活動判定
+    expect(classifyEventTiming({ ended: true, status: "open", date }, start).phase).toBe(EVENT_TIMING.IN_PROGRESS);
+    expect(classifyEventTiming({ ended: true }, start, {}).phase).toBe(EVENT_TIMING.UNPARSABLE);
+  });
 });

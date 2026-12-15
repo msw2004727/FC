@@ -105,8 +105,19 @@ const EVENT_TIMING = Object.freeze({
  * - post_end_grace：狀態已終止，但仍在開始～結束後 6 小時之間
  * - ended：其餘終止狀態
  */
-function classifyEventTiming(eventData, nowMs) {
+function classifyEventTiming(eventData, nowMs, options) {
   const data = eventData && typeof eventData === "object" ? eventData : {};
+  // W7-5d：舊友誼賽（主庫 tournaments）沒有 date／status，改用 ended 旗標；比照舊站 isTournamentEnded
+  //（ended === true，或最後一個 matchDates 再過 24 小時）。只回 ended 或 in_progress（§3.1792 Q13(a)：未結束一律移除，不等待）。
+  // 未帶 options 時行為與原本逐條相同（W6 既有測試釘住）。
+  if (options && options.kind === "tournament") {
+    let ended = data.ended === true;
+    if (!ended && Array.isArray(data.matchDates) && data.matchDates.length > 0) {
+      const last = new Date(data.matchDates[data.matchDates.length - 1]).getTime();
+      ended = Number.isFinite(last) && nowMs > last + 24 * 60 * 60 * 1000;
+    }
+    return { phase: ended ? EVENT_TIMING.ENDED : EVENT_TIMING.IN_PROGRESS, start: null, end: null, terminal: ended };
+  }
   const start = eventStartMillis(data.date);
   const end = eventEndMillis(data.date);
   const statusText = text(data.status);
