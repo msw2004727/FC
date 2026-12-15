@@ -651,6 +651,11 @@ function createDutyHandler(deps) {
               typeof eventData.title === "string" ? eventData.title : "";
             const date =
               typeof eventData.date === "string" ? eventData.date : "";
+            // 資料欄位存 public eventId（R-ID-009；FC-B 操作紀錄以 eventId 查詢）；文件 id 與清除路徑仍用 _docId
+            const publicEventId =
+              typeof eventData.id === "string" && eventData.id.trim() !== ""
+                ? eventData.id
+                : eventId;
 
             if (pickedInfo.picked) {
               const newHost = pickedInfo.picked;
@@ -678,13 +683,13 @@ function createDutyHandler(deps) {
                     senderName: "系統",
                     fromUid: "system",
                     actionStatus: null,
-                    meta: { eventId },
+                    meta: { eventId: publicEventId },
                   },
                   { createdAt: deps.FieldValue.serverTimestamp() }
                 )
               );
 
-              return { result: "transferred", title };
+              return { result: "transferred", title, publicEventId };
             }
 
             if (pickedInfo.candidateCount > 0) {
@@ -757,7 +762,7 @@ function createDutyHandler(deps) {
                     senderName: "系統",
                     fromUid: "system",
                     actionStatus: null,
-                    meta: { eventId },
+                    meta: { eventId: publicEventId },
                   },
                   { createdAt: deps.FieldValue.serverTimestamp() }
                 )
@@ -774,7 +779,7 @@ function createDutyHandler(deps) {
                 type: "event_cancel",
                 typeName: "取消活動",
                 content: `取消「${title}」`,
-                eventId,
+                eventId: publicEventId,
                 createdAt: deps.FieldValue.serverTimestamp(),
               }
             );
@@ -782,6 +787,7 @@ function createDutyHandler(deps) {
             return {
               result: "cancelled",
               title,
+              publicEventId,
               recipientCount: recipients.length,
             };
           });
@@ -796,13 +802,13 @@ function createDutyHandler(deps) {
             await deps.writeAudit({
               action: "event_host_transfer",
               targetType: "event",
-              targetId: eventId,
+              targetId: outcome.publicEventId,
               targetLabel: outcome.title,
               result: "success",
               source: "cloud_function",
               meta: {
                 caseId,
-                eventId,
+                eventId: outcome.publicEventId,
                 reason: "account_deleted",
               },
               actorUid: ACCOUNT_DELETION_ACTOR,
@@ -816,13 +822,13 @@ function createDutyHandler(deps) {
             await deps.writeAudit({
               action: "event_cancel",
               targetType: "event",
-              targetId: eventId,
+              targetId: outcome.publicEventId,
               targetLabel: outcome.title,
               result: "success",
               source: "cloud_function",
               meta: {
                 caseId,
-                eventId,
+                eventId: outcome.publicEventId,
                 reason: "account_deleted",
               },
               actorUid: ACCOUNT_DELETION_ACTOR,

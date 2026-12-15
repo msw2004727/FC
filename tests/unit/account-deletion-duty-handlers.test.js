@@ -318,6 +318,46 @@ describe("account-deletion-duty-handlers", () => {
     expect(inboxCountAfter).toBe(inboxCountBefore);
   });
 
+  test("舊活動（_docId 與 data.id 不同）：資料欄位寫 public eventId，文件 id 與清除路徑用 _docId", async () => {
+    const db = createFakeFirestore({
+      "events/rnd_host": {
+        id: "pub_host",
+        creatorUid: UID,
+        status: "open",
+        title: "移交",
+        date: "2026/12/20",
+        delegateUids: [D2],
+      },
+      [`users/${D2}`]: { displayName: "Bob" },
+      "events/rnd_cancel": {
+        id: "pub_cancel",
+        creatorUid: UID,
+        status: "open",
+        title: "取消",
+        date: "2026/12/21",
+        location: "L",
+      },
+      "events/rnd_cancel/registrations/r1": { userId: "BOB", status: "confirmed" },
+      "events/rnd_cancel/activityRecords/a1": { uid: "CAROL", status: "cancelled" },
+    });
+    const { deps, writeAudit } = makeDeps(db);
+    const result = await createDutyHandler(deps)(makeCtx());
+    expect(result.done).toBe(true);
+
+    const dump = db.dump();
+    const hostInbox = dump[`users/${D2}/inbox/acctdel_${CASE_ID}_host_rnd_host`];
+    expect(hostInbox.meta).toEqual({ eventId: "pub_host" });
+    const cancelInbox = dump[`users/BOB/inbox/acctdel_${CASE_ID}_evc_rnd_cancel`];
+    expect(cancelInbox.meta).toEqual({ eventId: "pub_cancel" });
+    expect(dump[`operationLogs/acctdel_${CASE_ID}_evc_rnd_cancel`].eventId).toBe("pub_cancel");
+    expect(dump["events/rnd_cancel/activityRecords/a1"]).toBeUndefined();
+    const audits = writeAudit.mock.calls.map((call) => [call[0].action, call[0].targetId, call[0].meta.eventId]);
+    expect(audits).toEqual([
+      ["event_cancel", "pub_cancel", "pub_cancel"],
+      ["event_host_transfer", "pub_host", "pub_host"],
+    ]);
+  });
+
   test("委託人全無效：轉需人工且不寫任何東西", async () => {
     const db = createFakeFirestore({
       "events/e1": {
