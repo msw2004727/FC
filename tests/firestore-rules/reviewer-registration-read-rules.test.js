@@ -265,3 +265,27 @@ describe('一般使用者與未登入：行為不變', () => {
     )));
   });
 });
+
+// D6 模擬器實跑三案的固定版（顧問 §3.1791 第 3 點）：子集合只剩審查帳號自己一筆，照 FC-B loadEventRegistrations 形狀查。
+describe('D6 固定三案：示範活動只有審查帳號一筆報名', () => {
+  beforeEach(async () => {
+    await env.clearFirestore();
+    await seed('users/' + RV, { uid: RV, role: 'reviewer' });
+    await seed('users/owner', { uid: 'owner', role: 'user' });
+    await seed('events/' + DEMO, { id: DEMO, privateEvent: true, title: 'demo' });
+    await seed('events/' + DEMO + '/registrations/r_rv', { userId: RV, eventId: DEMO, status: 'confirmed' });
+  });
+  const regs = d => collection(d, 'events/' + DEMO + '/registrations');
+
+  test('審查帳號查整場 registrations：拒', async () => {
+    await assertFails(getDocs(query(regs(db(RV, live())))));
+  });
+  test("審查帳號 where('userId','==',uid) 查本人：通過且只有 r_rv", async () => {
+    const s = await assertSucceeds(getDocs(query(regs(db(RV, live())), where('userId', '==', RV))));
+    expect(s.docs.map(x => x.id)).toEqual(['r_rv']);
+  });
+  test('一般使用者查整場：通過', async () => {
+    const s = await assertSucceeds(getDocs(query(regs(db('owner', {})))));
+    expect(s.docs.map(x => x.id)).toEqual(['r_rv']);
+  });
+});

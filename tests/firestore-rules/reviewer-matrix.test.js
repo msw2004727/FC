@@ -481,11 +481,11 @@ describe('示範活動（3b 乙 D5；目前不開讀取分支，D6 實走後再�
     await assertFails(updateDoc(doc(rv, 'events', DEMO), { current: 1 }));
     await assertFails(deleteDoc(doc(rv, 'events', DEMO)));
   });
-  test('審查帳號讀自己的報名／鎖／活動紀錄（目前拒；D6 若加讀取分支要同步改這裡）', async () => {
+  test('審查帳號讀自己的報名／活動紀錄可、鎖仍拒（D6 已加本人讀取分支 bb50e7620／bb17822fb）', async () => {
     const rv = db(RV, live());
-    await assertFails(getDoc(doc(rv, 'events', DEMO, 'registrations', 'r_rv')));
+    await assertSucceeds(getDoc(doc(rv, 'events', DEMO, 'registrations', 'r_rv')));
     await assertFails(getDoc(doc(rv, 'events', DEMO, 'registrationLocks', 'self_' + RV)));
-    await assertFails(getDoc(doc(rv, 'events', DEMO, 'activityRecords', 'ar_rv')));
+    await assertSucceeds(getDoc(doc(rv, 'events', DEMO, 'activityRecords', 'ar_rv')));
   });
   test('對照組：一般使用者讀上面三份可（一般使用者讀取不受影響）', async () => {
     const u = db('owner');
