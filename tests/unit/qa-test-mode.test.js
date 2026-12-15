@@ -1511,6 +1511,16 @@ describe('QA 測試模式', () => {
           enabled: true,
         },
       }, 'reserved']),
+      // 3b 乙 D4：示範活動主辦 uid 也不得由 QA 簽發（顧問 §3.1756）
+      ['示範主辦 uid', {
+        host: {
+          uid: require('../../functions/qa-test-mode-core').REVIEWER_DEMO_HOST_UID,
+          displayName: 'QA測試-示範主辦',
+          role: 'user',
+          teamKey: 'alpha',
+          enabled: true,
+        },
+      }, 'host'],
       ['role 為 admin', {
         boss: {
           uid: qaUid(8),

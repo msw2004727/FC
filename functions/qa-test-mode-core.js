@@ -7,6 +7,9 @@ const net = require("net");
 const QA_UID_RE = /^U0{28}[0-9]{4}$/;
 // 2026-12-14 3b 審查專用登入：QA 保留區內的 009x 子區段留給審查帳號，QA 簽發一律不得使用（顧問 §3.1740 第 5 點）。
 const REVIEWER_RESERVED_UID_RE = /^U0{28}009[0-9]$/;
+// 3b 乙 D4：示範活動主辦 uid（顧問 §3.1756 定案）。全 repo 唯一出處，其他檔一律 require 這個常數；
+// 不建 users 文件、不建 Auth 使用者，不得設為審查帳號或 QA 身分。
+const REVIEWER_DEMO_HOST_UID = "U" + "0".repeat(28) + "0098";
 const QA_DISPLAY_NAME_PREFIX = "QA測試-";
 // 2026-10-23 T-028 站長決定測試身分補到管理員以下；admin／super_admin 與其以上的自訂角色仍禁止，白名單必須明確列舉。
 const QA_ALLOWED_ROLES = new Set(["user", "coach", "captain", "venue_owner"]);
@@ -326,6 +329,7 @@ function resolveQaPersona({ config, agent, requestedPersona }) {
 module.exports = {
   QA_UID_RE,
   REVIEWER_RESERVED_UID_RE,
+  REVIEWER_DEMO_HOST_UID,
   QA_DISPLAY_NAME_PREFIX,
   QA_ALLOWED_ROLES,
   QA_PUBLIC_ERROR_MESSAGE,

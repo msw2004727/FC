@@ -6,8 +6,8 @@
  * functions/index.js 把 firebase-functions 的 onCall 換成本檔產生的版本，所有 Callable 都經過這裡。三種包裝：
  *   1. 預設 onCall(opts, handler)：審查帳號一律拒絕（permission-denied），handler 不執行、零讀寫；
  *      一般使用者（token 沒有 reviewer 這個 key，或為嚴格 false）照常執行，只多一次純函式判斷。
- *   2. onCall.named(name, opts, handler)：以匯出名評估白名單；allow 才執行、demo 回 { reviewerDemo: true }、其餘拒絕。
- *      第一階段沒有任何 Callable 使用。
+ *   2. onCall.named(name, opts, handler, namedOptions)：以匯出名評估白名單；allow 才執行、demo 回 { reviewerDemo: true }、其餘拒絕。
+ *      目前 registerForEvent、cancelRegistration 以 onCall.named 搭配 targetOf（只判斷 eventId 是否為示範活動）使用。
  *   3. onCall.authIndependent(name, opts, handler)：只給登入類（AUTH_INDEPENDENT_CALLABLES 恰好四支）。
  *      不評估、不讀 request.auth，handler 原樣交給 firebase。理由：用戶端 SDK 會自動附上目前登入者的憑證，
  *      審查帳號 12 小時到期後重新登入時帶的是過期憑證，走預設版本會永遠登不回來。
@@ -68,13 +68,43 @@ function createReviewerCallGuard({
   if (typeof rawOnCall !== "function") throw new TypeError("onCall is required");
   if (typeof HttpsError !== "function") throw new TypeError("HttpsError is required");
 
-  function decide(request, mode, operation) {
+  function decide(request, mode, operation, targetOf) {
     try {
-      const out = evaluate({
+      const evaluateInput = {
         claims: request && request.auth ? request.auth.token : undefined,
         nowMs: now(),
         operation,
-      });
+      };
+      if (targetOf !== undefined) {
+        let target = {};
+        if (hasReviewerKey(request)) {
+          let raw;
+          let failed = false;
+          try {
+            raw = targetOf(request);
+          } catch (_) {
+            failed = true;
+          }
+          if (!failed) {
+            if (raw !== null && typeof raw === "object" && !Array.isArray(raw)) {
+              target = raw;
+            } else {
+              failed = true;
+            }
+          }
+          if (failed) {
+            try {
+              if (logger && typeof logger.warn === "function") {
+                logger.warn("[reviewerGuard] target_failed", { mode, operation });
+              }
+            } catch (_) {
+              // 記錄器故障不得改變結果
+            }
+          }
+        }
+        evaluateInput.targetIsDemo = target.targetIsDemo;
+      }
+      const out = evaluate(evaluateInput);
       return out && typeof out.decision === "string"
         ? out : { decision: DECISIONS.DENY, reason: "guard_result_invalid" };
     } catch (err) {
@@ -115,10 +145,21 @@ function createReviewerCallGuard({
 
   guardedOnCall.named = function named(name, ...args) {
     if (typeof name !== "string" || !name) throw new TypeError("named onCall requires a name");
-    const { opts, handler } = splitArgs(args);
+    const namedOptions = args.length >= 3 ? args[2] : undefined;
+    const { opts, handler } = splitArgs(args.slice(0, 2));
     if (typeof handler !== "function") throw new TypeError("handler is required");
+    let targetOf;
+    if (namedOptions !== undefined) {
+      if (namedOptions === null || typeof namedOptions !== "object" || Array.isArray(namedOptions)) {
+        throw new TypeError("named options invalid");
+      }
+      if (namedOptions.targetOf !== undefined && typeof namedOptions.targetOf !== "function") {
+        throw new TypeError("named options invalid");
+      }
+      targetOf = namedOptions.targetOf;
+    }
     const wrapped = async function reviewerNamedHandler(request, ...rest) {
-      const out = decide(request, MODES.NAMED, name);
+      const out = decide(request, MODES.NAMED, name, targetOf);
       if (out.decision === DECISIONS.NOT_APPLICABLE || out.decision === DECISIONS.ALLOW) {
         return handler(request, ...rest);
       }

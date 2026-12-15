@@ -278,6 +278,10 @@ function createIssueReviewerTokenHandler({
       } catch {
         return await deny("reviewer_config_read_failed");
       }
+      if (config.demoHostUidConfigured === true) {
+        alert(INVARIANT_ALERT_MARK, "reviewer_demo_host_uid_configured");
+        return await deny("reviewer_demo_host_uid_configured");
+      }
       if (config.clientIpXffFromRight !== REVIEWER_CLIENT_IP_XFF_FROM_RIGHT) {
         ipHash = hashQaIp(resolveQaClientIp(request?.rawRequest, {
           xffFromRight: config.clientIpXffFromRight,

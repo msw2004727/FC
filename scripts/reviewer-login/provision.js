@@ -5,9 +5,14 @@
 
 const {
   REVIEWER_UID,
+  REVIEWER_CONFIG_COLLECTION,
+  REVIEWER_CONFIG_DOC_ID,
   buildReviewerUserDoc,
+  buildReviewerProfilePatch,
+  configHasDemoHost,
+  checkDemoHostAbsent,
   describeInvariantProblems,
-  parseArgs,
+  parseScriptArgs,
   resolveTarget,
   initAdmin,
 } = require("./lib");
@@ -21,10 +26,70 @@ function printHelp() {
   ].join("\n"));
 }
 
+async function run({ db, auth, FieldValue, target, extras = {}, nowMs = Date.now(), log = console.log }) {
+  log("目標：" + target.mode + " 專案 " + target.projectId + " " + (target.write ? "寫入" : "dry-run"));
+  log("範圍上限：最多寫入 1 筆：users/" + REVIEWER_UID + "（建立，或只補 gender／birthday／region）");
+  log("rollback：刪除 users/" + REVIEWER_UID + "（建立時）或把補上的欄位刪掉（補欄時）");
+
+  const configRef = db.collection(REVIEWER_CONFIG_COLLECTION).doc(REVIEWER_CONFIG_DOC_ID);
+  const configSnap = await configRef.get();
+  if (configSnap.exists && configHasDemoHost(configSnap.data())) {
+    throw new Error("reviewerLogin/config 把示範主辦 uid 設成審查帳號，停止");
+  }
+
+  const hostProblems = await checkDemoHostAbsent({ db, auth });
+  if (hostProblems.length > 0) {
+    throw new Error("示範主辦不得有 users 文件或 Auth 使用者：" + hostProblems.join("；"));
+  }
+
+  const uid = REVIEWER_UID;
+  const userRef = db.collection("users").doc(uid);
+  const [userSnap, rolePermissionsSnap, customRoleSnap, grantSnap] = await db.getAll(
+    userRef,
+    db.collection("rolePermissions").doc("reviewer"),
+    db.collection("customRoles").doc("reviewer"),
+    db.collection("userPermissionGrants").doc(uid),
+  );
+  const problems = describeInvariantProblems({
+    uid, userSnap, rolePermissionsSnap, customRoleSnap, grantSnap,
+  });
+  if (problems.length > 0) {
+    throw new Error("不變量不符，停止：" + problems.join("；"));
+  }
+
+  if (userSnap.exists) {
+    const data = userSnap.data() || {};
+    const patch = buildReviewerProfilePatch(data);
+    if (Object.keys(patch).length === 0) {
+      log("三欄已齊，不重寫");
+      if (!target.write) log("DRY-RUN：未寫入");
+      return { action: "unchanged", patch: {} };
+    }
+    log("將補上 users/" + uid + " 欄位：" + Object.keys(patch).join("、"));
+    if (!target.write) {
+      log("DRY-RUN：未寫入");
+      return { action: "patched", patch };
+    }
+    await userRef.update(patch);
+    log("已補上 users/" + uid + " 欄位");
+    return { action: "patched", patch };
+  }
+
+  const doc = buildReviewerUserDoc({ uid, now: FieldValue.serverTimestamp() });
+  log("將建立 users/" + uid + "：role=" + doc.role + "、displayName=" + doc.displayName);
+  if (!target.write) {
+    log("DRY-RUN：未寫入");
+    return { action: "created", patch: {} };
+  }
+  await userRef.create(doc);
+  log("已建立 users/" + uid);
+  return { action: "created", patch: {} };
+}
+
 async function main() {
   let args;
   try {
-    args = parseArgs(process.argv);
+    args = parseScriptArgs(process.argv);
   } catch (err) {
     console.error(err.message);
     process.exit(2);
@@ -42,36 +107,13 @@ async function main() {
   }
 
   const admin = initAdmin(target.projectId);
-  const db = admin.firestore();
-  const uid = REVIEWER_UID;
-  const userRef = db.collection("users").doc(uid);
-  const [userSnap, rolePermissionsSnap, customRoleSnap, grantSnap] = await db.getAll(
-    userRef,
-    db.collection("rolePermissions").doc("reviewer"),
-    db.collection("customRoles").doc("reviewer"),
-    db.collection("userPermissionGrants").doc(uid),
-  );
-
-  console.log(`目標：${target.mode} 專案 ${target.projectId} ${target.write ? "寫入" : "dry-run"}`);
-  const problems = describeInvariantProblems({
-    uid, userSnap, rolePermissionsSnap, customRoleSnap, grantSnap,
+  await run({
+    db: admin.firestore(),
+    auth: admin.auth(),
+    FieldValue: admin.firestore.FieldValue,
+    target,
+    extras: args.extras,
   });
-  if (problems.length > 0) {
-    console.error(`不變量不符，停止：${problems.join("；")}`);
-    process.exit(1);
-  }
-  if (userSnap.exists) {
-    console.log(`users/${uid} 已存在且 role=reviewer，不重寫`);
-    return;
-  }
-  const doc = buildReviewerUserDoc({ uid, now: admin.firestore.FieldValue.serverTimestamp() });
-  console.log(`將建立 users/${uid}：role=${doc.role}、displayName=${doc.displayName}`);
-  if (!target.write) {
-    console.log("DRY-RUN：未寫入");
-    return;
-  }
-  await userRef.create(doc);
-  console.log(`已建立 users/${uid}`);
 }
 
 if (require.main === module) {
@@ -80,3 +122,5 @@ if (require.main === module) {
     process.exit(1);
   });
 }
+
+module.exports = { run };

@@ -1,0 +1,3877 @@
+// Jest Snapshot v1, https://goo.gl/fbAQLP
+
+exports[`一般使用者行為快照 俱樂部限定 1`] = `
+{
+  "diff": [
+    {
+      "data": {
+        "action": "event_signup",
+        "actorName": "系統",
+        "actorRole": "system",
+        "actorUid": "U11111111111111111111111111111111",
+        "createdAt": "<ts>",
+        "dayKey": "<day>",
+        "expiresAt": "<date>",
+        "meta": {
+          "earlyBird": false,
+          "earlyBirdCost": 0,
+          "eventId": "ce_1800000000000_abc",
+          "pointsSpent": 0,
+          "statusTo": "confirmed",
+        },
+        "result": "success",
+        "source": "cloud_function",
+        "targetId": "ce_1800000000000_abc",
+        "targetLabel": "D1 行為快照活動",
+        "targetType": "event",
+        "timeKey": "<timeKey>",
+      },
+      "path": "auditLogsByDay/<day>/auditEntries/auto00003",
+    },
+    {
+      "data": {
+        "amount": "+10",
+        "createdAt": "<ts>",
+        "operator": "系統",
+        "operatorUid": "U11111111111111111111111111111111",
+        "reason": "報名活動：D1 行為快照活動",
+        "ruleKey": "register_activity",
+        "target": "user-11",
+        "time": "<time>",
+        "uid": "U11111111111111111111111111111111",
+      },
+      "path": "expLogs/auto00005",
+    },
+    {
+      "data": {
+        "birthday": "<ymd>",
+        "displayName": "user-11",
+        "exp": 110,
+        "gender": "male",
+        "lineUserId": "U11111111111111111111111111111111",
+        "name": "name-U111",
+        "region": "taipei",
+        "role": "user",
+        "teamIds": [
+          "team-a",
+        ],
+        "uid": "U11111111111111111111111111111111",
+        "updatedAt": "<ts>",
+      },
+      "path": "users/U11111111111111111111111111111111",
+    },
+    {
+      "data": {
+        "body": "報名結果：正取
+
+活動名稱：D1 行為快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "category": "activity",
+        "categoryLabel": "活動",
+        "createdAt": "<ts>",
+        "read": false,
+        "recipientUid": "U11111111111111111111111111111111",
+        "senderName": "系統",
+        "title": "報名成功通知",
+      },
+      "path": "messages/auto00004",
+    },
+    {
+      "data": {
+        "body": "報名結果：正取
+
+活動名稱：D1 行為快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "expireAt": "<date>",
+        "kind": "signup",
+        "recipientUid": "U11111111111111111111111111111111",
+        "schema": 1,
+        "source": "registration",
+        "status": "pending",
+        "title": "報名成功通知",
+        "url": "/inbox",
+      },
+      "path": "webPushQueue/<hex32>",
+    },
+    {
+      "data": {
+        "body": "報名結果：正取
+
+活動名稱：D1 行為快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "fromUid": "system",
+        "id": "<msgId>",
+        "preview": "報名結果：正取
+
+活動名稱：D1 行為快照活動
+活動時間：2099/06/15 ...",
+        "read": false,
+        "readAt": null,
+        "senderName": "系統",
+        "title": "報名成功通知",
+        "type": "activity",
+        "typeName": "活動",
+      },
+      "path": "users/U11111111111111111111111111111111/inbox/<msgId>",
+    },
+    {
+      "data": {
+        "callerUid": "U11111111111111111111111111111111",
+        "createdAt": "<ts>",
+        "eventId": "ce_1800000000000_abc",
+        "expiresAt": "<ts>",
+        "fn": "register",
+        "result": {
+          "confirmed": 1,
+          "earlyBirdCharged": false,
+          "earlyBirdCost": 0,
+          "registrations": [
+            {
+              "docId": "auto00001",
+              "earlyBird": false,
+              "earlyBirdCost": 0,
+              "earlyBirdRefunded": false,
+              "id": "<regId>",
+              "identitySnapshot": {
+                "avatarUrl": "",
+                "displayName": "user-11",
+                "identityId": "main",
+              },
+              "participantType": "self",
+              "status": "confirmed",
+              "teamReservationTeamId": null,
+              "teamReservationTeamName": null,
+              "teamSeatSource": null,
+              "userId": "U11111111111111111111111111111111",
+            },
+          ],
+          "waitlisted": 0,
+        },
+        "schema": "registration_dedupe_v2",
+      },
+      "path": "_regDedupe/register_U11111111111111111111111111111111_parity-06",
+    },
+    {
+      "data": {
+        "companionId": null,
+        "companionName": null,
+        "eventId": "ce_1800000000000_abc",
+        "id": "<regId>",
+        "identitySnapshot": {
+          "avatarUrl": "",
+          "displayName": "user-11",
+          "identityId": "main",
+        },
+        "participantType": "self",
+        "promotionOrder": 0,
+        "registeredAt": "<ts>",
+        "status": "confirmed",
+        "userId": "U11111111111111111111111111111111",
+        "userName": "self",
+      },
+      "path": "events/ce_1800000000000_abc/registrations/auto00001",
+    },
+    {
+      "data": {
+        "companionId": null,
+        "createdAt": "<ts>",
+        "eventId": "ce_1800000000000_abc",
+        "key": "self_U11111111111111111111111111111111",
+        "participantType": "self",
+        "registrationDocId": "auto00001",
+        "status": "active",
+        "updatedAt": "<ts>",
+        "userId": "U11111111111111111111111111111111",
+      },
+      "path": "events/ce_1800000000000_abc/registrationLocks/self_U11111111111111111111111111111111",
+    },
+    {
+      "data": {
+        "createdAt": "<ts>",
+        "date": "06/15",
+        "eventId": "ce_1800000000000_abc",
+        "eventType": "play",
+        "name": "D1 行為快照活動",
+        "status": "registered",
+        "uid": "U11111111111111111111111111111111",
+      },
+      "path": "events/ce_1800000000000_abc/activityRecords/auto00002",
+    },
+    {
+      "data": {
+        "createdAt": "<ts>",
+        "ruleKey": "register_activity",
+      },
+      "path": "_expDedupe/regexp_U11111111111111111111111111111111_ce_1800000000000_abc",
+    },
+    {
+      "data": {
+        "creatorTeamIds": [
+          "team-a",
+        ],
+        "current": 1,
+        "date": "2099/06/15 10:00~12:00",
+        "id": "ce_1800000000000_abc",
+        "location": "河濱球場",
+        "max": 10,
+        "participants": [
+          "self",
+        ],
+        "participantsWithUid": [
+          {
+            "name": "self",
+            "teamKey": null,
+            "teamReservationTeamId": null,
+            "teamReservationTeamName": null,
+            "teamSeatSource": null,
+            "uid": "U11111111111111111111111111111111",
+          },
+        ],
+        "realCurrent": 1,
+        "schemaVersion": 2,
+        "status": "open",
+        "teamOnly": true,
+        "teamReservationSummaries": [],
+        "title": "D1 行為快照活動",
+        "type": "play",
+        "waitlist": 0,
+        "waitlistNames": [],
+        "waitlistWithUid": [],
+      },
+      "path": "events/ce_1800000000000_abc",
+    },
+  ],
+  "reads": [
+    {
+      "path": "users/U11111111111111111111111111111111",
+      "via": "direct",
+    },
+    {
+      "attempt": 1,
+      "path": "_regDedupe/register_U11111111111111111111111111111111_parity-06",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "path": "events/ce_1800000000000_abc",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "filters": [],
+      "limit": null,
+      "query": "events/ce_1800000000000_abc/registrations",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "path": "events/ce_1800000000000_abc/registrationLocks/self_U11111111111111111111111111111111",
+      "via": "tx",
+    },
+  ],
+  "response": {
+    "confirmed": 1,
+    "earlyBirdCharged": false,
+    "earlyBirdCost": 0,
+    "event": {
+      "current": 1,
+      "participants": [
+        "self",
+      ],
+      "participantsWithUid": [
+        {
+          "name": "self",
+          "teamKey": null,
+          "teamReservationTeamId": null,
+          "teamReservationTeamName": null,
+          "teamSeatSource": null,
+          "uid": "U11111111111111111111111111111111",
+        },
+      ],
+      "realCurrent": 1,
+      "status": "open",
+      "teamReservationSummaries": [],
+      "waitlist": 0,
+      "waitlistNames": [],
+      "waitlistWithUid": [],
+    },
+    "registrations": [
+      {
+        "docId": "auto00001",
+        "earlyBird": false,
+        "earlyBirdCost": 0,
+        "earlyBirdRefunded": false,
+        "id": "<regId>",
+        "identitySnapshot": {
+          "avatarUrl": "",
+          "displayName": "user-11",
+          "identityId": "main",
+        },
+        "participantType": "self",
+        "status": "confirmed",
+        "teamReservationTeamId": null,
+        "teamReservationTeamName": null,
+        "teamSeatSource": null,
+        "userId": "U11111111111111111111111111111111",
+      },
+    ],
+    "success": true,
+    "waitlisted": 0,
+  },
+  "writes": [
+    {
+      "commit": 1,
+      "op": "set",
+      "path": "events/ce_1800000000000_abc/registrations/auto00001",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "set",
+      "path": "events/ce_1800000000000_abc/registrationLocks/self_U11111111111111111111111111111111",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "set",
+      "path": "events/ce_1800000000000_abc/activityRecords/auto00002",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "create",
+      "path": "_regDedupe/register_U11111111111111111111111111111111_parity-06",
+      "via": "tx",
+    },
+    {
+      "commit": 2,
+      "op": "create",
+      "path": "auditLogsByDay/<day>/auditEntries/auto00003",
+      "via": "direct",
+    },
+    {
+      "commit": 3,
+      "op": "create",
+      "path": "webPushQueue/<hex32>",
+      "via": "direct",
+    },
+    {
+      "commit": 4,
+      "op": "set",
+      "path": "messages/auto00004",
+      "via": "batch",
+    },
+    {
+      "commit": 4,
+      "op": "set",
+      "path": "users/U11111111111111111111111111111111/inbox/<msgId>",
+      "via": "batch",
+    },
+    {
+      "commit": 5,
+      "op": "update",
+      "path": "users/U11111111111111111111111111111111",
+      "via": "batch",
+    },
+    {
+      "commit": 5,
+      "op": "create",
+      "path": "expLogs/auto00005",
+      "via": "batch",
+    },
+    {
+      "commit": 5,
+      "op": "create",
+      "path": "_expDedupe/regexp_U11111111111111111111111111111111_ce_1800000000000_abc",
+      "via": "batch",
+    },
+  ],
+}
+`;
+
+exports[`一般使用者行為快照 候補 1`] = `
+{
+  "diff": [
+    {
+      "data": {
+        "action": "event_signup",
+        "actorName": "系統",
+        "actorRole": "system",
+        "actorUid": "U11111111111111111111111111111111",
+        "createdAt": "<ts>",
+        "dayKey": "<day>",
+        "expiresAt": "<date>",
+        "meta": {
+          "earlyBird": false,
+          "earlyBirdCost": 0,
+          "eventId": "ce_1800000000000_abc",
+          "pointsSpent": 0,
+          "statusTo": "waitlisted",
+        },
+        "result": "success",
+        "source": "cloud_function",
+        "targetId": "ce_1800000000000_abc",
+        "targetLabel": "D1 行為快照活動",
+        "targetType": "event",
+        "timeKey": "<timeKey>",
+      },
+      "path": "auditLogsByDay/<day>/auditEntries/auto00003",
+    },
+    {
+      "data": {
+        "body": "報名結果：候補
+
+活動名稱：D1 行為快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "category": "activity",
+        "categoryLabel": "活動",
+        "createdAt": "<ts>",
+        "read": false,
+        "recipientUid": "U11111111111111111111111111111111",
+        "senderName": "系統",
+        "title": "報名成功通知",
+      },
+      "path": "messages/auto00004",
+    },
+    {
+      "data": {
+        "body": "報名結果：候補
+
+活動名稱：D1 行為快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "expireAt": "<date>",
+        "kind": "signup",
+        "recipientUid": "U11111111111111111111111111111111",
+        "schema": 1,
+        "source": "registration",
+        "status": "pending",
+        "title": "報名成功通知",
+        "url": "/inbox",
+      },
+      "path": "webPushQueue/<hex32>",
+    },
+    {
+      "data": {
+        "body": "報名結果：候補
+
+活動名稱：D1 行為快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "fromUid": "system",
+        "id": "<msgId>",
+        "preview": "報名結果：候補
+
+活動名稱：D1 行為快照活動
+活動時間：2099/06/15 ...",
+        "read": false,
+        "readAt": null,
+        "senderName": "系統",
+        "title": "報名成功通知",
+        "type": "activity",
+        "typeName": "活動",
+      },
+      "path": "users/U11111111111111111111111111111111/inbox/<msgId>",
+    },
+    {
+      "data": {
+        "callerUid": "U11111111111111111111111111111111",
+        "createdAt": "<ts>",
+        "eventId": "ce_1800000000000_abc",
+        "expiresAt": "<ts>",
+        "fn": "register",
+        "result": {
+          "confirmed": 0,
+          "earlyBirdCharged": false,
+          "earlyBirdCost": 0,
+          "registrations": [
+            {
+              "docId": "auto00001",
+              "earlyBird": false,
+              "earlyBirdCost": 0,
+              "earlyBirdRefunded": false,
+              "id": "<regId>",
+              "identitySnapshot": {
+                "avatarUrl": "",
+                "displayName": "user-11",
+                "identityId": "main",
+              },
+              "participantType": "self",
+              "status": "waitlisted",
+              "teamReservationTeamId": null,
+              "teamReservationTeamName": null,
+              "teamSeatSource": null,
+              "userId": "U11111111111111111111111111111111",
+            },
+          ],
+          "waitlisted": 1,
+        },
+        "schema": "registration_dedupe_v2",
+      },
+      "path": "_regDedupe/register_U11111111111111111111111111111111_parity-02",
+    },
+    {
+      "data": {
+        "companionId": null,
+        "companionName": null,
+        "eventId": "ce_1800000000000_abc",
+        "id": "<regId>",
+        "identitySnapshot": {
+          "avatarUrl": "",
+          "displayName": "user-11",
+          "identityId": "main",
+        },
+        "participantType": "self",
+        "promotionOrder": 0,
+        "registeredAt": "<ts>",
+        "status": "waitlisted",
+        "userId": "U11111111111111111111111111111111",
+        "userName": "self",
+      },
+      "path": "events/ce_1800000000000_abc/registrations/auto00001",
+    },
+    {
+      "data": {
+        "companionId": null,
+        "createdAt": "<ts>",
+        "eventId": "ce_1800000000000_abc",
+        "key": "self_U11111111111111111111111111111111",
+        "participantType": "self",
+        "registrationDocId": "auto00001",
+        "status": "active",
+        "updatedAt": "<ts>",
+        "userId": "U11111111111111111111111111111111",
+      },
+      "path": "events/ce_1800000000000_abc/registrationLocks/self_U11111111111111111111111111111111",
+    },
+    {
+      "data": {
+        "createdAt": "<ts>",
+        "date": "06/15",
+        "eventId": "ce_1800000000000_abc",
+        "eventType": "play",
+        "name": "D1 行為快照活動",
+        "status": "waitlisted",
+        "uid": "U11111111111111111111111111111111",
+      },
+      "path": "events/ce_1800000000000_abc/activityRecords/auto00002",
+    },
+    {
+      "data": {
+        "current": 1,
+        "date": "2099/06/15 10:00~12:00",
+        "id": "ce_1800000000000_abc",
+        "location": "河濱球場",
+        "max": 1,
+        "participants": [
+          "other",
+        ],
+        "participantsWithUid": [
+          {
+            "name": "other",
+            "teamKey": null,
+            "teamReservationTeamId": null,
+            "teamReservationTeamName": null,
+            "teamSeatSource": null,
+            "uid": "U22222222222222222222222222222222",
+          },
+        ],
+        "realCurrent": 1,
+        "schemaVersion": 2,
+        "status": "full",
+        "teamReservationSummaries": [],
+        "title": "D1 行為快照活動",
+        "type": "play",
+        "waitlist": 1,
+        "waitlistNames": [
+          "self",
+        ],
+        "waitlistWithUid": [
+          {
+            "name": "self",
+            "teamKey": null,
+            "teamReservationTeamId": null,
+            "teamReservationTeamName": null,
+            "teamSeatSource": null,
+            "uid": "U11111111111111111111111111111111",
+          },
+        ],
+      },
+      "path": "events/ce_1800000000000_abc",
+    },
+  ],
+  "reads": [
+    {
+      "path": "users/U11111111111111111111111111111111",
+      "via": "direct",
+    },
+    {
+      "attempt": 1,
+      "path": "_regDedupe/register_U11111111111111111111111111111111_parity-02",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "path": "events/ce_1800000000000_abc",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "filters": [],
+      "limit": null,
+      "query": "events/ce_1800000000000_abc/registrations",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "path": "events/ce_1800000000000_abc/registrationLocks/self_U11111111111111111111111111111111",
+      "via": "tx",
+    },
+  ],
+  "response": {
+    "confirmed": 0,
+    "earlyBirdCharged": false,
+    "earlyBirdCost": 0,
+    "event": {
+      "current": 1,
+      "participants": [
+        "other",
+      ],
+      "participantsWithUid": [
+        {
+          "name": "other",
+          "teamKey": null,
+          "teamReservationTeamId": null,
+          "teamReservationTeamName": null,
+          "teamSeatSource": null,
+          "uid": "U22222222222222222222222222222222",
+        },
+      ],
+      "realCurrent": 1,
+      "status": "full",
+      "teamReservationSummaries": [],
+      "waitlist": 1,
+      "waitlistNames": [
+        "self",
+      ],
+      "waitlistWithUid": [
+        {
+          "name": "self",
+          "teamKey": null,
+          "teamReservationTeamId": null,
+          "teamReservationTeamName": null,
+          "teamSeatSource": null,
+          "uid": "U11111111111111111111111111111111",
+        },
+      ],
+    },
+    "registrations": [
+      {
+        "docId": "auto00001",
+        "earlyBird": false,
+        "earlyBirdCost": 0,
+        "earlyBirdRefunded": false,
+        "id": "<regId>",
+        "identitySnapshot": {
+          "avatarUrl": "",
+          "displayName": "user-11",
+          "identityId": "main",
+        },
+        "participantType": "self",
+        "status": "waitlisted",
+        "teamReservationTeamId": null,
+        "teamReservationTeamName": null,
+        "teamSeatSource": null,
+        "userId": "U11111111111111111111111111111111",
+      },
+    ],
+    "success": true,
+    "waitlisted": 1,
+  },
+  "writes": [
+    {
+      "commit": 1,
+      "op": "set",
+      "path": "events/ce_1800000000000_abc/registrations/auto00001",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "set",
+      "path": "events/ce_1800000000000_abc/registrationLocks/self_U11111111111111111111111111111111",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "set",
+      "path": "events/ce_1800000000000_abc/activityRecords/auto00002",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "create",
+      "path": "_regDedupe/register_U11111111111111111111111111111111_parity-02",
+      "via": "tx",
+    },
+    {
+      "commit": 2,
+      "op": "create",
+      "path": "auditLogsByDay/<day>/auditEntries/auto00003",
+      "via": "direct",
+    },
+    {
+      "commit": 3,
+      "op": "create",
+      "path": "webPushQueue/<hex32>",
+      "via": "direct",
+    },
+    {
+      "commit": 4,
+      "op": "set",
+      "path": "messages/auto00004",
+      "via": "batch",
+    },
+    {
+      "commit": 4,
+      "op": "set",
+      "path": "users/U11111111111111111111111111111111/inbox/<msgId>",
+      "via": "batch",
+    },
+  ],
+}
+`;
+
+exports[`一般使用者行為快照 取消候補 1`] = `
+{
+  "diff": [
+    {
+      "data": {
+        "action": "event_cancel_signup",
+        "actorName": "系統",
+        "actorRole": "system",
+        "actorUid": "U11111111111111111111111111111111",
+        "createdAt": "<ts>",
+        "dayKey": "<day>",
+        "expiresAt": "<date>",
+        "meta": {
+          "cancelledCount": 1,
+          "eventId": "ce_1800000000000_abc",
+          "promotedCount": 0,
+          "reason": "user_cancel",
+        },
+        "result": "success",
+        "source": "cloud_function",
+        "targetId": "ce_1800000000000_abc",
+        "targetLabel": "D1 行為快照活動",
+        "targetType": "event",
+        "timeKey": "<timeKey>",
+      },
+      "path": "auditLogsByDay/<day>/auditEntries/auto00002",
+    },
+    {
+      "data": {
+        "body": "活動名稱：D1 行為快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "category": "activity",
+        "categoryLabel": "活動",
+        "createdAt": "<ts>",
+        "read": false,
+        "recipientUid": "U11111111111111111111111111111111",
+        "senderName": "系統",
+        "title": "取消報名通知",
+      },
+      "path": "messages/auto00001",
+    },
+    {
+      "data": {
+        "body": "活動名稱：D1 行為快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "expireAt": "<date>",
+        "kind": "cancelled",
+        "recipientUid": "U11111111111111111111111111111111",
+        "schema": 1,
+        "source": "registration",
+        "status": "pending",
+        "title": "取消報名通知",
+        "url": "/inbox",
+      },
+      "path": "webPushQueue/<hex32>",
+    },
+    {
+      "data": {
+        "body": "活動名稱：D1 行為快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "fromUid": "system",
+        "id": "<msgId>",
+        "preview": "活動名稱：D1 行為快照活動
+活動時間：2099/06/15 10:00~12:...",
+        "read": false,
+        "readAt": null,
+        "senderName": "系統",
+        "title": "取消報名通知",
+        "type": "activity",
+        "typeName": "活動",
+      },
+      "path": "users/U11111111111111111111111111111111/inbox/<msgId>",
+    },
+    {
+      "data": {
+        "callerUid": "U11111111111111111111111111111111",
+        "createdAt": "<ts>",
+        "eventId": "ce_1800000000000_abc",
+        "expiresAt": "<ts>",
+        "fn": "cancel",
+        "result": {
+          "alreadyCancelled": [],
+          "cancelled": [
+            {
+              "courseLinked": false,
+              "docId": "r2",
+              "id": "reg_r2",
+              "userId": "U11111111111111111111111111111111",
+            },
+          ],
+          "promoted": [],
+        },
+        "schema": "registration_dedupe_v2",
+      },
+      "path": "_regDedupe/cancel_U11111111111111111111111111111111_parity-08",
+    },
+    {
+      "data": {
+        "cancelledAt": "<ts>",
+        "companionId": null,
+        "companionName": null,
+        "eventId": "ce_1800000000000_abc",
+        "id": "reg_r2",
+        "participantType": "self",
+        "promotionOrder": 0,
+        "registeredAt": "<ts>",
+        "status": "cancelled",
+        "updatedAt": "<ts>",
+        "userId": "U11111111111111111111111111111111",
+        "userName": "self",
+      },
+      "path": "events/ce_1800000000000_abc/registrations/r2",
+    },
+    {
+      "data": {
+        "current": 1,
+        "date": "2099/06/15 10:00~12:00",
+        "id": "ce_1800000000000_abc",
+        "location": "河濱球場",
+        "max": 1,
+        "participants": [
+          "other",
+        ],
+        "participantsWithUid": [
+          {
+            "name": "other",
+            "teamKey": null,
+            "teamReservationTeamId": null,
+            "teamReservationTeamName": null,
+            "teamSeatSource": null,
+            "uid": "U22222222222222222222222222222222",
+          },
+        ],
+        "realCurrent": 1,
+        "schemaVersion": 2,
+        "status": "full",
+        "teamReservationSummaries": [],
+        "title": "D1 行為快照活動",
+        "type": "play",
+        "waitlist": 0,
+        "waitlistNames": [],
+        "waitlistWithUid": [],
+      },
+      "path": "events/ce_1800000000000_abc",
+    },
+    {
+      "data": {
+        "eventId": "ce_1800000000000_abc",
+        "status": "cancelled",
+        "uid": "U11111111111111111111111111111111",
+      },
+      "path": "events/ce_1800000000000_abc/activityRecords/ar2",
+    },
+  ],
+  "reads": [
+    {
+      "attempt": 1,
+      "path": "_regDedupe/cancel_U11111111111111111111111111111111_parity-08",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "path": "events/ce_1800000000000_abc",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "filters": [],
+      "limit": null,
+      "query": "events/ce_1800000000000_abc/registrations",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "filters": [],
+      "limit": null,
+      "query": "events/ce_1800000000000_abc/activityRecords",
+      "via": "tx",
+    },
+  ],
+  "response": {
+    "alreadyCancelled": [],
+    "cancelled": [
+      {
+        "courseLinked": false,
+        "docId": "r2",
+        "id": "reg_r2",
+        "userId": "U11111111111111111111111111111111",
+      },
+    ],
+    "event": {
+      "current": 1,
+      "participants": [
+        "other",
+      ],
+      "participantsWithUid": [
+        {
+          "name": "other",
+          "teamKey": null,
+          "teamReservationTeamId": null,
+          "teamReservationTeamName": null,
+          "teamSeatSource": null,
+          "uid": "U22222222222222222222222222222222",
+        },
+      ],
+      "realCurrent": 1,
+      "status": "full",
+      "teamReservationSummaries": [],
+      "waitlist": 0,
+      "waitlistNames": [],
+      "waitlistWithUid": [],
+    },
+    "lateCancelMarked": false,
+    "promoted": [],
+    "success": true,
+  },
+  "writes": [
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc/registrations/r2",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "delete",
+      "path": "events/ce_1800000000000_abc/registrationLocks/self_U11111111111111111111111111111111",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc/activityRecords/ar2",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "create",
+      "path": "_regDedupe/cancel_U11111111111111111111111111111111_parity-08",
+      "via": "tx",
+    },
+    {
+      "commit": 2,
+      "op": "create",
+      "path": "webPushQueue/<hex32>",
+      "via": "direct",
+    },
+    {
+      "commit": 3,
+      "op": "set",
+      "path": "messages/auto00001",
+      "via": "batch",
+    },
+    {
+      "commit": 3,
+      "op": "set",
+      "path": "users/U11111111111111111111111111111111/inbox/<msgId>",
+      "via": "batch",
+    },
+    {
+      "commit": 4,
+      "op": "create",
+      "path": "auditLogsByDay/<day>/auditEntries/auto00002",
+      "via": "direct",
+    },
+  ],
+}
+`;
+
+exports[`一般使用者行為快照 取消正取帶遞補 1`] = `
+{
+  "diff": [
+    {
+      "data": {
+        "action": "event_cancel_signup",
+        "actorName": "系統",
+        "actorRole": "system",
+        "actorUid": "U11111111111111111111111111111111",
+        "createdAt": "<ts>",
+        "dayKey": "<day>",
+        "expiresAt": "<date>",
+        "meta": {
+          "cancelledCount": 1,
+          "eventId": "ce_1800000000000_abc",
+          "promotedCount": 1,
+          "reason": "user_cancel",
+        },
+        "result": "success",
+        "source": "cloud_function",
+        "targetId": "ce_1800000000000_abc",
+        "targetLabel": "D1 行為快照活動",
+        "targetType": "event",
+        "timeKey": "<timeKey>",
+      },
+      "path": "auditLogsByDay/<day>/auditEntries/auto00003",
+    },
+    {
+      "data": {
+        "actorUid": "U11111111111111111111111111111111",
+        "content": "活動「D1 行為快照活動」候補 other 自動遞補為正取",
+        "createdAt": "<ts>",
+        "eventId": "ce_1800000000000_abc",
+        "operator": "系統",
+        "time": "<time>",
+        "type": "auto_promote",
+        "typeName": "自動遞補",
+      },
+      "path": "operationLogs/auto00004",
+    },
+    {
+      "data": {
+        "amount": "+10",
+        "createdAt": "<ts>",
+        "operator": "系統",
+        "operatorUid": "U11111111111111111111111111111111",
+        "reason": "候補遞補報名：D1 行為快照活動",
+        "ruleKey": "register_activity",
+        "target": "user-22",
+        "time": "<time>",
+        "uid": "U22222222222222222222222222222222",
+      },
+      "path": "expLogs/auto00005",
+    },
+    {
+      "data": {
+        "amount": "-10",
+        "createdAt": "<ts>",
+        "operator": "系統",
+        "operatorUid": "U11111111111111111111111111111111",
+        "reason": "取消報名：D1 行為快照活動",
+        "ruleKey": "cancel_registration",
+        "target": "user-11",
+        "time": "<time>",
+        "uid": "U11111111111111111111111111111111",
+      },
+      "path": "expLogs/auto00006",
+    },
+    {
+      "data": {
+        "birthday": "<ymd>",
+        "displayName": "user-11",
+        "exp": 90,
+        "gender": "male",
+        "lineUserId": "U11111111111111111111111111111111",
+        "name": "name-U111",
+        "region": "taipei",
+        "role": "user",
+        "uid": "U11111111111111111111111111111111",
+        "updatedAt": "<ts>",
+      },
+      "path": "users/U11111111111111111111111111111111",
+    },
+    {
+      "data": {
+        "birthday": "<ymd>",
+        "displayName": "user-22",
+        "exp": 110,
+        "gender": "male",
+        "lineUserId": "U22222222222222222222222222222222",
+        "name": "name-U222",
+        "region": "taipei",
+        "role": "user",
+        "uid": "U22222222222222222222222222222222",
+        "updatedAt": "<ts>",
+      },
+      "path": "users/U22222222222222222222222222222222",
+    },
+    {
+      "data": {
+        "body": "恭喜！您已從候補升為正取：
+
+活動名稱：D1 行為快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "category": "activity",
+        "categoryLabel": "活動",
+        "createdAt": "<ts>",
+        "read": false,
+        "recipientUid": "U22222222222222222222222222222222",
+        "senderName": "系統",
+        "title": "候補遞補通知",
+      },
+      "path": "messages/auto00002",
+    },
+    {
+      "data": {
+        "body": "恭喜！您已從候補升為正取：
+
+活動名稱：D1 行為快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "expireAt": "<date>",
+        "kind": "promoted",
+        "recipientUid": "U22222222222222222222222222222222",
+        "schema": 1,
+        "source": "registration",
+        "status": "pending",
+        "title": "候補遞補通知",
+        "url": "/inbox",
+      },
+      "path": "webPushQueue/<hex32>",
+    },
+    {
+      "data": {
+        "body": "恭喜！您已從候補升為正取：
+
+活動名稱：D1 行為快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "fromUid": "system",
+        "id": "<msgId>",
+        "preview": "恭喜！您已從候補升為正取：
+
+活動名稱：D1 行為快照活動
+活動時間：2099/...",
+        "read": false,
+        "readAt": null,
+        "senderName": "系統",
+        "title": "候補遞補通知",
+        "type": "activity",
+        "typeName": "活動",
+      },
+      "path": "users/U22222222222222222222222222222222/inbox/<msgId>",
+    },
+    {
+      "data": {
+        "body": "活動名稱：D1 行為快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "category": "activity",
+        "categoryLabel": "活動",
+        "createdAt": "<ts>",
+        "read": false,
+        "recipientUid": "U11111111111111111111111111111111",
+        "senderName": "系統",
+        "title": "取消報名通知",
+      },
+      "path": "messages/auto00001",
+    },
+    {
+      "data": {
+        "body": "活動名稱：D1 行為快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "expireAt": "<date>",
+        "kind": "cancelled",
+        "recipientUid": "U11111111111111111111111111111111",
+        "schema": 1,
+        "source": "registration",
+        "status": "pending",
+        "title": "取消報名通知",
+        "url": "/inbox",
+      },
+      "path": "webPushQueue/<hex32>",
+    },
+    {
+      "data": {
+        "body": "活動名稱：D1 行為快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "fromUid": "system",
+        "id": "<msgId>",
+        "preview": "活動名稱：D1 行為快照活動
+活動時間：2099/06/15 10:00~12:...",
+        "read": false,
+        "readAt": null,
+        "senderName": "系統",
+        "title": "取消報名通知",
+        "type": "activity",
+        "typeName": "活動",
+      },
+      "path": "users/U11111111111111111111111111111111/inbox/<msgId>",
+    },
+    {
+      "data": {
+        "callerUid": "U11111111111111111111111111111111",
+        "createdAt": "<ts>",
+        "eventId": "ce_1800000000000_abc",
+        "expiresAt": "<ts>",
+        "fn": "cancel",
+        "result": {
+          "alreadyCancelled": [],
+          "cancelled": [
+            {
+              "courseLinked": false,
+              "docId": "r1",
+              "id": "reg_r1",
+              "userId": "U11111111111111111111111111111111",
+            },
+          ],
+          "promoted": [
+            {
+              "courseLinked": false,
+              "docId": "r2",
+              "id": "reg_r2",
+              "userId": "U22222222222222222222222222222222",
+              "userName": "other",
+            },
+          ],
+        },
+        "schema": "registration_dedupe_v2",
+      },
+      "path": "_regDedupe/cancel_U11111111111111111111111111111111_parity-07",
+    },
+    {
+      "data": {
+        "cancelledAt": "<ts>",
+        "companionId": null,
+        "companionName": null,
+        "eventId": "ce_1800000000000_abc",
+        "id": "reg_r1",
+        "participantType": "self",
+        "promotionOrder": 0,
+        "registeredAt": "<ts>",
+        "status": "cancelled",
+        "updatedAt": "<ts>",
+        "userId": "U11111111111111111111111111111111",
+        "userName": "self",
+      },
+      "path": "events/ce_1800000000000_abc/registrations/r1",
+    },
+    {
+      "data": {
+        "companionId": null,
+        "companionName": null,
+        "eventId": "ce_1800000000000_abc",
+        "id": "reg_r2",
+        "participantType": "self",
+        "promotedAt": "<ts>",
+        "promotionOrder": 0,
+        "registeredAt": "<ts>",
+        "status": "confirmed",
+        "updatedAt": "<ts>",
+        "userId": "U22222222222222222222222222222222",
+        "userName": "other",
+      },
+      "path": "events/ce_1800000000000_abc/registrations/r2",
+    },
+    {
+      "data": {
+        "createdAt": "<ts>",
+        "ruleKey": "cancel_registration",
+      },
+      "path": "_expDedupe/regexpcancel_U11111111111111111111111111111111_ce_1800000000000_abc",
+    },
+    {
+      "data": {
+        "createdAt": "<ts>",
+        "ruleKey": "register_activity",
+      },
+      "path": "_expDedupe/regexp_U22222222222222222222222222222222_ce_1800000000000_abc",
+    },
+    {
+      "data": {
+        "current": 1,
+        "date": "2099/06/15 10:00~12:00",
+        "id": "ce_1800000000000_abc",
+        "location": "河濱球場",
+        "max": 1,
+        "participants": [
+          "other",
+        ],
+        "participantsWithUid": [
+          {
+            "name": "other",
+            "teamKey": null,
+            "teamReservationTeamId": null,
+            "teamReservationTeamName": null,
+            "teamSeatSource": null,
+            "uid": "U22222222222222222222222222222222",
+          },
+        ],
+        "realCurrent": 1,
+        "schemaVersion": 2,
+        "status": "full",
+        "teamReservationSummaries": [],
+        "title": "D1 行為快照活動",
+        "type": "play",
+        "waitlist": 0,
+        "waitlistNames": [],
+        "waitlistWithUid": [],
+      },
+      "path": "events/ce_1800000000000_abc",
+    },
+    {
+      "data": {
+        "eventId": "ce_1800000000000_abc",
+        "status": "cancelled",
+        "uid": "U11111111111111111111111111111111",
+      },
+      "path": "events/ce_1800000000000_abc/activityRecords/ar1",
+    },
+    {
+      "data": {
+        "eventId": "ce_1800000000000_abc",
+        "status": "registered",
+        "uid": "U22222222222222222222222222222222",
+      },
+      "path": "events/ce_1800000000000_abc/activityRecords/ar2",
+    },
+  ],
+  "reads": [
+    {
+      "attempt": 1,
+      "path": "_regDedupe/cancel_U11111111111111111111111111111111_parity-07",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "path": "events/ce_1800000000000_abc",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "filters": [],
+      "limit": null,
+      "query": "events/ce_1800000000000_abc/registrations",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "filters": [],
+      "limit": null,
+      "query": "events/ce_1800000000000_abc/activityRecords",
+      "via": "tx",
+    },
+    {
+      "path": "users/U22222222222222222222222222222222",
+      "via": "direct",
+    },
+    {
+      "path": "users/U11111111111111111111111111111111",
+      "via": "direct",
+    },
+  ],
+  "response": {
+    "alreadyCancelled": [],
+    "cancelled": [
+      {
+        "courseLinked": false,
+        "docId": "r1",
+        "id": "reg_r1",
+        "userId": "U11111111111111111111111111111111",
+      },
+    ],
+    "event": {
+      "current": 1,
+      "participants": [
+        "other",
+      ],
+      "participantsWithUid": [
+        {
+          "name": "other",
+          "teamKey": null,
+          "teamReservationTeamId": null,
+          "teamReservationTeamName": null,
+          "teamSeatSource": null,
+          "uid": "U22222222222222222222222222222222",
+        },
+      ],
+      "realCurrent": 1,
+      "status": "full",
+      "teamReservationSummaries": [],
+      "waitlist": 0,
+      "waitlistNames": [],
+      "waitlistWithUid": [],
+    },
+    "lateCancelMarked": false,
+    "promoted": [
+      {
+        "courseLinked": false,
+        "docId": "r2",
+        "id": "reg_r2",
+        "userId": "U22222222222222222222222222222222",
+        "userName": "other",
+      },
+    ],
+    "success": true,
+  },
+  "writes": [
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc/registrations/r1",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "delete",
+      "path": "events/ce_1800000000000_abc/registrationLocks/self_U11111111111111111111111111111111",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc/registrations/r2",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc/activityRecords/ar1",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc/activityRecords/ar2",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "create",
+      "path": "_regDedupe/cancel_U11111111111111111111111111111111_parity-07",
+      "via": "tx",
+    },
+    {
+      "commit": 2,
+      "op": "create",
+      "path": "webPushQueue/<hex32>",
+      "via": "direct",
+    },
+    {
+      "commit": 3,
+      "op": "create",
+      "path": "webPushQueue/<hex32>",
+      "via": "direct",
+    },
+    {
+      "commit": 4,
+      "op": "set",
+      "path": "messages/auto00001",
+      "via": "batch",
+    },
+    {
+      "commit": 4,
+      "op": "set",
+      "path": "users/U11111111111111111111111111111111/inbox/<msgId>",
+      "via": "batch",
+    },
+    {
+      "commit": 5,
+      "op": "set",
+      "path": "messages/auto00002",
+      "via": "batch",
+    },
+    {
+      "commit": 5,
+      "op": "set",
+      "path": "users/U22222222222222222222222222222222/inbox/<msgId>",
+      "via": "batch",
+    },
+    {
+      "commit": 6,
+      "op": "create",
+      "path": "auditLogsByDay/<day>/auditEntries/auto00003",
+      "via": "direct",
+    },
+    {
+      "commit": 7,
+      "op": "create",
+      "path": "operationLogs/auto00004",
+      "via": "direct",
+    },
+    {
+      "commit": 8,
+      "op": "update",
+      "path": "users/U22222222222222222222222222222222",
+      "via": "batch",
+    },
+    {
+      "commit": 8,
+      "op": "create",
+      "path": "expLogs/auto00005",
+      "via": "batch",
+    },
+    {
+      "commit": 8,
+      "op": "create",
+      "path": "_expDedupe/regexp_U22222222222222222222222222222222_ce_1800000000000_abc",
+      "via": "batch",
+    },
+    {
+      "commit": 9,
+      "op": "update",
+      "path": "users/U11111111111111111111111111111111",
+      "via": "batch",
+    },
+    {
+      "commit": 9,
+      "op": "create",
+      "path": "expLogs/auto00006",
+      "via": "batch",
+    },
+    {
+      "commit": 9,
+      "op": "create",
+      "path": "_expDedupe/regexpcancel_U11111111111111111111111111111111_ce_1800000000000_abc",
+      "via": "batch",
+    },
+  ],
+}
+`;
+
+exports[`一般使用者行為快照 取消臨時取消記點 1`] = `
+{
+  "diff": [
+    {
+      "data": {
+        "action": "event_cancel_signup",
+        "actorName": "系統",
+        "actorRole": "system",
+        "actorUid": "U11111111111111111111111111111111",
+        "createdAt": "<ts>",
+        "dayKey": "<day>",
+        "expiresAt": "<date>",
+        "meta": {
+          "cancelledCount": 1,
+          "eventId": "ce_1800000000000_abc",
+          "promotedCount": 0,
+          "reason": "user_cancel",
+        },
+        "result": "success",
+        "source": "cloud_function",
+        "targetId": "ce_1800000000000_abc",
+        "targetLabel": "D1 行為快照活動",
+        "targetType": "event",
+        "timeKey": "<timeKey>",
+      },
+      "path": "auditLogsByDay/<day>/auditEntries/auto00002",
+    },
+    {
+      "data": {
+        "amount": "-10",
+        "createdAt": "<ts>",
+        "operator": "系統",
+        "operatorUid": "U11111111111111111111111111111111",
+        "reason": "取消報名：D1 行為快照活動",
+        "ruleKey": "cancel_registration",
+        "target": "user-11",
+        "time": "<time>",
+        "uid": "U11111111111111111111111111111111",
+      },
+      "path": "expLogs/auto00003",
+    },
+    {
+      "data": {
+        "birthday": "<ymd>",
+        "displayName": "user-11",
+        "exp": 90,
+        "gender": "male",
+        "lateCancelLevel": "black",
+        "lateCancelRecent": [
+          "<ts>",
+        ],
+        "lateCancelReleaseAt": 3,
+        "lateCancelTotal": 1,
+        "lateCancelUntil": "<ts>",
+        "lineUserId": "U11111111111111111111111111111111",
+        "name": "name-U111",
+        "region": "taipei",
+        "role": "user",
+        "uid": "U11111111111111111111111111111111",
+        "updatedAt": "<ts>",
+      },
+      "path": "users/U11111111111111111111111111111111",
+    },
+    {
+      "data": {
+        "body": "活動名稱：D1 行為快照活動
+活動時間：<eventDate>
+活動地點：河濱球場",
+        "category": "activity",
+        "categoryLabel": "活動",
+        "createdAt": "<ts>",
+        "read": false,
+        "recipientUid": "U11111111111111111111111111111111",
+        "senderName": "系統",
+        "title": "取消報名通知",
+      },
+      "path": "messages/auto00001",
+    },
+    {
+      "data": {
+        "body": "活動名稱：D1 行為快照活動
+活動時間：<eventDate>
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "expireAt": "<date>",
+        "kind": "cancelled",
+        "recipientUid": "U11111111111111111111111111111111",
+        "schema": 1,
+        "source": "registration",
+        "status": "pending",
+        "title": "取消報名通知",
+        "url": "/inbox",
+      },
+      "path": "webPushQueue/<hex32>",
+    },
+    {
+      "data": {
+        "body": "活動名稱：D1 行為快照活動
+活動時間：<eventDate>
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "fromUid": "system",
+        "id": "<msgId>",
+        "preview": "活動名稱：D1 行為快照活動
+活動時間：<eventStart>~23:...",
+        "read": false,
+        "readAt": null,
+        "senderName": "系統",
+        "title": "取消報名通知",
+        "type": "activity",
+        "typeName": "活動",
+      },
+      "path": "users/U11111111111111111111111111111111/inbox/<msgId>",
+    },
+    {
+      "data": {
+        "callerUid": "U11111111111111111111111111111111",
+        "createdAt": "<ts>",
+        "eventId": "ce_1800000000000_abc",
+        "expiresAt": "<ts>",
+        "fn": "cancel",
+        "result": {
+          "alreadyCancelled": [],
+          "cancelled": [
+            {
+              "courseLinked": false,
+              "docId": "r1",
+              "id": "reg_r1",
+              "userId": "U11111111111111111111111111111111",
+            },
+          ],
+          "lateCancelMarked": true,
+          "promoted": [],
+        },
+        "schema": "registration_dedupe_v2",
+      },
+      "path": "_regDedupe/cancel_U11111111111111111111111111111111_parity-09",
+    },
+    {
+      "data": {
+        "cancelledAt": "<ts>",
+        "companionId": null,
+        "companionName": null,
+        "eventId": "ce_1800000000000_abc",
+        "id": "reg_r1",
+        "lateCancel": true,
+        "participantType": "self",
+        "promotionOrder": 0,
+        "registeredAt": "<ts>",
+        "status": "cancelled",
+        "updatedAt": "<ts>",
+        "userId": "U11111111111111111111111111111111",
+        "userName": "self",
+      },
+      "path": "events/ce_1800000000000_abc/registrations/r1",
+    },
+    {
+      "data": {
+        "createdAt": "<ts>",
+        "eventDocId": "ce_1800000000000_abc",
+        "eventId": "ce_1800000000000_abc",
+        "level": "black",
+        "regDocIds": [
+          "r1",
+        ],
+        "uid": "U11111111111111111111111111111111",
+      },
+      "path": "lateCancelMarks/ce_1800000000000_abc_U11111111111111111111111111111111",
+    },
+    {
+      "data": {
+        "createdAt": "<ts>",
+        "ruleKey": "cancel_registration",
+      },
+      "path": "_expDedupe/regexpcancel_U11111111111111111111111111111111_ce_1800000000000_abc",
+    },
+    {
+      "data": {
+        "current": 0,
+        "date": "<eventDate>",
+        "id": "ce_1800000000000_abc",
+        "location": "河濱球場",
+        "max": 10,
+        "participants": [],
+        "participantsWithUid": [],
+        "realCurrent": 0,
+        "schemaVersion": 2,
+        "status": "open",
+        "teamReservationSummaries": [],
+        "title": "D1 行為快照活動",
+        "type": "play",
+        "waitlist": 0,
+        "waitlistNames": [],
+        "waitlistWithUid": [],
+      },
+      "path": "events/ce_1800000000000_abc",
+    },
+    {
+      "data": {
+        "eventId": "ce_1800000000000_abc",
+        "status": "cancelled",
+        "uid": "U11111111111111111111111111111111",
+      },
+      "path": "events/ce_1800000000000_abc/activityRecords/ar1",
+    },
+  ],
+  "reads": [
+    {
+      "attempt": 1,
+      "path": "_regDedupe/cancel_U11111111111111111111111111111111_parity-09",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "path": "events/ce_1800000000000_abc",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "filters": [],
+      "limit": null,
+      "query": "events/ce_1800000000000_abc/registrations",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "filters": [],
+      "limit": null,
+      "query": "events/ce_1800000000000_abc/activityRecords",
+      "via": "tx",
+    },
+    {
+      "path": "users/U11111111111111111111111111111111",
+      "via": "direct",
+    },
+    {
+      "attempt": 1,
+      "path": "lateCancelMarks/ce_1800000000000_abc_U11111111111111111111111111111111",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "path": "users/U11111111111111111111111111111111",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "path": "userAttendanceStats/U11111111111111111111111111111111",
+      "via": "tx",
+    },
+  ],
+  "response": {
+    "alreadyCancelled": [],
+    "cancelled": [
+      {
+        "courseLinked": false,
+        "docId": "r1",
+        "id": "reg_r1",
+        "userId": "U11111111111111111111111111111111",
+      },
+    ],
+    "event": {
+      "current": 0,
+      "participants": [],
+      "participantsWithUid": [],
+      "realCurrent": 0,
+      "status": "open",
+      "teamReservationSummaries": [],
+      "waitlist": 0,
+      "waitlistNames": [],
+      "waitlistWithUid": [],
+    },
+    "lateCancelMarked": true,
+    "promoted": [],
+    "success": true,
+  },
+  "writes": [
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc/registrations/r1",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "delete",
+      "path": "events/ce_1800000000000_abc/registrationLocks/self_U11111111111111111111111111111111",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc/activityRecords/ar1",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "create",
+      "path": "_regDedupe/cancel_U11111111111111111111111111111111_parity-09",
+      "via": "tx",
+    },
+    {
+      "commit": 2,
+      "op": "create",
+      "path": "webPushQueue/<hex32>",
+      "via": "direct",
+    },
+    {
+      "commit": 3,
+      "op": "set",
+      "path": "messages/auto00001",
+      "via": "batch",
+    },
+    {
+      "commit": 3,
+      "op": "set",
+      "path": "users/U11111111111111111111111111111111/inbox/<msgId>",
+      "via": "batch",
+    },
+    {
+      "commit": 4,
+      "op": "create",
+      "path": "auditLogsByDay/<day>/auditEntries/auto00002",
+      "via": "direct",
+    },
+    {
+      "commit": 5,
+      "op": "update",
+      "path": "users/U11111111111111111111111111111111",
+      "via": "batch",
+    },
+    {
+      "commit": 5,
+      "op": "create",
+      "path": "expLogs/auto00003",
+      "via": "batch",
+    },
+    {
+      "commit": 5,
+      "op": "create",
+      "path": "_expDedupe/regexpcancel_U11111111111111111111111111111111_ce_1800000000000_abc",
+      "via": "batch",
+    },
+    {
+      "commit": 6,
+      "op": "create",
+      "path": "lateCancelMarks/ce_1800000000000_abc_U11111111111111111111111111111111",
+      "via": "tx",
+    },
+    {
+      "commit": 6,
+      "op": "update",
+      "path": "users/U11111111111111111111111111111111",
+      "via": "tx",
+    },
+  ],
+}
+`;
+
+exports[`一般使用者行為快照 同行者 1`] = `
+{
+  "diff": [
+    {
+      "data": {
+        "action": "event_signup",
+        "actorName": "系統",
+        "actorRole": "system",
+        "actorUid": "U11111111111111111111111111111111",
+        "createdAt": "<ts>",
+        "dayKey": "<day>",
+        "expiresAt": "<date>",
+        "meta": {
+          "earlyBird": false,
+          "earlyBirdCost": 0,
+          "eventId": "ce_1800000000000_abc",
+          "pointsSpent": 0,
+          "statusTo": "confirmed",
+        },
+        "result": "success",
+        "source": "cloud_function",
+        "targetId": "ce_1800000000000_abc",
+        "targetLabel": "D1 行為快照活動",
+        "targetType": "event",
+        "timeKey": "<timeKey>",
+      },
+      "path": "auditLogsByDay/<day>/auditEntries/auto00004",
+    },
+    {
+      "data": {
+        "amount": "+10",
+        "createdAt": "<ts>",
+        "operator": "系統",
+        "operatorUid": "U11111111111111111111111111111111",
+        "reason": "報名活動：D1 行為快照活動",
+        "ruleKey": "register_activity",
+        "target": "user-11",
+        "time": "<time>",
+        "uid": "U11111111111111111111111111111111",
+      },
+      "path": "expLogs/auto00006",
+    },
+    {
+      "data": {
+        "birthday": "<ymd>",
+        "displayName": "user-11",
+        "exp": 110,
+        "gender": "male",
+        "lineUserId": "U11111111111111111111111111111111",
+        "name": "name-U111",
+        "region": "taipei",
+        "role": "user",
+        "uid": "U11111111111111111111111111111111",
+        "updatedAt": "<ts>",
+      },
+      "path": "users/U11111111111111111111111111111111",
+    },
+    {
+      "data": {
+        "body": "報名結果：正取
+
+活動名稱：D1 行為快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "category": "activity",
+        "categoryLabel": "活動",
+        "createdAt": "<ts>",
+        "read": false,
+        "recipientUid": "U11111111111111111111111111111111",
+        "senderName": "系統",
+        "title": "報名成功通知",
+      },
+      "path": "messages/auto00005",
+    },
+    {
+      "data": {
+        "body": "報名結果：正取
+
+活動名稱：D1 行為快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "expireAt": "<date>",
+        "kind": "signup",
+        "recipientUid": "U11111111111111111111111111111111",
+        "schema": 1,
+        "source": "registration",
+        "status": "pending",
+        "title": "報名成功通知",
+        "url": "/inbox",
+      },
+      "path": "webPushQueue/<hex32>",
+    },
+    {
+      "data": {
+        "body": "報名結果：正取
+
+活動名稱：D1 行為快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "fromUid": "system",
+        "id": "<msgId>",
+        "preview": "報名結果：正取
+
+活動名稱：D1 行為快照活動
+活動時間：2099/06/15 ...",
+        "read": false,
+        "readAt": null,
+        "senderName": "系統",
+        "title": "報名成功通知",
+        "type": "activity",
+        "typeName": "活動",
+      },
+      "path": "users/U11111111111111111111111111111111/inbox/<msgId>",
+    },
+    {
+      "data": {
+        "callerUid": "U11111111111111111111111111111111",
+        "createdAt": "<ts>",
+        "eventId": "ce_1800000000000_abc",
+        "expiresAt": "<ts>",
+        "fn": "register",
+        "result": {
+          "confirmed": 2,
+          "earlyBirdCharged": false,
+          "earlyBirdCost": 0,
+          "registrations": [
+            {
+              "docId": "auto00001",
+              "earlyBird": false,
+              "earlyBirdCost": 0,
+              "earlyBirdRefunded": false,
+              "id": "<regId>",
+              "identitySnapshot": {
+                "avatarUrl": "",
+                "displayName": "user-11",
+                "identityId": "main",
+              },
+              "participantType": "self",
+              "status": "confirmed",
+              "teamReservationTeamId": null,
+              "teamReservationTeamName": null,
+              "teamSeatSource": null,
+              "userId": "U11111111111111111111111111111111",
+            },
+            {
+              "docId": "auto00002",
+              "earlyBird": false,
+              "earlyBirdCost": 0,
+              "earlyBirdRefunded": false,
+              "id": "<regId>",
+              "identitySnapshot": null,
+              "participantType": "companion",
+              "status": "confirmed",
+              "teamReservationTeamId": null,
+              "teamReservationTeamName": null,
+              "teamSeatSource": null,
+              "userId": "U11111111111111111111111111111111",
+            },
+          ],
+          "waitlisted": 0,
+        },
+        "schema": "registration_dedupe_v2",
+      },
+      "path": "_regDedupe/register_U11111111111111111111111111111111_parity-04",
+    },
+    {
+      "data": {
+        "companionId": "cmp1",
+        "companionName": "kid",
+        "eventId": "ce_1800000000000_abc",
+        "id": "<regId>",
+        "participantType": "companion",
+        "promotionOrder": 1,
+        "registeredAt": "<ts>",
+        "status": "confirmed",
+        "userId": "U11111111111111111111111111111111",
+        "userName": "c",
+      },
+      "path": "events/ce_1800000000000_abc/registrations/auto00002",
+    },
+    {
+      "data": {
+        "companionId": "cmp1",
+        "createdAt": "<ts>",
+        "eventId": "ce_1800000000000_abc",
+        "key": "companion_U11111111111111111111111111111111_cmp1",
+        "participantType": "companion",
+        "registrationDocId": "auto00002",
+        "status": "active",
+        "updatedAt": "<ts>",
+        "userId": "U11111111111111111111111111111111",
+      },
+      "path": "events/ce_1800000000000_abc/registrationLocks/companion_U11111111111111111111111111111111_cmp1",
+    },
+    {
+      "data": {
+        "companionId": null,
+        "companionName": null,
+        "eventId": "ce_1800000000000_abc",
+        "id": "<regId>",
+        "identitySnapshot": {
+          "avatarUrl": "",
+          "displayName": "user-11",
+          "identityId": "main",
+        },
+        "participantType": "self",
+        "promotionOrder": 0,
+        "registeredAt": "<ts>",
+        "status": "confirmed",
+        "userId": "U11111111111111111111111111111111",
+        "userName": "self",
+      },
+      "path": "events/ce_1800000000000_abc/registrations/auto00001",
+    },
+    {
+      "data": {
+        "companionId": null,
+        "createdAt": "<ts>",
+        "eventId": "ce_1800000000000_abc",
+        "key": "self_U11111111111111111111111111111111",
+        "participantType": "self",
+        "registrationDocId": "auto00001",
+        "status": "active",
+        "updatedAt": "<ts>",
+        "userId": "U11111111111111111111111111111111",
+      },
+      "path": "events/ce_1800000000000_abc/registrationLocks/self_U11111111111111111111111111111111",
+    },
+    {
+      "data": {
+        "createdAt": "<ts>",
+        "date": "06/15",
+        "eventId": "ce_1800000000000_abc",
+        "eventType": "play",
+        "name": "D1 行為快照活動",
+        "status": "registered",
+        "uid": "U11111111111111111111111111111111",
+      },
+      "path": "events/ce_1800000000000_abc/activityRecords/auto00003",
+    },
+    {
+      "data": {
+        "createdAt": "<ts>",
+        "ruleKey": "register_activity",
+      },
+      "path": "_expDedupe/regexp_U11111111111111111111111111111111_ce_1800000000000_abc",
+    },
+    {
+      "data": {
+        "current": 2,
+        "date": "2099/06/15 10:00~12:00",
+        "id": "ce_1800000000000_abc",
+        "location": "河濱球場",
+        "max": 10,
+        "participants": [
+          "self",
+          "kid",
+        ],
+        "participantsWithUid": [
+          {
+            "name": "self",
+            "teamKey": null,
+            "teamReservationTeamId": null,
+            "teamReservationTeamName": null,
+            "teamSeatSource": null,
+            "uid": "U11111111111111111111111111111111",
+          },
+          {
+            "name": "kid",
+            "teamKey": null,
+            "teamReservationTeamId": null,
+            "teamReservationTeamName": null,
+            "teamSeatSource": null,
+            "uid": "cmp1",
+          },
+        ],
+        "realCurrent": 2,
+        "schemaVersion": 2,
+        "status": "open",
+        "teamReservationSummaries": [],
+        "title": "D1 行為快照活動",
+        "type": "play",
+        "waitlist": 0,
+        "waitlistNames": [],
+        "waitlistWithUid": [],
+      },
+      "path": "events/ce_1800000000000_abc",
+    },
+  ],
+  "reads": [
+    {
+      "path": "users/U11111111111111111111111111111111",
+      "via": "direct",
+    },
+    {
+      "attempt": 1,
+      "path": "_regDedupe/register_U11111111111111111111111111111111_parity-04",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "path": "events/ce_1800000000000_abc",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "filters": [],
+      "limit": null,
+      "query": "events/ce_1800000000000_abc/registrations",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "path": "events/ce_1800000000000_abc/registrationLocks/self_U11111111111111111111111111111111",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "path": "events/ce_1800000000000_abc/registrationLocks/companion_U11111111111111111111111111111111_cmp1",
+      "via": "tx",
+    },
+  ],
+  "response": {
+    "confirmed": 2,
+    "earlyBirdCharged": false,
+    "earlyBirdCost": 0,
+    "event": {
+      "current": 2,
+      "participants": [
+        "self",
+        "kid",
+      ],
+      "participantsWithUid": [
+        {
+          "name": "self",
+          "teamKey": null,
+          "teamReservationTeamId": null,
+          "teamReservationTeamName": null,
+          "teamSeatSource": null,
+          "uid": "U11111111111111111111111111111111",
+        },
+        {
+          "name": "kid",
+          "teamKey": null,
+          "teamReservationTeamId": null,
+          "teamReservationTeamName": null,
+          "teamSeatSource": null,
+          "uid": "cmp1",
+        },
+      ],
+      "realCurrent": 2,
+      "status": "open",
+      "teamReservationSummaries": [],
+      "waitlist": 0,
+      "waitlistNames": [],
+      "waitlistWithUid": [],
+    },
+    "registrations": [
+      {
+        "docId": "auto00001",
+        "earlyBird": false,
+        "earlyBirdCost": 0,
+        "earlyBirdRefunded": false,
+        "id": "<regId>",
+        "identitySnapshot": {
+          "avatarUrl": "",
+          "displayName": "user-11",
+          "identityId": "main",
+        },
+        "participantType": "self",
+        "status": "confirmed",
+        "teamReservationTeamId": null,
+        "teamReservationTeamName": null,
+        "teamSeatSource": null,
+        "userId": "U11111111111111111111111111111111",
+      },
+      {
+        "docId": "auto00002",
+        "earlyBird": false,
+        "earlyBirdCost": 0,
+        "earlyBirdRefunded": false,
+        "id": "<regId>",
+        "identitySnapshot": null,
+        "participantType": "companion",
+        "status": "confirmed",
+        "teamReservationTeamId": null,
+        "teamReservationTeamName": null,
+        "teamSeatSource": null,
+        "userId": "U11111111111111111111111111111111",
+      },
+    ],
+    "success": true,
+    "waitlisted": 0,
+  },
+  "writes": [
+    {
+      "commit": 1,
+      "op": "set",
+      "path": "events/ce_1800000000000_abc/registrations/auto00001",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "set",
+      "path": "events/ce_1800000000000_abc/registrationLocks/self_U11111111111111111111111111111111",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "set",
+      "path": "events/ce_1800000000000_abc/registrations/auto00002",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "set",
+      "path": "events/ce_1800000000000_abc/registrationLocks/companion_U11111111111111111111111111111111_cmp1",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "set",
+      "path": "events/ce_1800000000000_abc/activityRecords/auto00003",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "create",
+      "path": "_regDedupe/register_U11111111111111111111111111111111_parity-04",
+      "via": "tx",
+    },
+    {
+      "commit": 2,
+      "op": "create",
+      "path": "auditLogsByDay/<day>/auditEntries/auto00004",
+      "via": "direct",
+    },
+    {
+      "commit": 3,
+      "op": "create",
+      "path": "webPushQueue/<hex32>",
+      "via": "direct",
+    },
+    {
+      "commit": 4,
+      "op": "set",
+      "path": "messages/auto00005",
+      "via": "batch",
+    },
+    {
+      "commit": 4,
+      "op": "set",
+      "path": "users/U11111111111111111111111111111111/inbox/<msgId>",
+      "via": "batch",
+    },
+    {
+      "commit": 5,
+      "op": "update",
+      "path": "users/U11111111111111111111111111111111",
+      "via": "batch",
+    },
+    {
+      "commit": 5,
+      "op": "create",
+      "path": "expLogs/auto00006",
+      "via": "batch",
+    },
+    {
+      "commit": 5,
+      "op": "create",
+      "path": "_expDedupe/regexp_U11111111111111111111111111111111_ce_1800000000000_abc",
+      "via": "batch",
+    },
+  ],
+}
+`;
+
+exports[`一般使用者行為快照 早鳥 1`] = `
+{
+  "diff": [
+    {
+      "data": {
+        "action": "event_signup",
+        "actorName": "系統",
+        "actorRole": "system",
+        "actorUid": "U11111111111111111111111111111111",
+        "createdAt": "<ts>",
+        "dayKey": "<day>",
+        "expiresAt": "<date>",
+        "meta": {
+          "earlyBird": true,
+          "earlyBirdCost": 20,
+          "eventId": "ce_1800000000000_abc",
+          "pointsSpent": 20,
+          "refundPolicy": "event_cancel_refund_user_cancel_no_refund",
+          "statusTo": "confirmed",
+        },
+        "result": "success",
+        "source": "cloud_function",
+        "targetId": "ce_1800000000000_abc",
+        "targetLabel": "D1 行為快照活動",
+        "targetType": "event",
+        "timeKey": "<timeKey>",
+      },
+      "path": "auditLogsByDay/<day>/auditEntries/auto00005",
+    },
+    {
+      "data": {
+        "amount": "-20",
+        "createdAt": "<ts>",
+        "eventId": "ce_1800000000000_abc",
+        "operator": "系統",
+        "operatorUid": "U11111111111111111111111111111111",
+        "reason": "早鳥報名：D1 行為快照活動",
+        "ruleKey": "early_bird_registration",
+        "target": "user-11",
+        "time": "<time>",
+        "uid": "U11111111111111111111111111111111",
+      },
+      "path": "expLogs/auto00002",
+    },
+    {
+      "data": {
+        "birthday": "<ymd>",
+        "displayName": "user-11",
+        "exp": 80,
+        "gender": "male",
+        "lineUserId": "U11111111111111111111111111111111",
+        "name": "name-U111",
+        "region": "taipei",
+        "role": "user",
+        "uid": "U11111111111111111111111111111111",
+        "updatedAt": "<ts>",
+      },
+      "path": "users/U11111111111111111111111111111111",
+    },
+    {
+      "data": {
+        "body": "報名結果：正取
+
+早鳥報名扣除：20 積分
+
+活動名稱：D1 行為快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "category": "activity",
+        "categoryLabel": "活動",
+        "createdAt": "<ts>",
+        "read": false,
+        "recipientUid": "U11111111111111111111111111111111",
+        "senderName": "系統",
+        "title": "報名成功通知",
+      },
+      "path": "messages/auto00006",
+    },
+    {
+      "data": {
+        "body": "報名結果：正取
+
+早鳥報名扣除：20 積分
+
+活動名稱：D1 行為快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "expireAt": "<date>",
+        "kind": "signup",
+        "recipientUid": "U11111111111111111111111111111111",
+        "schema": 1,
+        "source": "registration",
+        "status": "pending",
+        "title": "報名成功通知",
+        "url": "/inbox",
+      },
+      "path": "webPushQueue/<hex32>",
+    },
+    {
+      "data": {
+        "body": "報名結果：正取
+
+早鳥報名扣除：20 積分
+
+活動名稱：D1 行為快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "fromUid": "system",
+        "id": "<msgId>",
+        "preview": "報名結果：正取
+
+早鳥報名扣除：20 積分
+
+活動名稱：D1 行為快照活動
+活動...",
+        "read": false,
+        "readAt": null,
+        "senderName": "系統",
+        "title": "報名成功通知",
+        "type": "activity",
+        "typeName": "活動",
+      },
+      "path": "users/U11111111111111111111111111111111/inbox/<msgId>",
+    },
+    {
+      "data": {
+        "callerUid": "U11111111111111111111111111111111",
+        "createdAt": "<ts>",
+        "eventId": "ce_1800000000000_abc",
+        "expiresAt": "<ts>",
+        "fn": "register",
+        "result": {
+          "confirmed": 1,
+          "earlyBirdCharged": true,
+          "earlyBirdCost": 20,
+          "registrations": [
+            {
+              "docId": "auto00001",
+              "earlyBird": true,
+              "earlyBirdCost": 20,
+              "earlyBirdRefunded": false,
+              "id": "<regId>",
+              "identitySnapshot": {
+                "avatarUrl": "",
+                "displayName": "user-11",
+                "identityId": "main",
+              },
+              "participantType": "self",
+              "status": "confirmed",
+              "teamReservationTeamId": null,
+              "teamReservationTeamName": null,
+              "teamSeatSource": null,
+              "userId": "U11111111111111111111111111111111",
+            },
+          ],
+          "waitlisted": 0,
+        },
+        "schema": "registration_dedupe_v2",
+      },
+      "path": "_regDedupe/register_U11111111111111111111111111111111_parity-05",
+    },
+    {
+      "data": {
+        "companionId": null,
+        "companionName": null,
+        "earlyBird": true,
+        "earlyBirdChargedAt": "<ts>",
+        "earlyBirdCost": 20,
+        "earlyBirdPolicyVersion": 1,
+        "earlyBirdRefunded": false,
+        "eventId": "ce_1800000000000_abc",
+        "id": "<regId>",
+        "identitySnapshot": {
+          "avatarUrl": "",
+          "displayName": "user-11",
+          "identityId": "main",
+        },
+        "participantType": "self",
+        "promotionOrder": 0,
+        "registeredAt": "<ts>",
+        "status": "confirmed",
+        "userId": "U11111111111111111111111111111111",
+        "userName": "self",
+      },
+      "path": "events/ce_1800000000000_abc/registrations/auto00001",
+    },
+    {
+      "data": {
+        "companionId": null,
+        "createdAt": "<ts>",
+        "eventId": "ce_1800000000000_abc",
+        "key": "self_U11111111111111111111111111111111",
+        "participantType": "self",
+        "registrationDocId": "auto00001",
+        "status": "active",
+        "updatedAt": "<ts>",
+        "userId": "U11111111111111111111111111111111",
+      },
+      "path": "events/ce_1800000000000_abc/registrationLocks/self_U11111111111111111111111111111111",
+    },
+    {
+      "data": {
+        "content": "「self」早鳥報名「D1 行為快照活動」扣除 20 積分",
+        "createdAt": "<ts>",
+        "operator": "系統",
+        "time": "<time>",
+        "type": "early_bird_registration",
+        "typeName": "早鳥報名",
+      },
+      "path": "operationLogs/auto00003",
+    },
+    {
+      "data": {
+        "createdAt": "<ts>",
+        "date": "06/15",
+        "eventId": "ce_1800000000000_abc",
+        "eventType": "play",
+        "name": "D1 行為快照活動",
+        "status": "registered",
+        "uid": "U11111111111111111111111111111111",
+      },
+      "path": "events/ce_1800000000000_abc/activityRecords/auto00004",
+    },
+    {
+      "data": {
+        "current": 1,
+        "date": "2099/06/15 10:00~12:00",
+        "earlyBirdCost": 20,
+        "earlyBirdEnabled": true,
+        "id": "ce_1800000000000_abc",
+        "location": "河濱球場",
+        "max": 10,
+        "participants": [
+          "self",
+        ],
+        "participantsWithUid": [
+          {
+            "name": "self",
+            "teamKey": null,
+            "teamReservationTeamId": null,
+            "teamReservationTeamName": null,
+            "teamSeatSource": null,
+            "uid": "U11111111111111111111111111111111",
+          },
+        ],
+        "realCurrent": 1,
+        "regOpenTime": "<ts>",
+        "schemaVersion": 2,
+        "status": "upcoming",
+        "teamReservationSummaries": [],
+        "title": "D1 行為快照活動",
+        "type": "play",
+        "waitlist": 0,
+        "waitlistNames": [],
+        "waitlistWithUid": [],
+      },
+      "path": "events/ce_1800000000000_abc",
+    },
+  ],
+  "reads": [
+    {
+      "path": "users/U11111111111111111111111111111111",
+      "via": "direct",
+    },
+    {
+      "attempt": 1,
+      "path": "_regDedupe/register_U11111111111111111111111111111111_parity-05",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "path": "events/ce_1800000000000_abc",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "filters": [],
+      "limit": null,
+      "query": "events/ce_1800000000000_abc/registrations",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "path": "events/ce_1800000000000_abc/registrationLocks/self_U11111111111111111111111111111111",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "path": "users/U11111111111111111111111111111111",
+      "via": "tx",
+    },
+  ],
+  "response": {
+    "confirmed": 1,
+    "earlyBirdCharged": true,
+    "earlyBirdCost": 20,
+    "event": {
+      "current": 1,
+      "participants": [
+        "self",
+      ],
+      "participantsWithUid": [
+        {
+          "name": "self",
+          "teamKey": null,
+          "teamReservationTeamId": null,
+          "teamReservationTeamName": null,
+          "teamSeatSource": null,
+          "uid": "U11111111111111111111111111111111",
+        },
+      ],
+      "realCurrent": 1,
+      "status": "upcoming",
+      "teamReservationSummaries": [],
+      "waitlist": 0,
+      "waitlistNames": [],
+      "waitlistWithUid": [],
+    },
+    "registrations": [
+      {
+        "docId": "auto00001",
+        "earlyBird": true,
+        "earlyBirdCost": 20,
+        "earlyBirdRefunded": false,
+        "id": "<regId>",
+        "identitySnapshot": {
+          "avatarUrl": "",
+          "displayName": "user-11",
+          "identityId": "main",
+        },
+        "participantType": "self",
+        "status": "confirmed",
+        "teamReservationTeamId": null,
+        "teamReservationTeamName": null,
+        "teamSeatSource": null,
+        "userId": "U11111111111111111111111111111111",
+      },
+    ],
+    "success": true,
+    "waitlisted": 0,
+  },
+  "writes": [
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "users/U11111111111111111111111111111111",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "create",
+      "path": "expLogs/auto00002",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "create",
+      "path": "operationLogs/auto00003",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "set",
+      "path": "events/ce_1800000000000_abc/registrations/auto00001",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "set",
+      "path": "events/ce_1800000000000_abc/registrationLocks/self_U11111111111111111111111111111111",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "set",
+      "path": "events/ce_1800000000000_abc/activityRecords/auto00004",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "create",
+      "path": "_regDedupe/register_U11111111111111111111111111111111_parity-05",
+      "via": "tx",
+    },
+    {
+      "commit": 2,
+      "op": "create",
+      "path": "auditLogsByDay/<day>/auditEntries/auto00005",
+      "via": "direct",
+    },
+    {
+      "commit": 3,
+      "op": "create",
+      "path": "webPushQueue/<hex32>",
+      "via": "direct",
+    },
+    {
+      "commit": 4,
+      "op": "set",
+      "path": "messages/auto00006",
+      "via": "batch",
+    },
+    {
+      "commit": 4,
+      "op": "set",
+      "path": "users/U11111111111111111111111111111111/inbox/<msgId>",
+      "via": "batch",
+    },
+  ],
+}
+`;
+
+exports[`一般使用者行為快照 正取 1`] = `
+{
+  "diff": [
+    {
+      "data": {
+        "action": "event_signup",
+        "actorName": "系統",
+        "actorRole": "system",
+        "actorUid": "U11111111111111111111111111111111",
+        "createdAt": "<ts>",
+        "dayKey": "<day>",
+        "expiresAt": "<date>",
+        "meta": {
+          "earlyBird": false,
+          "earlyBirdCost": 0,
+          "eventId": "ce_1800000000000_abc",
+          "pointsSpent": 0,
+          "statusTo": "confirmed",
+        },
+        "result": "success",
+        "source": "cloud_function",
+        "targetId": "ce_1800000000000_abc",
+        "targetLabel": "D1 行為快照活動",
+        "targetType": "event",
+        "timeKey": "<timeKey>",
+      },
+      "path": "auditLogsByDay/<day>/auditEntries/auto00003",
+    },
+    {
+      "data": {
+        "amount": "+10",
+        "createdAt": "<ts>",
+        "operator": "系統",
+        "operatorUid": "U11111111111111111111111111111111",
+        "reason": "報名活動：D1 行為快照活動",
+        "ruleKey": "register_activity",
+        "target": "user-11",
+        "time": "<time>",
+        "uid": "U11111111111111111111111111111111",
+      },
+      "path": "expLogs/auto00005",
+    },
+    {
+      "data": {
+        "birthday": "<ymd>",
+        "displayName": "user-11",
+        "exp": 110,
+        "gender": "male",
+        "lineUserId": "U11111111111111111111111111111111",
+        "name": "name-U111",
+        "region": "taipei",
+        "role": "user",
+        "uid": "U11111111111111111111111111111111",
+        "updatedAt": "<ts>",
+      },
+      "path": "users/U11111111111111111111111111111111",
+    },
+    {
+      "data": {
+        "body": "報名結果：正取
+
+活動名稱：D1 行為快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "category": "activity",
+        "categoryLabel": "活動",
+        "createdAt": "<ts>",
+        "read": false,
+        "recipientUid": "U11111111111111111111111111111111",
+        "senderName": "系統",
+        "title": "報名成功通知",
+      },
+      "path": "messages/auto00004",
+    },
+    {
+      "data": {
+        "body": "報名結果：正取
+
+活動名稱：D1 行為快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "expireAt": "<date>",
+        "kind": "signup",
+        "recipientUid": "U11111111111111111111111111111111",
+        "schema": 1,
+        "source": "registration",
+        "status": "pending",
+        "title": "報名成功通知",
+        "url": "/inbox",
+      },
+      "path": "webPushQueue/<hex32>",
+    },
+    {
+      "data": {
+        "body": "報名結果：正取
+
+活動名稱：D1 行為快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "fromUid": "system",
+        "id": "<msgId>",
+        "preview": "報名結果：正取
+
+活動名稱：D1 行為快照活動
+活動時間：2099/06/15 ...",
+        "read": false,
+        "readAt": null,
+        "senderName": "系統",
+        "title": "報名成功通知",
+        "type": "activity",
+        "typeName": "活動",
+      },
+      "path": "users/U11111111111111111111111111111111/inbox/<msgId>",
+    },
+    {
+      "data": {
+        "callerUid": "U11111111111111111111111111111111",
+        "createdAt": "<ts>",
+        "eventId": "ce_1800000000000_abc",
+        "expiresAt": "<ts>",
+        "fn": "register",
+        "result": {
+          "confirmed": 1,
+          "earlyBirdCharged": false,
+          "earlyBirdCost": 0,
+          "registrations": [
+            {
+              "docId": "auto00001",
+              "earlyBird": false,
+              "earlyBirdCost": 0,
+              "earlyBirdRefunded": false,
+              "id": "<regId>",
+              "identitySnapshot": {
+                "avatarUrl": "",
+                "displayName": "user-11",
+                "identityId": "main",
+              },
+              "participantType": "self",
+              "status": "confirmed",
+              "teamReservationTeamId": null,
+              "teamReservationTeamName": null,
+              "teamSeatSource": null,
+              "userId": "U11111111111111111111111111111111",
+            },
+          ],
+          "waitlisted": 0,
+        },
+        "schema": "registration_dedupe_v2",
+      },
+      "path": "_regDedupe/register_U11111111111111111111111111111111_parity-01",
+    },
+    {
+      "data": {
+        "companionId": null,
+        "companionName": null,
+        "eventId": "ce_1800000000000_abc",
+        "id": "<regId>",
+        "identitySnapshot": {
+          "avatarUrl": "",
+          "displayName": "user-11",
+          "identityId": "main",
+        },
+        "participantType": "self",
+        "promotionOrder": 0,
+        "registeredAt": "<ts>",
+        "status": "confirmed",
+        "userId": "U11111111111111111111111111111111",
+        "userName": "self",
+      },
+      "path": "events/ce_1800000000000_abc/registrations/auto00001",
+    },
+    {
+      "data": {
+        "companionId": null,
+        "createdAt": "<ts>",
+        "eventId": "ce_1800000000000_abc",
+        "key": "self_U11111111111111111111111111111111",
+        "participantType": "self",
+        "registrationDocId": "auto00001",
+        "status": "active",
+        "updatedAt": "<ts>",
+        "userId": "U11111111111111111111111111111111",
+      },
+      "path": "events/ce_1800000000000_abc/registrationLocks/self_U11111111111111111111111111111111",
+    },
+    {
+      "data": {
+        "createdAt": "<ts>",
+        "date": "06/15",
+        "eventId": "ce_1800000000000_abc",
+        "eventType": "play",
+        "name": "D1 行為快照活動",
+        "status": "registered",
+        "uid": "U11111111111111111111111111111111",
+      },
+      "path": "events/ce_1800000000000_abc/activityRecords/auto00002",
+    },
+    {
+      "data": {
+        "createdAt": "<ts>",
+        "ruleKey": "register_activity",
+      },
+      "path": "_expDedupe/regexp_U11111111111111111111111111111111_ce_1800000000000_abc",
+    },
+    {
+      "data": {
+        "current": 1,
+        "date": "2099/06/15 10:00~12:00",
+        "id": "ce_1800000000000_abc",
+        "location": "河濱球場",
+        "max": 10,
+        "participants": [
+          "self",
+        ],
+        "participantsWithUid": [
+          {
+            "name": "self",
+            "teamKey": null,
+            "teamReservationTeamId": null,
+            "teamReservationTeamName": null,
+            "teamSeatSource": null,
+            "uid": "U11111111111111111111111111111111",
+          },
+        ],
+        "realCurrent": 1,
+        "schemaVersion": 2,
+        "status": "open",
+        "teamReservationSummaries": [],
+        "title": "D1 行為快照活動",
+        "type": "play",
+        "waitlist": 0,
+        "waitlistNames": [],
+        "waitlistWithUid": [],
+      },
+      "path": "events/ce_1800000000000_abc",
+    },
+  ],
+  "reads": [
+    {
+      "path": "users/U11111111111111111111111111111111",
+      "via": "direct",
+    },
+    {
+      "attempt": 1,
+      "path": "_regDedupe/register_U11111111111111111111111111111111_parity-01",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "path": "events/ce_1800000000000_abc",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "filters": [],
+      "limit": null,
+      "query": "events/ce_1800000000000_abc/registrations",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "path": "events/ce_1800000000000_abc/registrationLocks/self_U11111111111111111111111111111111",
+      "via": "tx",
+    },
+  ],
+  "response": {
+    "confirmed": 1,
+    "earlyBirdCharged": false,
+    "earlyBirdCost": 0,
+    "event": {
+      "current": 1,
+      "participants": [
+        "self",
+      ],
+      "participantsWithUid": [
+        {
+          "name": "self",
+          "teamKey": null,
+          "teamReservationTeamId": null,
+          "teamReservationTeamName": null,
+          "teamSeatSource": null,
+          "uid": "U11111111111111111111111111111111",
+        },
+      ],
+      "realCurrent": 1,
+      "status": "open",
+      "teamReservationSummaries": [],
+      "waitlist": 0,
+      "waitlistNames": [],
+      "waitlistWithUid": [],
+    },
+    "registrations": [
+      {
+        "docId": "auto00001",
+        "earlyBird": false,
+        "earlyBirdCost": 0,
+        "earlyBirdRefunded": false,
+        "id": "<regId>",
+        "identitySnapshot": {
+          "avatarUrl": "",
+          "displayName": "user-11",
+          "identityId": "main",
+        },
+        "participantType": "self",
+        "status": "confirmed",
+        "teamReservationTeamId": null,
+        "teamReservationTeamName": null,
+        "teamSeatSource": null,
+        "userId": "U11111111111111111111111111111111",
+      },
+    ],
+    "success": true,
+    "waitlisted": 0,
+  },
+  "writes": [
+    {
+      "commit": 1,
+      "op": "set",
+      "path": "events/ce_1800000000000_abc/registrations/auto00001",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "set",
+      "path": "events/ce_1800000000000_abc/registrationLocks/self_U11111111111111111111111111111111",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "set",
+      "path": "events/ce_1800000000000_abc/activityRecords/auto00002",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "create",
+      "path": "_regDedupe/register_U11111111111111111111111111111111_parity-01",
+      "via": "tx",
+    },
+    {
+      "commit": 2,
+      "op": "create",
+      "path": "auditLogsByDay/<day>/auditEntries/auto00003",
+      "via": "direct",
+    },
+    {
+      "commit": 3,
+      "op": "create",
+      "path": "webPushQueue/<hex32>",
+      "via": "direct",
+    },
+    {
+      "commit": 4,
+      "op": "set",
+      "path": "messages/auto00004",
+      "via": "batch",
+    },
+    {
+      "commit": 4,
+      "op": "set",
+      "path": "users/U11111111111111111111111111111111/inbox/<msgId>",
+      "via": "batch",
+    },
+    {
+      "commit": 5,
+      "op": "update",
+      "path": "users/U11111111111111111111111111111111",
+      "via": "batch",
+    },
+    {
+      "commit": 5,
+      "op": "create",
+      "path": "expLogs/auto00005",
+      "via": "batch",
+    },
+    {
+      "commit": 5,
+      "op": "create",
+      "path": "_expDedupe/regexp_U11111111111111111111111111111111_ce_1800000000000_abc",
+      "via": "batch",
+    },
+  ],
+}
+`;
+
+exports[`一般使用者行為快照 空洞遞補 1`] = `
+{
+  "diff": [
+    {
+      "data": {
+        "action": "event_signup",
+        "actorName": "系統",
+        "actorRole": "system",
+        "actorUid": "U11111111111111111111111111111111",
+        "createdAt": "<ts>",
+        "dayKey": "<day>",
+        "expiresAt": "<date>",
+        "meta": {
+          "earlyBird": false,
+          "earlyBirdCost": 0,
+          "eventId": "ce_1800000000000_abc",
+          "pointsSpent": 0,
+          "statusTo": "confirmed",
+        },
+        "result": "success",
+        "source": "cloud_function",
+        "targetId": "ce_1800000000000_abc",
+        "targetLabel": "D1 行為快照活動",
+        "targetType": "event",
+        "timeKey": "<timeKey>",
+      },
+      "path": "auditLogsByDay/<day>/auditEntries/auto00003",
+    },
+    {
+      "data": {
+        "actorUid": "U11111111111111111111111111111111",
+        "content": "活動「D1 行為快照活動」候補 third 自動遞補為正取",
+        "createdAt": "<ts>",
+        "eventId": "ce_1800000000000_abc",
+        "operator": "系統",
+        "time": "<time>",
+        "type": "auto_promote",
+        "typeName": "自動遞補",
+      },
+      "path": "operationLogs/auto00007",
+    },
+    {
+      "data": {
+        "amount": "+10",
+        "createdAt": "<ts>",
+        "operator": "系統",
+        "operatorUid": "U11111111111111111111111111111111",
+        "reason": "候補遞補報名：D1 行為快照活動",
+        "ruleKey": "register_activity",
+        "target": "user-33",
+        "time": "<time>",
+        "uid": "U33333333333333333333333333333333",
+      },
+      "path": "expLogs/auto00008",
+    },
+    {
+      "data": {
+        "amount": "+10",
+        "createdAt": "<ts>",
+        "operator": "系統",
+        "operatorUid": "U11111111111111111111111111111111",
+        "reason": "報名活動：D1 行為快照活動",
+        "ruleKey": "register_activity",
+        "target": "user-11",
+        "time": "<time>",
+        "uid": "U11111111111111111111111111111111",
+      },
+      "path": "expLogs/auto00006",
+    },
+    {
+      "data": {
+        "birthday": "<ymd>",
+        "displayName": "user-11",
+        "exp": 110,
+        "gender": "male",
+        "lineUserId": "U11111111111111111111111111111111",
+        "name": "name-U111",
+        "region": "taipei",
+        "role": "user",
+        "uid": "U11111111111111111111111111111111",
+        "updatedAt": "<ts>",
+      },
+      "path": "users/U11111111111111111111111111111111",
+    },
+    {
+      "data": {
+        "birthday": "<ymd>",
+        "displayName": "user-33",
+        "exp": 110,
+        "gender": "male",
+        "lineUserId": "U33333333333333333333333333333333",
+        "name": "name-U333",
+        "region": "taipei",
+        "role": "user",
+        "uid": "U33333333333333333333333333333333",
+        "updatedAt": "<ts>",
+      },
+      "path": "users/U33333333333333333333333333333333",
+    },
+    {
+      "data": {
+        "body": "報名結果：正取
+
+活動名稱：D1 行為快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "category": "activity",
+        "categoryLabel": "活動",
+        "createdAt": "<ts>",
+        "read": false,
+        "recipientUid": "U11111111111111111111111111111111",
+        "senderName": "系統",
+        "title": "報名成功通知",
+      },
+      "path": "messages/auto00004",
+    },
+    {
+      "data": {
+        "body": "報名結果：正取
+
+活動名稱：D1 行為快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "expireAt": "<date>",
+        "kind": "signup",
+        "recipientUid": "U11111111111111111111111111111111",
+        "schema": 1,
+        "source": "registration",
+        "status": "pending",
+        "title": "報名成功通知",
+        "url": "/inbox",
+      },
+      "path": "webPushQueue/<hex32>",
+    },
+    {
+      "data": {
+        "body": "報名結果：正取
+
+活動名稱：D1 行為快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "fromUid": "system",
+        "id": "<msgId>",
+        "preview": "報名結果：正取
+
+活動名稱：D1 行為快照活動
+活動時間：2099/06/15 ...",
+        "read": false,
+        "readAt": null,
+        "senderName": "系統",
+        "title": "報名成功通知",
+        "type": "activity",
+        "typeName": "活動",
+      },
+      "path": "users/U11111111111111111111111111111111/inbox/<msgId>",
+    },
+    {
+      "data": {
+        "body": "恭喜！您已從候補升為正取：
+
+活動名稱：D1 行為快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "category": "activity",
+        "categoryLabel": "活動",
+        "createdAt": "<ts>",
+        "read": false,
+        "recipientUid": "U33333333333333333333333333333333",
+        "senderName": "系統",
+        "title": "候補遞補通知",
+      },
+      "path": "messages/auto00005",
+    },
+    {
+      "data": {
+        "body": "恭喜！您已從候補升為正取：
+
+活動名稱：D1 行為快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "expireAt": "<date>",
+        "kind": "promoted",
+        "recipientUid": "U33333333333333333333333333333333",
+        "schema": 1,
+        "source": "registration",
+        "status": "pending",
+        "title": "候補遞補通知",
+        "url": "/inbox",
+      },
+      "path": "webPushQueue/<hex32>",
+    },
+    {
+      "data": {
+        "body": "恭喜！您已從候補升為正取：
+
+活動名稱：D1 行為快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "fromUid": "system",
+        "id": "<msgId>",
+        "preview": "恭喜！您已從候補升為正取：
+
+活動名稱：D1 行為快照活動
+活動時間：2099/...",
+        "read": false,
+        "readAt": null,
+        "senderName": "系統",
+        "title": "候補遞補通知",
+        "type": "activity",
+        "typeName": "活動",
+      },
+      "path": "users/U33333333333333333333333333333333/inbox/<msgId>",
+    },
+    {
+      "data": {
+        "callerUid": "U11111111111111111111111111111111",
+        "createdAt": "<ts>",
+        "eventId": "ce_1800000000000_abc",
+        "expiresAt": "<ts>",
+        "fn": "register",
+        "result": {
+          "confirmed": 1,
+          "earlyBirdCharged": false,
+          "earlyBirdCost": 0,
+          "registrations": [
+            {
+              "docId": "auto00001",
+              "earlyBird": false,
+              "earlyBirdCost": 0,
+              "earlyBirdRefunded": false,
+              "id": "<regId>",
+              "identitySnapshot": {
+                "avatarUrl": "",
+                "displayName": "user-11",
+                "identityId": "main",
+              },
+              "participantType": "self",
+              "status": "confirmed",
+              "teamReservationTeamId": null,
+              "teamReservationTeamName": null,
+              "teamSeatSource": null,
+              "userId": "U11111111111111111111111111111111",
+            },
+          ],
+          "waitlisted": 0,
+        },
+        "schema": "registration_dedupe_v2",
+      },
+      "path": "_regDedupe/register_U11111111111111111111111111111111_parity-03",
+    },
+    {
+      "data": {
+        "companionId": null,
+        "companionName": null,
+        "eventId": "ce_1800000000000_abc",
+        "id": "<regId>",
+        "identitySnapshot": {
+          "avatarUrl": "",
+          "displayName": "user-11",
+          "identityId": "main",
+        },
+        "participantType": "self",
+        "promotionOrder": 0,
+        "registeredAt": "<ts>",
+        "status": "confirmed",
+        "userId": "U11111111111111111111111111111111",
+        "userName": "self",
+      },
+      "path": "events/ce_1800000000000_abc/registrations/auto00001",
+    },
+    {
+      "data": {
+        "companionId": null,
+        "companionName": null,
+        "eventId": "ce_1800000000000_abc",
+        "id": "reg_r_third",
+        "participantType": "self",
+        "promotedAt": "<ts>",
+        "promotionOrder": 0,
+        "registeredAt": "<ts>",
+        "status": "confirmed",
+        "updatedAt": "<ts>",
+        "userId": "U33333333333333333333333333333333",
+        "userName": "third",
+      },
+      "path": "events/ce_1800000000000_abc/registrations/r_third",
+    },
+    {
+      "data": {
+        "companionId": null,
+        "createdAt": "<ts>",
+        "eventId": "ce_1800000000000_abc",
+        "key": "self_U11111111111111111111111111111111",
+        "participantType": "self",
+        "registrationDocId": "auto00001",
+        "status": "active",
+        "updatedAt": "<ts>",
+        "userId": "U11111111111111111111111111111111",
+      },
+      "path": "events/ce_1800000000000_abc/registrationLocks/self_U11111111111111111111111111111111",
+    },
+    {
+      "data": {
+        "createdAt": "<ts>",
+        "date": "06/15",
+        "eventId": "ce_1800000000000_abc",
+        "eventType": "play",
+        "name": "D1 行為快照活動",
+        "status": "registered",
+        "uid": "U11111111111111111111111111111111",
+      },
+      "path": "events/ce_1800000000000_abc/activityRecords/auto00002",
+    },
+    {
+      "data": {
+        "createdAt": "<ts>",
+        "ruleKey": "register_activity",
+      },
+      "path": "_expDedupe/regexp_U11111111111111111111111111111111_ce_1800000000000_abc",
+    },
+    {
+      "data": {
+        "createdAt": "<ts>",
+        "ruleKey": "register_activity",
+      },
+      "path": "_expDedupe/regexp_U33333333333333333333333333333333_ce_1800000000000_abc",
+    },
+    {
+      "data": {
+        "current": 3,
+        "date": "2099/06/15 10:00~12:00",
+        "id": "ce_1800000000000_abc",
+        "location": "河濱球場",
+        "max": 3,
+        "participants": [
+          "other",
+          "third",
+          "self",
+        ],
+        "participantsWithUid": [
+          {
+            "name": "other",
+            "teamKey": null,
+            "teamReservationTeamId": null,
+            "teamReservationTeamName": null,
+            "teamSeatSource": null,
+            "uid": "U22222222222222222222222222222222",
+          },
+          {
+            "name": "third",
+            "teamKey": null,
+            "teamReservationTeamId": null,
+            "teamReservationTeamName": null,
+            "teamSeatSource": null,
+            "uid": "U33333333333333333333333333333333",
+          },
+          {
+            "name": "self",
+            "teamKey": null,
+            "teamReservationTeamId": null,
+            "teamReservationTeamName": null,
+            "teamSeatSource": null,
+            "uid": "U11111111111111111111111111111111",
+          },
+        ],
+        "realCurrent": 3,
+        "schemaVersion": 2,
+        "status": "full",
+        "teamReservationSummaries": [],
+        "title": "D1 行為快照活動",
+        "type": "play",
+        "waitlist": 0,
+        "waitlistNames": [],
+        "waitlistWithUid": [],
+      },
+      "path": "events/ce_1800000000000_abc",
+    },
+    {
+      "data": {
+        "eventId": "ce_1800000000000_abc",
+        "status": "registered",
+        "uid": "U33333333333333333333333333333333",
+      },
+      "path": "events/ce_1800000000000_abc/activityRecords/ar_third",
+    },
+  ],
+  "reads": [
+    {
+      "path": "users/U11111111111111111111111111111111",
+      "via": "direct",
+    },
+    {
+      "attempt": 1,
+      "path": "_regDedupe/register_U11111111111111111111111111111111_parity-03",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "path": "events/ce_1800000000000_abc",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "filters": [],
+      "limit": null,
+      "query": "events/ce_1800000000000_abc/registrations",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "path": "events/ce_1800000000000_abc/registrationLocks/self_U11111111111111111111111111111111",
+      "via": "tx",
+    },
+    {
+      "attempt": 1,
+      "filters": [],
+      "limit": null,
+      "query": "events/ce_1800000000000_abc/activityRecords",
+      "via": "tx",
+    },
+    {
+      "path": "users/U33333333333333333333333333333333",
+      "via": "direct",
+    },
+  ],
+  "response": {
+    "confirmed": 1,
+    "earlyBirdCharged": false,
+    "earlyBirdCost": 0,
+    "event": {
+      "current": 3,
+      "participants": [
+        "other",
+        "third",
+        "self",
+      ],
+      "participantsWithUid": [
+        {
+          "name": "other",
+          "teamKey": null,
+          "teamReservationTeamId": null,
+          "teamReservationTeamName": null,
+          "teamSeatSource": null,
+          "uid": "U22222222222222222222222222222222",
+        },
+        {
+          "name": "third",
+          "teamKey": null,
+          "teamReservationTeamId": null,
+          "teamReservationTeamName": null,
+          "teamSeatSource": null,
+          "uid": "U33333333333333333333333333333333",
+        },
+        {
+          "name": "self",
+          "teamKey": null,
+          "teamReservationTeamId": null,
+          "teamReservationTeamName": null,
+          "teamSeatSource": null,
+          "uid": "U11111111111111111111111111111111",
+        },
+      ],
+      "realCurrent": 3,
+      "status": "full",
+      "teamReservationSummaries": [],
+      "waitlist": 0,
+      "waitlistNames": [],
+      "waitlistWithUid": [],
+    },
+    "registrations": [
+      {
+        "docId": "auto00001",
+        "earlyBird": false,
+        "earlyBirdCost": 0,
+        "earlyBirdRefunded": false,
+        "id": "<regId>",
+        "identitySnapshot": {
+          "avatarUrl": "",
+          "displayName": "user-11",
+          "identityId": "main",
+        },
+        "participantType": "self",
+        "status": "confirmed",
+        "teamReservationTeamId": null,
+        "teamReservationTeamName": null,
+        "teamSeatSource": null,
+        "userId": "U11111111111111111111111111111111",
+      },
+    ],
+    "success": true,
+    "waitlisted": 0,
+  },
+  "writes": [
+    {
+      "commit": 1,
+      "op": "set",
+      "path": "events/ce_1800000000000_abc/registrations/auto00001",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "set",
+      "path": "events/ce_1800000000000_abc/registrationLocks/self_U11111111111111111111111111111111",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "set",
+      "path": "events/ce_1800000000000_abc/activityRecords/auto00002",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc/registrations/r_third",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc/activityRecords/ar_third",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "update",
+      "path": "events/ce_1800000000000_abc",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "create",
+      "path": "_regDedupe/register_U11111111111111111111111111111111_parity-03",
+      "via": "tx",
+    },
+    {
+      "commit": 2,
+      "op": "create",
+      "path": "auditLogsByDay/<day>/auditEntries/auto00003",
+      "via": "direct",
+    },
+    {
+      "commit": 3,
+      "op": "create",
+      "path": "webPushQueue/<hex32>",
+      "via": "direct",
+    },
+    {
+      "commit": 4,
+      "op": "create",
+      "path": "webPushQueue/<hex32>",
+      "via": "direct",
+    },
+    {
+      "commit": 5,
+      "op": "set",
+      "path": "messages/auto00004",
+      "via": "batch",
+    },
+    {
+      "commit": 5,
+      "op": "set",
+      "path": "users/U11111111111111111111111111111111/inbox/<msgId>",
+      "via": "batch",
+    },
+    {
+      "commit": 6,
+      "op": "set",
+      "path": "messages/auto00005",
+      "via": "batch",
+    },
+    {
+      "commit": 6,
+      "op": "set",
+      "path": "users/U33333333333333333333333333333333/inbox/<msgId>",
+      "via": "batch",
+    },
+    {
+      "commit": 7,
+      "op": "update",
+      "path": "users/U11111111111111111111111111111111",
+      "via": "batch",
+    },
+    {
+      "commit": 7,
+      "op": "create",
+      "path": "expLogs/auto00006",
+      "via": "batch",
+    },
+    {
+      "commit": 7,
+      "op": "create",
+      "path": "_expDedupe/regexp_U11111111111111111111111111111111_ce_1800000000000_abc",
+      "via": "batch",
+    },
+    {
+      "commit": 8,
+      "op": "create",
+      "path": "operationLogs/auto00007",
+      "via": "direct",
+    },
+    {
+      "commit": 9,
+      "op": "update",
+      "path": "users/U33333333333333333333333333333333",
+      "via": "batch",
+    },
+    {
+      "commit": 9,
+      "op": "create",
+      "path": "expLogs/auto00008",
+      "via": "batch",
+    },
+    {
+      "commit": 9,
+      "op": "create",
+      "path": "_expDedupe/regexp_U33333333333333333333333333333333_ce_1800000000000_abc",
+      "via": "batch",
+    },
+  ],
+}
+`;

@@ -8,6 +8,7 @@ const {
   resolveQaClientIp,
   hashQaIp,
   REVIEWER_RESERVED_UID_RE,
+  REVIEWER_DEMO_HOST_UID,
 } = require("./qa-test-mode-core");
 
 // 審查保留區：U + 28 個 0 + 009x。與 QA 既有 0001～0003、0011、0012 不重疊。
@@ -51,7 +52,7 @@ function isPlainObject(value) {
 }
 
 function isReviewerUid(uid) {
-  return typeof uid === "string" && REVIEWER_UID_RE.test(uid);
+  return typeof uid === "string" && REVIEWER_UID_RE.test(uid) && uid !== REVIEWER_DEMO_HOST_UID;
 }
 
 function parseExpiry(expiry) {
@@ -148,9 +149,15 @@ function normalizeReviewerConfig(raw) {
   const globalAlert = isPlainObject(throttle.globalAlert) ? throttle.globalAlert : {};
   const defaults = REVIEWER_DEFAULT_THROTTLE;
   const accounts = Object.create(null);
+  let demoHostUidConfigured = false;
 
   if (isPlainObject(value.accounts)) {
     for (const [agentId, account] of Object.entries(value.accounts)) {
+      // 示範主辦 uid 被設成審查帳號：整個通道關閉（呼叫端發告警）。
+      if (isPlainObject(account) && account.uid === REVIEWER_DEMO_HOST_UID) {
+        demoHostUidConfigured = true;
+        continue;
+      }
       if (!QA_AGENT_ID_RE.test(agentId) || !isPlainObject(account) ||
           !isReviewerUid(account.uid)) {
         continue;
@@ -168,7 +175,7 @@ function normalizeReviewerConfig(raw) {
 
   const cap = value.sessionCapHours;
   return {
-    enabled: value.enabled === true,
+    enabled: value.enabled === true && !demoHostUidConfigured,
     clientIpXffFromRight: normalizeInt(
       value.clientIpXffFromRight, 1, 5, REVIEWER_CLIENT_IP_XFF_FROM_RIGHT
     ),
@@ -190,6 +197,7 @@ function normalizeReviewerConfig(raw) {
       },
     },
     accounts,
+    demoHostUidConfigured,
   };
 }
 

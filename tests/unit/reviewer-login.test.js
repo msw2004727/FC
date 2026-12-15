@@ -623,7 +623,8 @@ describe('scripts/reviewer-login', () => {
 
   test('users 文件：role=reviewer、Demo Reviewer；保留區以外拒絕', () => {
     expect(scriptLib.buildReviewerUserDoc({ now: 'T' })).toEqual({
-      uid: REVIEWER_UID, role: 'reviewer', displayName: 'Demo Reviewer', createdAt: 'T',
+      uid: REVIEWER_UID, role: 'reviewer', displayName: 'Demo Reviewer',
+      gender: '男', birthday: '1990/01/01', region: '台北市', createdAt: 'T',
     });
     expect(() => scriptLib.buildReviewerUserDoc({ uid: uid('0001') })).toThrow();
   });
@@ -646,5 +647,74 @@ describe('scripts/reviewer-login', () => {
       expect(source).not.toMatch(/secretmanager|accessSecretVersion|\.value\(\)|password\s*[:=]/i);
       expect(source).not.toMatch(/disabled\s*:\s*true|updateUser\(/);
     }
+  });
+});
+
+describe('issueReviewerToken：示範主辦 uid 設成審查帳號 → 整個通道關閉並告警（顧問 §3.1756）', () => {
+  const HOST = require('../../functions/qa-test-mode-core').REVIEWER_DEMO_HOST_UID;
+
+  test('多一個 demo 帳號掛 HOST → 正確帳密也拒、不簽發、告警、不讀不變量', async () => {
+    const docs = defaultDocs({
+      accounts: {
+        reviewer: { uid: REVIEWER_UID, enabled: true, dailySuccessLimit: 30 },
+        demo: { uid: HOST, enabled: true },
+      },
+    });
+    const ctx = setup({ docs });
+    await expectGeneric(ctx.handler(req({ agentId: 'reviewer', password: PW })));
+    expect(ctx.authAdmin.claims).toHaveLength(0);
+    expect(ctx.authAdmin.tokens).toHaveLength(0);
+    const alerts = ctx.logs.filter((l) => l[0] === 'error' && l[1] === INVARIANT_ALERT_MARK &&
+      l[2] && l[2].reasonCode === 'reviewer_demo_host_uid_configured');
+    expect(alerts).toHaveLength(1);
+    expect(ctx.db.calls.getAll).toHaveLength(0);
+  });
+
+  test('reviewer 本身的 uid 改成 HOST → 同樣拒絕、0 簽發、同一告警', async () => {
+    const docs = {
+      'reviewerLogin/config': defaultConfig({
+        accounts: { reviewer: { uid: HOST, enabled: true, dailySuccessLimit: 30 } },
+      }),
+      [`users/${HOST}`]: { uid: HOST, role: 'reviewer', displayName: 'Demo Reviewer' },
+    };
+    const ctx = setup({ docs });
+    await expectGeneric(ctx.handler(req({ agentId: 'reviewer', password: PW })));
+    expect(ctx.authAdmin.claims).toHaveLength(0);
+    expect(ctx.authAdmin.tokens).toHaveLength(0);
+    expect(ctx.logs.some((l) => l[0] === 'error' && l[1] === INVARIANT_ALERT_MARK &&
+      l[2] && l[2].reasonCode === 'reviewer_demo_host_uid_configured')).toBe(true);
+  });
+
+  test('對照組：拿掉 demo 帳號後同一請求成功簽發', async () => {
+    const ctx = setup();
+    await expect(ctx.handler(req({ agentId: 'reviewer', password: PW })))
+      .resolves.toMatchObject({ customToken: TOKEN });
+  });
+
+  test('QA 簽發函式不替 HOST 簽發', async () => {
+    const qaDocs = {
+      'qaTestMode/config': {
+        enabled: true,
+        personas: {
+          probe: { uid: HOST, displayName: 'QA測試-探針', role: 'user', teamKey: 'main', enabled: true },
+        },
+        teams: { main: { teamId: 'team-qa', name: 'QA' } },
+      },
+      [`users/${HOST}`]: { uid: HOST, role: 'user', displayName: 'QA測試-探針' },
+    };
+    const db = createDb(qaDocs);
+    const tokens = [];
+    const handler = createIssueQaTestTokenHandler({
+      HttpsError: FakeHttpsError,
+      db,
+      authAdmin: { createCustomToken: async (u) => { tokens.push(u); return TOKEN; } },
+      secret: { value: () => `qa1:${PW}|${new Date(NOW + 24 * HOUR_MS).toISOString()}` },
+      writeAuditEntry: async () => {},
+      writeDedupedAuditEntry: async () => {},
+      logger: { warn: () => {}, error: () => {} },
+      now: () => NOW,
+    });
+    await expect(handler(req({ password: PW, persona: 'probe' }))).rejects.toMatchObject({ code: 'permission-denied' });
+    expect(tokens).toHaveLength(0);
   });
 });

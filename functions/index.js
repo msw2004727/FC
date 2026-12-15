@@ -30,6 +30,10 @@ const PM_CLIENT_MSG_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 const { createRecordProfileViewCallable } = require("./profile-view-count");
 const { createIssueQaTestTokenCallable } = require("./qa-test-mode");
 const { createIssueReviewerTokenCallable } = require("./reviewer-login");
+// 3b 乙 D1：審查帳號示範活動報名（/review-login 路由任何人都到得了，防線是密碼與伺服器）
+const reviewerDemo = require("./reviewer-demo-event");
+const { hasReviewerKey } = require("./reviewer-call-guard");
+const reviewerDemoDeps = { HttpsError, logger };
 const { createAutoPromoteTeamRoleCallable } = require("./team-role-promotion");
 const { createRoleGraphLoader } = require("./role-hierarchy");
 const { decideAdminManageUser } = require("./admin-user-authz");
@@ -13290,7 +13294,7 @@ function takeTransactionRead(outcome) {
   return outcome.value;
 }
 
-exports.registerForEvent = onCall(
+exports.registerForEvent = onCall.named("registerForEvent",
   // 2026-04-28：minInstances: 1 暖機（消除 cold start tax、月成本約 NT$650 / 用戶體感從 3-5 秒 → < 1 秒）
   { region: "asia-east1", timeoutSeconds: 30, memory: "512MiB", minInstances: 1 },
   registrationGuards.withRegistrationErrorBoundary({ fn: "registerForEvent", HttpsError }, async (request) => {
@@ -13329,6 +13333,10 @@ exports.registerForEvent = onCall(
     if (!Array.isArray(participants) || participants.length === 0 || participants.length > 10) {
       throw new HttpsError("invalid-argument", "participants must be an array (1-10)");
     }
+
+    // 3b 乙 D1：審查帳號（守門已保證有效、未過期、目標是示範活動 id）只能本人一人、不帶同行者／早鳥／俱樂部名額
+    const reviewerCaller = hasReviewerKey(request);
+    if (reviewerCaller) reviewerDemo.assertReviewerRegisterPayload(request.data, reviewerDemoDeps);
 
     // ── 冪等性保護（T-087：去重文件改在交易內讀寫，與報名同生共死；鍵含函式名與呼叫者 UID）──
     // 取代原交易外 dedupRef.create()：交易失敗時去重文件仍在，同 requestId 重送會回假成功。
@@ -13412,6 +13420,22 @@ exports.registerForEvent = onCall(
       const regLockIds = sanitizedParticipants.map((p) => registrationLockId(p));
       const regLockRefs = regLockIds.map((lockId) => eventDoc.ref.collection("registrationLocks").doc(lockId));
       const ed = eventDoc.data();
+      if (reviewerCaller) {
+        reviewerDemo.assertReviewerDemoEvent(eventDoc, {
+          ...reviewerDemoDeps,
+          fn: "registerForEvent",
+          nowMs: Date.now(),
+          startMs: parseEventStartDateInTaipei(ed?.date)?.getTime?.(),
+          requireLeadMs: reviewerDemo.REVIEWER_DEMO_MIN_LEAD_MS,
+        });
+      } else if (eventRef.path === reviewerDemo.REVIEWER_DEMO_EVENT_PATH) {
+        // 一般使用者對示範活動報名一律拒絕（只對這一個文件路徑生效；沿用 R-EVT-013 文案）
+        throw new HttpsError(
+          "failed-precondition",
+          registrationGuards.REGISTRATION_GUARD_MESSAGES.EVENT_UNAVAILABLE,
+          "EVENT_UNAVAILABLE"
+        );
+      }
       assertOrdinaryEventRegistrationAllowed(ed);
       const maxCount = ed.max || 0;
       const callerReservationUserData = {
@@ -13484,6 +13508,8 @@ exports.registerForEvent = onCall(
           registeredAt: data.registeredAt?.toDate?.()?.toISOString?.() || data.registeredAt,
         };
       });
+
+      if (reviewerCaller) reviewerDemo.assertReviewerRegistrationRoom(allEventRegs.length, { ...reviewerDemoDeps, fn: "registerForEvent" });
 
       // T2（T-087）：黑名單四態，只擋 operator（被擋但曾有任何報名紀錄仍可報名；管理員不豁免）
       if (registrationGuards.isEventBlockedForCaller(ed, callerUid, allEventRegs)) {
@@ -13595,6 +13621,8 @@ exports.registerForEvent = onCall(
           { excludeCourseLinkedCandidates: isCourseLinkedEventData(ed) }
         )
         : [];
+      // 審查帳號絕不替別人遞補（fail-closed）
+      if (reviewerCaller && holePromotedCandidates.length > 0) reviewerDemo.denyReviewer(reviewerDemoDeps, "hole_promotion");
       const holePromotionArs = holePromotedCandidates.some((r) => r.participantType !== "companion")
         ? (await transaction.get(eventDoc.ref.collection("activityRecords"))).docs
           .map((d) => ({ ...d.data(), _docId: d.id }))
@@ -13668,6 +13696,7 @@ exports.registerForEvent = onCall(
           p.participantType === "self" ? callerReservationStaffTeams : []
         );
         const status = seatDecision.status;
+        if (reviewerCaller && status !== "confirmed") reviewerDemo.denyReviewer(reviewerDemoDeps, "not_confirmed");
         if (teamKey !== undefined) reg.teamKey = teamKey;
 
         if (earlyBirdMode && p.participantType === "self") {
@@ -13884,15 +13913,16 @@ exports.registerForEvent = onCall(
       })
     );
 
+    // 3b 乙 D2：審查帳號只留稽核，略過站內信／推播與 EXP（遞補已在交易內擋死，P4 不會發生）
     // P2: 站內信（本人報名成功、P4 空洞遞補者）統一由 registration-notify 發送，收件人只取自交易結果
     const selfReg = result.registrations.find((r) => r.participantType === "self");
-    postOps.push(registrationNotify.notifyRegistrationResult(
+    if (!reviewerCaller) postOps.push(registrationNotify.notifyRegistrationResult(
       { fn: "registerForEvent", result, callerUid, eventId, requestId },
       registrationNotifyDeps
     ));
 
     // P3: adjustExp（僅 confirmed 才加分）
-    if (selfReg && selfReg.status === "confirmed" && !result.earlyBirdCharged) {
+    if (selfReg && selfReg.status === "confirmed" && !result.earlyBirdCharged && !reviewerCaller) {
       postOps.push(
         adjustExpInternal({
           targetUid: callerUid,
@@ -13960,7 +13990,8 @@ exports.registerForEvent = onCall(
     } finally {
       logRegistrationCallableTiming("registerForEvent", startedAt, timing, outcome);
     }
-  })
+  }),
+  { targetOf: reviewerDemo.targetOfRegistration }
 );
 
 // ═══════════════════════════════════════════════════════════════
@@ -14746,7 +14777,7 @@ exports.manageCourseLinkedRegistrationStatus = onCall(
 // ═══════════════════════════════════════════════════════════════
 //  cancelRegistration — 取消/移除/候補調整 callable
 // ═══════════════════════════════════════════════════════════════
-exports.cancelRegistration = onCall(
+exports.cancelRegistration = onCall.named("cancelRegistration",
   // 2026-04-28：minInstances: 1 暖機（消除 cold start tax、月成本約 NT$650）
   { region: "asia-east1", timeoutSeconds: 30, memory: "512MiB", minInstances: 1 },
   registrationGuards.withRegistrationErrorBoundary({ fn: "cancelRegistration", HttpsError }, async (request) => {
@@ -14777,6 +14808,10 @@ exports.cancelRegistration = onCall(
     }
     const validReasons = ["user_cancel", "manager_remove", "capacity_change"];
     const cancelReason = validReasons.includes(reason) ? reason : "user_cancel";
+
+    // 3b 乙 D1：審查帳號只能本人取消（reason 必須是 user_cancel）
+    const reviewerCaller = hasReviewerKey(request);
+    if (reviewerCaller) reviewerDemo.assertReviewerCancelPayload(request.data, reviewerDemoDeps);
 
     // ── 冪等性保護（T-087：去重文件改在交易內讀寫；鍵含函式名與呼叫者 UID）──
     // 取代原交易外 dedupRef.create()：交易失敗時去重文件仍在，同 requestId 重送會回假成功。
@@ -14830,6 +14865,7 @@ exports.cancelRegistration = onCall(
       }
       const eventRef = eventDoc.ref;
       const ed = eventDoc.data();
+      if (reviewerCaller) reviewerDemo.assertReviewerDemoEvent(eventDoc, { ...reviewerDemoDeps, fn: "cancelRegistration" });
 
       // 按鈕加速③：全部報名與 activityRecords 都只依賴 eventDoc，彼此不相依，同時發出。
       // activityRecords 的結果（含讀取錯誤）留到改前的位置（取消時限檢查之後）才取用，判斷與錯誤優先序不變。
@@ -15033,6 +15069,8 @@ exports.cancelRegistration = onCall(
         }
       }
 
+      if (reviewerCaller && promotedCandidates.length > 0) reviewerDemo.denyReviewer(reviewerDemoDeps, "cancel_promotion");
+
       // T6: 更新 activityRecords（子集合直接查詢，Transaction 內確保一致性）
       // 取消者的 activityRecord → cancelled/removed
       for (const reg of targetRegs) {
@@ -15132,8 +15170,9 @@ exports.cancelRegistration = onCall(
     try {
     const postOps = [];
 
+    // 3b 乙 D2：審查帳號只留稽核，略過站內信／推播與 EXP（遞補已在交易內擋死，P2、P5 不會發生）
     // P1: 站內信（取消者／被移除者、升補者）統一由 registration-notify 發送，收件人只取自交易結果
-    postOps.push(registrationNotify.notifyRegistrationResult(
+    if (!reviewerCaller) postOps.push(registrationNotify.notifyRegistrationResult(
       { fn: "cancelRegistration", result, callerUid, cancelReason, eventId, requestId },
       registrationNotifyDeps
     ));
@@ -15155,7 +15194,7 @@ exports.cancelRegistration = onCall(
     }
 
     // P3: 取消者扣 EXP（僅 user_cancel）。本人文件只讀一次，再傳給每一筆，避免 adjustExpInternal 重讀。
-    if (cancelReason === "user_cancel") {
+    if (cancelReason === "user_cancel" && !reviewerCaller) {
       let callerExpUserPromise = null;
       const loadCallerExpUser = () => {
         // 讀取失敗時回 null，交由 adjustExpInternal 各自重讀，避免一次失敗連坐本人與同行者（Opus 審 P3）。
@@ -15252,7 +15291,8 @@ exports.cancelRegistration = onCall(
     } finally {
       logRegistrationCallableTiming("cancelRegistration", startedAt, timing, outcome);
     }
-  })
+  }),
+  { targetOf: reviewerDemo.targetOfRegistration }
 );
 
 // 解除臨取狀態（紅／黑）→ 恢復正常；名稱沿用 clearLateCancelRed 以免動前端契約與部署名（2026-11-26 站長定案，顧問 §3.821）。
