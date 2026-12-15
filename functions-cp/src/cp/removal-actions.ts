@@ -12,7 +12,7 @@
  * - log、錯誤、回傳值不含 uid 原文；jobId、cid 可用。
  * - 任一場丟錯都收斂成 failed.{cid}，繼續下一場；全部結束才依 failed 是否為空判斷 done／error。
  */
-import { FieldPath } from 'firebase-admin/firestore';
+import { FieldPath, type DocumentReference, type DocumentSnapshot, type Transaction } from 'firebase-admin/firestore';
 import {
   CID_RE,
   FieldValue,
@@ -62,7 +62,7 @@ import {
 } from './removal-plan.js';
 
 // ── 共用小工具 ───────────────────────────────────────────────────────
-const UID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+export const UID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const FAILED_MAX_ATTEMPTS = 3;
 /** 完成的工作保留 30 天後由 asia-main TTL（cpRemovalJobs.expireAt）刪除（W9，顧問 §3.1832 第 3 項）。 */
 const REMOVAL_JOB_KEEP_MS = 30 * 86400_000;
@@ -864,6 +864,63 @@ export async function buildDryRunSummary(
 }
 
 /**
+ * 管理員排入（人工執行與刪帳號自動觸發共用，顧問 §3.1840）：交易內寫入，不在這裡讀。
+ * - 作廢手上的確認碼（dryRun 刪除）、kind admin、寫 uid／reasonCode／adminActor、status queued、清 expireAt、requestedAt 伺服器時間。
+ * - reasonCode 只升不降（第 2 題 (a)）：工作已是 account_deleted 且還沒 done 時，人工選 subject_request 仍維持 account_deleted
+ *   （範圍涵蓋本人申請；否則主庫會判成不是本件、一路等到逾時）。done 之後是新的請求，照選的原因寫。
+ * - account_deleted 在 pending 尾端加全站收尾鍵、作廢 globalCursor（W9，顧問 §3.1832）；self／subject_request 照舊只加賽事。
+ * - 工作文件不存在就整份建立（比照 requestMyDataRemoval；自動路徑可能沒有試算過）。
+ * 回傳實際寫入的 reasonCode。
+ */
+export function queueAccountDeletion(
+  tx: Transaction, jobRef: DocumentReference, snap: DocumentSnapshot,
+  p: { uid: string; reasonCode: 'account_deleted' | 'subject_request'; adminActor: string; cids: string[] }
+): 'account_deleted' | 'subject_request' {
+  const reasonCode = p.reasonCode === 'subject_request' && snap.exists
+    && snap.get('reasonCode') === 'account_deleted' && snap.get('status') !== 'done'
+    ? 'account_deleted' : p.reasonCode;
+  const toQueue = reasonCode === 'account_deleted' ? [...p.cids, GLOBAL_KEY] : p.cids;
+  if (!snap.exists) {
+    tx.set(jobRef, {
+      kind: 'admin',
+      uid: p.uid,
+      reasonCode,
+      adminActor: p.adminActor,
+      status: 'queued',
+      pending: [...new Set(toQueue)],
+      waiting: {},
+      pseudo: {},
+      ccKey: {},
+      failed: {},
+      leaseUntil: null,
+      attempts: 0,
+      lastError: null,
+      requestedAt: FieldValue.serverTimestamp(),
+      counts: emptyCompCounts()
+    });
+    return reasonCode;
+  }
+  const updates: Record<string, unknown> = {
+    dryRun: FieldValue.delete(),
+    kind: 'admin',
+    uid: p.uid,
+    reasonCode,
+    adminActor: p.adminActor,
+    status: 'queued',
+    // 轉回 queued 要清掉到期時間，避免 TTL 刪掉進行中的工作（W9）
+    expireAt: FieldValue.delete(),
+    requestedAt: FieldValue.serverTimestamp()
+  };
+  if (toQueue.length > 0) {
+    updates.pending = FieldValue.arrayUnion(...toQueue);
+  }
+  // 重新執行時全站收尾從頭掃（上次失敗留下的游標作廢）
+  if (reasonCode === 'account_deleted') updates.globalCursor = FieldValue.delete();
+  tx.update(jobRef, updates);
+  return reasonCode;
+}
+
+/**
  * 管理員移除。
  * （Opus 審 P2-6／P3-6）
  * dryRun=true：工作文件只寫 dryRun: { token, issuedAtMs, digest, reasonCode }、kind:'admin'；不寫 uid。
@@ -954,7 +1011,7 @@ export async function adminRemoveUserData(
   const adminActor = actorHash('cpAdmin', caller.uid);
 
   // （Opus 審 P2-6）確認碼在交易內消耗；reasonCode／token／digest 都比對
-  await deps.db.runTransaction(async tx => {
+  const effectiveReason = await deps.db.runTransaction(async tx => {
     const snap = await readDoc(deps, tx, jobRef);
     if (!snap.exists) throw pre('DRY_RUN_REQUIRED');
     const saved = snap.get('dryRun') as
@@ -966,28 +1023,10 @@ export async function adminRemoveUserData(
     if (check === 'required') throw pre('DRY_RUN_REQUIRED');
     if (check === 'stale') throw pre('DRY_RUN_STALE');
 
-    const updates: Record<string, unknown> = {
-      dryRun: FieldValue.delete(),
-      kind: 'admin',
-      uid,
-      reasonCode,
-      adminActor,
-      status: 'queued',
-      // 轉回 queued 要清掉到期時間，避免 TTL 刪掉進行中的工作（W9）
-      expireAt: FieldValue.delete(),
-      requestedAt: FieldValue.serverTimestamp()
-    };
-    // 刪除帳號才在尾端加全站收尾鍵（W9，顧問 §3.1832）；self／subject_request 照舊只加賽事
-    const toQueue = reasonCode === 'account_deleted' ? [...targets.cids, GLOBAL_KEY] : targets.cids;
-    if (toQueue.length > 0) {
-      updates.pending = FieldValue.arrayUnion(...toQueue);
-    }
-    // 重新執行時全站收尾從頭掃（上次失敗留下的游標作廢）
-    if (reasonCode === 'account_deleted') updates.globalCursor = FieldValue.delete();
-    tx.update(jobRef, updates);
+    return queueAccountDeletion(tx, jobRef, snap, { uid, reasonCode, adminActor, cids: targets.cids });
   });
 
-  if (reasonCode === 'account_deleted') {
+  if (effectiveReason === 'account_deleted') {
     try {
       await deps.db.doc(`cpHostQuota/${uid}`).delete();
     } catch { /* 盡力而為；不影響賽事資料移除 */ }
