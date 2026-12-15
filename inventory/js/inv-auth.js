@@ -174,6 +174,10 @@ const InvAuth = {
         InvApp.showPage('page-unauthorized');
       }
     } catch (e) {
+      if (e && e.code === 'permission-denied') {
+        InvApp.showPage('page-unauthorized');
+        return;
+      }
       console.error('[InvAuth] checkPermission failed:', e);
       document.getElementById('inv-login-status').textContent = '權限檢查失敗：' + (e.message || '');
     }
