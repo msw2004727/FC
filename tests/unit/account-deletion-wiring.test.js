@@ -90,6 +90,13 @@ test("phaseHandlers 一次組裝：鍵剛好是 EXEC_STEPS；建立時不載入�
   }
 });
 
+test("正式組裝（functions/index.js）建 phase handlers 一定注入 Timestamp（賽事庫排入文件靠它寫 confirmedAt／expireAt，§3.1843）", () => {
+  const source = fs.readFileSync(path.join(__dirname, "../../functions/index.js"), "utf8");
+  const calls = source.match(/createAccountDeletionPhaseHandlers\(\{[^}]*\}\)/g) || [];
+  expect(calls).toHaveLength(1);
+  expect(calls[0]).toMatch(/[{,]\s*Timestamp\s*[,}]/);
+});
+
 test("位置步驟都走分派器（沒人認領丟 no_location_handler）；組裝失敗只回固定代碼", async () => {
   const db = createFakeFirestore({});
   const handlers = createAccountDeletionPhaseHandlers(baseDeps(db));

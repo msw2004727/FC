@@ -576,6 +576,10 @@ describe("account-deletion-execute", () => {
     expect(TOKEN_DRAIN_MS).toBe(3900000);
   });
 
+  test("TOKEN_DRAIN_MS 不得小於 65 分鐘：賽事庫 Callable 不查撤銷，靠 ID token 60 分到期（顧問 §3.1843）", () => {
+    expect(TOKEN_DRAIN_MS).toBeGreaterThanOrEqual(65 * 60 * 1000);
+  });
+
   test("冷啟動：頂層沒有 require，狀態機延遲載入", () => {
     const filePath = path.join(__dirname, "../../functions/account-deletion-execute.js");
     const source = fs.readFileSync(filePath, "utf8");
