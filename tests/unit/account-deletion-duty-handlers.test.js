@@ -141,8 +141,14 @@ describe("account-deletion-duty-handlers", () => {
     // 只看實際進執行清單的位置（賽事庫委派 cp_delegated 由賽事庫移除工作涵蓋，不進執行清單）
     const { buildExecutionLocations } = require("../../functions/account-deletion-phases");
     const byStep = buildExecutionLocations({ entries });
-    const executed = [...byStep.cancel_future, ...byStep.cp_removal];
-    expect(executed.sort()).toEqual(["cp.removal-job", "main.events.host-active", "main.registrations.active"]);
+    // 接線預備：cancel_future、transfer_ownership、cp_removal 三步的位置全部由本檔認領（組裝批直接掛 createDutyHandler）
+    const executed = [...byStep.cancel_future, ...byStep.transfer_ownership, ...byStep.cp_removal];
+    expect(executed.sort()).toEqual([
+      "cp.removal-job",
+      "main.events.host-active",
+      "main.pm-groups.owner",
+      "main.registrations.active",
+    ]);
     for (const id of executed) {
       const entry = entries.find((e) => e.id === id);
       expect(ACTION_PHASE[entry.action]).toBeTruthy();
