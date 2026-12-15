@@ -440,7 +440,9 @@ describe("W9 賽事庫移除工作完成判定：只認本件確認後排入的�
       expect(await read(ours, bad)).toEqual({ outcome: "pending", status: "not_for_case" });
     }
     expect(isJobForThisCase({ ...ours, requestedAt: CONFIRMED + 60000 }, CONFIRMED)).toBe(false);
-    expect(await read({ ...ours, status: "queued" })).toEqual({ outcome: "pending", status: "queued" });
+    // 自動觸發（§3.1840 補強 3）：本件的 queued 帶 forCase；不是本件的 queued 不帶
+    expect(await read({ ...ours, status: "queued" })).toEqual({ outcome: "pending", status: "queued", forCase: true });
+    expect(await read({ ...ours, status: "queued" }, undefined)).toEqual({ outcome: "pending", status: "queued" });
     expect(await read({ kind: "self", status: "error" })).toEqual({ outcome: "error", status: "error" });
     expect(await read(null)).toEqual({ outcome: "missing" });
   });

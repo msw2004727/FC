@@ -255,12 +255,131 @@ async function readCpRemovalJobStatus(options = {}) {
     return { outcome: "ready", status: "waiting", waitingCount };
   }
   if (status === "queued") {
-    return { outcome: "pending", status: "queued" };
+    // 自動觸發（§3.1840 補強 3）：本件確認後排入、還在跑的工作帶 forCase，執行器看到就不再看排入文件（站長人工補跑後不會被 rejected 擋回）
+    return isJobForThisCase(data, confirmedAtMs)
+      ? { outcome: "pending", status: "queued", forCase: true }
+      : { outcome: "pending", status: "queued" };
   }
   if (status === "error") {
     return { outcome: "error", status: "error" };
   }
   return { outcome: "unknown" };
+}
+
+// ── 自動觸發賽事庫移除：排入文件（顧問 §3.1840；設計頁 auto-trigger-design 第 1、5、6 題）──
+// 主庫在 cp_removal 步驟往 asia-main 寫 cpRemovalRequests/{reqId}，functions-cp 的 cpOnRemovalRequest 接手排入工作。
+const CP_REMOVAL_REQUESTS_COLLECTION = "cpRemovalRequests";
+const CP_REMOVAL_REQUEST_VERSION = 1;
+const CP_REMOVAL_REQUEST_SOURCE = "main_account_deletion";
+const CP_REMOVAL_REQUEST_REASON = "account_deleted";
+// 確認時間有效窗＝排入文件保存期：沿用完成期限 COMPLETION_DEADLINE_DAYS（account-deletion-state，30 天），不另訂天數。
+// functions-cp 核對 confirmedAt 時用同一個值（30 天）；這裡同時當 expireAt（TTL 保底）。
+const CP_REMOVAL_REQUEST_WINDOW_MS =
+  require("./account-deletion-state").COMPLETION_DEADLINE_DAYS * 24 * 60 * 60 * 1000;
+const CP_REMOVAL_REQUEST_FIELDS = Object.freeze([
+  "v", "source", "reasonCode", "uid", "caseHash", "confirmedAt", "requestedAt", "status", "expireAt",
+]);
+
+function validateCaseId(caseId) {
+  if (typeof caseId !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(caseId)) {
+    throw new TypeError("invalid caseId");
+  }
+}
+
+/** 案號雜湊：sha256Hex("cpreq:v1:" + caseId + ":" + uid)，64 位小寫 hex（只雜湊案號可暴力回推，故帶 uid）。兩庫共用固定向量。 */
+function cpRemovalRequestCaseHash(caseId, uid) {
+  validateCaseId(caseId);
+  validateUid(uid);
+  return createHash("sha256").update("cpreq:v1:" + caseId + ":" + uid).digest("hex");
+}
+
+/** 排入文件 id：'ad_' + caseHash 前 32 碼（一件一份）。 */
+function cpRemovalRequestId(caseHash) {
+  if (typeof caseHash !== "string" || !/^[0-9a-f]{64}$/.test(caseHash)) {
+    throw new TypeError("invalid caseHash");
+  }
+  return "ad_" + caseHash.slice(0, 32);
+}
+
+/** 排入文件內容：欄位恰好是白名單九個，不放名字、email、案號原文。 */
+function buildCpRemovalRequestDoc({ uid, caseId, confirmedAtMs, nowMs, Timestamp, FieldValue }) {
+  if (!Number.isSafeInteger(confirmedAtMs) || confirmedAtMs <= 0) throw new TypeError("invalid confirmedAtMs");
+  if (!Number.isSafeInteger(nowMs) || nowMs <= 0) throw new TypeError("invalid nowMs");
+  const caseHash = cpRemovalRequestCaseHash(caseId, uid);
+  return {
+    id: cpRemovalRequestId(caseHash),
+    doc: {
+      v: CP_REMOVAL_REQUEST_VERSION,
+      source: CP_REMOVAL_REQUEST_SOURCE,
+      reasonCode: CP_REMOVAL_REQUEST_REASON,
+      uid,
+      caseHash,
+      confirmedAt: Timestamp.fromMillis(confirmedAtMs),
+      requestedAt: FieldValue.serverTimestamp(),
+      status: "requested",
+      expireAt: Timestamp.fromMillis(nowMs + CP_REMOVAL_REQUEST_WINDOW_MS),
+    },
+  };
+}
+
+function isAlreadyExists(error) {
+  const code = error && error.code;
+  return code === 6 || code === "already-exists" || code === "ALREADY_EXISTS";
+}
+
+/**
+ * 建排入文件，一律 create()（不用 set）。回傳 { outcome: "created" | "exists" | "failed", code? }，不丟錯。
+ * ALREADY_EXISTS 視為已排入（不重寫、不重設時間）。
+ */
+async function createCpRemovalRequest(options = {}) {
+  const { cpDb } = options;
+  let built;
+  try {
+    built = buildCpRemovalRequestDoc(options);
+  } catch (error) {
+    return { outcome: "failed", code: "request_build_failed" };
+  }
+  try {
+    await cpDb.collection(CP_REMOVAL_REQUESTS_COLLECTION).doc(built.id).create(built.doc);
+    return { outcome: "created" };
+  } catch (error) {
+    if (isAlreadyExists(error)) return { outcome: "exists" };
+    const code = extractErrorCode(error);
+    return { outcome: "failed", code: code === null ? "request_write_failed" : code };
+  }
+}
+
+/** 讀排入文件狀態，只回 status（requested／queued／rejected），其他一律 unknown；文件不存在回 missing。讀取失敗丟錯。 */
+async function readCpRemovalRequestStatus(options = {}) {
+  const { cpDb, uid, caseId } = options;
+  const id = cpRemovalRequestId(cpRemovalRequestCaseHash(caseId, uid));
+  let snapshot;
+  try {
+    snapshot = await cpDb.collection(CP_REMOVAL_REQUESTS_COLLECTION).doc(id).get();
+  } catch (error) {
+    const wrapped = new Error("cp_request_read_failed");
+    wrapped.code = extractErrorCode(error);
+    throw wrapped;
+  }
+  const exists =
+    snapshot && (typeof snapshot.exists === "function" ? snapshot.exists() : snapshot.exists);
+  if (!exists) return { outcome: "missing" };
+  const data = typeof snapshot.data === "function" ? snapshot.data() : null;
+  const status = data && typeof data === "object" ? data.status : undefined;
+  if (status === "requested" || status === "queued" || status === "rejected") return { outcome: status };
+  return { outcome: "unknown" };
+}
+
+/** 主庫完成時盡力刪掉排入文件的 uid（第 5 題 (a)）；不丟錯，文件不存在或失敗都只回 ok:false，另有 TTL 保底。 */
+async function clearCpRemovalRequestUid(options = {}) {
+  const { cpDb, uid, caseId, FieldValue } = options;
+  try {
+    const id = cpRemovalRequestId(cpRemovalRequestCaseHash(caseId, uid));
+    await cpDb.collection(CP_REMOVAL_REQUESTS_COLLECTION).doc(id).update({ uid: FieldValue.delete() });
+    return { ok: true };
+  } catch (error) {
+    return { ok: false };
+  }
 }
 
 module.exports = {
@@ -269,5 +388,14 @@ module.exports = {
   cpRemovalJobId,
   isJobForThisCase,
   readCpRemovalJobStatus,
+  cpRemovalRequestCaseHash,
+  cpRemovalRequestId,
+  buildCpRemovalRequestDoc,
+  createCpRemovalRequest,
+  readCpRemovalRequestStatus,
+  clearCpRemovalRequestUid,
+  CP_REMOVAL_REQUESTS_COLLECTION,
+  CP_REMOVAL_REQUEST_FIELDS,
+  CP_REMOVAL_REQUEST_WINDOW_MS,
   CLEANUP_LIMITS,
 };

@@ -34,7 +34,7 @@ function requireDeps(deps, keys, name) {
 
 /**
  * deps：db、FieldValue、FieldPath、Timestamp、now、getFirestore（建 asia-main）、getStorage（延遲建 Storage）、
- *       authAdmin、cancelRegistrationsForEvent、writeAudit、formatTime；選填 loadTable、projectId。
+ *       authAdmin、cancelRegistrationsForEvent、writeAudit、formatTime；選填 loadTable、projectId、logger。
  */
 function createAccountDeletionPhaseHandlers(deps) {
   requireDeps(deps, [
@@ -98,6 +98,8 @@ function createAccountDeletionPhaseHandlers(deps) {
         handle: dutyMod.createDutyHandler({
           ...common,
           cpDb: deps.getFirestore(CP_DATABASE_ID),
+          // 選填：賽事庫排入文件寫入失敗時記 warn（§3.1840）；沒注入就不記
+          logger: deps.logger,
           cancelRegistrationsForEvent: deps.cancelRegistrationsForEvent,
           writeAudit: deps.writeAudit,
           formatTime: deps.formatTime,

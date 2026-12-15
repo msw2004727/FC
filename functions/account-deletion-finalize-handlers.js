@@ -15,6 +15,7 @@ const {
   deleteStoragePrefixes,
   deleteAuthUserAndVerify,
   readCpRemovalJobStatus,
+  clearCpRemovalRequestUid,
 } = require("./account-deletion-cleanup");
 const { CASE_ID_RE } = require("./account-deletion-config");
 
@@ -402,6 +403,11 @@ function createCompletionFinalizer(options = {}) {
     }
     if (txCResult.transitionRejected === true) {
       throw makeFinalizeError("finalize_transition_rejected");
+    }
+
+    // 自動觸發第 5 題 (a)：完成後盡力刪掉賽事庫排入文件的 uid；失敗不擋完成（另有 30 天 TTL 保底）
+    if (cpDb) {
+      await clearCpRemovalRequestUid({ cpDb, uid, caseId, FieldValue });
     }
 
     logger.info("[accountDeletionFinalize] completed", { caseId });
