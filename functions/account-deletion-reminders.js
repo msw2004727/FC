@@ -33,6 +33,10 @@ const OWNER_REMINDER_COPY = Object.freeze({
   title: "刪除帳號申請提醒",
   body: "案號 {caseId}，第 {dayN} 天，狀態：{state}。請到後台「刪除帳號申請」處理。",
 });
+const OWNER_DUTY_MANUAL_COPY = Object.freeze({
+  title: "刪除帳號申請轉需人工",
+  body: "案號 {caseId}，狀態：需人工（職務逾期）。請到後台「刪除帳號申請」處理。",
+});
 
 const SELF_NOTICES = Object.freeze({
   duty_manual: Object.freeze({
@@ -92,6 +96,17 @@ function isDutyFinalNoticeDue(data, record, nowMs) {
     return false;
   }
   if (data.dutyFinalNoticeCaseId === data.caseId) return false;
+  return true;
+}
+
+function isOwnerDutyManualNoticeDue(data, record) {
+  if (!data || !record) return false;
+  if (record.state !== "manual_review") return false;
+  if (record.manualFrom !== "pending_duties") return false;
+  if (typeof data.caseId !== "string" || !CASE_ID_RE.test(data.caseId)) {
+    return false;
+  }
+  if (data.ownerDutyManualNoticeCaseId === data.caseId) return false;
   return true;
 }
 
@@ -190,6 +205,35 @@ function buildOwnerReminder({ caseId, record, nowMs, FieldValue }) {
   return { inboxId, doc };
 }
 
+function buildOwnerDutyManualNotice({ caseId, nowMs, FieldValue }) {
+  if (typeof caseId !== "string" || !CASE_ID_RE.test(caseId)) {
+    throw new TypeError("buildOwnerDutyManualNotice: invalid caseId");
+  }
+  if (!Number.isSafeInteger(nowMs) || nowMs < 0) {
+    throw new TypeError("buildOwnerDutyManualNotice: invalid nowMs");
+  }
+  if (!FieldValue || typeof FieldValue.serverTimestamp !== "function") {
+    throw new TypeError("buildOwnerDutyManualNotice: missing FieldValue.serverTimestamp");
+  }
+
+  const inboxId = `acctdel_${caseId}_owner_duty_manual`;
+  const body = OWNER_DUTY_MANUAL_COPY.body.replace("{caseId}", caseId);
+  const doc = buildInboxMessageDoc({
+    id: inboxId,
+    title: OWNER_DUTY_MANUAL_COPY.title,
+    body,
+    type: "system",
+    typeName: "系統",
+    time: formatTaipeiDateTime(nowMs),
+    senderName: "系統",
+    fromUid: "system",
+    actionStatus: null,
+    meta: { caseId },
+  }, { createdAt: FieldValue.serverTimestamp() });
+
+  return { inboxId, doc };
+}
+
 async function readOwnerUids(cpDb) {
   try {
     const snap = await cpDb.collection(OWNER_ALLOWLIST_COLLECTION)
@@ -228,6 +272,7 @@ module.exports = {
   OPEN_STATES,
   ALERT_LOG_MESSAGES,
   OWNER_REMINDER_COPY,
+  OWNER_DUTY_MANUAL_COPY,
   computeDayN,
   ownerStateLabel,
   planOwnerAlertKinds,
@@ -235,5 +280,7 @@ module.exports = {
   ownerReminderKey,
   isOwnerAlertDue,
   buildOwnerReminder,
+  isOwnerDutyManualNoticeDue,
+  buildOwnerDutyManualNotice,
   readOwnerUids,
 };

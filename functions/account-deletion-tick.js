@@ -45,6 +45,8 @@ function loadModules() {
     collectDeletionSnapshot: snapshot.collectDeletionSnapshot,
     buildSelfNotice: reminders.buildSelfNotice,
     isDutyFinalNoticeDue: reminders.isDutyFinalNoticeDue,
+    isOwnerDutyManualNoticeDue: reminders.isOwnerDutyManualNoticeDue,
+    buildOwnerDutyManualNotice: reminders.buildOwnerDutyManualNotice,
     isOwnerAlertDue: reminders.isOwnerAlertDue,
     planOwnerAlertKinds: reminders.planOwnerAlertKinds,
     ownerReminderKey: reminders.ownerReminderKey,
@@ -114,6 +116,7 @@ function createAccountDeletionTickHandler(deps = {}) {
     const outcomes = {};
     const execution = {};
     const reminders = {};
+    const justDutyManual = new Set();
 
     for (const doc of docs) {
       const data = typeof doc.data === "function" ? (doc.data() || {}) : {};
@@ -238,6 +241,9 @@ function createAccountDeletionTickHandler(deps = {}) {
       } else {
         advanced += 1;
         outcomes[tr.outcome] = (outcomes[tr.outcome] || 0) + 1;
+        if (tr.outcome === "duty_grace_expired") {
+          justDutyManual.add(doc.id);
+        }
         if (txResult && txResult.dutyManualNotice === true) {
           reminders.duty_manual = (reminders.duty_manual || 0) + 1;
         }
@@ -297,6 +303,64 @@ function createAccountDeletionTickHandler(deps = {}) {
               kind: "duty_final",
               code: error && error.code !== undefined ? error.code : null,
             });
+          }
+        }
+
+        // 站長職務逾期信：與每日站長提醒分開判斷，一案一封
+        if (cpDb !== null
+          && (mods.isOwnerDutyManualNoticeDue(data, record)
+            || justDutyManual.has(doc.id))) {
+          if (!ownerAllowlistResolved) {
+            ownerAllowlist = await mods.readOwnerUids(cpDb);
+            ownerAllowlistResolved = true;
+          }
+          if (ownerAllowlist === null) {
+            if (!ownerUnavailableLogged) {
+              ownerUnavailableLogged = true;
+              logger.error("[accountDeletionTick] owner allowlist unavailable");
+            }
+            reminders.owner_skipped = (reminders.owner_skipped || 0) + 1;
+          } else {
+            try {
+              const sentResult = await db.runTransaction(async (tx) => {
+                const freshSnap = await tx.get(doc.ref);
+                if (!freshSnap || freshSnap.exists !== true) return { sent: false };
+                const freshData = freshSnap.data() || {};
+                if (freshData.caseId !== data.caseId) return { sent: false };
+                const freshRecord = {};
+                for (const key of mods.RECORD_KEYS) freshRecord[key] = freshData[key];
+                if (mods.validateRecord(freshRecord) !== null) return { sent: false };
+                if (!mods.isOwnerDutyManualNoticeDue(freshData, freshRecord)) {
+                  return { sent: false };
+                }
+                const notice = mods.buildOwnerDutyManualNotice({
+                  caseId: freshData.caseId,
+                  nowMs,
+                  FieldValue,
+                });
+                for (const ownerUid of ownerAllowlist) {
+                  tx.set(
+                    db.collection("users").doc(ownerUid).collection("inbox").doc(notice.inboxId),
+                    notice.doc
+                  );
+                }
+                tx.update(doc.ref, {
+                  ownerDutyManualNoticeCaseId: freshData.caseId,
+                  ownerDutyManualNoticeAt: nowMs,
+                });
+                return { sent: true };
+              });
+              if (sentResult && sentResult.sent === true) {
+                reminders.owner_duty_manual = (reminders.owner_duty_manual || 0) + 1;
+              }
+            } catch (error) {
+              reminders.failed = (reminders.failed || 0) + 1;
+              logger.error("[accountDeletionTick] reminder failed", {
+                caseId: data.caseId !== undefined ? data.caseId : null,
+                kind: "owner_duty_manual",
+                code: error && error.code !== undefined ? error.code : null,
+              });
+            }
           }
         }
 
