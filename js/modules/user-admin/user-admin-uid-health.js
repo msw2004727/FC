@@ -23,14 +23,10 @@ Object.assign(App, {
     host.innerHTML = '<div class="form-card"><div class="sync-config-empty">載入中...</div></div>';
     let report = this._uidHealthLastReport || null;
     try {
-      const snap = await db.collection('siteConfig').doc('realtimeConfig').get();
-      const data = snap.exists ? (snap.data() || {}) : {};
-      report = data.uidHealthLastReport && typeof data.uidHealthLastReport === 'object'
-        ? data.uidHealthLastReport
-        : null;
+      report = await this._readStoredUidHealthReport();
       this._uidHealthLastReport = report;
     } catch (err) {
-      console.warn('[renderUidHealthCheckPanel] realtimeConfig read failed:', err);
+      console.warn('[renderUidHealthCheckPanel] adminReports/uidHealth read failed:', err);
     }
 
     const statusClass = this._getUidHealthStatusClass(report && report.status);
@@ -150,15 +146,18 @@ Object.assign(App, {
     if (text) text.textContent = label || '檢查中...';
   },
 
+  /** 最後一次 UID 檢查報告存在 adminReports/uidHealth 的 report 欄位（只限資料同步權限可讀） */
+  async _readStoredUidHealthReport() {
+    const snap = await db.collection('adminReports').doc('uidHealth').get();
+    const data = snap.exists ? (snap.data() || {}) : {};
+    return data.report && typeof data.report === 'object' ? data.report : null;
+  },
+
   async _loadUidHealthLastReport() {
     let report = this._uidHealthLastReport || null;
     if (report && typeof report === 'object') return report;
     try {
-      const snap = await db.collection('siteConfig').doc('realtimeConfig').get();
-      const data = snap.exists ? (snap.data() || {}) : {};
-      report = data.uidHealthLastReport && typeof data.uidHealthLastReport === 'object'
-        ? data.uidHealthLastReport
-        : null;
+      report = await this._readStoredUidHealthReport();
       this._uidHealthLastReport = report;
       return report;
     } catch (err) {
