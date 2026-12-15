@@ -124,9 +124,9 @@ test("封鎖後對方的各種操作都被拒，且回應與未封鎖時被拒�
     groupId: gid,
     memberUids: [A],
   });
-  expect(addA.ok).toBe(true);
-  expect(addA.result.skipped).toContainEqual({ uid: A, reason: "not-friend" });
-  expect(addA.result.added).not.toContain(A);
+  expect(addA.ok).toBe(false);
+  expect(addA.details).toEqual({ code: "CANNOT_JOIN" });
+  expect((await db.doc(`pmGroups/${gid}`).get()).data().memberUids).not.toContain(A);
 
   const edge = await db.doc(`blockEdges/${A}__${B}`).get();
   expect(edge.exists).toBe(true);
@@ -243,8 +243,8 @@ test("封鎖邊存在但好友關係仍在時，群組與私訊仍視同封鎖�
       groupId: gid,
       memberUids: [A],
     });
-    expect(addA.ok).toBe(true);
-    expect(addA.result.skipped).toContainEqual({ uid: A, reason: "not-friend" });
+    expect(addA.ok).toBe(false);
+    expect(addA.details).toEqual({ code: "CANNOT_JOIN" });
 
     const createInvA = await call("pmGroupAction", tokB, {
       action: "create",

@@ -915,7 +915,7 @@ describe("rename", () => {
 });
 
 describe("addMembers", () => {
-  it("只有 owner；已在群者與非好友 skipped；新成員 joinedSeq 與新色號", async () => {
+  it("只有 owner；已在群者 skipped、非好友整筆拒絕；新成員 joinedSeq 與新色號", async () => {
     const owner = uid(1);
     const friend = uid(2);
     const friend2 = uid(3);
@@ -928,16 +928,20 @@ describe("addMembers", () => {
     graph.entries[friend2] = { fr: true };
     db.store.set(graphPath, graph);
 
-    const res = await handler(req(owner, {
+    await expect(handler(req(owner, {
       action: "addMembers",
       groupId: gid,
       memberUids: [friend, outsider, friend2],
+    }))).rejects.toMatchObject({ code: "failed-precondition", details: { code: "CANNOT_JOIN" } });
+    expect(db.data(memberPath(gid, friend2))).toBeUndefined();
+
+    const res = await handler(req(owner, {
+      action: "addMembers",
+      groupId: gid,
+      memberUids: [friend, friend2],
     }));
     expect(res.added).toEqual([friend2]);
-    expect(res.skipped).toEqual(expect.arrayContaining([
-      { uid: friend, reason: "already-member" },
-      { uid: outsider, reason: "not-friend" },
-    ]));
+    expect(res.skipped).toEqual([{ uid: friend, reason: "already-member" }]);
     const group = db.data(groupPath(gid));
     const member = db.data(memberPath(gid, friend2));
     expect(member.joinedSeq).toBe(group.seq);

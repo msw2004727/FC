@@ -317,20 +317,25 @@ describe("pm-group 退修卡 G3 修正", () => {
     expect(ctx.db.data(`users/${peer}`)).toBeUndefined();
   });
 
-  it("addMembers 非好友 skipped reason not-friend", async () => {
+  it("addMembers 非好友整筆回 CANNOT_JOIN", async () => {
     const owner = uid(1);
     const member = uid(2);
     const peer = uid(3);
     const seed = seedGroupBase({ owner, members: [member], friends: [member] });
     const ctx = setup(seed);
     const gid = await createGroup(ctx.handler, owner, [member]);
-    const res = await ctx.handler(req(owner, {
-      action: "addMembers",
-      groupId: gid,
-      memberUids: [peer],
-    }));
-    expect(res.added).toEqual([]);
-    expect(res.skipped).toEqual([{ uid: peer, reason: "not-friend" }]);
+    let err;
+    try {
+      await ctx.handler(req(owner, {
+        action: "addMembers",
+        groupId: gid,
+        memberUids: [peer],
+      }));
+    } catch (e) { err = e; }
+    expect(err).toBeInstanceOf(FakeHttpsError);
+    expect(err.message).toBe("無法加入");
+    expect(err.details.code).toBe("CANNOT_JOIN");
+    expect(ctx.db.data(groupPath(gid)).memberUids).toEqual([owner, member]);
   });
 
   it("create 冪等先於額度", async () => {
@@ -415,10 +420,13 @@ describe("pm-group 退修卡 G3 修正", () => {
     const member = uid(2);
     const newbie = uid(3);
     const seed = seedGroupBase({ owner, members: [member], friends: [member, newbie] });
+    // 3b3c：找不到會員改為整筆拒絕，新成員要有 users 文件才真的加得進去。
+    seed[`users/${newbie}`] = { name: "N", role: "user" };
     const ctx = setup(seed);
     const gid = await createGroup(ctx.handler, owner, [member]);
     const sent = await sendMsg(ctx.handler, owner, gid, "edit_00001", "old");
-    await ctx.handler(req(owner, { action: "addMembers", groupId: gid, memberUids: [newbie] }));
+    const added = await ctx.handler(req(owner, { action: "addMembers", groupId: gid, memberUids: [newbie] }));
+    expect(added.added).toEqual([newbie]);
     const res = await ctx.handler(req(owner, {
       action: "edit",
       groupId: gid,
@@ -561,7 +569,7 @@ describe("pm-group 退修卡 G3 修正", () => {
     expect(ctx.db.paths(`pmGroupAudit/${gid}`).length).toBe(0);
     expect(ctx.db.data(`pmGroups/${gid}`).status).toBe("active");
   });
-  it("P3-1 差名額時非好友不佔名額：好友加入、非好友列 skipped", async () => {
+  it("P3-1 差名額時非好友不佔名額：先回 CANNOT_JOIN 而非 GROUP_FULL；只邀好友可補滿", async () => {
     const owner = uid(1);
     const members = [];
     for (let i = 0; i < 17; i += 1) members.push(uid(10 + i));
@@ -572,9 +580,14 @@ describe("pm-group 退修卡 G3 修正", () => {
     seed[`users/${stranger}`] = { name: "S", role: "user" };
     const ctx = setup(seed);
     const gid = await createGroup(ctx.handler, owner, members);
-    const res = await ctx.handler(req(owner, { action: "addMembers", groupId: gid, memberUids: [f1, f2, stranger] }));
+    let err;
+    try {
+      await ctx.handler(req(owner, { action: "addMembers", groupId: gid, memberUids: [f1, f2, stranger] }));
+    } catch (e) { err = e; }
+    expect(err.details.code).toBe("CANNOT_JOIN");
+    expect(ctx.db.data(groupPath(gid)).memberCount).toBe(18);
+    const res = await ctx.handler(req(owner, { action: "addMembers", groupId: gid, memberUids: [f1, f2] }));
     expect(res.added.sort()).toEqual([f1, f2].sort());
-    expect(res.skipped).toEqual(expect.arrayContaining([expect.objectContaining({ uid: stranger, reason: "not-friend" })]));
     expect(ctx.db.data(groupPath(gid)).memberCount).toBe(20);
   });
 

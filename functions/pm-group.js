@@ -871,7 +871,7 @@ function createPmGroupActionHandler(deps) {
           const callerRate = getData(callerRateSnap);
 
           const existingMemberUids = Array.isArray(group.memberUids) ? group.memberUids : [];
-          // 只算「不在群內且是好友」的人；非好友稍後列入 skipped，不佔名額（PM 終審 P3-1）。
+          // 只算「不在群內且是好友」的人；非好友稍後整筆回 CANNOT_JOIN，不佔名額（PM 終審 P3-1）。
           const toAdd = requested.filter((uid) => !existingMemberUids.includes(uid)
             && !!(callerGraph.entries && callerGraph.entries[uid] && callerGraph.entries[uid].fr === true));
           if (Number(group.memberCount || 0) + toAdd.length > PM_GROUP_MAX_MEMBERS) {
@@ -887,21 +887,13 @@ function createPmGroupActionHandler(deps) {
               skipped.push({ uid, reason: "already-member" });
               continue;
             }
+            // 3b3c（顧問 §3.1866）：非好友、與擁有者封鎖、找不到、對方群組數已滿，改為整筆回 CANNOT_JOIN，
+            // 與成員之間封鎖同一個回應（取代 3c 的 skipped not-friend／not-found／user-group-limit）。
             const friendEntry = callerGraph.entries && callerGraph.entries[uid];
-            if (!friendEntry || friendEntry.fr !== true) {
-              skipped.push({ uid, reason: "not-friend" });
-              continue;
-            }
-            // 3c 封鎖：任一方向封鎖視同非好友（不透露封鎖）。
-            if (await isBlockedPair(callerUid, uid)) {
-              skipped.push({ uid, reason: "not-friend" });
-              continue;
-            }
+            if (!friendEntry || friendEntry.fr !== true) throw cannotJoinError(deps);
+            if (await isBlockedPair(callerUid, uid)) throw cannotJoinError(deps);
             const userSnap = await get(db.collection("users").doc(uid));
-            if (!userSnap.exists) {
-              skipped.push({ uid, reason: "not-found" });
-              continue;
-            }
+            if (!userSnap.exists) throw cannotJoinError(deps);
             const userData = getData(userSnap);
             if (userData.isRestricted === true || userData.restricted === true) {
               skipped.push({ uid, reason: "restricted" });
@@ -909,10 +901,7 @@ function createPmGroupActionHandler(deps) {
             }
             const peerStateSnap = await get(stateRef(db, uid));
             const peerState = getData(peerStateSnap);
-            if (Number(peerState.groupCount || 0) >= PM_GROUP_MAX_PER_USER) {
-              skipped.push({ uid, reason: "user-group-limit" });
-              continue;
-            }
+            if (Number(peerState.groupCount || 0) >= PM_GROUP_MAX_PER_USER) throw cannotJoinError(deps);
             added.push(uid);
             candidateUsers.set(uid, userData);
           }

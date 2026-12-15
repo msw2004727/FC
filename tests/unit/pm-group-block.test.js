@@ -324,12 +324,11 @@ describe("create 封鎖檢查", () => {
 });
 
 describe("addMembers 封鎖檢查", () => {
-  test("封鎖任一方向 skipped not-friend，與非好友相同", async () => {
+  test("與擁有者任一方向封鎖整筆回 CANNOT_JOIN，與非好友相同", async () => {
     const owner = uid(1);
     const existing = uid(2);
     const b = uid(3);
     const c = uid(4);
-    const expectedSkip = { uid: b, reason: "not-friend" };
 
     const nonFriendSeed = seedGroupBase({
       owner,
@@ -345,13 +344,12 @@ describe("addMembers 封鎖檢查", () => {
       [existing],
       { clientOpId: "op_add00000" }
     );
-    const nonFriendRes = await nonFriendCtx.handler(req(owner, {
+    const nonFriendErr = await captureError(nonFriendCtx.handler(req(owner, {
       action: "addMembers",
       groupId: nonFriendGid,
       memberUids: [b, c],
-    }));
-    expect(nonFriendRes.added).toEqual([c]);
-    expect(nonFriendRes.skipped).toEqual([expectedSkip]);
+    })));
+    expect(nonFriendErr).toEqual({ code: "failed-precondition", message: "無法加入", details: { code: "CANNOT_JOIN" } });
 
     for (const direction of ["owner-block-b", "b-block-owner"]) {
       const seed = seedGroupBase({
@@ -368,17 +366,16 @@ describe("addMembers 封鎖檢查", () => {
         blockedUid: blocked,
         createdAt: 0,
       };
-      const { handler } = setup(seed);
+      const { handler, db } = setup(seed);
       const gid = await createGroup(handler, owner, [existing], { clientOpId: "op_add10000" });
-      const res = await handler(req(owner, {
+      const err = await captureError(handler(req(owner, {
         action: "addMembers",
         groupId: gid,
         memberUids: [b, c],
-      }));
+      })));
 
-      expect(res.added).toEqual([c]);
-      expect(res.skipped).toEqual([expectedSkip]);
-      expect(res.skipped[0]).toEqual(nonFriendRes.skipped[0]);
+      expect(err).toEqual(nonFriendErr);
+      expect(db.data(groupPath(gid)).memberUids).toEqual([owner, existing]);
     }
   });
 });
@@ -485,6 +482,30 @@ describe("群組成員彼此封鎖檢查（3b3c 方案 A）", () => {
       expect(db.data(`pmGroups/${gid}/members/${c}`)).toBeUndefined();
     }
   );
+
+  test("addMembers：非好友、與擁有者封鎖、找不到、對方群組數已滿、與既有成員封鎖，五種拒絕完全相同且群組不變", async () => {
+    const e = uid(2);
+    const b = uid(3);
+    const cases = {
+      notFriend: (db, owner) => {
+        const g = db.data(`socialGraph/${owner}`);
+        delete g.entries[b];
+        db.store.set(`socialGraph/${owner}`, g);
+      },
+      ownerBlock: (db, owner) => db.store.set(`blockEdges/${b}__${owner}`, edge(b, owner)),
+      notFound: (db) => db.store.delete(`users/${b}`),
+      peerLimit: (db) => db.store.set(`users/${b}/pmMeta/state`, { groupCount: 50 }),
+      memberBlock: (db) => db.store.set(`blockEdges/${e}__${b}`, edge(e, b)),
+    };
+    for (const mutate of Object.values(cases)) {
+      const { handler, db, owner, gid } = await groupWithExisting([e], [b]);
+      mutate(db, owner);
+      const before = db.data(groupPath(gid));
+      const err = await captureError(handler(req(owner, { action: "addMembers", groupId: gid, memberUids: [b] })));
+      expect(err).toEqual(CANNOT_JOIN);
+      expect(db.data(groupPath(gid))).toEqual(before);
+    }
+  });
 
   test("addMembers：一次加入的新成員彼此封鎖整筆拒絕", async () => {
     const e = uid(2);
