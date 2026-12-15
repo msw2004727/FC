@@ -5,6 +5,7 @@
  * 設計裁定出處：顧問 §3.1788 第 1、2、4 點、§3.1789（轉給第一位有效委託人）、§3.1793（新主辦同一筆寫入移出委託人名單）；設計書 3a-wiring-design 3.2 ③④。
  * 取消報名只呼叫注入的既有外殼（functions/index.js cancelEventRegistrationsForAccountDeletion，R-REG 鎖定域不在本檔重寫）；外殼交易內讀數不計入本檔 reads，以每輪呼叫次數上限限制。
  * 錯誤只帶 code，不含 uid、路徑或文件 id；本檔不寫 log。
+ * transfer_ownership 步驟的 `main.pm-groups.owner` 只轉需人工（第四棒待裁第 5 題 (a)）。
  */
 
 const { readCpRemovalJobStatus } = require("./account-deletion-cleanup");
@@ -13,6 +14,7 @@ const { buildInboxMessageDoc } = require("./inbox-message-doc");
 const DUTY_LOCATIONS = Object.freeze({
   "main.registrations.active": "cancel_registrations",
   "main.events.host-active": "transfer_host",
+  "main.pm-groups.owner": "group_owner_manual",
   "cp.removal-job": "cp_removal_wait",
 });
 
@@ -608,6 +610,88 @@ function createDutyHandler(deps) {
     }
   }
 
+  async function handleGroupOwnerManual(uid, ctx) {
+    let reads = 0;
+    let after = parseAfterCursor(ctx.scanCursor);
+
+    if (!after) {
+      if (
+        ctx.limits.maxReads - reads < 1 ||
+        deps.now() + DUTY_PAGE_RESERVE_MS >= ctx.deadlineMs
+      ) {
+        return { done: false, reads, writes: 0, scanCursor: null };
+      }
+
+      const ownerSnap = await deps.db
+        .collection("pmGroups")
+        .where("ownerUid", "==", uid)
+        .limit(1)
+        .get();
+      reads += 1;
+      const ownerDocs =
+        ownerSnap && Array.isArray(ownerSnap.docs) ? ownerSnap.docs : [];
+      if (ownerDocs.length > 0) {
+        throw makeHandlerError("pm_group_owner_pending");
+      }
+    }
+
+    while (true) {
+      if (
+        ctx.limits.maxReads - reads < 1 ||
+        deps.now() + DUTY_PAGE_RESERVE_MS >= ctx.deadlineMs
+      ) {
+        return {
+          done: false,
+          reads,
+          writes: 0,
+          scanCursor: after ? { v: 1, after } : null,
+        };
+      }
+
+      const remaining = ctx.limits.maxReads - reads;
+      const pageSize = Math.max(1, Math.min(DUTY_PAGE_SIZE, remaining));
+
+      let query = deps.db
+        .collection("pmGroups")
+        .where("memberUids", "array-contains", uid)
+        .orderBy(deps.FieldPath.documentId());
+      if (after) query = query.startAfter(after);
+      query = query.limit(pageSize);
+
+      const snap = await query.get();
+      const docs = snap && Array.isArray(snap.docs) ? snap.docs : [];
+      reads += Math.max(1, docs.length);
+
+      for (const doc of docs) {
+        const data = getSnapshotData(doc) || {};
+        const docId =
+          doc && typeof doc.id === "string" && doc.id
+            ? doc.id
+            : doc && doc.ref && typeof doc.ref.id === "string"
+              ? doc.ref.id
+              : "";
+
+        const members = data.memberUids;
+        if (Array.isArray(members)) {
+          const withoutUid = members.filter((member) => member !== uid);
+          if (withoutUid.length === 0) {
+            throw makeHandlerError("pm_group_last_member");
+          }
+        }
+
+        if (data.ownerUid === uid) {
+          throw makeHandlerError("pm_group_owner_pending");
+        }
+
+        if (docId) after = docId;
+      }
+
+      if (docs.length < pageSize) {
+        return { done: true, reads, writes: 0 };
+      }
+    }
+  }
+
   async function handleCpRemovalWait(uid, ctx) {
     let jobStatus;
     try {
@@ -692,6 +776,9 @@ function createDutyHandler(deps) {
       }
       if (kind === "transfer_host") {
         return await handleTransferHost(uid, caseId, ctx);
+      }
+      if (kind === "group_owner_manual") {
+        return await handleGroupOwnerManual(uid, ctx);
       }
       if (kind === "cp_removal_wait") {
         return await handleCpRemovalWait(uid, ctx);
