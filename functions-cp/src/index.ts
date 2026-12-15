@@ -22,6 +22,7 @@ import { adminStorage } from './cp/storage-admin.js';
 import { handleCpParticipant } from './cp/participant.js';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
 import { runDaily, dailyOptionsFromEnv } from './cp/daily.js';
+import { handleRemovalRequest } from './cp/removal-request.js';
 import {
   handleClubDirty,
   onCompWrittenForClubs,
@@ -279,6 +280,33 @@ export const cpClubMarkEntry = onDocumentWritten({ ...CLUB_TRIGGER_BASE, documen
 export const cpClubMarkComp = onDocumentWritten({ ...CLUB_TRIGGER_BASE, document: 'competitions/{cid}' }, async event => {
   await swallowDataError('cpClubMarkComp', { cid: event.params.cid }, () =>
     onCompWrittenForClubs(getDeps(), event.params.cid, dataOf(event.data?.before), dataOf(event.data?.after)));
+});
+
+/**
+ * 刪帳號自動觸發賽事庫移除（顧問 §3.1840）：主庫在 cp_removal 步驟寫 cpRemovalRequests/{reqId}，這裡核對後排入並當場跑第一輪，
+ * 跑不完以 round 自我續跑（上限 12 輪）。拒絕一律正常結束；讀寫失敗等暫時性錯誤往外丟讓平台重試（處理函式冪等）。
+ * 資料錯誤（TypeError／RangeError）重試也不會好：只記 reqId 前 10 碼與錯誤類型後吞掉（不記訊息，避免帶到 uid）。
+ */
+export const cpOnRemovalRequest = onDocumentWritten({
+  database: CP_DATABASE_ID,
+  region: 'asia-east1',
+  document: 'cpRemovalRequests/{reqId}',
+  memory: '256MiB',
+  timeoutSeconds: 120,
+  minInstances: 0,
+  maxInstances: 2,
+  retry: true
+}, async event => {
+  const reqId = String(event.params.reqId);
+  try {
+    await handleRemovalRequest(getDeps(), reqId, dataOf(event.data?.before), dataOf(event.data?.after));
+  } catch (e) {
+    if (e instanceof TypeError || e instanceof RangeError) {
+      logger.error('cpOnRemovalRequest data error', { req: reqId.slice(0, 10), error: e.name });
+      return;
+    }
+    throw e;
+  }
 });
 
 /** 工作者：第一次在 functions-cp 寫主庫（clubCompStats／clubCompMembers）。刪除事件 0 讀 0 寫。 */
