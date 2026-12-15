@@ -24,6 +24,19 @@ service cloud.firestore {
       return request.auth != null && request.auth.uid == docId;
     }
 
+    // 3b 審查專用登入（站長 12-14；顧問 §3.1740）：審查帳號的登入憑證帶 reviewer 附加標記。
+    // 未登入、或 token 沒有 reviewer key（一般使用者）時恆為真；reviewer 為 false 以外的任何值（含字串、數字、null）都當審查帳號。
+    function reviewOk() {
+      return request.auth == null || request.auth.token.get('reviewer', false) == false;
+    }
+    // 未過期的審查帳號（reviewer 必須是布林 true，且 reviewerExpiresAt 晚於現在）；只用於本人白名單。
+    function reviewerLive() {
+      return request.auth != null
+        && request.auth.token.get('reviewer', false) == true
+        && request.auth.token.get('reviewerExpiresAt', 0) is number
+        && request.auth.token.get('reviewerExpiresAt', 0) > request.time.toMillis();
+    }
+
     function userDocRoleOrEmpty(uid) {
       let userPath = /databases/$(database)/documents/users/$(uid);
       return (exists(userPath) && get(userPath).data.role is string)
@@ -1369,11 +1382,11 @@ service cloud.firestore {
     match /eventTemplates/{templateId} {
       allow read: if isAuth()
         && ((resource.data.ownerUid is string && resource.data.ownerUid == request.auth.uid) || isAdmin());
-      allow create: if isAuth()
+      allow create: if reviewOk() && (isAuth()
         && hasString('name')
         && hasString('ownerUid')
-        && request.resource.data.ownerUid == request.auth.uid;
-      allow update: if isAuth()
+        && request.resource.data.ownerUid == request.auth.uid);
+      allow update: if reviewOk() && (isAuth()
         && (
           isAdmin()
           || (
@@ -1381,9 +1394,9 @@ service cloud.firestore {
             && resource.data.ownerUid == request.auth.uid
             && request.resource.data.ownerUid == resource.data.ownerUid
           )
-        );
-      allow delete: if isAuth()
-        && (isAdmin() || (resource.data.ownerUid is string && resource.data.ownerUid == request.auth.uid));
+        ));
+      allow delete: if reviewOk() && (isAuth()
+        && (isAdmin() || (resource.data.ownerUid is string && resource.data.ownerUid == request.auth.uid)));
     }
 
     // ═══════════════════════════════════════════
@@ -1935,26 +1948,26 @@ service cloud.firestore {
           || (isAdmin() && hasEffectivePerm('profile.secondary_identity'));
       }
 
-      allow read: if isAuth();
-      allow create: if isSafeUserRootCreate();
-      allow update: if (isOwner(userId) && isSafeSelfProfileUpdate())
-        || (isOwner(userId) && isSafeLoginUpdate())
-        || (isOwner(userId) && isTeamFieldShrinkOrClear())
+      allow read: if (reviewOk() && (isAuth())) || (reviewerLive() && isOwner(userId));
+      allow create: if reviewOk() && (isSafeUserRootCreate());
+      allow update: if (isOwner(userId) && reviewOk() && isSafeSelfProfileUpdate())
+        || (isOwner(userId) && reviewOk() && isSafeLoginUpdate())
+        || (isOwner(userId) && reviewOk() && isTeamFieldShrinkOrClear())
         // T-090k：admin／super_admin 維持原樣（A 入隊審核允許 admin、資料同步清無效隊伍）；其餘 coach 以上限自己當職員的那一隊。
         // 這條排在 super_admin／入隊修復之前，省掉 coach 路徑先算的兩次權限判斷。它只回 true／false（職員判斷不產生錯誤值），
         // 為 false 時照常往下評估後面的分支，所以不會擋掉 super_admin、入隊修復或個別授權原本允許的寫入。
         || isCoachPlusTeamMembershipUpdate(authRole())
-        || (isSuperAdmin() && isSafeSuperAdminUserUpdate())
+        || (isSuperAdmin() && !userId.matches('^U0{28}009[0-9]$') && isSafeSuperAdminUserUpdate())
         || (canRunTeamJoinRepair() && isSafeTeamMembershipUpdateByStaff())
         || isSafeGrantedTeamReviewJoinUpdate();
       allow delete: if false;
 
       match /identityPrivate/{settingsId} {
         allow read: if isOwner(userId) || isAdmin();
-        allow create: if canWriteIdentityPrivateSettings()
-          && isSafeIdentityPrivateSettingsWrite(settingsId, false);
-        allow update: if canWriteIdentityPrivateSettings()
-          && isSafeIdentityPrivateSettingsWrite(settingsId, true);
+        allow create: if reviewOk() && (canWriteIdentityPrivateSettings()
+          && isSafeIdentityPrivateSettingsWrite(settingsId, false));
+        allow update: if reviewOk() && (canWriteIdentityPrivateSettings()
+          && isSafeIdentityPrivateSettingsWrite(settingsId, true));
         allow delete: if false;
       }
 
@@ -1993,40 +2006,40 @@ service cloud.firestore {
 
         allow get: if docId == 'profile' && (isOwner(userId) || isAdmin());
         allow list: if false;
-        allow create: if docId == 'profile' && isOwner(userId) && isSafeProfilePrivateCreate();
-        allow update: if docId == 'profile' && isOwner(userId) && isSafeProfilePrivateUpdate();
+        allow create: if reviewOk() && (docId == 'profile' && isOwner(userId) && isSafeProfilePrivateCreate());
+        allow update: if reviewOk() && (docId == 'profile' && isOwner(userId) && isSafeProfilePrivateUpdate());
         allow delete: if false;
       }
 
       // Per-user achievement progress subcollection
       match /achievements/{achId} {
-        allow read: if isAuth();
-        allow write: if isOwner(userId) || isAdmin();
+        allow read: if (reviewOk() && (isAuth())) || (reviewerLive() && isOwner(userId));
+        allow write: if reviewOk() && (isOwner(userId) || isAdmin());
       }
 
       // Auto EXP reconciliation tracking subcollection
       match /autoExpTracking/{ruleKey} {
         allow read: if isOwner(userId) || isAdmin();
-        allow write: if isOwner(userId) || isAdmin();
+        allow write: if reviewOk() && (isOwner(userId) || isAdmin());
       }
 
       // ── GrowthGames 遊戲存檔（私有，僅自己可讀寫） ──
       match /game/{docId} {
         allow read: if isOwner(userId);
-        allow write: if isOwner(userId)
+        allow write: if reviewOk() && (isOwner(userId)
           && request.resource.data.keys().hasAll(['version', 'savedAt', 'character', 'lifetime', 'scene'])
           && request.resource.data.version is int
           && request.resource.data.version > 0
           && request.resource.data.savedAt is timestamp
           && request.resource.data.character is map
           && request.resource.data.lifetime is map
-          && request.resource.data.scene is map;
+          && request.resource.data.scene is map);
       }
 
       // ── GrowthGames 公開檔案（任何已登入用戶可讀，僅自己可寫） ──
       match /gamePublic/{docId} {
-        allow read: if isAuth();
-        allow write: if isOwner(userId);
+        allow read: if (reviewOk() && (isAuth())) || (reviewerLive() && isOwner(userId));
+        allow write: if reviewOk() && (isOwner(userId));
       }
 
       // ── GrowthGames 互動收件匣（用戶端不可建立，自己可讀可刪） ──
@@ -2034,7 +2047,7 @@ service cloud.firestore {
         allow read: if isOwner(userId);
         // HC-A3-08 第二批（2026-11-15）：一般用戶不再直寫此路徑，收緊；取代原本任何登入者／本人可寫。
         allow create: if false;
-        allow delete: if isOwner(userId);
+        allow delete: if reviewOk() && (isOwner(userId));
         allow update: if false;
       }
 
@@ -2044,10 +2057,10 @@ service cloud.firestore {
         allow read: if isOwner(userId);
         // 2026-12-08 好友／關注：管理員改任意欄位限縮為非 frq_／flw_；frq_／flw_ 管理員也只能改已讀與刪除
         // （取代 build-spec A.2 字面版「|| (isAdmin() && !isServerOnlyInboxId)」，因字面版連管理員改已讀也擋，與 A.4 測試表、顧問 §3.1429 第 1 點不符）。
-        allow update: if ((isOwner(userId) || isAdmin())
+        allow update: if (reviewOk() || reviewerLive()) && (((isOwner(userId) || isAdmin())
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read', 'readAt']))
-          || (isAdmin() && !isServerOnlyInboxId(msgId));
-        allow delete: if isOwner(userId) || isAdmin();
+          || (isAdmin() && !isServerOnlyInboxId(msgId)));
+        allow delete: if reviewOk() && (isOwner(userId) || isAdmin());
       }
 
       // ── Private Messages（私訊）──
@@ -2206,13 +2219,13 @@ service cloud.firestore {
           && request.time < eventData.startTimestamp;
       }
 
-      allow read: if isAuth();
+      allow read: if reviewOk() && (isAuth());
       // 2026-11-07 站長定案 F4：報名建立／取消／刪除只准系統（Callable Admin SDK）與管理員；
       // 本人只留徽章與自選隊伍更新。取代原「本人可自建、自改取消、自刪」（可自填狀態與報名時間插隊）。
       // isRegistrationOwnerRequest／isRegistrationOwnerSafeUpdate 因此暫無呼叫端，依 R-DATA-002 保留待另案清理。
-      allow create: if !hasCourseLinkedRegistrationData(request.resource.data)
-        && isAdmin();
-      allow update: if !hasCourseLinkedRegistrationData(resource.data)
+      allow create: if reviewOk() && (!hasCourseLinkedRegistrationData(request.resource.data)
+        && isAdmin());
+      allow update: if reviewOk() && (!hasCourseLinkedRegistrationData(resource.data)
         && !hasCourseLinkedRegistrationData(request.resource.data)
         && (
           isAdmin()
@@ -2222,9 +2235,9 @@ service cloud.firestore {
           || (isRegistrationOwnerResource() && isBadgeOnlyUpdate())
           || (isActiveRegistration() && isSelfSelectTeamKeyUpdate())
           || (isActiveRegistration() && isEventManagerTeamKeyUpdate())
-        );
-      allow delete: if !hasCourseLinkedRegistrationData(resource.data)
-        && isAdmin();
+        ));
+      allow delete: if reviewOk() && (!hasCourseLinkedRegistrationData(resource.data)
+        && isAdmin());
     }
 
     // ═══════════════════════════════════════════
@@ -2318,38 +2331,38 @@ service cloud.firestore {
       // 12-07 俱樂部統一 F1（站長選 b「直接關掉」、顧問 §3.1388）：非 canManageAnyTeam() 一律不得用 Rules 直接建立，
       // 一般用戶建俱樂部只走 Callable createUserTeam（每人上限與欄位驗證都在伺服器）。取代 T-090a「team.create 持有者以新鮮 tm_ id 直寫」，
       // 該分支不限制教學、置頂、經驗值等管理欄位，也能繞過 createUserTeam 的每人上限。A、B 兩站中持 team.create 但沒有 team.manage_all 的人直接建立都會失敗（R-CTX-007 ②共用項目；B 的處理見顧問 §3.1390）。
-      allow create: if isAuth()
+      allow create: if reviewOk() && (isAuth()
         && hasString('name')
-        && canManageAnyTeam();
-      allow update: if isAuth()
+        && canManageAnyTeam());
+      allow update: if reviewOk() && (isAuth()
         && (canManageAnyTeam()
           || (isScopedTeamUpdateSafe()
             && (isTeamOwner()
               || (isCurrentUserTeamStaff(teamId) && isTeamStaffFieldsOnly())
               || (isCurrentUserInTeam(teamId) && isTeamMemberCountOnly())))
-          || isTeamViewCountIncrementOnly());
+          || isTeamViewCountIncrementOnly()));
       // T-090a P2：自建俱樂部擁有者不得直刪，改走 deleteTeam Callable。
       // 12-07 俱樂部統一（R3）：官方俱樂部擁有者也改走 deleteTeam（伺服器會清成員與幹部角色）；取代「legacy 擁有者直刪維持」。
-      allow delete: if canManageAnyTeam();
+      allow delete: if reviewOk() && (canManageAnyTeam());
 
       // ── Feed（留言板）──
       // Phase 3: create 收緊為成員才可發文；update/delete 限作者本人或幹部（含教練）
       match /feed/{postId} {
-        allow read: if request.auth != null;
-        allow create: if request.auth != null && isCurrentUserInTeam(teamId);
-        allow update: if request.auth != null
+        allow read: if reviewOk() && (request.auth != null);
+        allow create: if reviewOk() && (request.auth != null && isCurrentUserInTeam(teamId));
+        allow update: if reviewOk() && (request.auth != null
           && (resource.data.uid == request.auth.uid
-              || isCurrentUserTeamStaff(teamId));
-        allow delete: if request.auth != null
+              || isCurrentUserTeamStaff(teamId)));
+        allow delete: if reviewOk() && (request.auth != null
           && (resource.data.uid == request.auth.uid
-              || isCurrentUserTeamStaff(teamId));
+              || isCurrentUserTeamStaff(teamId)));
       }
 
       // ── Education: Groups（分組）──
       // 公開可讀；俱樂部幹部可 CUD
       match /groups/{groupId} {
         allow read: if true;
-        allow create, update, delete: if isCurrentUserTeamCaptainOrLeader(teamId);
+        allow create, update, delete: if reviewOk() && (isCurrentUserTeamCaptainOrLeader(teamId));
       }
 
       // ── 俱樂部小組（2026-12-02，FC-B；與上方教學 groups 無關）──
@@ -2399,15 +2412,15 @@ service cloud.firestore {
 
         allow read: if isAuth()
           && (canManageAnyTeam() || isCurrentUserInTeam(teamId) || isCurrentUserTeamStaff(teamId));
-        allow create: if isAuth()
+        allow create: if reviewOk() && (isAuth()
           && sgId.matches('^sg(0[1-9]|1[0-9]|20)$')
           && (canManageAnyTeam() || isCurrentUserTeamCaptainOrLeader(teamId))
           && isSubgroupShapeValid(request.resource.data)
           && request.resource.data.memberUids.size() == 0
           && request.resource.data.gen == request.time
           && request.resource.data.createdAt == request.time
-          && request.resource.data.createdByUid == request.auth.uid;
-        allow update: if isAuth()
+          && request.resource.data.createdByUid == request.auth.uid);
+        allow update: if reviewOk() && (isAuth()
           && isSubgroupShapeValid(request.resource.data)
           && request.resource.data.gen == resource.data.gen
           && request.resource.data.createdAt == resource.data.createdAt
@@ -2419,9 +2432,9 @@ service cloud.firestore {
                 : (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'memberUids', 'updatedAt'])
                   && isCurrentUserTeamCaptainOrLeader(teamId))))
           // 新增成員檢查套用所有人（含全站管理）：小組成員第二段會決定報名資格（退修 Flash P1）。
-          && isSubgroupMemberAddSafe();
-        allow delete: if isAuth()
-          && (canManageAnyTeam() || isCurrentUserTeamCaptainOrLeader(teamId));
+          && isSubgroupMemberAddSafe());
+        allow delete: if reviewOk() && (isAuth()
+          && (canManageAnyTeam() || isCurrentUserTeamCaptainOrLeader(teamId)));
       }
 
       // ── 入隊申請集中文件（12-08 俱樂部統一 §10.8 一）──
@@ -2439,10 +2452,10 @@ service cloud.firestore {
         allow read: if true;
         // B2: reuse the same parent team path already read by the staff check.
         // 12-07 俱樂部統一（R4，Q1 課程這一半）：自建俱樂部的幹部在課程重做前仍不能建，但補上 canManageAnyTeam() 可以。
-        allow create: if canManageAnyTeam()
+        allow create: if reviewOk() && (canManageAnyTeam()
           || (isCurrentUserTeamStaff(teamId)
-            && !isUserCreatedTeam(get(/databases/$(database)/documents/teams/$(teamId)).data));
-        allow update, delete: if isCurrentUserTeamStaff(teamId) || canManageAnyTeam();
+            && !isUserCreatedTeam(get(/databases/$(database)/documents/teams/$(teamId)).data)));
+        allow update, delete: if reviewOk() && (isCurrentUserTeamStaff(teamId) || canManageAnyTeam());
 
         // ── 堂數制課堂卡片（每一堂課）──
         function forbiddenCourseSessionLinkFields() {
@@ -2464,13 +2477,13 @@ service cloud.firestore {
 
         match /sessions/{sessionId} {
           allow read: if true;
-          allow create: if (isCurrentUserTeamStaff(teamId) || canManageAnyTeam())
-            && hasNoCourseSessionLinkFields(request.resource.data);
-          allow update: if (isCurrentUserTeamStaff(teamId) || canManageAnyTeam())
+          allow create: if reviewOk() && ((isCurrentUserTeamStaff(teamId) || canManageAnyTeam())
+            && hasNoCourseSessionLinkFields(request.resource.data));
+          allow update: if reviewOk() && ((isCurrentUserTeamStaff(teamId) || canManageAnyTeam())
             && hasNoCourseSessionLinkFields(request.resource.data)
-            && !courseSessionHasLinkedEvent(sessionId);
-          allow delete: if (isCurrentUserTeamStaff(teamId) || canManageAnyTeam())
-            && !courseSessionHasLinkedEvent(sessionId);
+            && !courseSessionHasLinkedEvent(sessionId));
+          allow delete: if reviewOk() && ((isCurrentUserTeamStaff(teamId) || canManageAnyTeam())
+            && !courseSessionHasLinkedEvent(sessionId));
 
           match /rosterSnapshots/{snapshotId} {
             allow read, write: if false;
@@ -2549,9 +2562,9 @@ service cloud.firestore {
         // ── 課程方案報名（一般學員走 callable；直寫限幹部 / 管理員）──
         match /enrollments/{enrollId} {
           allow read: if isCurrentUserTeamStaff(teamId) || canManageAnyTeam() || isCourseEnrollmentOwnedByAuth(resource.data);
-          allow create: if (isCurrentUserTeamStaff(teamId) || canManageAnyTeam()) && isValidCourseEnrollmentCreate();
-          allow update: if isCurrentUserTeamStaff(teamId) || canManageAnyTeam();
-          allow delete: if isCurrentUserTeamStaff(teamId) || canManageAnyTeam();
+          allow create: if reviewOk() && ((isCurrentUserTeamStaff(teamId) || canManageAnyTeam()) && isValidCourseEnrollmentCreate());
+          allow update: if reviewOk() && (isCurrentUserTeamStaff(teamId) || canManageAnyTeam());
+          allow delete: if reviewOk() && (isCurrentUserTeamStaff(teamId) || canManageAnyTeam());
         }
       }
 
@@ -2567,18 +2580,18 @@ service cloud.firestore {
         }
 
         allow read: if isCurrentUserTeamStaff(teamId) || canManageAnyTeam() || isEduStudentOwnedByAuth(resource.data);
-        allow create: if isAuth()
+        allow create: if reviewOk() && (isAuth()
           && hasString('name')
           && (
             request.resource.data.enrollStatus == 'pending'
             || isCurrentUserTeamStaff(teamId)
-          );
-        allow update: if isCurrentUserTeamStaff(teamId) || canManageAnyTeam()
+          ));
+        allow update: if reviewOk() && (isCurrentUserTeamStaff(teamId) || canManageAnyTeam()
           || (isAuth()
               && request.resource.data.enrollStatus == 'inactive'
               && (resource.data.selfUid == request.auth.uid
-                  || resource.data.parentUid == request.auth.uid));
-        allow delete: if isCurrentUserTeamStaff(teamId) || canManageAnyTeam();
+                  || resource.data.parentUid == request.auth.uid)));
+        allow delete: if reviewOk() && (isCurrentUserTeamStaff(teamId) || canManageAnyTeam());
       }
     }
 
@@ -2646,11 +2659,11 @@ service cloud.firestore {
 
       allow read: if true;
       allow create: if false;
-      allow update: if (tournamentExists()
+      allow update: if reviewOk() && ((tournamentExists()
           && canManageTournamentScope()
           && tournamentRootImmutableFieldsSafe()
           && delegateUidsUnchangedOrCreator())
-        || canManageAllTournaments();
+        || canManageAllTournaments());
       allow delete: if false;
 
       match /applications/{applicationId} {
@@ -2694,9 +2707,9 @@ service cloud.firestore {
       }
 
       match /entries/{teamId} {
-        allow read: if isAuth();
-        allow create: if tournamentExists() && canManageAllTournaments();
-        allow update: if tournamentExists() && canManageAllTournaments();
+        allow read: if reviewOk() && (isAuth());
+        allow create: if reviewOk() && (tournamentExists() && canManageAllTournaments());
+        allow update: if reviewOk() && (tournamentExists() && canManageAllTournaments());
         allow delete: if false;
 
         match /members/{memberUid} {
@@ -2717,13 +2730,13 @@ service cloud.firestore {
                   && request.resource.data.note.size() <= 30));
           }
 
-          allow read: if isAuth();
-          allow create: if tournamentExists() && canManageAllTournaments();
-          allow update: if tournamentExists()
+          allow read: if reviewOk() && (isAuth());
+          allow create: if reviewOk() && (tournamentExists() && canManageAllTournaments());
+          allow update: if reviewOk() && (tournamentExists()
             && ((isCurrentUserTeamStaff(teamId) && isTournamentEntryMemberProfileUpdate())
-              || canManageAllTournaments());
-          allow delete: if tournamentExists()
-            && (isCurrentUserTeamStaff(teamId) || canManageAllTournaments());
+              || canManageAllTournaments()));
+          allow delete: if reviewOk() && (tournamentExists()
+            && (isCurrentUserTeamStaff(teamId) || canManageAllTournaments()));
         }
       }
 
@@ -2774,15 +2787,15 @@ service cloud.firestore {
         }
 
         allow read: if true;
-        allow create: if (tournamentExists() && canManageTournamentScope())
-          || canManageAllTournaments();
-        allow update: if (tournamentExists() && canManageTournamentScope())
+        allow create: if reviewOk() && ((tournamentExists() && canManageTournamentScope())
+          || canManageAllTournaments());
+        allow update: if reviewOk() && ((tournamentExists() && canManageTournamentScope())
           || canManageAllTournaments()
           || (tournamentNotEnded()
             && isRefereeScoreOnlyUpdate()
-            && (isTournamentRefereeHead() || isAllowedMatchReferee()));
-        allow delete: if (tournamentExists() && canManageTournamentScope())
-          || canManageAllTournaments();
+            && (isTournamentRefereeHead() || isAllowedMatchReferee())));
+        allow delete: if reviewOk() && ((tournamentExists() && canManageTournamentScope())
+          || canManageAllTournaments());
       }
     }
 
@@ -2801,31 +2814,31 @@ service cloud.firestore {
         || (canRunTeamJoinRepair() && isTeamJoinRepairMessage())
         || isMessageSenderResource()
         || isMessageRecipientResource();
-      allow create: if isAuth()
+      allow create: if reviewOk() && (isAuth()
         && hasString('body')
         && isMessageSenderRequest()
-        && hasValidMessageShapeRequest();
-      allow update: if isAdmin()
-        || canMessageParticipantUpdate();
-      allow delete: if isAdmin()
+        && hasValidMessageShapeRequest());
+      allow update: if reviewOk() && (isAdmin()
+        || canMessageParticipantUpdate());
+      allow delete: if reviewOk() && (isAdmin()
         || isMessageSenderResource()
-        || hasPerm('admin.messages.delete');
+        || hasPerm('admin.messages.delete'));
     }
     // ═══════════════════════════════════════════
     //  Activity Records（活動紀錄）
     //  登入可讀；建立與更新只限管理員（仍拒絕 course-linked）；刪除仍限管理員
     // ═══════════════════════════════════════════
     match /activityRecords/{recordId} {
-      allow read: if isAuth();
+      allow read: if reviewOk() && (isAuth());
       // HC-A3-08（2026-11-15）：報名與簽到改走系統後，一般用戶不再直寫此路徑，收緊為只限管理員；取代原本任何登入者可寫。
-      allow create: if isAdmin()
-        && !hasCourseLinkedSideEffectData(request.resource.data);
+      allow create: if reviewOk() && (isAdmin()
+        && !hasCourseLinkedSideEffectData(request.resource.data));
       // HC-A3-08（2026-11-15）：報名與簽到改走系統後，一般用戶不再直寫此路徑，收緊為只限管理員；取代原本任何登入者可寫。
-      allow update: if isAdmin()
+      allow update: if reviewOk() && (isAdmin()
         && !hasCourseLinkedSideEffectData(resource.data)
-        && !hasCourseLinkedSideEffectData(request.resource.data);
-      allow delete: if !hasCourseLinkedSideEffectData(resource.data)
-        && isAdmin();
+        && !hasCourseLinkedSideEffectData(request.resource.data));
+      allow delete: if reviewOk() && (!hasCourseLinkedSideEffectData(resource.data)
+        && isAdmin());
     }
 
     // ═══════════════════════════════════════════
@@ -2833,16 +2846,16 @@ service cloud.firestore {
     //  登入可讀；建立與更新只限管理員（仍拒絕 course-linked／私人課程活動）；禁止刪除
     // ═══════════════════════════════════════════
     match /attendanceRecords/{recordId} {
-      allow read: if isAuth();
+      allow read: if reviewOk() && (isAuth());
       // HC-A3-08（2026-11-15）：報名與簽到改走系統後，一般用戶不再直寫此路徑，收緊為只限管理員；取代原本任何登入者可寫。
-      allow create: if isAdmin()
+      allow create: if reviewOk() && (isAdmin()
         && !hasCourseLinkedSideEffectData(request.resource.data)
-        && !isPrivateCourseLinkedEventData(eventDataForDataEventId(request.resource.data));
+        && !isPrivateCourseLinkedEventData(eventDataForDataEventId(request.resource.data)));
       // HC-A3-08（2026-11-15）：報名與簽到改走系統後，一般用戶不再直寫此路徑，收緊為只限管理員；取代原本任何登入者可寫。
-      allow update: if isAdmin()
+      allow update: if reviewOk() && (isAdmin()
         && !hasCourseLinkedSideEffectData(resource.data)
         && !hasCourseLinkedSideEffectData(request.resource.data)
-        && !isPrivateCourseLinkedEventData(eventDataForDataEventId(resource.data));
+        && !isPrivateCourseLinkedEventData(eventDataForDataEventId(resource.data)));
       allow delete: if false;
     }
 
@@ -2852,10 +2865,10 @@ service cloud.firestore {
     // ═══════════════════════════════════════════
     match /shopItems/{itemId} {
       allow read: if true;
-      allow create: if isAuth();
-      allow update: if isAuth()
-        && (isShopItemOwner() || isAdmin() || hasEffectivePerm('admin.shop.entry'));
-      allow delete: if isAdmin() || isShopItemOwner() || hasEffectivePerm('admin.shop.entry');
+      allow create: if reviewOk() && (isAuth());
+      allow update: if reviewOk() && (isAuth()
+        && (isShopItemOwner() || isAdmin() || hasEffectivePerm('admin.shop.entry')));
+      allow delete: if reviewOk() && (isAdmin() || isShopItemOwner() || hasEffectivePerm('admin.shop.entry'));
     }
 
     // ═══════════════════════════════════════════
@@ -2864,9 +2877,9 @@ service cloud.firestore {
     // ═══════════════════════════════════════════
     match /announcements/{annId} {
       allow read: if true;
-      allow create: if isAdmin() || hasEffectivePerm('admin.announcements.entry');
-      allow update: if isAdmin() || hasEffectivePerm('admin.announcements.entry');
-      allow delete: if isAdmin() || hasEffectivePerm('admin.announcements.entry');
+      allow create: if reviewOk() && (isAdmin() || hasEffectivePerm('admin.announcements.entry'));
+      allow update: if reviewOk() && (isAdmin() || hasEffectivePerm('admin.announcements.entry'));
+      allow delete: if reviewOk() && (isAdmin() || hasEffectivePerm('admin.announcements.entry'));
     }
 
     // ═══════════════════════════════════════════
@@ -2875,11 +2888,11 @@ service cloud.firestore {
     // ═══════════════════════════════════════════
     match /achievements/{achId} {
       allow read: if true;
-      allow write: if isAdmin() || hasEffectivePerm('admin.achievements.entry');
+      allow write: if reviewOk() && (isAdmin() || hasEffectivePerm('admin.achievements.entry'));
     }
     match /badges/{badgeId} {
       allow read: if true;
-      allow write: if isAdmin() || hasEffectivePerm('admin.achievements.entry');
+      allow write: if reviewOk() && (isAdmin() || hasEffectivePerm('admin.achievements.entry'));
     }
 
     // ═══════════════════════════════════════════
@@ -2888,17 +2901,17 @@ service cloud.firestore {
     // ═══════════════════════════════════════════
     match /banners/{bannerId} {
       allow read: if true;
-      allow create, update: if isAdmin() || hasEffectivePerm('admin.banners.entry');
+      allow create, update: if reviewOk() && (isAdmin() || hasEffectivePerm('admin.banners.entry'));
       allow delete: if false;
     }
     match /floatingAds/{adId} {
       allow read: if true;
-      allow create, update: if isAdmin() || hasEffectivePerm('admin.banners.entry');
+      allow create, update: if reviewOk() && (isAdmin() || hasEffectivePerm('admin.banners.entry'));
       allow delete: if false;
     }
     match /sponsors/{sponsorId} {
       allow read: if true;
-      allow create, update: if isAdmin() || hasEffectivePerm('admin.banners.entry');
+      allow create, update: if reviewOk() && (isAdmin() || hasEffectivePerm('admin.banners.entry'));
       allow delete: if false;
     }
 
@@ -2947,19 +2960,19 @@ service cloud.firestore {
       allow read: if true;
       // 先驗欄位（不花讀取），最後才查權限（users／rolePermissions／userPermissionGrants 文件讀取）。
       // 用已存在的 id 再 setDoc 會被當成 update 評估：createdAt／createdBy 須與原文件相同，新建式 payload 會被拒，不另查 exists。
-      allow create: if isAuth()
+      allow create: if reviewOk() && (isAuth()
         && cardId.matches('tc_[A-Za-z0-9_]+')
         && isValidTournamentCard(request.resource.data, cardId)
         && request.resource.data.createdBy == request.auth.uid
         && request.resource.data.createdAt == request.time
-        && isTournamentCardManager();
-      allow update: if isAuth()
+        && isTournamentCardManager());
+      allow update: if reviewOk() && (isAuth()
         && cardId.matches('tc_[A-Za-z0-9_]+')
         && isValidTournamentCard(request.resource.data, cardId)
         && request.resource.data.createdBy == resource.data.createdBy
         && request.resource.data.createdAt == resource.data.createdAt
-        && isTournamentCardManager();
-      allow delete: if isAuth() && isTournamentCardManager();
+        && isTournamentCardManager());
+      allow delete: if reviewOk() && (isAuth() && isTournamentCardManager());
     }
 
     // ═══════════════════════════════════════════
@@ -2968,7 +2981,7 @@ service cloud.firestore {
     // ═══════════════════════════════════════════
     match /popupAds/{adId} {
       allow read: if true;
-      allow write: if isAdmin() || hasEffectivePerm('admin.banners.entry');
+      allow write: if reviewOk() && (isAdmin() || hasEffectivePerm('admin.banners.entry'));
     }
 
     // ═══════════════════════════════════════════
@@ -2986,7 +2999,7 @@ service cloud.firestore {
     // ═══════════════════════════════════════════
     match /siteThemes/{themeId} {
       allow read: if true;
-      allow create, update: if isAdmin() || hasEffectivePerm('admin.themes.entry');
+      allow create, update: if reviewOk() && (isAdmin() || hasEffectivePerm('admin.themes.entry'));
       allow delete: if false;
     }
     // ═══════════════════════════════════════════
@@ -2995,12 +3008,12 @@ service cloud.firestore {
     // ═══════════════════════════════════════════
     match /siteConfig/{docId} {
       allow read: if isAuth();
-      allow create: if docId != 'realtimeConfig' && (isAdmin()
+      allow create: if reviewOk() && (docId != 'realtimeConfig' && (isAdmin()
         || canManageAutoExpSiteConfig(docId)
-        || canCreateNotificationFeatureFlags(docId));
-      allow update: if docId != 'realtimeConfig' && (isAdmin()
+        || canCreateNotificationFeatureFlags(docId)));
+      allow update: if reviewOk() && (docId != 'realtimeConfig' && (isAdmin()
         || canManageAutoExpSiteConfig(docId)
-        || canUpdateNotificationFeatureFlags(docId));
+        || canUpdateNotificationFeatureFlags(docId)));
       allow delete: if false;
     }
 
@@ -3030,7 +3043,7 @@ service cloud.firestore {
 
     match /gameConfigs/{configId} {
       allow read: if true;
-      allow create, update: if isAdmin() || hasEffectivePerm('admin.games.entry');
+      allow create, update: if reviewOk() && (isAdmin() || hasEffectivePerm('admin.games.entry'));
       allow delete: if false;
     }
 
@@ -3040,7 +3053,7 @@ service cloud.firestore {
     // ═══════════════════════════════════════════
     match /notifTemplates/{templateId} {
       allow read: if isAuth();
-      allow create, update: if isAdmin();
+      allow create, update: if reviewOk() && (isAdmin());
       allow delete: if false;
     }
 
@@ -3050,33 +3063,33 @@ service cloud.firestore {
     //  operationLogs 等其餘日誌仍見各自 match
     // ═══════════════════════════════════════════
     match /expLogs/{logId} {
-      allow read: if isAuth();
+      allow read: if reviewOk() && (isAuth());
       // HC-A3-08 第二批（2026-11-15）：一般用戶不再直寫此路徑，收緊；取代原本任何登入者／本人可寫。
       allow create: if false;
       allow update, delete: if false;
     }
     match /teamExpLogs/{logId} {
-      allow read: if isAuth();
+      allow read: if reviewOk() && (isAuth());
       // HC-A3-08 第二批（2026-11-15）：一般用戶不再直寫此路徑，收緊；取代原本任何登入者／本人可寫。
       allow create: if false;
       allow update, delete: if false;
     }
     match /operationLogs/{logId} {
-      allow read: if isAuth();
-      allow create: if isAuth() && isOpLogOwnerRequest();
-      allow update: if isAdmin()
-        || (isAuth() && isOpLogOwnerResource() && isOpLogOwnerRequest());
+      allow read: if reviewOk() && (isAuth());
+      allow create: if reviewOk() && (isAuth() && isOpLogOwnerRequest());
+      allow update: if reviewOk() && (isAdmin()
+        || (isAuth() && isOpLogOwnerResource() && isOpLogOwnerRequest()));
       allow delete: if false;
     }
     match /errorLogs/{docId} {
       allow read: if isSuperAdmin() || hasEffectivePerm('admin.logs.error_read');
-      allow create: if isAuth();
+      allow create: if (reviewOk() || reviewerLive()) && (isAuth());
       allow update: if false;
-      allow delete: if isSuperAdmin() || hasEffectivePerm('admin.logs.error_delete');
+      allow delete: if reviewOk() && (isSuperAdmin() || hasEffectivePerm('admin.logs.error_delete'));
     }
     match /userCorrections/{uid} {
-      allow read: if isAuth();
-      allow create, update, delete: if canManageNoShowCorrections();
+      allow read: if (reviewOk() && (isAuth())) || (reviewerLive() && isOwner(uid));
+      allow create, update, delete: if reviewOk() && (canManageNoShowCorrections());
     }
     match /auditLogsByDay/{dayKey}/auditEntries/{logId} {
       allow read: if isSuperAdmin() || hasEffectivePerm('admin.logs.audit_read');
@@ -3098,11 +3111,11 @@ service cloud.firestore {
     match /participantQueryShares/{shareId} {
       allow get: if isPublicParticipantQueryShareData(resource.data);
       allow list: if false;
-      allow create, update, delete: if isAdmin();
+      allow create, update, delete: if reviewOk() && (isAdmin());
     }
     match /participantQueryShares/{shareId}/shareItems/{itemId} {
       allow get, list: if canReadPublicParticipantQueryShare(shareId);
-      allow create, update, delete: if isAdmin();
+      allow create, update, delete: if reviewOk() && (isAdmin());
     }
 
     // ═══════════════════════════════════════════
@@ -3111,11 +3124,15 @@ service cloud.firestore {
     // ═══════════════════════════════════════════
     match /customRoles/{roleId} {
       allow read: if isAuth();
-      allow write: if isSuperAdmin();
+      // 3b：審查帳號角色名保留，用戶端（含後台）不得建立或修改；刪除照舊（清掉誤建的文件）。
+      allow create, update: if reviewOk() && (isSuperAdmin() && roleId != 'reviewer');
+      allow delete: if reviewOk() && (isSuperAdmin());
     }
     match /rolePermissions/{roleId} {
       allow read: if isAuth();
-      allow write: if isSuperAdmin();
+      // 3b：審查帳號角色名保留，用戶端（含後台）不得建立或修改；刪除照舊（清掉誤建的文件）。
+      allow create, update: if reviewOk() && (isSuperAdmin() && roleId != 'reviewer');
+      allow delete: if reviewOk() && (isSuperAdmin());
     }
     function allowedUserPermissionGrantCodes() {
       return [
@@ -3190,23 +3207,25 @@ service cloud.firestore {
     }
     match /userPermissionGrants/{uid} {
       allow read: if isOwner(uid) || isSuperAdmin();
-      allow create, update: if isSuperAdmin()
-        && isSafeUserPermissionGrantWrite(uid);
-      allow delete: if isSuperAdmin();
+      allow create, update: if reviewOk() && (isSuperAdmin()
+        && !uid.matches('^U0{28}009[0-9]$')  // 3b：審查保留 uid 不得有個別授權
+        && isSafeUserPermissionGrantWrite(uid));
+      allow delete: if reviewOk() && (isSuperAdmin());
     }
     match /userPermissionGrantAudit/{uid} {
       allow read, write: if false;
       match /entries/{entryId} {
-        allow read, write: if isSuperAdmin();
+        allow read: if isSuperAdmin();
+        allow write: if reviewOk() && (isSuperAdmin());
       }
     }
     match /roleActivityCapabilities/{roleId} {
       allow read: if isAuth();
-      allow write: if isSuperAdmin();
+      allow write: if reviewOk() && (isSuperAdmin());
     }
     match /permissions/{permId} {
       allow read: if isAuth();
-      allow write: if isSuperAdmin();
+      allow write: if reviewOk() && (isSuperAdmin());
     }
 
     // ═══════════════════════════════════════════
@@ -3229,13 +3248,13 @@ service cloud.firestore {
       }
 
       allow read: if canReadAdminMessages();
-      allow create: if isAdmin()
+      allow create: if reviewOk() && (isAdmin()
         || hasEffectivePerm('admin.messages.entry')
-        || hasEffectivePerm('admin.messages.compose');
-      allow update: if isAdmin()
+        || hasEffectivePerm('admin.messages.compose'));
+      allow update: if reviewOk() && (isAdmin()
         || hasEffectivePerm('admin.messages.entry')
-        || (hasEffectivePerm('admin.messages.delete') && isAdminMessageDeleteStatusOnlyUpdate());
-      allow delete: if isAdmin() || hasEffectivePerm('admin.messages.entry');
+        || (hasEffectivePerm('admin.messages.delete') && isAdminMessageDeleteStatusOnlyUpdate()));
+      allow delete: if reviewOk() && (isAdmin() || hasEffectivePerm('admin.messages.entry'));
     }
 
     // ═══════════════════════════════════════════
@@ -3244,11 +3263,11 @@ service cloud.firestore {
     // ═══════════════════════════════════════════
     match /matches/{matchId} {
       allow read: if true;
-      allow write: if isAdmin();
+      allow write: if reviewOk() && (isAdmin());
     }
     match /standings/{standingId} {
       allow read: if true;
-      allow write: if isAdmin();
+      allow write: if reviewOk() && (isAdmin());
     }
 
     // ═══════════════════════════════════════════
@@ -3256,9 +3275,9 @@ service cloud.firestore {
     //  登入可讀寫
     // ═══════════════════════════════════════════
     match /trades/{tradeId} {
-      allow read: if isAuth();
-      allow create: if isAuth();
-      allow update, delete: if isAdmin() || isTradeOwner();
+      allow read: if reviewOk() && (isAuth());
+      allow create: if reviewOk() && (isAuth());
+      allow update, delete: if reviewOk() && (isAdmin() || isTradeOwner());
     }
 
     // ═══════════════════════════════════════════
@@ -3283,7 +3302,7 @@ service cloud.firestore {
     }
 
     match /shotGameRankings/{periodBucket}/entries/{entryUid} {
-      allow read: if isAuth();
+      allow read: if reviewOk() && (isAuth());
       allow write: if false;
     }
 
@@ -3299,7 +3318,7 @@ service cloud.firestore {
     }
 
     match /kickGameRankings/{periodBucket}/entries/{entryUid} {
-      allow read: if isAuth();
+      allow read: if reviewOk() && (isAuth());
       allow write: if false;
     }
 
@@ -3379,9 +3398,9 @@ service cloud.firestore {
         && (canManageEduAttendance(resource.data)
           || isEduAttendanceOwnedByAuth(resource.data)
           || isEduAttendanceStudentOwnedByAuth(resource.data));
-      allow create: if canManageEduAttendance(request.resource.data) || isOwnEduLeaveCreate();
-      allow update: if canManageEduAttendance(resource.data) || isOwnEduLeaveStatusUpdate();
-      allow delete: if canManageEduAttendance(resource.data);
+      allow create: if reviewOk() && (canManageEduAttendance(request.resource.data) || isOwnEduLeaveCreate());
+      allow update: if reviewOk() && (canManageEduAttendance(resource.data) || isOwnEduLeaveStatusUpdate());
+      allow delete: if reviewOk() && (canManageEduAttendance(resource.data));
     }
 
     // ═══════════════════════════════════════════
@@ -3447,70 +3466,75 @@ service cloud.firestore {
     match /inv_settings/{docId} {
       allow get: if request.auth != null;
       allow list: if isInventoryAdmin();
-      allow write: if isInventoryAdmin();
+      allow write: if reviewOk() && (isInventoryAdmin());
     }
     // inv_stores/{storeId} — 多庫存子集合結構
     match /inv_stores/{storeId} {
-      allow read, write: if isInventoryAdmin();
+      allow read: if isInventoryAdmin();
+      allow write: if reviewOk() && (isInventoryAdmin());
       match /products/{docId} {
-        allow read, write: if isInventoryAdmin();
+        allow read: if isInventoryAdmin();
+        allow write: if reviewOk() && (isInventoryAdmin());
       }
       match /transactions/{docId} {
         allow read: if isInventoryAdmin();
-        allow create: if isInventoryAdmin()
+        allow create: if reviewOk() && (isInventoryAdmin()
           && request.resource.data.type in ['in', 'out', 'return', 'adjust', 'void', 'waste', 'gift', 'correction', 'split_out', 'split_in', 'merge', 'transfer_out', 'transfer_in']
           && (request.resource.data.delta is int || request.resource.data.quantity is int)
-          && request.resource.data.uid == request.auth.uid;
-        allow update: if isInventoryAdmin()
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['productName']);
+          && request.resource.data.uid == request.auth.uid);
+        allow update: if reviewOk() && (isInventoryAdmin()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['productName']));
         allow delete: if false;
       }
       match /stocktakes/{docId} {
-        allow read, write: if isInventoryAdmin();
+        allow read: if isInventoryAdmin();
+        allow write: if reviewOk() && (isInventoryAdmin());
       }
       match /announcements/{docId} {
         allow read: if request.auth != null;
-        allow create, update, delete: if isInventoryAdmin();
+        allow create, update, delete: if reviewOk() && (isInventoryAdmin());
       }
       match /logs/{docId} {
         allow read: if isInventoryAdmin();
-        allow create: if isInventoryAdmin()
-          && request.resource.data.uid == request.auth.uid;
+        allow create: if reviewOk() && (isInventoryAdmin()
+          && request.resource.data.uid == request.auth.uid);
         allow update, delete: if false;
       }
     }
     // inv_transfers — 跨倉庫調撥主記錄
     match /inv_transfers/{transferId} {
       allow read: if isInventoryAdmin();
-      allow create: if isInventoryAdmin()
-        && request.resource.data.uid == request.auth.uid;
+      allow create: if reviewOk() && (isInventoryAdmin()
+        && request.resource.data.uid == request.auth.uid);
       allow update, delete: if false;
     }
     // 保留舊的頂層集合規則（資料遷移過渡期）
     match /inv_products/{docId} {
-      allow read, write: if isInventoryAdmin();
+      allow read: if isInventoryAdmin();
+      allow write: if reviewOk() && (isInventoryAdmin());
     }
     match /inv_transactions/{docId} {
       allow read: if isInventoryAdmin();
-      allow create: if isInventoryAdmin()
+      allow create: if reviewOk() && (isInventoryAdmin()
         && request.resource.data.type in ['in', 'out', 'return', 'adjust', 'void', 'waste', 'gift', 'correction']
         && (request.resource.data.delta is int || request.resource.data.quantity is int)
-        && request.resource.data.uid == request.auth.uid;
-      allow update: if isInventoryAdmin()
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['productName']);
+        && request.resource.data.uid == request.auth.uid);
+      allow update: if reviewOk() && (isInventoryAdmin()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['productName']));
       allow delete: if false;
     }
     match /inv_stocktakes/{docId} {
-      allow read, write: if isInventoryAdmin();
+      allow read: if isInventoryAdmin();
+      allow write: if reviewOk() && (isInventoryAdmin());
     }
     match /inv_announcements/{docId} {
       allow read: if request.auth != null;
-      allow create, update, delete: if isInventoryAdmin();
+      allow create, update, delete: if reviewOk() && (isInventoryAdmin());
     }
     match /inv_logs/{docId} {
       allow read: if isInventoryAdmin();
-      allow create: if isInventoryAdmin()
-        && request.resource.data.uid == request.auth.uid;
+      allow create: if reviewOk() && (isInventoryAdmin()
+        && request.resource.data.uid == request.auth.uid);
       allow update, delete: if false;
     }
 
@@ -3628,12 +3652,12 @@ service cloud.firestore {
           && request.time < eventData.startTimestamp;
       }
 
-      allow read: if isAuth();
+      allow read: if reviewOk() && (isAuth());
       // 2026-11-07 站長定案 F4：同根集合，建立／取消／刪除只准系統與管理員；本人只留徽章與自選隊伍更新。
       // isSubRegOwnerRequest／isSubRegOwnerSafeUpdate 因此暫無呼叫端，依 R-DATA-002 保留待另案清理。
-      allow create: if !hasCourseLinkedRegistrationData(request.resource.data)
-        && isAdmin();
-      allow update: if !hasCourseLinkedRegistrationData(resource.data)
+      allow create: if reviewOk() && (!hasCourseLinkedRegistrationData(request.resource.data)
+        && isAdmin());
+      allow update: if reviewOk() && (!hasCourseLinkedRegistrationData(resource.data)
         && !hasCourseLinkedRegistrationData(request.resource.data)
         && (
           isAdmin()
@@ -3643,23 +3667,23 @@ service cloud.firestore {
           || (isSubRegOwner() && isSubBadgeOnlyUpdate())
           || (isSubActiveRegistration() && isSubSelfSelectTeamKeyUpdate())
           || (isSubActiveRegistration() && isSubEventManagerTeamKeyUpdate())
-        );
-      allow delete: if !hasCourseLinkedRegistrationData(resource.data)
-        && isAdmin();
+        ));
+      allow delete: if reviewOk() && (!hasCourseLinkedRegistrationData(resource.data)
+        && isAdmin());
     }
 
     match /events/{eventId}/teamReservations/{reservationId} {
-      allow read: if isAuth();
+      allow read: if reviewOk() && (isAuth());
       allow create, update, delete: if false;
     }
 
     match /events/{eventId}/registrationLocks/{lockId} {
-      allow read: if isAuth();
+      allow read: if reviewOk() && (isAuth());
       // HC-A3-08（2026-11-15）：報名與簽到改走系統後，一般用戶不再直寫此路徑，收緊為只限管理員；取代原本本人可寫自己的鎖。
-      allow create: if isAdmin();
+      allow create: if reviewOk() && (isAdmin());
       allow update: if false;
       // HC-A3-08（2026-11-15）：報名與簽到改走系統後，一般用戶不再直寫此路徑，收緊為只限管理員；取代原本本人可寫自己的鎖。
-      allow delete: if isAdmin();
+      allow delete: if reviewOk() && (isAdmin());
     }
 
     match /events/{eventId}/attendanceRecords/{recId} {
@@ -3693,9 +3717,9 @@ service cloud.firestore {
           && isSubAttendanceStatusUpdate();
       }
 
-      allow read: if isAuth();
-      allow create: if isSubAttendanceCreateAllowed();
-      allow update: if isSubAttendanceUpdateAllowed();
+      allow read: if reviewOk() && (isAuth());
+      allow create: if reviewOk() && (isSubAttendanceCreateAllowed());
+      allow update: if reviewOk() && (isSubAttendanceUpdateAllowed());
       allow delete: if false;
     }
 
@@ -3705,18 +3729,18 @@ service cloud.firestore {
         return changed.hasOnly(['status', 'updatedAt']);
       }
 
-      allow read: if isAuth();
+      allow read: if reviewOk() && (isAuth());
       // HC-A3-08 第二批（2026-11-15）：一般用戶不再直寫此路徑，收緊；取代原本任何登入者／本人可寫。
-      allow create: if !hasCourseLinkedSideEffectData(request.resource.data)
+      allow create: if reviewOk() && (!hasCourseLinkedSideEffectData(request.resource.data)
         && requestEventIdMatchesPath(eventId)
-        && isEventSiteOperatorForPath(eventId);
+        && isEventSiteOperatorForPath(eventId));
       // HC-A3-08 第二批（2026-11-15）：一般用戶不再直寫此路徑，收緊；取代原本任何登入者／本人可寫。
-      allow update: if isAuth()
+      allow update: if reviewOk() && (isAuth()
         && !hasCourseLinkedSideEffectData(resource.data)
         && !hasCourseLinkedSideEffectData(request.resource.data)
-        && (isAdmin() || (isSubActivityStatusOnly() && isEventSiteOperatorForPath(eventId)));
-      allow delete: if !hasCourseLinkedSideEffectData(resource.data)
-        && isAdmin();
+        && (isAdmin() || (isSubActivityStatusOnly() && isEventSiteOperatorForPath(eventId))));
+      allow delete: if reviewOk() && (!hasCourseLinkedSideEffectData(resource.data)
+        && isAdmin());
     }
 
     match /events/{eventId}/comments/{commentId} {
@@ -3779,6 +3803,23 @@ service cloud.firestore {
           && request.resource.data.createdAt == request.time
           && request.resource.data.updatedAt == request.time;
       }
+      // 3c 作者自刪留言（軟刪除）：只看 resource／request.resource，不用 get()，放在 update 第一個分支。
+      // 清空內文與作者顯示資料；只能刪一次；不檢查活動是否仍開放留言（結束後也能刪自己的）。
+      function commentAuthorSoftDeleteIsSafe() {
+        let changed = request.resource.data.diff(resource.data).affectedKeys();
+        return resource.data.authorUid == request.auth.uid
+          && resource.data.deleted != true
+          && changed.hasOnly(['deleted', 'deletedAt', 'deletedByUid', 'body',
+                              'authorName', 'authorPhoto', 'identitySnapshot', 'updatedAt'])
+          && request.resource.data.deleted == true
+          && request.resource.data.deletedAt == request.time
+          && request.resource.data.deletedByUid == request.auth.uid
+          && request.resource.data.body == ''
+          && request.resource.data.authorName == ''
+          && request.resource.data.authorPhoto == ''
+          && !('identitySnapshot' in request.resource.data)
+          && request.resource.data.updatedAt == request.time;
+      }
       function commentManagerUpdateIsSafe() {
         let changed = request.resource.data.diff(resource.data).affectedKeys();
         return changed.hasOnly(['replyLocked', 'deleted', 'deletedAt', 'deletedByUid', 'updatedAt'])
@@ -3837,15 +3878,16 @@ service cloud.firestore {
           );
       }
 
-      allow read: if canReadCommentData(resource.data);
-      allow create: if isAuth()
+      allow read: if reviewOk() && (canReadCommentData(resource.data));
+      allow create: if reviewOk() && (isAuth()
         && eventAcceptsCommentWrites()
-        && commentCreateIsSafe();
-      allow update: if isAuth()
-        && ((isCommentManager()
+        && commentCreateIsSafe());
+      allow update: if reviewOk() && (isAuth()
+        && (commentAuthorSoftDeleteIsSafe()
+          || (isCommentManager()
             && commentManagerUpdateIsSafe())
-          || commentLikeSummaryUpdateIsSafe());
-      allow delete: if isCommentManager();
+          || commentLikeSummaryUpdateIsSafe()));
+      allow delete: if reviewOk() && (isCommentManager());
 
       match /replies/{replyId} {
         function parentCommentData() {
@@ -3891,6 +3933,23 @@ service cloud.firestore {
             && parent != null
             && parent.deleted != true
             && parent.replyLocked != true;
+        }
+        // 3c 作者自刪回覆（軟刪除）：只看 resource／request.resource，不用 get()，放在 update 第一個分支。
+        // 清空內文與作者顯示資料；只能刪一次；不檢查活動是否仍開放留言（結束後也能刪自己的）。
+        function replyAuthorSoftDeleteIsSafe() {
+          let changed = request.resource.data.diff(resource.data).affectedKeys();
+          return resource.data.authorUid == request.auth.uid
+            && resource.data.deleted != true
+            && changed.hasOnly(['deleted', 'deletedAt', 'deletedByUid', 'body',
+                                'authorName', 'authorPhoto', 'identitySnapshot', 'updatedAt'])
+            && request.resource.data.deleted == true
+            && request.resource.data.deletedAt == request.time
+            && request.resource.data.deletedByUid == request.auth.uid
+            && request.resource.data.body == ''
+            && request.resource.data.authorName == ''
+            && request.resource.data.authorPhoto == ''
+            && !('identitySnapshot' in request.resource.data)
+            && request.resource.data.updatedAt == request.time;
         }
         function replyManagerUpdateIsSafe() {
           let changed = request.resource.data.diff(resource.data).affectedKeys();
@@ -3948,16 +4007,17 @@ service cloud.firestore {
             );
         }
 
-        allow read: if canReadParentComment();
-        allow create: if isAuth()
+        allow read: if reviewOk() && (canReadParentComment());
+        allow create: if reviewOk() && (isAuth()
           && eventAcceptsCommentWrites()
           && canReadParentComment()
-          && replyCreateIsSafe();
-        allow update: if isAuth()
-          && ((isCommentManager()
+          && replyCreateIsSafe());
+        allow update: if reviewOk() && (isAuth()
+          && (replyAuthorSoftDeleteIsSafe()
+            || (isCommentManager()
               && replyManagerUpdateIsSafe())
-            || replyLikeSummaryUpdateIsSafe());
-        allow delete: if isCommentManager();
+            || replyLikeSummaryUpdateIsSafe()));
+        allow delete: if reviewOk() && (isCommentManager());
 
         match /likes/{uid} {
           function replyLikeParentCommentData() {
@@ -3999,13 +4059,13 @@ service cloud.firestore {
               && reply.deleted != true;
           }
 
-          allow read: if canReadReplyLikeParentComment();
-          allow create: if isAuth()
+          allow read: if reviewOk() && (canReadReplyLikeParentComment());
+          allow create: if reviewOk() && (isAuth()
             && canReadReplyLikeParentComment()
-            && likeCreateIsSafe();
+            && likeCreateIsSafe());
           allow update: if false;
-          allow delete: if isAuth()
-            && uid == request.auth.uid;
+          allow delete: if reviewOk() && (isAuth()
+            && uid == request.auth.uid);
         }
       }
 
@@ -4042,19 +4102,19 @@ service cloud.firestore {
             && parent.deleted != true;
         }
 
-        allow read: if canReadParentComment();
-        allow create: if isAuth()
+        allow read: if reviewOk() && (canReadParentComment());
+        allow create: if reviewOk() && (isAuth()
           && canReadParentComment()
-          && likeCreateIsSafe();
+          && likeCreateIsSafe());
         allow update: if false;
-        allow delete: if isAuth()
-          && uid == request.auth.uid;
+        allow delete: if reviewOk() && (isAuth()
+          && uid == request.auth.uid);
       }
     }
 
     // Materialized attendance summaries are server-owned and readable on authenticated profile cards.
     match /userAttendanceStats/{uid} {
-      allow read: if isAuth();
+      allow read: if (reviewOk() && (isAuth())) || (reviewerLive() && isOwner(uid));
       allow write: if false;
     }
     match /userAttendanceStatsQueue/{uid} {
@@ -4097,13 +4157,13 @@ service cloud.firestore {
     }
     // collectionGroup wildcard rules（僅 read，供 Phase 3 collectionGroup 查詢使用）
     match /{path=**}/registrations/{regId} {
-      allow read: if request.auth != null;
+      allow read: if reviewOk() && (request.auth != null);
     }
     match /{path=**}/attendanceRecords/{recId} {
-      allow read: if request.auth != null;
+      allow read: if reviewOk() && (request.auth != null);
     }
     match /{path=**}/activityRecords/{recId} {
-      allow read: if request.auth != null;
+      allow read: if reviewOk() && (request.auth != null);
     }
 
     // 會員資料讀取強化：管理員名單一次讀取私密子文件。collectionGroup 依名稱全域生效，見 users/{userId}/profilePrivate 註解。
@@ -4138,8 +4198,9 @@ service cloud.firestore {
     }
     // clubCompMembers：帳號 → 數字，只有登入者可 get（未登入者拿不到任何「帳號→數字」）。
     match /clubCompMembers/{teamId} {
-      allow get: if isAuth();
-      allow list, create, update, delete: if false;
+      allow get: if reviewOk() && (isAuth());
+      allow list: if reviewOk() && (false);
+      allow create, update, delete: if false;
     }
 
     // 首頁站內搜尋索引（home-search 計畫 §2.2）：只含公開欄位（不含 UID、名單、聯絡方式），所有人可讀；
