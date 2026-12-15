@@ -532,9 +532,10 @@ describe("W9 main.messages.audit-expire：群組訊息稽核各自到期（§3.1
     "pmGroupAudit/g3/messages/k1": { editHistory: [], pmGroupAuditExpireAt: { __ts: 42 } },
   });
 
-  test("位置表：derived 自 from-cg、deidentify 步驟排在 from-cg 前；TTL 是 messages.pmGroupAuditExpireAt", () => {
+  test("位置表：不計數（§3.1838）、處理函式借 from-cg 查詢、deidentify 步驟排在 from-cg 前；TTL 是 messages.pmGroupAuditExpireAt", () => {
     const entry = table.entries.find((e) => e.id === "main.messages.audit-expire");
-    expect(entry).toMatchObject({ action: "anonymize_author", anonScope: "record", query: { kind: "derived", from: "main.messages.from-cg" } });
+    expect(entry).toMatchObject({ action: "anonymize_author", anonScope: "record", query: { kind: "uncounted" } });
+    expect(ref.REF_LOCATIONS["main.messages.audit-expire"].source).toBe("main.messages.from-cg");
     expect(ref.canHandleRef(entry)).toBe(true);
     expect(del.canHandleDelete(entry)).toBe(false);
     const { buildExecutionLocations } = require("../../functions/account-deletion-phases");
@@ -604,5 +605,53 @@ describe("W9 main.messages.audit-expire：群組訊息稽核各自到期（§3.1
     expect(ref.pmGroupAuditMirrorRef(db.doc("pmGroups/g/messages/m"), db).path).toBe("pmGroupAudit/g/messages/m");
     expect(ref.pmGroupAuditMirrorRef(db.doc(`users/${UID}/pmThreads/t/messages/m`), db)).toBeNull();
     expect(ref.pmGroupAuditMirrorRef(db.doc("messages/m"), db)).toBeNull();
+  });
+});
+describe("W9 main.messages.audit-expire 不計入「改成匿名」筆數（§3.1838 第 3 點）", () => {
+  const { collectDeletionSnapshot } = require("../../functions/account-deletion-snapshot");
+  const { buildDeletionPlan } = require("../../functions/account-deletion-plan");
+  const full = loadLocationTable();
+  const pick = (ids) => ({ version: full.version, storageBuckets: full.storageBuckets, entries: full.entries.filter((e) => ids.includes(e.id)) });
+
+  test("位置表：query 是 uncounted，備註寫明實際動作是寫入到期日", () => {
+    const entry = full.entries.find((e) => e.id === "main.messages.audit-expire");
+    expect(entry.query).toEqual({ kind: "uncounted" });
+    expect(entry.note).toContain("實際動作是寫入到期日（借用 anonymize_author 以排進 deidentify 步驟）");
+  });
+
+  test("試算計數 0、摘要 totalsByAction／anonymousIdCount 只算 from-cg、reviewCounts 不受影響", async () => {
+    const db = createFakeFirestore({
+      "pmGroups/g1/messages/m1": { fromUid: UID },
+      "pmGroups/g1/messages/m2": { fromUid: UID },
+      "pmGroupAudit/g1/messages/m1": { editHistory: [] },
+      "pmGroupAudit/g1/messages/m2": { editHistory: [] },
+      [`users/${UID}`]: { uid: UID },
+    });
+    const table = pick(["main.messages.from-cg", "main.messages.audit-expire", "main.users.doc"]);
+    const snap = await collectDeletionSnapshot({ db, storage: null, FieldPath, uid: UID, table, projectId: "demo-test" });
+    expect(snap.counts["main.messages.from-cg"]).toBe(2);
+    expect(snap.counts["main.messages.audit-expire"]).toBe(0);
+    expect(snap.uncountedLocationIds).toContain("main.messages.audit-expire");
+    const withoutRow = await collectDeletionSnapshot({
+      db, storage: null, FieldPath, uid: UID, table: pick(["main.messages.from-cg", "main.users.doc"]), projectId: "demo-test",
+    });
+    expect(snap.reviewCounts).toEqual(withoutRow.reviewCounts);
+
+    const { toPlanTable } = require("../../functions/account-deletion-locations");
+    const res = buildDeletionPlan({
+      locationTable: toPlanTable(table),
+      snapshot: { caseId: "DR-0001-AAAA", uid: UID, activePenaltyCount: 0, counts: snap.counts },
+      seedCommitment: "a".repeat(64),
+    });
+    expect(res).toMatchObject({ ok: true });
+    expect(res.plan.summary.totalsByAction.anonymize_author).toBe(2);
+    expect(res.plan.summary.anonymousIdCount).toBe(2);
+    expect(res.plan.steps.some((s) => s.locationId === "main.messages.audit-expire")).toBe(false);
+  });
+
+  test("執行不靠計數：計數 0 仍由執行器依位置表排進 deidentify、在 from-cg 之前", () => {
+    const { buildExecutionLocations } = require("../../functions/account-deletion-phases");
+    const ids = buildExecutionLocations(full).deidentify;
+    expect(ids.indexOf("main.messages.audit-expire")).toBeLessThan(ids.indexOf("main.messages.from-cg"));
   });
 });
