@@ -5,7 +5,11 @@
 const { createStepDispatcher } = require("../../functions/account-deletion-dispatch");
 const { canHandleDelete } = require("../../functions/account-deletion-delete-handlers");
 const { canHandleRef } = require("../../functions/account-deletion-ref-handlers");
-const { canHandleScan } = require("../../functions/account-deletion-scan-handlers");
+const {
+  canHandleScan,
+  FULL_SCAN_LOCATIONS,
+  NOT_FULL_SCAN_LOCATIONS,
+} = require("../../functions/account-deletion-scan-handlers");
 const { ACTION_PHASE } = require("../../functions/account-deletion-plan");
 const { loadLocationTable } = require("../../functions/account-deletion-locations");
 
@@ -39,8 +43,8 @@ describe("account-deletion-dispatch", () => {
       expect(calls[calls.length - 1]).toEqual([expected, entry.id]);
       expect(kind).toBe(expected);
     }
-    // 尚無處理函式的位置（待後續卡），清單變動時要有意識地更新這個快照
-    expect(unclaimed.sort()).toEqual(["main.messages.reactions"]);
+    // delete_in_shared 已無缺處理函式的位置
+    expect(unclaimed.sort()).toEqual([]);
   });
 
   test("2. 三類代表位置各自分到對的處理函式", async () => {
@@ -70,5 +74,22 @@ describe("account-deletion-dispatch", () => {
     expect(() => createStepDispatcher([])).toThrow(TypeError);
     expect(() => createStepDispatcher([{ canHandle: () => true }])).toThrow(TypeError);
     expect(() => createStepDispatcher(null)).toThrow(TypeError);
+  });
+
+  test("5. 所有 scan 位置都有處理函式，且 FULL_SCAN_LOCATIONS 無 pending", () => {
+    const table = loadLocationTable();
+    const scanEntries = table.entries.filter(
+      (e) => e.db === "main" && e.query && e.query.kind === "scan"
+    );
+    const notSet = new Set(NOT_FULL_SCAN_LOCATIONS);
+
+    for (const entry of scanEntries) {
+      const ok = canHandleScan(entry) || notSet.has(entry.id);
+      expect(ok).toBe(true);
+    }
+
+    for (const def of Object.values(FULL_SCAN_LOCATIONS)) {
+      expect(def.op).not.toBe("pending");
+    }
   });
 });

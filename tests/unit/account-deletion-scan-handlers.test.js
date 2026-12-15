@@ -544,19 +544,22 @@ describe("account-deletion-scan-handlers", () => {
   });
 
   test("14. 錯誤代碼與錯誤內容不洩漏 uid", async () => {
-    const db = createFakeFirestore({});
-    const handler = makeHandler(db);
-
+    expect(
+      Object.values(scan.FULL_SCAN_LOCATIONS).every((d) => d.op !== "pending")
+    ).toBe(true);
     for (const locationId of [
       "main.messages.reactions",
       "main.tournaments.entry-members",
       "main.ops-participant-days",
       "main.ops-daily-stats",
     ]) {
-      await expect(
-        handler(baseCtx(locationId))
-      ).rejects.toMatchObject({ code: "not_implemented" });
+      expect(
+        scan.canHandleScan({ db: "main", id: locationId })
+      ).toBe(true);
     }
+
+    const db = createFakeFirestore({});
+    const handler = makeHandler(db);
 
     await expect(
       handler(baseCtx("main.likes"))
@@ -637,6 +640,40 @@ describe("account-deletion-scan-handlers", () => {
           [`socialGraph/${BOB}/meta/avatars`]: { [UID]: "u1" },
         },
       },
+      {
+        locationId: "main.messages.reactions",
+        initial: {
+          [`users/${BOB}/pmThreads/c1/messages/m1`]: {
+            reactions: { [UID]: "like" },
+          },
+        },
+      },
+      {
+        locationId: "main.ops-participant-days",
+        initial: {
+          "opsParticipantDays/2026-01-01": {
+            events: [{ docId: "e1", checkedInUids: [UID] }],
+          },
+        },
+      },
+      {
+        locationId: "main.ops-daily-stats",
+        initial: {
+          "opsDailyStats/2026-01-01": {
+            eventsBrief: [{ docId: "e1", creatorUid: UID, creator: "A" }],
+          },
+        },
+      },
+      {
+        locationId: "main.tournaments.entry-members",
+        initial: {
+          "tournaments/t1/entries/e1": {},
+          [`tournaments/t1/entries/e1/members/${UID}`]: {
+            uid: UID,
+            name: "A",
+          },
+        },
+      },
     ];
 
     for (const fixture of fixtures) {
@@ -651,6 +688,317 @@ describe("account-deletion-scan-handlers", () => {
       );
       expect(second.done).toBe(true);
       expect(second.writes).toBe(0);
+    }
+  });
+
+  test("17. messages.reactions 移除本人鍵值、不碰別處", async () => {
+    const db = createFakeFirestore({
+      [`users/${BOB}/pmThreads/c1/messages/m1`]: {
+        reactions: { [UID]: "like", [BOB]: "heart" },
+        fromUid: UID,
+      },
+      "pmGroups/g1/messages/m2": {
+        reactions: { [UID]: "ok" },
+      },
+      [`users/${UID}/pmThreads/c1/messages/m1`]: {
+        reactions: { [UID]: "like" },
+      },
+      "messages/x": {
+        reactions: { [UID]: "like" },
+      },
+      [`users/${BOB}/pmThreads/c1/messages/m3`]: {
+        reactions: { [NEAR]: "like" },
+        toUid: UID,
+      },
+    });
+
+    const handler = makeHandler(db);
+    const txSpy = jest.spyOn(db, "runTransaction");
+    const result = await handler(baseCtx("main.messages.reactions"));
+    expect(result.done).toBe(true);
+
+    const dump = db.dump();
+    expect(dump[`users/${BOB}/pmThreads/c1/messages/m1`].reactions).toEqual({
+      [BOB]: "heart",
+    });
+    expect(dump[`users/${BOB}/pmThreads/c1/messages/m1`].fromUid).toBe(UID);
+    expect(dump["pmGroups/g1/messages/m2"].reactions).toEqual({});
+    expect(dump[`users/${UID}/pmThreads/c1/messages/m1`].reactions).toEqual({
+      [UID]: "like",
+    });
+    expect(dump["messages/x"].reactions).toEqual({ [UID]: "like" });
+    expect(dump[`users/${BOB}/pmThreads/c1/messages/m3`].reactions).toEqual({
+      [NEAR]: "like",
+    });
+    expect(txSpy).toHaveBeenCalledTimes(2);
+  });
+
+  test("18. entry-members 逐 parent 搬移 uid doc 到匿名 id", async () => {
+    const db = createFakeFirestore({
+      "tournaments/t1/entries/e1": {},
+      [`tournaments/t1/entries/e1/members/${UID}`]: {
+        uid: UID,
+        name: "A",
+        note: "n",
+        jerseyNumber: "7",
+        position: "GK",
+      },
+      [`tournaments/t1/entries/e1/members/${BOB}`]: {
+        uid: BOB,
+        name: "B",
+      },
+      "teams/x/entries/e9": {},
+      [`teams/x/entries/e9/members/${UID}`]: { uid: UID, name: "A" },
+      [`pmGroups/g1/members/${UID}`]: { uid: UID, name: "A" },
+    });
+
+    const handler = makeHandler(db);
+    const result = await handler(baseCtx("main.tournaments.entry-members"));
+    expect(result.done).toBe(true);
+
+    let dump = db.dump();
+    expect(dump[`tournaments/t1/entries/e1/members/${UID}`]).toBeUndefined();
+    expect(dump[`tournaments/t1/entries/e1/members/${BOB}`]).toEqual({
+      uid: BOB,
+      name: "B",
+    });
+
+    const anonKeys = Object.keys(dump).filter(
+      (p) =>
+        p.startsWith("tournaments/t1/entries/e1/members/") &&
+        p !== `tournaments/t1/entries/e1/members/${BOB}`
+    );
+    expect(anonKeys).toHaveLength(1);
+    const anonId = anonKeys[0].split("/").pop();
+    expect(anonId).toMatch(/^anon_/);
+    const movedDoc = dump[anonKeys[0]];
+    expect(movedDoc.uid).toBe(anonId);
+    expect(movedDoc.name).toBe(DELETED_USER_DISPLAY_NAME);
+    expect(movedDoc).not.toHaveProperty("note");
+    expect(movedDoc.jerseyNumber).toBe("7");
+    expect(movedDoc.position).toBe("GK");
+    expect(dump[`teams/x/entries/e9/members/${UID}`]).toEqual({
+      uid: UID,
+      name: "A",
+    });
+    expect(dump[`pmGroups/g1/members/${UID}`]).toEqual({
+      uid: UID,
+      name: "A",
+    });
+
+    const docCountAfter = Object.keys(dump).length;
+
+    const second = await handler(
+      baseCtx("main.tournaments.entry-members", { scanCursor: null })
+    );
+    expect(second.done).toBe(true);
+    expect(second.writes).toBe(0);
+    expect(Object.keys(db.dump()).length).toBe(docCountAfter);
+
+    const dbNoSeed = createFakeFirestore({});
+    const handlerNoSeed = makeHandler(dbNoSeed);
+    await expect(
+      handlerNoSeed(
+        baseCtx("main.tournaments.entry-members", { seed: null })
+      )
+    ).rejects.toMatchObject({ code: "seed_missing" });
+  });
+
+  test("19. ops-participant-days 換掉 checkedInUids 內的本人", async () => {
+    const db = createFakeFirestore({
+      "opsParticipantDays/2026-01-01": {
+        events: [
+          { docId: "e1", checkedInUids: [BOB, UID] },
+          { docId: "e2", checkedInUids: [UID, NEAR] },
+          { docId: "e3", checkedInUids: [BOB] },
+        ],
+      },
+      "opsParticipantDays/2026-01-02": {
+        events: [{ docId: "e4", checkedInUids: [BOB] }],
+      },
+    });
+
+    const handler = makeHandler(db);
+    const result = await handler(baseCtx("main.ops-participant-days"));
+    expect(result.done).toBe(true);
+
+    let dump = db.dump();
+    const events = dump["opsParticipantDays/2026-01-01"].events;
+    expect(events).toHaveLength(3);
+    expect(events[0].checkedInUids).toHaveLength(2);
+    expect(events[1].checkedInUids).toHaveLength(2);
+    expect(events[2].checkedInUids).toEqual([BOB]);
+    const anonValue = events[0].checkedInUids[1];
+    expect(anonValue).toMatch(/^anon_/);
+    expect(events[0].checkedInUids[0]).toBe(BOB);
+    expect(events[1].checkedInUids[0]).toBe(anonValue);
+    expect(events[1].checkedInUids[1]).toBe(NEAR);
+    expect(dump["opsParticipantDays/2026-01-02"]).toEqual({
+      events: [{ docId: "e4", checkedInUids: [BOB] }],
+    });
+
+    const second = await handler(
+      baseCtx("main.ops-participant-days", { scanCursor: null })
+    );
+    expect(second.done).toBe(true);
+    expect(second.writes).toBe(0);
+    dump = db.dump();
+    expect(dump["opsParticipantDays/2026-01-01"].events[0]).toEqual({
+      docId: "e1",
+      checkedInUids: [BOB, anonValue],
+    });
+  });
+
+  test("20. ops-daily-stats 換掉 creatorUid 與 creator", async () => {
+    const db = createFakeFirestore({
+      "opsDailyStats/2026-01-01": {
+        eventsBrief: [
+          {
+            docId: "e1",
+            creatorUid: UID,
+            creator: "A",
+            title: "t",
+            confirmed: 3,
+          },
+          { docId: "e2", creatorUid: NEAR, creator: "N" },
+        ],
+      },
+    });
+
+    const handler = makeHandler(db);
+    const result = await handler(baseCtx("main.ops-daily-stats"));
+    expect(result.done).toBe(true);
+
+    let dump = db.dump();
+    const brief = dump["opsDailyStats/2026-01-01"].eventsBrief;
+    expect(brief).toHaveLength(2);
+    expect(brief[0].creatorUid).toMatch(/^anon_/);
+    expect(brief[0].creator).toBe(DELETED_USER_DISPLAY_NAME);
+    expect(brief[0].title).toBe("t");
+    expect(brief[0].confirmed).toBe(3);
+    expect(brief[1]).toEqual({ docId: "e2", creatorUid: NEAR, creator: "N" });
+
+    const second = await handler(
+      baseCtx("main.ops-daily-stats", { scanCursor: null })
+    );
+    expect(second.done).toBe(true);
+    expect(second.writes).toBe(0);
+    dump = db.dump();
+    expect(dump["opsDailyStats/2026-01-01"].eventsBrief[0].creatorUid).toBe(
+      brief[0].creatorUid
+    );
+  });
+
+  test("21. 每次回傳 reads 不超過 maxReads", async () => {
+    const fixtures = [
+      {
+        locationId: "main.teams.roster-snapshots",
+        build: () => {
+          const initial = {};
+          for (let i = 1; i <= 9; i += 1) {
+            initial[`sessions/s1/rosterSnapshots/s${i}`] = {
+              members: [UID],
+            };
+          }
+          return initial;
+        },
+      },
+      {
+        locationId: "main.shot-game-rankings",
+        build: () => {
+          const initial = {};
+          for (let i = 1; i <= 9; i += 1) {
+            initial[`shotGameRankings/m${i}`] = { period: `m${i}` };
+            initial[`shotGameRankings/m${i}/entries/${UID}`] = { score: i };
+          }
+          return initial;
+        },
+      },
+      {
+        locationId: "main.events.blocked-log",
+        build: () => {
+          const initial = {};
+          for (let i = 1; i <= 9; i += 1) {
+            initial[`events/e${i}`] = {
+              blockedUidsLog: [{ uid: UID, by: NEAR }],
+            };
+          }
+          return initial;
+        },
+      },
+      {
+        locationId: "main.tournaments.entry-members",
+        build: () => {
+          const initial = {};
+          for (let i = 1; i <= 9; i += 1) {
+            initial[`tournaments/t${i}/entries/e${i}`] = {};
+            initial[`tournaments/t${i}/entries/e${i}/members/${UID}`] = {
+              uid: UID,
+              name: "A",
+            };
+          }
+          return initial;
+        },
+      },
+      {
+        locationId: "main.teams.feed-field",
+        build: () => {
+          const initial = {};
+          for (let i = 1; i <= 9; i += 1) {
+            initial[`teams/t${i}`] = {
+              feed: [{ uid: BOB, name: "B" }],
+            };
+          }
+          return initial;
+        },
+      },
+    ];
+
+    for (const fixture of fixtures) {
+      const db = createFakeFirestore(fixture.build());
+      const handler = makeHandler(db);
+      const limits = { maxReads: 7, maxWrites: 400 };
+
+      let cursor = null;
+      let result = null;
+      let calls = 0;
+      do {
+        result = await handler(
+          baseCtx(fixture.locationId, { limits, scanCursor: cursor })
+        );
+        expect(result.reads).toBeLessThanOrEqual(7);
+        cursor = result.scanCursor;
+        calls += 1;
+      } while (!result.done && calls < 100);
+
+      expect(result.done).toBe(true);
+
+      const dump = db.dump();
+      if (fixture.locationId === "main.teams.roster-snapshots") {
+        for (let i = 1; i <= 9; i += 1) {
+          expect(dump[`sessions/s1/rosterSnapshots/s${i}`]).toBeUndefined();
+        }
+      } else if (fixture.locationId === "main.shot-game-rankings") {
+        for (let i = 1; i <= 9; i += 1) {
+          expect(
+            dump[`shotGameRankings/m${i}/entries/${UID}`]
+          ).toBeUndefined();
+        }
+      } else if (fixture.locationId === "main.events.blocked-log") {
+        for (let i = 1; i <= 9; i += 1) {
+          expect(dump[`events/e${i}`].blockedUidsLog).toEqual([]);
+        }
+      } else if (fixture.locationId === "main.tournaments.entry-members") {
+        for (let i = 1; i <= 9; i += 1) {
+          expect(
+            dump[`tournaments/t${i}/entries/e${i}/members/${UID}`]
+          ).toBeUndefined();
+        }
+      } else if (fixture.locationId === "main.teams.feed-field") {
+        for (let i = 1; i <= 9; i += 1) {
+          expect(dump[`teams/t${i}`]).toBeDefined();
+        }
+      }
     }
   });
 });

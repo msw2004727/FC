@@ -2,6 +2,7 @@
 
 /**
  * 刪除帳號執行器：只能全掃位置的處理函式（W7-6）。
+ * W7-6b 補完 4 個位置與讀數上限。
  *
  * 本檔不 require 任何 firebase 套件；db、FieldPath、FieldValue、now、hashFn 全部由 deps 注入。
  * 契約：
@@ -18,6 +19,13 @@ const { recordAnonIndex } = require("./account-deletion-ref-handlers");
 
 const SCAN_PAGE_SIZE = 300;
 const SCAN_PAGE_RESERVE_MS = 15 * 1000;
+const SCAN_READS_PER_DOC = Object.freeze({
+  transform: 2,
+  delete_doc_if_contains_uid: 2,
+  delete_child_uid_doc: 3,
+  move_child_uid_doc_to_anon: 3,
+  manual_if_contains: 1,
+});
 
 function deepFreeze(value) {
   if (value && typeof value === "object") {
@@ -105,16 +113,33 @@ const FULL_SCAN_LOCATIONS = deepFreeze({
     op: "noop",
   },
   "main.messages.reactions": {
-    op: "pending",
+    mode: "group",
+    collection: "messages",
+    paths: [
+      ["users", "!uid", "pmThreads", "*", "messages", "*"],
+      ["pmGroups", "*", "messages", "*"],
+    ],
+    op: "transform",
+    transform: "messageReactions",
   },
   "main.tournaments.entry-members": {
-    op: "pending",
+    mode: "group_parents",
+    collection: "entries",
+    path: ["tournaments", "*", "entries", "*"],
+    child: "members",
+    op: "move_child_uid_doc_to_anon",
   },
   "main.ops-participant-days": {
-    op: "pending",
+    mode: "collection",
+    collection: "opsParticipantDays",
+    op: "transform",
+    transform: "opsParticipantDay",
   },
   "main.ops-daily-stats": {
-    op: "pending",
+    mode: "collection",
+    collection: "opsDailyStats",
+    op: "transform",
+    transform: "opsDailyBrief",
   },
 });
 
@@ -278,6 +303,69 @@ function transformPeerAvatars(data, env) {
   return { patch: { [env.uid]: env.DELETE } };
 }
 
+function transformMessageReactions(data, env) {
+  if (!isPlainObject(data) || !isPlainObject(data.reactions)) {
+    return { skip: true };
+  }
+  const uid = env.uid;
+  if (!Object.prototype.hasOwnProperty.call(data.reactions, uid)) {
+    return { skip: true };
+  }
+  const nextReactions = {};
+  for (const key of Object.keys(data.reactions)) {
+    if (key === uid) continue;
+    nextReactions[key] = data.reactions[key];
+  }
+  return { patch: { reactions: nextReactions } };
+}
+
+function transformOpsParticipantDay(data, env) {
+  if (!isPlainObject(data) || !Array.isArray(data.events)) {
+    return { skip: true };
+  }
+  const uid = env.uid;
+  let changed = false;
+  let anonValue = null;
+  const nextEvents = data.events.map((item) => {
+    if (!isPlainObject(item) || !Array.isArray(item.checkedInUids)) return item;
+    let itemChanged = false;
+    const nextUids = item.checkedInUids.map((candidate) => {
+      if (candidate === uid) {
+        if (anonValue === null) anonValue = env.anonRecord();
+        itemChanged = true;
+        return anonValue;
+      }
+      return candidate;
+    });
+    if (!itemChanged) return item;
+    changed = true;
+    return { ...item, checkedInUids: nextUids };
+  });
+  if (!changed) return { skip: true };
+  return { patch: { events: nextEvents } };
+}
+
+function transformOpsDailyBrief(data, env) {
+  if (!isPlainObject(data) || !Array.isArray(data.eventsBrief)) {
+    return { skip: true };
+  }
+  const uid = env.uid;
+  let changed = false;
+  let anonValue = null;
+  const nextBrief = data.eventsBrief.map((item) => {
+    if (!isPlainObject(item) || item.creatorUid !== uid) return item;
+    if (anonValue === null) anonValue = env.anonRecord();
+    const nextItem = { ...item, creatorUid: anonValue };
+    if (Object.prototype.hasOwnProperty.call(item, "creator")) {
+      nextItem.creator = env.P;
+    }
+    changed = true;
+    return nextItem;
+  });
+  if (!changed) return { skip: true };
+  return { patch: { eventsBrief: nextBrief } };
+}
+
 const SCAN_TRANSFORMS = Object.freeze({
   blockedLog: transformBlockedLog,
   feedReactions: transformFeedReactions,
@@ -285,6 +373,9 @@ const SCAN_TRANSFORMS = Object.freeze({
   entriesRoster: transformEntriesRoster,
   socialGraphPeer: transformSocialGraphPeer,
   peerAvatars: transformPeerAvatars,
+  messageReactions: transformMessageReactions,
+  opsParticipantDay: transformOpsParticipantDay,
+  opsDailyBrief: transformOpsDailyBrief,
 });
 
 function canHandleScan(entry) {
@@ -388,6 +479,16 @@ function matchesPath(fullPath, pattern, uid) {
   return true;
 }
 
+function pathMatchesDef(fullPath, def, uid) {
+  if (Array.isArray(def.paths) && def.paths.length > 0) {
+    return def.paths.some((pattern) => matchesPath(fullPath, pattern, uid));
+  }
+  if (def.path) {
+    return matchesPath(fullPath, def.path, uid);
+  }
+  return true;
+}
+
 function createScanLocationHandler(deps) {
   if (!deps || typeof deps !== "object") {
     throw new TypeError("createScanLocationHandler: missing deps");
@@ -432,7 +533,7 @@ function createScanLocationHandler(deps) {
       }
 
       if (
-        def.op === "transform" &&
+        (def.op === "transform" || def.op === "move_child_uid_doc_to_anon") &&
         (typeof ctx.seed !== "string" || ctx.seed.length < 32)
       ) {
         throw makeScanError("seed_missing");
@@ -447,7 +548,6 @@ function createScanLocationHandler(deps) {
         typeof limits.maxWrites === "number"
           ? limits.maxWrites
           : 400;
-      const pageSize = Math.max(1, Math.min(SCAN_PAGE_SIZE, maxReads));
       const deadlineMs =
         typeof ctx.deadlineMs === "number" ? ctx.deadlineMs : Infinity;
 
@@ -465,18 +565,26 @@ function createScanLocationHandler(deps) {
       }
 
       function cursorForDoc(doc) {
-        if (def.mode === "group") return doc.ref.path;
+        if (def.mode === "group" || def.mode === "group_parents") {
+          return doc.ref.path;
+        }
         return doc.id;
       }
 
       while (true) {
+        const factor = SCAN_READS_PER_DOC[def.op];
         if (
           now() + SCAN_PAGE_RESERVE_MS >= deadlineMs ||
-          reads + pageSize > maxReads ||
+          maxReads - reads < factor ||
           writes >= maxWrites
         ) {
           return partialResult(after);
         }
+
+        const pageSize = Math.max(
+          1,
+          Math.min(SCAN_PAGE_SIZE, Math.floor((maxReads - reads) / factor))
+        );
 
         let query;
         if (def.mode === "group") {
@@ -494,6 +602,13 @@ function createScanLocationHandler(deps) {
         } else if (def.mode === "parents") {
           query = db
             .collection(def.collection)
+            .orderBy(FieldPath.documentId())
+            .select();
+          if (after !== null) query = query.startAfter(after);
+          query = query.limit(pageSize);
+        } else if (def.mode === "group_parents") {
+          query = db
+            .collectionGroup(def.collection)
             .orderBy(FieldPath.documentId())
             .select();
           if (after !== null) query = query.startAfter(after);
@@ -573,7 +688,7 @@ function createScanLocationHandler(deps) {
           }
 
           for (const doc of docs) {
-            if (def.path && !matchesPath(doc.ref.path, def.path, uid)) {
+            if (!pathMatchesDef(doc.ref.path, def, uid)) {
               lastProcessed = cursorForDoc(doc);
               continue;
             }
@@ -588,12 +703,36 @@ function createScanLocationHandler(deps) {
               continue;
             }
 
+            const docPath = doc.ref.path;
+            const dryEnv = {
+              uid,
+              P: DELETED_USER_DISPLAY_NAME,
+              DELETE: DELETE_SENTINEL,
+              anonRecord: () =>
+                deriveAnonymousId({
+                  seed: ctx.seed,
+                  locationId,
+                  index: recordAnonIndex(ctx.seed, docPath, hashFn),
+                  hashFn,
+                }),
+            };
+            const dryRun = transform(data, dryEnv);
+            if (
+              !dryRun ||
+              dryRun.skip === true ||
+              !dryRun.patch ||
+              typeof dryRun.patch !== "object" ||
+              Object.keys(dryRun.patch).length === 0
+            ) {
+              lastProcessed = cursorForDoc(doc);
+              continue;
+            }
+
             if (writes >= maxWrites) {
               return partialResult(lastProcessed);
             }
 
             let didWrite = false;
-            const docPath = doc.ref.path;
 
             await db.runTransaction(async (tx) => {
               const freshSnap = await tx.get(doc.ref);
@@ -601,7 +740,7 @@ function createScanLocationHandler(deps) {
               if (!freshSnap || freshSnap.exists !== true) return;
 
               const freshData = freshSnap.data() || {};
-              const env = {
+              const txEnv = {
                 uid,
                 P: DELETED_USER_DISPLAY_NAME,
                 DELETE: DELETE_SENTINEL,
@@ -614,7 +753,7 @@ function createScanLocationHandler(deps) {
                   }),
               };
 
-              const result = transform(freshData, env);
+              const result = transform(freshData, txEnv);
               if (
                 !result ||
                 result.skip === true ||
@@ -640,6 +779,71 @@ function createScanLocationHandler(deps) {
 
             if (didWrite) writes += 1;
             lastProcessed = cursorForDoc(doc);
+          }
+        } else if (def.op === "move_child_uid_doc_to_anon") {
+          const matchedParents = [];
+          const childRefs = [];
+          for (const parentDoc of docs) {
+            if (!pathMatchesDef(parentDoc.ref.path, def, uid)) continue;
+            matchedParents.push(parentDoc);
+            childRefs.push(
+              db.doc(`${parentDoc.ref.path}/${def.child}/${uid}`)
+            );
+          }
+
+          let childSnaps = [];
+          if (childRefs.length > 0) {
+            childSnaps = await db.getAll(...childRefs);
+            reads += childRefs.length;
+          }
+
+          const childSnapByParent = new Map();
+          for (let i = 0; i < matchedParents.length; i += 1) {
+            childSnapByParent.set(matchedParents[i].ref.path, childSnaps[i]);
+          }
+
+          for (const parentDoc of docs) {
+            const childSnap = childSnapByParent.get(parentDoc.ref.path);
+            if (childSnap && childSnap.exists === true) {
+              if (writes + 2 > maxWrites) {
+                return partialResult(lastProcessed);
+              }
+
+              const oldChildPath = childSnap.ref.path;
+              let didMove = false;
+
+              await db.runTransaction(async (tx) => {
+                const freshChild = await tx.get(childSnap.ref);
+                reads += 1;
+                if (!freshChild || freshChild.exists !== true) return;
+
+                const oldData = freshChild.data() || {};
+                const anon = deriveAnonymousId({
+                  seed: ctx.seed,
+                  locationId,
+                  index: recordAnonIndex(ctx.seed, oldChildPath, hashFn),
+                  hashFn,
+                });
+
+                const newContent = { ...oldData };
+                delete newContent.note;
+                newContent.uid = anon;
+                if (Object.prototype.hasOwnProperty.call(oldData, "name")) {
+                  newContent.name = DELETED_USER_DISPLAY_NAME;
+                }
+
+                const newRef = db.doc(
+                  `${parentDoc.ref.path}/${def.child}/${anon}`
+                );
+                tx.set(newRef, newContent);
+                tx.delete(childSnap.ref);
+                didMove = true;
+              });
+
+              if (didMove) writes += 2;
+            }
+
+            lastProcessed = parentDoc.ref.path;
           }
         } else if (def.op === "manual_if_contains") {
           for (const doc of docs) {
@@ -668,6 +872,7 @@ function createScanLocationHandler(deps) {
 module.exports = {
   SCAN_PAGE_SIZE,
   SCAN_PAGE_RESERVE_MS,
+  SCAN_READS_PER_DOC,
   FULL_SCAN_LOCATIONS,
   NOT_FULL_SCAN_LOCATIONS,
   SCAN_TRANSFORMS,
