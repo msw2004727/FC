@@ -354,11 +354,15 @@ describe("accountDeletionAdmin list action", () => {
     for (let i = 0; i < LIST_LIMIT + 1; i++) {
       data["accountDeletionRequests/U_TC_cap" + i] = baseRecord({ caseId: makeCaseId(i) });
     }
-    const { db, handler } = makeHarness({ data });
+    const { db, logger, handler } = makeHarness({ data });
     const { result, error } = await call(handler, { auth: { uid: "U_TEST_owner001" }, data: { action: "list" } });
     expect(error).toBeNull();
     expect(result.items).toHaveLength(LIST_LIMIT);
     expect(result.truncated).toBe(true);
+    const truncWarns = logger.records.filter((r) => r.level === "warn" && r.message === "[accountDeletionAdmin] list truncated");
+    expect(truncWarns).toHaveLength(1);
+    expect(JSON.stringify(truncWarns)).not.toContain("U_TC_cap");
+    expect(JSON.stringify(truncWarns)).not.toContain("U_TEST_owner001");
     const queryCall = db.calls.find((c) => c.type === "query_get" && c.collection === "accountDeletionRequests");
     expect(queryCall.limit).toBe(LIST_LIMIT + 1);
   });
@@ -368,11 +372,12 @@ describe("accountDeletionAdmin list action", () => {
     for (let i = 0; i < LIST_LIMIT; i++) {
       data["accountDeletionRequests/U_TC_cap" + i] = baseRecord({ caseId: makeCaseId(i) });
     }
-    const { handler } = makeHarness({ data });
+    const { logger, handler } = makeHarness({ data });
     const { result, error } = await call(handler, { auth: { uid: "U_TEST_owner001" }, data: { action: "list" } });
     expect(error).toBeNull();
     expect(result.items).toHaveLength(LIST_LIMIT);
     expect(result.truncated).toBe(false);
+    expect(logger.records.filter((r) => r.message === "[accountDeletionAdmin] list truncated")).toHaveLength(0);
   });
 
   test("依 deadlineAt 排序，不合法排最後", async () => {

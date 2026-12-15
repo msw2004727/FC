@@ -948,6 +948,9 @@ function createAccountDeletionAdminHandler(deps = {}) {
       caller: mods.maskUid(request.auth.uid),
       count: rows.length,
     });
+    if (truncated) {
+      log.warn("[accountDeletionAdmin] list truncated", { limit: LIST_LIMIT });
+    }
 
     return { action: "list", enabled, truncated, limit: LIST_LIMIT, items: rows };
   }
