@@ -252,6 +252,88 @@ test("W7-5c 順序：對方私訊本體標 peerDeleted 的步驟嚴格早於刪�
   assert.throws(() => buildExecutionLocations(missing), /location order constraint violated/);
 });
 
+describe("來源依賴先後建表檢查（§3.1818 第 1 項、§3.1822）", () => {
+  const { LOCATION_SEQUENCE_CONSTRAINTS } = require("../../functions/account-deletion-phases");
+  const { ACTION_PHASE } = require("../../functions/account-deletion-plan");
+  const table = loadLocationTable();
+  const actionOfStep = (step) => {
+    const entry = table.entries.find((e) => ACTION_PHASE[e.action] === step && !(e.db === "cp"));
+    assert.ok(entry, step);
+    return entry.action;
+  };
+  const withAction = (id, action) => ({
+    ...table,
+    entries: table.entries.map((e) => (e.id === id ? { ...e, action } : e)),
+  });
+  const renamed = (id) => ({
+    ...table,
+    entries: table.entries.map((e) => (e.id === id ? { ...e, id: id + "-renamed" } : e)),
+  });
+  const executionOrder = () => {
+    const byStep = buildExecutionLocations(table);
+    const order = [];
+    const done = new Set();
+    for (let next = pickNext(byStep, done); next; next = pickNext(byStep, done)) {
+      order.push(next.locationId);
+      done.add(next.locationId);
+      assert.ok(order.length < 10000);
+    }
+    return order;
+  };
+
+  test("已知五條依賴都在表上，且真位置表的執行順序 before 都早於 after", () => {
+    assert.deepEqual(
+      LOCATION_SEQUENCE_CONSTRAINTS.map((r) => [r.before, [...r.after]]),
+      [
+        ["main.inbox.others-follow-notice", ["main.social-graph.own"]],
+        ["main.friend-requests.incoming", ["main.social-graph.own"]],
+        ["main.events.team-reservation-summaries", ["main.events.team-reservations"]],
+        ["main.comments.recent-likers", ["main.likes"]],
+        ["main.users.pm-thread-messages", ["main.users.pm-threads"]],
+      ]
+    );
+    assert.ok(Object.isFrozen(LOCATION_SEQUENCE_CONSTRAINTS));
+    for (const rule of LOCATION_SEQUENCE_CONSTRAINTS) assert.ok(Object.isFrozen(rule) && Object.isFrozen(rule.after));
+    const order = executionOrder();
+    for (const rule of LOCATION_SEQUENCE_CONSTRAINTS) {
+      for (const afterId of rule.after) {
+        assert.ok(order.indexOf(rule.before) >= 0 && order.indexOf(rule.before) < order.indexOf(afterId), `${rule.before} < ${afterId}`);
+      }
+    }
+  });
+
+  // 每條各一案：把 before 移到 after 之後（換成較晚步驟的處理方式），建表即丟錯
+  const moveCases = [
+    ["追蹤通知 → 本人 socialGraph", "main.inbox.others-follow-notice", "delete_user_doc"],
+    ["收到的好友邀請 → 本人 socialGraph", "main.friend-requests.incoming", "delete_user_doc"],
+    ["保留名額摘要 → team-reservations", "main.events.team-reservation-summaries", "delete_user_doc"],
+    ["recentLikers → 刪讚", "main.comments.recent-likers", "delete_user_doc"],
+    ["私訊訊息 → 會話文件", "main.users.pm-thread-messages", "delete_user_doc"],
+  ];
+  for (const [label, beforeId, laterStep] of moveCases) {
+    test(`順序錯就丟錯：${label}`, () => {
+      assert.doesNotThrow(() => buildExecutionLocations(table));
+      assert.throws(() => buildExecutionLocations(withAction(beforeId, actionOfStep(laterStep))), /location sequence constraint violated/);
+    });
+  }
+
+  test("同步驟內：after 移到較早步驟（排到 before 前）也丟錯", () => {
+    assert.throws(() => buildExecutionLocations(withAction("main.events.team-reservations", actionOfStep("cancel_future"))), /location sequence constraint violated/);
+    assert.throws(() => buildExecutionLocations(withAction("main.likes", actionOfStep("deidentify"))), /location sequence constraint violated/);
+    assert.throws(() => buildExecutionLocations(withAction("main.users.pm-threads", actionOfStep("delete_in_shared"))), /location sequence constraint violated/);
+  });
+
+  test("位置改名（before 或 after 任一列不見）建表即丟錯；整條都不在表上的小型表照常", () => {
+    for (const rule of LOCATION_SEQUENCE_CONSTRAINTS) {
+      assert.throws(() => buildExecutionLocations(renamed(rule.before)), /location sequence constraint violated/, rule.before);
+      for (const afterId of rule.after) {
+        assert.throws(() => buildExecutionLocations(renamed(afterId)), /location sequence constraint violated/, afterId);
+      }
+    }
+    assert.doesNotThrow(() => buildExecutionLocations({ entries: [{ id: "x.a", db: "main", action: actionOfStep("delete_uid_keyed") }] }));
+  });
+});
+
 test("pickNext：依序挑選、跳過完成、全部完成回 null、新增較前位置仍會挑到", () => {
   function makePickTable(ids) {
     return {

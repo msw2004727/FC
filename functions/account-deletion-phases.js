@@ -36,6 +36,21 @@ const LOCATION_ORDER_CONSTRAINTS = Object.freeze([
   }),
 ]);
 
+// 來源依賴的先後（§3.1818 第 1 項、§3.1822）：after 的位置以 before 位置的資料找對象，before 必須在執行順序上排在 after 前
+// （同步驟內依 id 排序在前，或所在步驟較早）。原本同步驟內只靠字母排序碰巧成立；這裡建表即檢查，排錯就丟錯。
+// 表上只要出現其中任一列，同一條的每一列都必須存在（位置改名、漏列也丟錯）；整條都不在表上（小型測試表）才略過。
+const LOCATION_SEQUENCE_CONSTRAINTS = Object.freeze([
+  // 追蹤通知、收到的好友邀請都從本人 socialGraph 文件推導對象；本人文件先刪就找不到要清的對方資料
+  Object.freeze({ before: "main.inbox.others-follow-notice", after: Object.freeze(["main.social-graph.own"]) }),
+  Object.freeze({ before: "main.friend-requests.incoming", after: Object.freeze(["main.social-graph.own"]) }),
+  // 保留名額摘要以 team-reservations 的查詢找上層活動；team-reservations 先匿名化就查不到
+  Object.freeze({ before: "main.events.team-reservation-summaries", after: Object.freeze(["main.events.team-reservations"]) }),
+  // recentLikers 以本人讚文件找上層留言；讚文件先刪就查不到
+  Object.freeze({ before: "main.comments.recent-likers", after: Object.freeze(["main.likes"]) }),
+  // 私訊訊息從本人會話清單列出；會話文件先刪，訊息列不到會留成孤兒
+  Object.freeze({ before: "main.users.pm-thread-messages", after: Object.freeze(["main.users.pm-threads"]) }),
+]);
+
 const PHASE_LIMITS = Object.freeze({
   maxReadsPerLocationRound: 300, // §3.1788 第 4 點
   maxWritesPerLocationRound: 400, // 設計書 2.1「每批 ≤ 400 寫入」
@@ -82,11 +97,27 @@ function buildExecutionLocations(table) {
 
   const result = {};
   const stepIndexOf = new Map();
+  const orderOf = new Map();
   EXEC_STEPS.forEach((step, index) => {
     const ids = buckets[step].slice().sort();
     result[step] = Object.freeze(ids);
-    for (const id of ids) stepIndexOf.set(id, index);
+    for (const id of ids) {
+      stepIndexOf.set(id, index);
+      orderOf.set(id, orderOf.size);
+    }
   });
+  for (const rule of LOCATION_SEQUENCE_CONSTRAINTS) {
+    const ids = [rule.before, ...rule.after];
+    if (!ids.some((id) => orderOf.has(id))) continue;
+    if (!ids.every((id) => orderOf.has(id))) {
+      throw new TypeError("buildExecutionLocations: location sequence constraint violated");
+    }
+    for (const afterId of rule.after) {
+      if (orderOf.get(rule.before) >= orderOf.get(afterId)) {
+        throw new TypeError("buildExecutionLocations: location sequence constraint violated");
+      }
+    }
+  }
   for (const rule of LOCATION_ORDER_CONSTRAINTS) {
     for (const afterId of rule.after) {
       if (!stepIndexOf.has(afterId)) continue;
@@ -297,6 +328,7 @@ module.exports = {
   NON_LOCATION_STEPS,
   FINALIZE_ONLY_LOCATIONS,
   LOCATION_ORDER_CONSTRAINTS,
+  LOCATION_SEQUENCE_CONSTRAINTS,
   PHASE_LIMITS,
   buildExecutionLocations,
   pickNext,
