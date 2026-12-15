@@ -402,7 +402,7 @@ describe("檔案格式與純模組", () => {
 
   test("W7-5 補列（§3.1792 漏列 14 處＋私訊每日額度 perPeer）：位置與處理方式釘住", () => {
     const table = loadLocationTable();
-    expect(table.version).toBe("3a-loc-v3-20261215");
+    expect(table.version).toBe("3a-loc-v4-20261215");
     const get = (id) => table.entries.find((item) => item.id === id);
     const expected = [
       ["main.comments.recent-likers", "remove_reference", { kind: "derived", from: "main.likes" }],

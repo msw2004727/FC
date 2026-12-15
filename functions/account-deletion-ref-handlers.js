@@ -25,12 +25,88 @@ const {
 const REF_PAGE_SIZE = 100;
 const REF_PAGE_RESERVE_MS = 15 * 1000;
 const P = DELETED_USER_DISPLAY_NAME;
+const PM_GROUP_FREED_COLORS_MAX = 38;
 
 // 刪欄位哨兵；本卡 transform 目前不需要用到，保留介面供未來擴充。
 const DELETE_SENTINEL = Object.freeze({ __refDeleteSentinel: true });
 
 function hasOwn(obj, key) {
   return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function extractOwnGraphPeers(data, uid) {
+  if (!data || typeof data !== "object") return [];
+  const keys = new Set();
+  for (const field of ["entries", "fNoteDay"]) {
+    const obj = data[field];
+    if (isPlainObject(obj)) {
+      for (const key of Object.keys(obj)) {
+        keys.add(key);
+      }
+    }
+  }
+  const valid = /^[A-Za-z0-9_-]{1,128}$/;
+  return Array.from(keys)
+    .filter((key) => key !== uid && valid.test(key))
+    .sort();
+}
+
+function idPrefixUpperBound(prefix) {
+  if (typeof prefix !== "string" || prefix.length === 0) return prefix;
+  const lastCode = prefix.charCodeAt(prefix.length - 1);
+  return prefix.slice(0, -1) + String.fromCharCode(lastCode + 1);
+}
+
+function isOthersPeerThreadPath(path, uid) {
+  const segments = typeof path === "string" ? path.split("/") : [];
+  return (
+    segments.length === 4 &&
+    segments[0] === "users" &&
+    segments[2] === "pmThreads" &&
+    segments[1] !== uid
+  );
+}
+
+function isMessageFromPath(path, uid) {
+  const segments = typeof path === "string" ? path.split("/") : [];
+  if (
+    segments.length === 6 &&
+    segments[0] === "users" &&
+    segments[2] === "pmThreads" &&
+    segments[4] === "messages" &&
+    segments[1] !== uid
+  ) {
+    return true;
+  }
+  return (
+    segments.length === 4 &&
+    segments[0] === "pmGroups" &&
+    segments[2] === "messages"
+  );
+}
+
+function isOthersInboxPath(path, uid) {
+  const segments = typeof path === "string" ? path.split("/") : [];
+  return (
+    segments.length === 4 &&
+    segments[0] === "users" &&
+    segments[2] === "inbox" &&
+    segments[1] !== uid
+  );
+}
+
+function isPmGroupMemberPath(path, uid) {
+  const segments = typeof path === "string" ? path.split("/") : [];
+  return (
+    segments.length === 4 &&
+    segments[0] === "pmGroups" &&
+    segments[2] === "members" &&
+    segments[3] !== uid
+  );
 }
 
 function makeError(code) {
@@ -294,6 +370,267 @@ function transformRecentLikers(data, env) {
   return { patch: { recentLikers: arr } };
 }
 
+function transformPmThreadPeer(data, env) {
+  const d = data || {};
+  const patch = {};
+  if (d.peerName !== env.P) patch.peerName = env.P;
+  if (d.peerAvatar !== "") patch.peerAvatar = "";
+  if (d.peerDeleted !== true) patch.peerDeleted = true;
+  return Object.keys(patch).length > 0 ? { patch } : { skip: true };
+}
+
+function transformMessageFrom(data, env, path) {
+  const d = data || {};
+  if (d.fromUid !== env.uid) return { skip: true };
+  const segments = typeof path === "string" ? path.split("/") : [];
+  const isPrivate =
+    segments.length === 6 &&
+    segments[0] === "users" &&
+    segments[2] === "pmThreads" &&
+    segments[4] === "messages";
+  const isGroup =
+    segments.length === 4 &&
+    segments[0] === "pmGroups" &&
+    segments[2] === "messages";
+  if (!isPrivate && !isGroup) return { skip: true };
+
+  const patch = {};
+  if (isPrivate) {
+    if (hasOwn(d, "senderName") && d.senderName !== env.P) {
+      patch.senderName = env.P;
+    }
+    if (hasOwn(d, "senderAvatar") && d.senderAvatar !== "") {
+      patch.senderAvatar = "";
+    }
+  } else {
+    patch.fromUid = env.anonRecord();
+    if (hasOwn(d, "senderName") && d.senderName !== env.P) {
+      patch.senderName = env.P;
+    }
+    if (hasOwn(d, "senderAvatar") && d.senderAvatar !== "") {
+      patch.senderAvatar = "";
+    }
+  }
+  return Object.keys(patch).length > 0 ? { patch } : { skip: true };
+}
+
+function transformMessageTo(data, env) {
+  const d = data || {};
+  if (d.toUid !== env.uid) return { skip: true };
+  const patch = {};
+  if (hasOwn(d, "recipientName") && d.recipientName !== env.P) {
+    patch.recipientName = env.P;
+  }
+  if (hasOwn(d, "recipientAvatar") && d.recipientAvatar !== "") {
+    patch.recipientAvatar = "";
+  }
+  return Object.keys(patch).length > 0 ? { patch } : { skip: true };
+}
+
+function transformRateLimitPeer(data, env) {
+  const d = data || {};
+  const perPeer = d.perPeer;
+  if (!isPlainObject(perPeer) || !hasOwn(perPeer, env.uid)) {
+    return { skip: true };
+  }
+  const next = {};
+  for (const key of Object.keys(perPeer)) {
+    if (key !== env.uid) next[key] = perPeer[key];
+  }
+  return { patch: { perPeer: next } };
+}
+
+function transformInboxFrom(data, env) {
+  const d = data || {};
+  if (d.fromUid !== env.uid) return { skip: true };
+
+  let anon = null;
+  const getAnon = () => {
+    if (anon === null) anon = env.anonRecord();
+    return anon;
+  };
+
+  const patch = { fromUid: getAnon() };
+  if (hasOwn(d, "senderName") && d.senderName !== env.P) {
+    patch.senderName = env.P;
+  }
+
+  if (isPlainObject(d.meta)) {
+    const meta = d.meta;
+    let metaChanged = false;
+    const nextMeta = { ...meta };
+    if (meta.fromUid === env.uid) {
+      nextMeta.fromUid = getAnon();
+      metaChanged = true;
+    }
+    if (
+      typeof meta.requestId === "string" &&
+      meta.requestId.split("__").includes(env.uid)
+    ) {
+      nextMeta.requestId = getAnon();
+      metaChanged = true;
+    }
+    if (metaChanged) {
+      patch.meta = nextMeta;
+    }
+  }
+
+  return { patch };
+}
+
+function transformInboxApplicant(data, env) {
+  const d = data || {};
+  if (!isPlainObject(d.meta) || d.meta.applicantUid !== env.uid) {
+    return { skip: true };
+  }
+  const nextMeta = { ...d.meta, applicantUid: env.anonRecord() };
+  if (hasOwn(d.meta, "applicantName")) {
+    nextMeta.applicantName = env.P;
+  }
+  const patch = { meta: nextMeta };
+  if (d.actionStatus === "pending") {
+    patch.actionStatus = "expired";
+  }
+  return { patch };
+}
+
+function transformFollowNotice(data, env) {
+  const d = data || {};
+  const meta = d.meta;
+  if (!isPlainObject(meta) || !Array.isArray(meta.followers)) {
+    return { skip: true };
+  }
+  const followers = meta.followers;
+  const filtered = followers.filter(
+    (item) => !(item && typeof item === "object" && item.uid === env.uid)
+  );
+  if (filtered.length === followers.length) return { skip: true };
+  const removed = followers.length - filtered.length;
+  const base =
+    typeof meta.count === "number" ? meta.count : followers.length;
+  const count = Math.max(0, base - removed);
+  return {
+    patch: {
+      meta: { ...meta, followers: filtered, count },
+    },
+  };
+}
+
+function transformPmGroupMember(data, env) {
+  const d = data || {};
+  if (!Array.isArray(d.memberUids) || !d.memberUids.includes(env.uid)) {
+    return { skip: true };
+  }
+  if (d.ownerUid === env.uid) {
+    return { manual: "pm_group_owner_pending" };
+  }
+  const filtered = d.memberUids.filter((x) => x !== env.uid);
+  if (filtered.length === 0) {
+    return { manual: "pm_group_last_member" };
+  }
+
+  const patch = {
+    memberUids: filtered,
+    memberCount: filtered.length,
+  };
+
+  if (isPlainObject(d.memberColors) && hasOwn(d.memberColors, env.uid)) {
+    const nextColors = {};
+    for (const key of Object.keys(d.memberColors)) {
+      if (key !== env.uid) nextColors[key] = d.memberColors[key];
+    }
+    patch.memberColors = nextColors;
+
+    const color = d.memberColors[env.uid];
+    if (Number.isInteger(color)) {
+      let freed = Array.isArray(d.freedColors) ? d.freedColors.slice() : [];
+      freed.push(color);
+      if (freed.length > PM_GROUP_FREED_COLORS_MAX) {
+        freed = freed.slice(-PM_GROUP_FREED_COLORS_MAX);
+      }
+      patch.freedColors = freed;
+    }
+  }
+
+  return { patch };
+}
+
+function transformPmGroupLastFrom(data, env) {
+  const d = data || {};
+  if (d.lastMessageFromUid !== env.uid) return { skip: true };
+  const patch = { lastMessageFromUid: env.anonRecord() };
+  if (
+    hasOwn(d, "lastMessageFromName") &&
+    d.lastMessageFromName !== env.P
+  ) {
+    patch.lastMessageFromName = env.P;
+  }
+  return { patch };
+}
+
+function transformMemberAddedBy(data, env) {
+  const d = data || {};
+  if (d.addedByUid !== env.uid) return { skip: true };
+  return { patch: { addedByUid: env.anonRecord() } };
+}
+
+function transformLegacyReadHidden(data, env) {
+  const d = data || {};
+  const patch = {};
+  let changed = false;
+
+  if (Array.isArray(d.readBy)) {
+    const next = d.readBy.filter((x) => x !== env.uid);
+    if (next.length !== d.readBy.length) {
+      patch.readBy = next;
+      changed = true;
+    }
+  }
+
+  if (Array.isArray(d.hiddenBy)) {
+    const next = d.hiddenBy.filter((x) => x !== env.uid);
+    if (next.length !== d.hiddenBy.length) {
+      patch.hiddenBy = next;
+      changed = true;
+    }
+  }
+
+  return changed ? { patch } : { skip: true };
+}
+
+function transformAdminProcessing(data, env) {
+  const d = data || {};
+  if (d.processingBy !== env.uid) return { skip: true };
+  return { patch: { processingBy: env.anonRecord() } };
+}
+
+function childrenMessagesToPeer(sourceKeyInfo, uid) {
+  return {
+    collectionRef: sourceKeyInfo.ref.collection("messages"),
+    where: [{ field: "toUid", op: "==", value: uid }],
+    idPrefix: null,
+  };
+}
+
+function childrenRateLimitPeer(sourceKeyInfo) {
+  return {
+    collectionRef: sourceKeyInfo.ref.parent.parent.collection("pmMeta"),
+    where: [],
+    idPrefix: "rateLimit_",
+  };
+}
+
+function childrenFollowNotice(sourceKeyInfo, uid, db) {
+  return {
+    collectionRef: db
+      .collection("users")
+      .doc(sourceKeyInfo.peerUid)
+      .collection("inbox"),
+    where: [],
+    idPrefix: "flw_",
+  };
+}
+
 // ============================================================
 // REF_LOCATIONS：清單寫死，不得由位置表動態產生
 // source: "self" 代表用 ctx.entry.query；字串代表用 table 對應位置 id 的 query
@@ -367,6 +704,88 @@ const REF_LOCATIONS = Object.freeze({
     clears: false,
     transform: transformRecentLikers,
   }),
+  "main.pm-threads.others-peer": Object.freeze({
+    source: "self",
+    target: "self",
+    clears: false,
+    pathFilter: isOthersPeerThreadPath,
+    transform: transformPmThreadPeer,
+  }),
+  "main.messages.from-cg": Object.freeze({
+    source: "self",
+    target: "self",
+    clears: false,
+    pathFilter: isMessageFromPath,
+    transform: transformMessageFrom,
+  }),
+  "main.messages.to-peer": Object.freeze({
+    source: "main.pm-threads.others-peer",
+    target: "children",
+    clears: false,
+    pathFilter: isOthersPeerThreadPath,
+    children: childrenMessagesToPeer,
+    transform: transformMessageTo,
+  }),
+  "main.pm-meta.rate-limit-peer": Object.freeze({
+    source: "main.pm-threads.others-peer",
+    target: "children",
+    clears: false,
+    pathFilter: isOthersPeerThreadPath,
+    children: childrenRateLimitPeer,
+    transform: transformRateLimitPeer,
+  }),
+  "main.inbox.others-from": Object.freeze({
+    source: "self",
+    target: "self",
+    clears: false,
+    pathFilter: isOthersInboxPath,
+    transform: transformInboxFrom,
+  }),
+  "main.inbox.others-applicant": Object.freeze({
+    source: "self",
+    target: "self",
+    clears: false,
+    pathFilter: isOthersInboxPath,
+    transform: transformInboxApplicant,
+  }),
+  "main.inbox.others-follow-notice": Object.freeze({
+    source: "own-graph-peers",
+    target: "children",
+    clears: false,
+    children: childrenFollowNotice,
+    transform: transformFollowNotice,
+  }),
+  "main.pm-groups.member": Object.freeze({
+    source: "self",
+    target: "self",
+    clears: true,
+    transform: transformPmGroupMember,
+  }),
+  "main.pm-groups.last-from": Object.freeze({
+    source: "self",
+    target: "self",
+    clears: true,
+    transform: transformPmGroupLastFrom,
+  }),
+  "main.pm-groups.member-added-by": Object.freeze({
+    source: "self",
+    target: "self",
+    clears: false,
+    pathFilter: isPmGroupMemberPath,
+    transform: transformMemberAddedBy,
+  }),
+  "main.legacy-messages.read-hidden": Object.freeze({
+    source: "self",
+    target: "self",
+    clears: true,
+    transform: transformLegacyReadHidden,
+  }),
+  "main.admin-messages.processing": Object.freeze({
+    source: "self",
+    target: "self",
+    clears: true,
+    transform: transformAdminProcessing,
+  }),
 });
 
 function canHandleRef(entry) {
@@ -430,23 +849,56 @@ function buildSourceQuery(db, FieldPath, spec) {
 }
 
 function normalizeCursor(raw) {
+  const reset = {
+    v: 1,
+    q: 0,
+    after: null,
+    waited: false,
+    child: null,
+  };
   if (
-    raw &&
-    typeof raw === "object" &&
-    raw.v === 1 &&
-    Number.isSafeInteger(raw.q) &&
-    raw.q >= 0 &&
-    (raw.after === null || typeof raw.after === "string") &&
-    typeof raw.waited === "boolean"
+    !raw ||
+    typeof raw !== "object" ||
+    raw.v !== 1 ||
+    !Number.isSafeInteger(raw.q) ||
+    raw.q < 0 ||
+    !(raw.after === null || typeof raw.after === "string") ||
+    typeof raw.waited !== "boolean"
   ) {
+    return reset;
+  }
+
+  let child = null;
+  if (raw.child !== undefined && raw.child !== null) {
+    if (typeof raw.child !== "string") return reset;
+    child = raw.child;
+  }
+
+  return {
+    v: 1,
+    q: raw.q,
+    after: raw.after,
+    waited: raw.waited,
+    child,
+  };
+}
+
+function formatCursor(config, cursor) {
+  if (config && config.target === "children") {
     return {
       v: 1,
-      q: raw.q,
-      after: raw.after,
-      waited: raw.waited,
+      q: cursor.q,
+      after: cursor.after,
+      waited: cursor.waited,
+      child: cursor.child === undefined ? null : cursor.child,
     };
   }
-  return { v: 1, q: 0, after: null, waited: false };
+  return {
+    v: 1,
+    q: cursor.q,
+    after: cursor.after,
+    waited: cursor.waited,
+  };
 }
 
 // ============================================================
@@ -491,19 +943,40 @@ function createRefLocationHandler(deps) {
     const seed = ctx.seed;
     const locationId = ctx.locationId;
 
-    let sourceQuery = null;
-    if (config.source === "self") {
-      sourceQuery = ctx.entry ? ctx.entry.query : undefined;
-    } else {
-      const srcEntry = entriesById.get(config.source);
-      sourceQuery = srcEntry ? srcEntry.query : undefined;
-    }
-    const querySpecs = resolveQuerySpecs(sourceQuery, uid);
-    const totalQueries = querySpecs.length;
-
     let cursor = normalizeCursor(ctx.scanCursor);
-    if (cursor.q >= totalQueries) {
-      cursor = { v: 1, q: 0, after: null, waited: false };
+    let querySpecs = [];
+    let totalQueries = 0;
+
+    if (config.source === "own-graph-peers") {
+      totalQueries = 1;
+      if (cursor.q >= totalQueries) {
+        cursor = {
+          v: 1,
+          q: 0,
+          after: null,
+          waited: false,
+          child: null,
+        };
+      }
+    } else {
+      let sourceQuery = null;
+      if (config.source === "self") {
+        sourceQuery = ctx.entry ? ctx.entry.query : undefined;
+      } else {
+        const srcEntry = entriesById.get(config.source);
+        sourceQuery = srcEntry ? srcEntry.query : undefined;
+      }
+      querySpecs = resolveQuerySpecs(sourceQuery, uid);
+      totalQueries = querySpecs.length;
+      if (cursor.q >= totalQueries) {
+        cursor = {
+          v: 1,
+          q: 0,
+          after: null,
+          waited: false,
+          child: null,
+        };
+      }
     }
 
     const limits = ctx.limits || {};
@@ -520,12 +993,329 @@ function createRefLocationHandler(deps) {
       return now() + REF_PAGE_RESERVE_MS >= deadlineMs;
     }
 
+    if (config.target === "children") {
+      let allPeers = null;
+
+      while (true) {
+        if (
+          config.source !== "own-graph-peers" &&
+          cursor.q >= querySpecs.length
+        ) {
+          if (cursor.waited === true) {
+            return { done: false, reads, writes, scanCursor: null };
+          }
+          return { done: true, reads, writes };
+        }
+
+        if (overDeadline()) {
+          return {
+            done: false,
+            reads,
+            writes,
+            scanCursor: formatCursor(config, cursor),
+          };
+        }
+        if (maxReads - reads < 1) {
+          return {
+            done: false,
+            reads,
+            writes,
+            scanCursor: formatCursor(config, cursor),
+          };
+        }
+        if (writes >= maxWrites) {
+          return {
+            done: false,
+            reads,
+            writes,
+            scanCursor: formatCursor(config, cursor),
+          };
+        }
+
+        let sourceItems = [];
+        let pageSize = 0;
+        let sourcePageFull = false;
+
+        if (config.source === "own-graph-peers") {
+          if (allPeers === null) {
+            const graphSnap = await db
+              .collection("socialGraph")
+              .doc(uid)
+              .get();
+            reads += 1;
+            allPeers = extractOwnGraphPeers(
+              graphSnap && graphSnap.exists ? graphSnap.data() : null,
+              uid
+            );
+          }
+
+          const remainingReads = maxReads - reads;
+          if (remainingReads < 1) {
+            return {
+              done: false,
+              reads,
+              writes,
+              scanCursor: formatCursor(config, cursor),
+            };
+          }
+          pageSize = Math.min(REF_PAGE_SIZE, remainingReads);
+          const filteredPeers =
+            cursor.after === null
+              ? allPeers
+              : allPeers.filter((peer) => peer > cursor.after);
+          const slice = filteredPeers.slice(0, pageSize);
+          sourceItems = slice.map((peer) => ({
+            key: peer,
+            path: null,
+            ref: null,
+            peerUid: peer,
+            sourceKeyInfo: { ref: null, path: null, peerUid: peer },
+          }));
+          sourcePageFull = filteredPeers.length > slice.length;
+          if (sourceItems.length === 0) {
+            if (cursor.waited === true) {
+              return { done: false, reads, writes, scanCursor: null };
+            }
+            return { done: true, reads, writes };
+          }
+        } else {
+          const spec = querySpecs[cursor.q];
+          const remainingReads = maxReads - reads;
+          pageSize = Math.min(REF_PAGE_SIZE, remainingReads);
+          let q = buildSourceQuery(db, FieldPath, spec);
+          if (cursor.after !== null) {
+            q = q.startAfter(cursor.after);
+          }
+          q = q.limit(pageSize);
+          const snap = await q.get();
+          const docs = snap && Array.isArray(snap.docs) ? snap.docs : [];
+          reads += Math.max(1, docs.length);
+          sourceItems = docs.map((doc) => {
+            const docPath = doc && doc.ref ? doc.ref.path : null;
+            const key = spec.group ? docPath : doc.ref.id;
+            return {
+              key,
+              path: docPath,
+              ref: doc.ref,
+              peerUid: null,
+              sourceKeyInfo: {
+                ref: doc.ref,
+                path: docPath,
+                peerUid: null,
+              },
+            };
+          });
+          sourcePageFull = pageSize > 0 && docs.length === pageSize;
+        }
+
+        for (const item of sourceItems) {
+          if (config.pathFilter && config.source !== "own-graph-peers") {
+            if (!config.pathFilter(item.path, uid)) {
+              cursor = { ...cursor, after: item.key, child: null };
+              continue;
+            }
+          }
+
+          const sourceKeyInfo = item.sourceKeyInfo;
+          const childSpec = config.children(
+            sourceKeyInfo,
+            uid,
+            db,
+            FieldPath
+          );
+          let childCursor =
+            cursor.child === undefined ? null : cursor.child;
+          let childDone = false;
+
+          while (!childDone) {
+            if (overDeadline()) {
+              cursor = { ...cursor, child: childCursor };
+              return {
+                done: false,
+                reads,
+                writes,
+                scanCursor: formatCursor(config, cursor),
+              };
+            }
+            if (maxReads - reads < 1) {
+              cursor = { ...cursor, child: childCursor };
+              return {
+                done: false,
+                reads,
+                writes,
+                scanCursor: formatCursor(config, cursor),
+              };
+            }
+            if (writes >= maxWrites) {
+              cursor = { ...cursor, child: childCursor };
+              return {
+                done: false,
+                reads,
+                writes,
+                scanCursor: formatCursor(config, cursor),
+              };
+            }
+
+            const remainingReads = maxReads - reads;
+            const childPageSize = Math.min(REF_PAGE_SIZE, remainingReads);
+            let cq = childSpec.collectionRef;
+            const whereList = Array.isArray(childSpec.where)
+              ? childSpec.where
+              : [];
+            for (const w of whereList) {
+              cq = cq.where(w.field, w.op, w.value);
+            }
+            if (
+              childSpec.idPrefix !== null &&
+              childSpec.idPrefix !== undefined
+            ) {
+              cq = cq.where(
+                FieldPath.documentId(),
+                ">=",
+                childSpec.idPrefix
+              );
+              cq = cq.where(
+                FieldPath.documentId(),
+                "<",
+                idPrefixUpperBound(childSpec.idPrefix)
+              );
+            }
+            cq = cq.orderBy(FieldPath.documentId());
+            if (childCursor !== null) {
+              cq = cq.startAfter(childCursor);
+            }
+            cq = cq.limit(childPageSize);
+            const childSnap = await cq.get();
+            const childDocs =
+              childSnap && Array.isArray(childSnap.docs)
+                ? childSnap.docs
+                : [];
+            reads += Math.max(1, childDocs.length);
+
+            for (const childDoc of childDocs) {
+              const targetRef = childDoc.ref;
+              const targetPath = targetRef.path;
+              const txResult = await db.runTransaction(async (tx) => {
+                const snapInTx = await tx.get(targetRef);
+                reads += 1;
+                if (!snapInTx || snapInTx.exists !== true) {
+                  return { outcome: "skip-missing" };
+                }
+                const data = snapInTx.data() || {};
+                const targetId = targetRef.id;
+                const env = {
+                  uid,
+                  P,
+                  anonRecord: () => {
+                    return deriveAnonymousId({
+                      seed,
+                      locationId,
+                      index: recordAnonIndex(seed, targetPath, hashFn),
+                      hashFn,
+                    });
+                  },
+                  anonEvent: () => {
+                    const eid =
+                      typeof data.id === "string" && data.id.trim() !== ""
+                        ? data.id.trim()
+                        : targetId;
+                    return deriveEventScopedAnonymousId({
+                      seed,
+                      eventId: eid,
+                      hashFn,
+                    });
+                  },
+                  nowMs: now(),
+                  DELETE: DELETE_SENTINEL,
+                };
+                const t = config.transform(data, env, targetPath);
+                if (t && t.patch) {
+                  const writePatch = {};
+                  for (const key of Object.keys(t.patch)) {
+                    writePatch[key] =
+                      t.patch[key] === DELETE_SENTINEL
+                        ? FieldValue.delete()
+                        : t.patch[key];
+                  }
+                  tx.update(targetRef, writePatch);
+                  return { outcome: "patched" };
+                }
+                if (t && t.skip) return { outcome: "skip" };
+                if (t && t.wait) return { outcome: "wait" };
+                if (t && t.manual) {
+                  return { outcome: "manual", code: t.manual };
+                }
+                return { outcome: "skip" };
+              });
+
+              if (txResult.outcome === "patched") {
+                writes += 1;
+                cursor = { ...cursor, child: targetRef.id };
+              } else if (txResult.outcome === "manual") {
+                throw makeError(txResult.code);
+              } else if (txResult.outcome === "wait") {
+                cursor = {
+                  ...cursor,
+                  child: targetRef.id,
+                  waited: true,
+                };
+              } else {
+                cursor = { ...cursor, child: targetRef.id };
+              }
+
+              childCursor = targetRef.id;
+              if (writes >= maxWrites) {
+                cursor = { ...cursor, child: childCursor };
+                return {
+                  done: false,
+                  reads,
+                  writes,
+                  scanCursor: formatCursor(config, cursor),
+                };
+              }
+            }
+
+            if (childDocs.length < childPageSize) {
+              childDone = true;
+              cursor = { ...cursor, after: item.key, child: null };
+            }
+          }
+        }
+
+        if (config.source === "own-graph-peers") {
+          if (!sourcePageFull) {
+            if (cursor.waited === true) {
+              return { done: false, reads, writes, scanCursor: null };
+            }
+            return { done: true, reads, writes };
+          }
+        } else if (!sourcePageFull) {
+          cursor = {
+            ...cursor,
+            q: cursor.q + 1,
+            after: null,
+            child: null,
+          };
+        }
+      }
+    }
+
     while (cursor.q < totalQueries) {
       if (overDeadline()) {
-        return { done: false, reads, writes, scanCursor: cursor };
+        return {
+          done: false,
+          reads,
+          writes,
+          scanCursor: formatCursor(config, cursor),
+        };
       }
       if (maxReads - reads < 1) {
-        return { done: false, reads, writes, scanCursor: cursor };
+        return {
+          done: false,
+          reads,
+          writes,
+          scanCursor: formatCursor(config, cursor),
+        };
       }
       if (writes >= maxWrites) {
         return { done: false, reads, writes, scanCursor: cursor };
@@ -558,6 +1348,19 @@ function createRefLocationHandler(deps) {
           const p1 = doc.ref.parent;
           const p2 = p1 && p1.parent;
           if (p2) targetRef = p2;
+        }
+
+        if (
+          config.pathFilter &&
+          (!targetRef || !config.pathFilter(targetRef.path, uid))
+        ) {
+          cursor = {
+            v: 1,
+            q: cursor.q,
+            after: cursorKey,
+            waited: cursor.waited,
+          };
+          continue;
         }
 
         let txResult = { outcome: "skip-missing" };
@@ -596,7 +1399,7 @@ function createRefLocationHandler(deps) {
               nowMs: now(),
               DELETE: DELETE_SENTINEL,
             };
-            const t = config.transform(data, env);
+            const t = config.transform(data, env, targetPath);
             if (t && t.patch) {
               const writePatch = {};
               for (const key of Object.keys(t.patch)) {
@@ -650,7 +1453,12 @@ function createRefLocationHandler(deps) {
         }
 
         if (writes >= maxWrites) {
-          return { done: false, reads, writes, scanCursor: cursor };
+          return {
+            done: false,
+            reads,
+            writes,
+            scanCursor: formatCursor(config, cursor),
+          };
         }
       }
 
@@ -701,6 +1509,7 @@ function createRefLocationHandler(deps) {
 module.exports = {
   REF_PAGE_SIZE,
   REF_PAGE_RESERVE_MS,
+  PM_GROUP_FREED_COLORS_MAX,
   REF_LOCATIONS,
   canHandleRef,
   recordAnonIndex,
@@ -713,5 +1522,17 @@ module.exports = {
   transformEventDelegates,
   transformEventBlocked,
   transformRecentLikers,
+  transformPmThreadPeer,
+  transformMessageFrom,
+  transformMessageTo,
+  transformRateLimitPeer,
+  transformInboxFrom,
+  transformInboxApplicant,
+  transformFollowNotice,
+  transformPmGroupMember,
+  transformPmGroupLastFrom,
+  transformMemberAddedBy,
+  transformLegacyReadHidden,
+  transformAdminProcessing,
   createRefLocationHandler,
 };

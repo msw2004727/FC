@@ -26,6 +26,16 @@ const FINALIZE_ONLY_LOCATIONS = Object.freeze([
   "main.user-attendance-stats-queue",
 ]);
 
+// 位置先後約束（W7-5c，PM 指示）：對方私訊本體先標 peerDeleted、改匿名，之後才刪被刪者自己那一側的私訊副本與子集合。
+// 私訊 Callable 只在標了 peerDeleted 之後才不寫被刪者路徑；若先刪後標，中間對方按已讀、撤回或表情會把資料寫回被刪者那側。
+// 只要表上出現 after 任一列，before 就必須存在、且所在步驟嚴格早於 after 所在步驟，否則建表即丟錯（不靠同步驟內的字母排序）。
+const LOCATION_ORDER_CONSTRAINTS = Object.freeze([
+  Object.freeze({
+    before: "main.pm-threads.others-peer",
+    after: Object.freeze(["main.users.pm-threads", "main.users.pm-thread-messages", "main.users.pm-meta"]),
+  }),
+]);
+
 const PHASE_LIMITS = Object.freeze({
   maxReadsPerLocationRound: 300, // §3.1788 第 4 點
   maxWritesPerLocationRound: 400, // 設計書 2.1「每批 ≤ 400 寫入」
@@ -71,9 +81,19 @@ function buildExecutionLocations(table) {
   }
 
   const result = {};
-  for (const step of EXEC_STEPS) {
+  const stepIndexOf = new Map();
+  EXEC_STEPS.forEach((step, index) => {
     const ids = buckets[step].slice().sort();
     result[step] = Object.freeze(ids);
+    for (const id of ids) stepIndexOf.set(id, index);
+  });
+  for (const rule of LOCATION_ORDER_CONSTRAINTS) {
+    for (const afterId of rule.after) {
+      if (!stepIndexOf.has(afterId)) continue;
+      if (!stepIndexOf.has(rule.before) || stepIndexOf.get(rule.before) >= stepIndexOf.get(afterId)) {
+        throw new TypeError("buildExecutionLocations: location order constraint violated");
+      }
+    }
   }
   return Object.freeze(result);
 }
@@ -265,6 +285,7 @@ module.exports = {
   EXEC_STEPS,
   NON_LOCATION_STEPS,
   FINALIZE_ONLY_LOCATIONS,
+  LOCATION_ORDER_CONSTRAINTS,
   PHASE_LIMITS,
   buildExecutionLocations,
   pickNext,

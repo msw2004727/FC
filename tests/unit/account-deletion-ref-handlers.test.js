@@ -99,7 +99,8 @@ describe("account-deletion-ref-handlers", () => {
       "main.events.blocked",
       "main.comments.recent-likers",
     ].sort();
-    const actual = Object.keys(REF_LOCATIONS).sort();
+    // W7-5c 起 REF_LOCATIONS 會再加位置（各自的測試檔逐字釘住），本檔只釘 5b 這 11 個
+    const actual = Object.keys(REF_LOCATIONS).filter((id) => expected.includes(id)).sort();
     expect(actual).toEqual(expected);
     expect(Object.isFrozen(REF_LOCATIONS)).toBe(true);
     for (const key of actual) {

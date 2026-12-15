@@ -1,5 +1,5 @@
 {
-  "version": "3a-loc-v3-20261215",
+  "version": "3a-loc-v4-20261215",
   "schemaVersion": 1,
   "notes": [
     "刪除帳號資料位置表單一出處（3a 接線 W1）。每一列對應 buildDeletionPlan 的一個位置；rules 為對應的 Rules match（相對路徑，去掉根），Rules 外的伺服器集合為空陣列。",
@@ -540,7 +540,7 @@
         ]
       },
       "anonScope": "event",
-      "note": "D2 操作者戳記；§3.1792 Q9(a)：與 W6 同用每人每場匿名值，由 W6 去識別同一次寫完"
+      "note": "D2 操作者戳記；§3.1792 Q9(a)：與 W6 同用每人每場匿名值，由 W6 去識別同一次寫完；§3.1796：由 W6 接線卡驅動（W7 的 ref 處理函式不處理本列）"
     },
     {
       "id": "main.activity-records",
@@ -1245,7 +1245,7 @@
         "from": "main.pm-threads.others-peer"
       },
       "anonScope": "record",
-      "note": "§3.1792 補列：fromUid 查不到本人當收件者的訊息；先找到對方的會話再逐筆改：toUid 換匿名值、recipientName 換「已刪除的使用者」、recipientAvatar 清空；body 不改（Q5）"
+      "note": "§3.1792 補列：fromUid 查不到本人當收件者的訊息；先找到對方的會話再逐筆改：recipientName 換「已刪除的使用者」、recipientAvatar 清空；body 不改（Q5）；toUid 比照 §3.1795「fromUid／peerUid 不動」暫不動（W7-5c 起，待顧問確認）"
     },
     {
       "id": "main.messages.reactions",

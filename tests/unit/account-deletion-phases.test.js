@@ -7,6 +7,7 @@ const {
   EXEC_STEPS,
   NON_LOCATION_STEPS,
   FINALIZE_ONLY_LOCATIONS,
+  LOCATION_ORDER_CONSTRAINTS,
   PHASE_LIMITS,
   buildExecutionLocations,
   pickNext,
@@ -213,6 +214,42 @@ test("W7-4：統計文件與佇列文件不在任何執行步驟（留給收尾�
     assert.equal(all.includes(id), false, id);
   }
   assert.ok(Object.isFrozen(FINALIZE_ONLY_LOCATIONS));
+});
+
+test("W7-5c 順序：對方私訊本體標 peerDeleted 的步驟嚴格早於刪被刪者自己那側私訊副本與子集合", () => {
+  const table = loadLocationTable();
+  const byStep = buildExecutionLocations(table);
+  const stepOf = (id) => EXEC_STEPS.findIndex((step) => byStep[step].includes(id));
+  assert.deepEqual(LOCATION_ORDER_CONSTRAINTS.map((r) => r.before), ["main.pm-threads.others-peer"]);
+  assert.deepEqual([...LOCATION_ORDER_CONSTRAINTS[0].after].sort(),
+    ["main.users.pm-meta", "main.users.pm-thread-messages", "main.users.pm-threads"]);
+  assert.ok(Object.isFrozen(LOCATION_ORDER_CONSTRAINTS) && Object.isFrozen(LOCATION_ORDER_CONSTRAINTS[0]));
+  const before = stepOf("main.pm-threads.others-peer");
+  assert.ok(before >= 0);
+  for (const id of LOCATION_ORDER_CONSTRAINTS[0].after) {
+    assert.ok(stepOf(id) > before, id);
+  }
+
+  // 依 pickNext 實際走一遍：任何一個 after 位置被挑到之前，others-peer 一定已完成
+  const done = new Set();
+  let guard = 0;
+  for (let next = pickNext(byStep, done); next; next = pickNext(byStep, done)) {
+    if (LOCATION_ORDER_CONSTRAINTS[0].after.includes(next.locationId)) {
+      assert.ok(done.has("main.pm-threads.others-peer"), next.locationId);
+    }
+    done.add(next.locationId);
+    guard += 1;
+    assert.ok(guard < 10000);
+  }
+
+  // 表被改成先刪後標（或漏掉 before）→ 建表即丟錯
+  const swapped = {
+    ...table,
+    entries: table.entries.map((e) => (e.id === "main.pm-threads.others-peer" ? { ...e, action: "delete_user_doc" } : e)),
+  };
+  assert.throws(() => buildExecutionLocations(swapped), /location order constraint violated/);
+  const missing = { ...table, entries: table.entries.filter((e) => e.id !== "main.pm-threads.others-peer") };
+  assert.throws(() => buildExecutionLocations(missing), /location order constraint violated/);
 });
 
 test("pickNext：依序挑選、跳過完成、全部完成回 null、新增較前位置仍會挑到", () => {
