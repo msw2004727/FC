@@ -25,7 +25,7 @@ function buildCompletionNoticeText(caseId) {
   return [
     "刪除帳號已完成",
     `案號 ${caseId}`,
-    "進行中賽事的資料會在賽事結束後自動清除，不再另外通知。",
+    "進行中賽事的資料會在賽事結束後自動處理，不再另外通知。",
   ].join("\n");
 }
 

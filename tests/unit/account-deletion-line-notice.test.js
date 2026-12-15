@@ -157,7 +157,7 @@ describe("account-deletion-line-notice", () => {
       text: [
         "刪除帳號已完成",
         `案號 ${CASE_ID}`,
-        "進行中賽事的資料會在賽事結束後自動清除，不再另外通知。",
+        "進行中賽事的資料會在賽事結束後自動處理，不再另外通知。",
       ].join("\n"),
     });
     const sentText = pushText.mock.calls[0][0].text;
