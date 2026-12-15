@@ -421,3 +421,96 @@ test("duty 主辦移交：讀數不夠時不改資料、不寫 inbox", async () 
   expect(results[results.length - 1].done).toBe(true);
   expect((await readDoc(db, "events/ev1")).status).toBe("cancelled");
 });
+
+test("duty 主辦移交：頁資料有委託人、交易內已清空改走取消且讀數不夠 → 零寫入、游標不動，下一輪完成", async () => {
+  const NOW = 0;
+  const db = createFakeFirestore();
+
+  await seed(db, "events/ev1", {
+    title: "Host Event",
+    status: "upcoming",
+    creatorUid: UID,
+    delegateUids: [BOB],
+    createdAt: NOW,
+  });
+  await seed(db, `users/${BOB}`, { displayName: "Bob" });
+  for (let i = 0; i < 3; i += 1) {
+    await seed(db, `events/ev1/registrations/r${i}`, {
+      status: "confirmed",
+      userId: `U_TEST_other${i}`,
+    });
+  }
+
+  // 模擬頁資料與交易內資料不一致：第一次開交易前，委託人被清空
+  let mutated = false;
+  const racingDb = new Proxy(db, {
+    get(target, prop) {
+      if (prop === "runTransaction") {
+        return async function runTransactionAfterRace(fn) {
+          if (!mutated) {
+            mutated = true;
+            await target.doc("events/ev1").update({ delegateUids: [] });
+          }
+          return target.runTransaction(fn);
+        };
+      }
+      const value = target[prop];
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+
+  const cancelRegistrationsForEvent = jest.fn();
+  const writeAudit = jest.fn().mockResolvedValue(undefined);
+  const handler = createDutyHandler({
+    db: racingDb,
+    FieldPath,
+    FieldValue,
+    now: () => NOW,
+    cpDb: {},
+    cancelRegistrationsForEvent,
+    writeAudit,
+    formatTime: (ms) => `T:${ms}`,
+  });
+
+  function ctx(scanCursor, maxReads) {
+    return {
+      uid: UID,
+      caseId: "case_0001",
+      seed: "seed_0001",
+      step: "cancel_future",
+      locationId: "main.events.host-active",
+      entry: { id: "main.events.host-active", db: "main" },
+      scanCursor,
+      limits: { maxReads, maxWrites: 400 },
+      deadlineMs: Infinity,
+    };
+  }
+
+  const low = await handler(ctx(null, 20));
+
+  expect(mutated).toBe(true);
+  expect(low.done).toBe(false);
+  expect(low.writes).toBe(0);
+  expect(low.reads).toBeLessThanOrEqual(20);
+  expect(low.scanCursor == null).toBe(true);
+  // 交易內只多讀活動文件 1 份（頁 1 讀＋交易 1 讀）
+  expect(low.reads).toBe(2);
+  const afterLow = db.dump();
+  expect(afterLow["events/ev1"].status).toBe("upcoming");
+  expect(afterLow["events/ev1"].creatorUid).toBe(UID);
+  expect(afterLow["events/ev1"].delegateUids).toEqual([]);
+  expect(Object.keys(afterLow).some((path) => /\/inbox(\/|$)/.test(path))).toBe(false);
+  expect(writeAudit).not.toHaveBeenCalled();
+  expect(cancelRegistrationsForEvent).not.toHaveBeenCalled();
+
+  const next = await handler(ctx(low.scanCursor, 300));
+  expect(next.done).toBe(true);
+  expect(next.reads).toBeLessThanOrEqual(300);
+  const dump = db.dump();
+  expect(dump["events/ev1"].status).toBe("cancelled");
+  for (let i = 0; i < 3; i += 1) {
+    expect(dump[`users/U_TEST_other${i}/inbox/acctdel_case_0001_evc_ev1`]).toBeDefined();
+  }
+  expect(dump[`users/${BOB}/inbox/acctdel_case_0001_host_ev1`]).toBeUndefined();
+  expect(writeAudit).toHaveBeenCalledTimes(1);
+});
