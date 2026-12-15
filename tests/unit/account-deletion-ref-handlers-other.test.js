@@ -315,3 +315,34 @@ describe("account-deletion-ref-handlers-other", () => {
     });
   });
 });
+
+// 第 ⑥ 批審查（測試缺口）：參照類位置的來源在別的位置被改或被刪，先後只靠步驟對應或同步驟內字母排序。以真位置表＋pickNext 釘住。
+test("位置先後（真位置表）：來源依賴的位置先跑", () => {
+  const { buildExecutionLocations, pickNext } = require("../../functions/account-deletion-phases");
+  const byStep = buildExecutionLocations(loadLocationTable());
+  const order = [];
+  const done = new Set();
+  for (let next = pickNext(byStep, done); next; next = pickNext(byStep, done)) {
+    order.push(next.locationId);
+    done.add(next.locationId);
+    expect(order.length).toBeLessThan(10000);
+  }
+  const at = (id) => {
+    const index = order.indexOf(id);
+    expect(index).toBeGreaterThanOrEqual(0);
+    return index;
+  };
+  // 追蹤通知與收到的好友邀請都從本人 socialGraph 文件推導對象；本人文件先刪就找不到要清的對方資料
+  expect(REF_LOCATIONS["main.inbox.others-follow-notice"].source).toBe("own-graph-peers");
+  expect(at("main.inbox.others-follow-notice")).toBeLessThan(at("main.social-graph.own"));
+  expect(at("main.friend-requests.incoming")).toBeLessThan(at("main.social-graph.own"));
+  // 保留名額摘要以 team-reservations 的查詢（updatedByUid＝本人）找上層活動；team-reservations 先匿名化就查不到（同步驟，靠字母排序）
+  expect(REF_LOCATIONS["main.events.team-reservation-summaries"].source).toBe("main.events.team-reservations");
+  expect(at("main.events.team-reservation-summaries")).toBeLessThan(at("main.events.team-reservations"));
+  // recentLikers 以本人讚文件找上層留言；讚文件先刪就查不到（同步驟，靠字母排序；刪讚同交易也會移除，殘留掃描再補）
+  expect(REF_LOCATIONS["main.comments.recent-likers"].source).toBe("main.likes");
+  expect(at("main.comments.recent-likers")).toBeLessThan(at("main.likes"));
+  // 對方私訊副本的訊息與每日額度以 others-peer 的查詢為來源，該位置只改顯示欄位、不動 peerUid
+  expect(REF_LOCATIONS["main.messages.to-peer"].source).toBe("main.pm-threads.others-peer");
+  expect(REF_LOCATIONS["main.pm-meta.rate-limit-peer"].source).toBe("main.pm-threads.others-peer");
+});
