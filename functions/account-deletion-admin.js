@@ -1340,6 +1340,8 @@ function createAccountDeletionAdminHandler(deps = {}) {
       writeLimit: WRITE_LIMIT,
       writeLimitExceeded,
       summary: plan.summary,
+      // 站長確認畫面四個計數（§3.1818 第 2 項、§3.1821）：只有數字；不進摘要雜湊
+      reviewCounts: snapshot.reviewCounts,
       scanLocationIds: snapshot.scanLocationIds,
       uncountedLocationIds: snapshot.uncountedLocationIds,
       delegatedLocationIds: snapshot.delegatedLocationIds,

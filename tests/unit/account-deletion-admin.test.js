@@ -564,6 +564,9 @@ describe("站長後台 Callable：dryRun", () => {
     expect(r.result.summaryHash).toBe(r.result.planDigest);
     expect(r.result.planDigest).toMatch(/^[0-9a-f]{64}$/);
     expect(r.result.notIssuedReason).toBeNull();
+    // 站長確認四個計數只在回應、不寫進申請文件（下方 added 只有五個摘要欄位）
+    expect(Object.keys(r.result.reviewCounts).sort()).toEqual(["blockedByCount", "eventBlacklistCount", "openReportCount", "restricted"]);
+    expect(typeof r.result.reviewCounts.restricted).toBe("boolean");
 
     const after = h.db.store.get(reqPath);
     expect(after.summaryHash).toBe(r.result.planDigest);

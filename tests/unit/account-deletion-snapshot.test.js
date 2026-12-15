@@ -419,6 +419,44 @@ describe("帳號刪除試算（snapshot）", () => {
     expect(result.activePenaltyCount).toBe(2);
   });
 
+  test("站長確認四個計數：是否停權、被幾人封鎖、未結檢舉、活動黑名單（只有數字，§3.1818 第 2 項、§3.1821）", async () => {
+    const OTHER = "U_other_person";
+    const db = createFakeFirestore({
+      ["users/" + UID]: { isRestricted: true },
+      "events/e1": { blockedUid: UID },
+      "blockEdges/b1": { blockerUid: "U_a", blockedUid: UID },
+      "blockEdges/b2": { blockerUid: "U_b", blockedUid: UID },
+      "blockEdges/b3": { blockerUid: "U_c", blockedUid: UID },
+      "blockEdges/b4": { blockerUid: UID, blockedUid: OTHER },
+      "reportTargets/t1": { reportedUid: UID, status: "open" },
+      "reportTargets/t2": { reportedUid: UID, status: "open" },
+      "reportTargets/t3": { reportedUid: UID, status: "resolved" },
+      "reportTargets/t4": { reportedUid: OTHER, status: "open" },
+    });
+    const entries = [
+      entry("main.events.blocked", { kind: "query", collection: "events", group: false, where: [{ field: "blockedUid", op: "==", value: "{uid}" }] }),
+      entry("main.block-edges.blocked", { kind: "query", collection: "blockEdges", group: false, where: [{ field: "blockedUid", op: "==", value: "{uid}" }] }),
+      entry("main.report-targets.reported", { kind: "query", collection: "reportTargets", group: false, where: [{ field: "reportedUid", op: "==", value: "{uid}" }] }),
+    ];
+    const result = await run(db, entries);
+    expect(result.reviewCounts).toEqual({ restricted: true, blockedByCount: 3, openReportCount: 2, eventBlacklistCount: 1 });
+    expect(result.counts["main.report-targets.reported"]).toBe(3);
+    expectNoUid(result.reviewCounts);
+
+    // 表上沒有這幾列（小型表）：不多查、回 null；沒有停權回 false
+    const plain = await run(createFakeFirestore({}), []);
+    expect(plain.reviewCounts).toEqual({ restricted: false, blockedByCount: null, openReportCount: null, eventBlacklistCount: null });
+  });
+
+  test("站長確認四個計數：真位置表三列都在且是 query（未結檢舉沿用該列條件加 status）", () => {
+    const { OPEN_REPORT_LOCATION_ID } = require("../../functions/account-deletion-snapshot");
+    const table = loadLocationTable();
+    for (const id of ["main.block-edges.blocked", "main.events.blocked", OPEN_REPORT_LOCATION_ID]) {
+      const row = table.entries.find((e) => e.id === id);
+      expect(row && row.query && row.query.kind).toBe("query");
+    }
+  });
+
   test("併發上限：同時進行的 count 呼叫不超過 8", async () => {
     const entries = [];
     for (let i = 0; i < 20; i += 1) {

@@ -16,6 +16,7 @@ const SNAPSHOT_LIMITS = Object.freeze({
 
 const ACTIVE_EVENT_STATUSES = Object.freeze(["upcoming", "open", "full"]);
 const SNAPSHOT_ERROR = "snapshot_query_failed";
+const OPEN_REPORT_LOCATION_ID = "main.report-targets.reported";
 
 function isPlainObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -283,20 +284,41 @@ async function collectDeletionSnapshot(params) {
   }
 
   let activePenaltyCount = 0;
+  let restricted = 0;
   try {
     bump();
     const snaps = await db.getAll(db.doc("users/" + uid), { fieldMask: ["isRestricted"] });
     const userSnap = snaps && snaps[0] ? snaps[0] : null;
-    const restricted = userSnap && userSnap.exists === true && userSnap.get("isRestricted") === true ? 1 : 0;
+    restricted = userSnap && userSnap.exists === true && userSnap.get("isRestricted") === true ? 1 : 0;
     const blocked = counts["main.events.blocked"] || 0;
     activePenaltyCount = restricted + blocked;
   } catch (err) {
     throw wrapError("activePenaltyCount", err);
   }
 
+  // 站長確認畫面的四個計數（§3.1818 第 2 項、§3.1821）：只有數字、不列對象。
+  // 未結檢舉＝被檢舉對象（reportTargets）仍 open 的份數；查詢沿用位置表該列條件再加 status，兩個等號條件由單欄自動索引合併，不需新索引。
+  const countOf = (id) => (Object.prototype.hasOwnProperty.call(counts, id) ? counts[id] : null);
+  let openReportCount = null;
+  const reportEntry = table.entries.find((entry) => entry && entry.id === OPEN_REPORT_LOCATION_ID);
+  if (reportEntry && reportEntry.query && reportEntry.query.kind === "query") {
+    try {
+      openReportCount = await runCount(buildQuery(reportEntry.query).where("status", "==", "open"));
+    } catch (err) {
+      throw wrapError("reviewCounts", err);
+    }
+  }
+  const reviewCounts = {
+    restricted: restricted === 1,
+    blockedByCount: countOf("main.block-edges.blocked"),
+    openReportCount,
+    eventBlacklistCount: countOf("main.events.blocked"),
+  };
+
   return {
     counts,
     activePenaltyCount,
+    reviewCounts,
     scanLocationIds: sortUnique([...scanIds]),
     uncountedLocationIds: sortUnique([...uncountedIds]),
     delegatedLocationIds: sortUnique([...delegatedIds]),
@@ -309,5 +331,6 @@ module.exports = {
   SNAPSHOT_LIMITS,
   ACTIVE_EVENT_STATUSES,
   SNAPSHOT_ERROR,
+  OPEN_REPORT_LOCATION_ID,
   collectDeletionSnapshot,
 };
