@@ -1196,6 +1196,25 @@
       "note": "§3.1794 Q7 站長定案（取代 §3.1792 Q7(a) 搬 ID）：對方副本的文件 ID、conversationId 與 peerUid 不動，列入「刪除後仍保留的資料」；名字頭像改匿名顯示值與 peerDeleted 由 main.pm-threads.others-peer 處理"
     },
     {
+      "id": "main.messages.audit-expire",
+      "db": "main",
+      "path": "pmGroupAudit/{groupId}/messages/{本人訊息 id}.pmGroupAuditExpireAt",
+      "action": "anonymize_author",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "pmGroupAudit/{groupId}/messages/{messageId}"
+        }
+      ],
+      "query": {
+        "kind": "derived",
+        "from": "main.messages.from-cg"
+      },
+      "anonScope": "record",
+      "note": "W9（§3.1836 A）：本人群組訊息對應的稽核文件（同 gid／mid）逐份補 pmGroupAuditExpireAt＝當下＋180 天，交 TTL 到期；已有就不改；須排在 main.messages.from-cg 匿名化之前；不動 pm-group.js"
+    },    {
       "id": "main.messages.from-cg",
       "db": "main",
       "path": "{path=**}/messages.fromUid（私訊對方副本、群組訊息）",
@@ -1432,7 +1451,7 @@
       "query": {
         "kind": "uncounted"
       },
-      "note": "D1 管理稽核保留到自動到期（180 天）"
+      "note": "D1 管理稽核保留到自動到期（180 天）；本人訊息那幾份由 main.messages.audit-expire 補專用到期欄位、各自 TTL 到期（§3.1836 A，最長約 181 天）"
     },
     {
       "id": "main.teams.chair",

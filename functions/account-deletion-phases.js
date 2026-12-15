@@ -51,6 +51,8 @@ const LOCATION_SEQUENCE_CONSTRAINTS = Object.freeze([
   Object.freeze({ before: "main.users.pm-thread-messages", after: Object.freeze(["main.users.pm-threads"]) }),
   // W9（§3.1832）：監看狀態 recentErrors 的樣本指向 errorLogs；先刪本人錯誤紀錄再清樣本，清完後不再被重寫回本人的樣本
   Object.freeze({ before: "main.error-logs", after: Object.freeze(["main.ops-monitor"]) }),
+  // W9（§3.1836 A）：稽核到期借用 from-cg 的 fromUid 查詢找本人群組訊息；from-cg 先匿名化就查不到
+  Object.freeze({ before: "main.messages.audit-expire", after: Object.freeze(["main.messages.from-cg"]) }),
 ]);
 
 const PHASE_LIMITS = Object.freeze({

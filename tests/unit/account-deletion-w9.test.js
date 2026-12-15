@@ -494,3 +494,115 @@ describe("W9 位置表備註與既有列（§3.1829、§3.1833）", () => {
     }
   });
 });
+describe("W9 main.messages.audit-expire：群組訊息稽核各自到期（§3.1836 A）", () => {
+  const table = loadLocationTable();
+  const FakeTimestamp = { fromMillis: (ms) => ({ __ts: ms }) };
+  const DAY = 24 * 60 * 60 * 1000;
+  const runExpire = async (db, nowMs = NOW, deps = { Timestamp: FakeTimestamp }) => {
+    const handler = ref.createRefLocationHandler({ db, FieldValue, FieldPath, now: () => nowMs, hashFn, table, ...deps });
+    const entry = table.entries.find((e) => e.id === "main.messages.audit-expire");
+    let scanCursor = null;
+    let writes = 0;
+    for (let i = 0; i < 30; i += 1) {
+      const res = await handler({
+        uid: UID, seed: SEED, locationId: "main.messages.audit-expire", entry, scanCursor,
+        limits: { maxReads: 300, maxWrites: 400 }, deadlineMs: nowMs + 300000,
+      });
+      writes += res.writes;
+      if (res.done) return { ...res, writes };
+      scanCursor = res.scanCursor;
+    }
+    throw new Error("did not finish");
+  };
+  const seeds = () => ({
+    "pmGroups/g1/messages/m1": { fromUid: UID, body: "a", status: "edited" },
+    "pmGroupAudit/g1/messages/m1": { editHistory: [{ action: "edit", oldBody: "x", editedByUid: UID }], retentionDeleteAfter: { __ts: 1 } },
+    // 本人訊息但沒編輯過：沒有稽核文件，不建
+    "pmGroups/g1/messages/m2": { fromUid: UID, body: "b" },
+    // 別人的訊息與稽核不碰
+    "pmGroups/g1/messages/m3": { fromUid: BOB, body: "c" },
+    "pmGroupAudit/g1/messages/m3": { editHistory: [{ editedByUid: BOB }] },
+    // 相近 uid
+    "pmGroups/g2/messages/n1": { fromUid: NEAR },
+    "pmGroupAudit/g2/messages/n1": { editHistory: [] },
+    // 私訊副本路徑對不到稽核（只收 pmGroups 底下）
+    [`users/${BOB}/pmThreads/t1/messages/p1`]: { fromUid: UID },
+    // 已有到期日：不改
+    "pmGroups/g3/messages/k1": { fromUid: UID },
+    "pmGroupAudit/g3/messages/k1": { editHistory: [], pmGroupAuditExpireAt: { __ts: 42 } },
+  });
+
+  test("位置表：derived 自 from-cg、deidentify 步驟排在 from-cg 前；TTL 是 messages.pmGroupAuditExpireAt", () => {
+    const entry = table.entries.find((e) => e.id === "main.messages.audit-expire");
+    expect(entry).toMatchObject({ action: "anonymize_author", anonScope: "record", query: { kind: "derived", from: "main.messages.from-cg" } });
+    expect(ref.canHandleRef(entry)).toBe(true);
+    expect(del.canHandleDelete(entry)).toBe(false);
+    const { buildExecutionLocations } = require("../../functions/account-deletion-phases");
+    const ids = buildExecutionLocations(table).deidentify;
+    expect(ids.indexOf("main.messages.audit-expire")).toBeGreaterThanOrEqual(0);
+    expect(ids.indexOf("main.messages.audit-expire")).toBeLessThan(ids.indexOf("main.messages.from-cg"));
+    const overrides = JSON.parse(fs.readFileSync(path.join(__dirname, "../../firestore.indexes.json"), "utf8")).fieldOverrides;
+    const ttl = overrides.filter((o) => o.fieldPath === "pmGroupAuditExpireAt");
+    expect(ttl).toHaveLength(1);
+    expect(ttl[0]).toMatchObject({ collectionGroup: "messages", ttl: true });
+    expect(ttl[0].indexes.filter((i) => i.queryScope === "COLLECTION")).toHaveLength(3);
+    expect(ref.PM_GROUP_AUDIT_EXPIRE_MS).toBe(180 * DAY);
+  });
+
+  test("只補本人群組訊息的稽核文件；逐份 update 保留其他欄位；其他文件不動", async () => {
+    const db = createFakeFirestore(seeds());
+    const before = db.dump();
+    const res = await runExpire(db);
+    expect(res).toMatchObject({ done: true, writes: 1 });
+    const dump = db.dump();
+    expect(dump["pmGroupAudit/g1/messages/m1"]).toEqual({
+      ...before["pmGroupAudit/g1/messages/m1"],
+      pmGroupAuditExpireAt: { __ts: NOW + 180 * DAY },
+    });
+    const changed = Object.keys(dump).filter((k) => JSON.stringify(dump[k]) !== JSON.stringify(before[k]));
+    expect(changed).toEqual(["pmGroupAudit/g1/messages/m1"]);
+    expect(dump["pmGroupAudit/g1/messages/m2"]).toBeUndefined();
+  });
+
+  test("冪等：晚一天重跑零寫，到期日不往後延", async () => {
+    const db = createFakeFirestore(seeds());
+    await runExpire(db);
+    const again = await runExpire(db, NOW + DAY);
+    expect(again.writes).toBe(0);
+    expect(db.dump()["pmGroupAudit/g1/messages/m1"].pmGroupAuditExpireAt).toEqual({ __ts: NOW + 180 * DAY });
+    expect(db.dump()["pmGroupAudit/g3/messages/k1"].pmGroupAuditExpireAt).toEqual({ __ts: 42 });
+  });
+
+  test("之後寫入端（pm-group.js 編輯／撤回）以 set merge 寫稽核文件，不會洗掉到期欄位", async () => {
+    const db = createFakeFirestore(seeds());
+    await runExpire(db);
+    const auditRef = db.collection("pmGroupAudit").doc("g1").collection("messages").doc("m1");
+    await auditRef.set({ editHistory: [{ action: "recall" }], updatedAt: { __ts: 9 }, retentionDeleteAfter: { __ts: 10 } }, { merge: true });
+    expect(db.dump()["pmGroupAudit/g1/messages/m1"].pmGroupAuditExpireAt).toEqual({ __ts: NOW + 180 * DAY });
+  });
+
+  test("必須在 from-cg 匿名化之前：先匿名化就找不到（說明排序約束的理由）", async () => {
+    const db = createFakeFirestore(seeds());
+    await runRef(db, table, "main.messages.from-cg");
+    expect(db.dump()["pmGroups/g1/messages/m1"].fromUid).not.toBe(UID);
+    const res = await runExpire(db);
+    expect(res.writes).toBe(0);
+    expect(db.dump()["pmGroupAudit/g1/messages/m1"].pmGroupAuditExpireAt).toBeUndefined();
+  });
+
+  test("沒注入 Timestamp：轉需人工、不寫", async () => {
+    const db = createFakeFirestore(seeds());
+    await expect(runExpire(db, NOW, {})).rejects.toMatchObject({ code: "timestamp_missing" });
+    expect(db.dump()["pmGroupAudit/g1/messages/m1"].pmGroupAuditExpireAt).toBeUndefined();
+  });
+
+  test("transform 不改傳入資料；對應路徑只收 pmGroups 四段", () => {
+    const frozen = Object.freeze({ editHistory: Object.freeze([]) });
+    expect(ref.transformPmGroupAuditExpire(frozen, { nowMs: 0, Timestamp: FakeTimestamp }))
+      .toEqual({ patch: { pmGroupAuditExpireAt: { __ts: 180 * DAY } } });
+    const db = createFakeFirestore({});
+    expect(ref.pmGroupAuditMirrorRef(db.doc("pmGroups/g/messages/m"), db).path).toBe("pmGroupAudit/g/messages/m");
+    expect(ref.pmGroupAuditMirrorRef(db.doc(`users/${UID}/pmThreads/t/messages/m`), db)).toBeNull();
+    expect(ref.pmGroupAuditMirrorRef(db.doc("messages/m"), db)).toBeNull();
+  });
+});

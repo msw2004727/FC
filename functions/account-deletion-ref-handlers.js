@@ -1266,6 +1266,31 @@ function transformCheckedInBy(data, env) {
   return { patch: { checkedInByUid: env.anonRecord() } };
 }
 
+// W9（§3.1836 A）：群組訊息稽核文件各自到期。稽核文件 pmGroupAudit/{gid}/messages/{mid} 與群組訊息
+// pmGroups/{gid}/messages/{mid} 同 id（functions/pm-group.js auditMessageRef；只有寄件人能編輯／撤回才會產生），
+// 寫入端一律 set merge 且不碰本欄，故以專用欄位 pmGroupAuditExpireAt 配合 TTL（集合群組 messages）到期。
+const PM_GROUP_AUDIT_EXPIRE_FIELD = "pmGroupAuditExpireAt";
+const PM_GROUP_AUDIT_EXPIRE_MS = 180 * 24 * 60 * 60 * 1000;
+
+function pmGroupAuditMirrorRef(sourceRef, db) {
+  const segments = sourceRef && typeof sourceRef.path === "string" ? sourceRef.path.split("/") : [];
+  if (segments.length !== 4 || segments[0] !== "pmGroups" || segments[2] !== "messages") return null;
+  return db.collection("pmGroupAudit").doc(segments[1]).collection("messages").doc(segments[3]);
+}
+
+function isPmGroupAuditMessagePath(path) {
+  const segments = typeof path === "string" ? path.split("/") : [];
+  return segments.length === 4 && segments[0] === "pmGroupAudit" && segments[2] === "messages";
+}
+
+// 冪等：已有到期日就不改（重跑不會往後延）
+function transformPmGroupAuditExpire(data, env) {
+  const d = data || {};
+  if (hasOwn(d, PM_GROUP_AUDIT_EXPIRE_FIELD)) return { skip: true };
+  if (!env.Timestamp) return { manual: "timestamp_missing" };
+  return { patch: { [PM_GROUP_AUDIT_EXPIRE_FIELD]: env.Timestamp.fromMillis(env.nowMs + PM_GROUP_AUDIT_EXPIRE_MS) } };
+}
+
 function transformGrantAuditActor(data, env) {
   const d = data || {};
   if (d.actorUid !== env.uid) return { skip: true };
@@ -1504,6 +1529,15 @@ const REF_LOCATIONS = Object.freeze({
     clears: false,
     pathFilter: isOthersPeerThreadPath,
     transform: transformPmThreadPeer,
+  }),
+  // W9（§3.1836 A）：借用 from-cg 的查詢，必須排在 from-cg 匿名化之前（LOCATION_SEQUENCE_CONSTRAINTS）
+  "main.messages.audit-expire": Object.freeze({
+    source: "main.messages.from-cg",
+    target: "mapped",
+    mapTarget: pmGroupAuditMirrorRef,
+    clears: false,
+    pathFilter: isPmGroupAuditMessagePath,
+    transform: transformPmGroupAuditExpire,
   }),
   "main.messages.from-cg": Object.freeze({
     source: "self",
@@ -1864,6 +1898,8 @@ function createRefLocationHandler(deps) {
   const FieldPath = deps.FieldPath;
   const now = deps.now;
   const hashFn = deps.hashFn;
+  // W9（§3.1836 A）：TTL 欄位必須是 Timestamp；wiring 一定注入，缺就讓需要它的位置轉需人工
+  const Timestamp = deps.Timestamp && typeof deps.Timestamp.fromMillis === "function" ? deps.Timestamp : null;
   const table = deps.table;
 
   const entriesById = new Map();
@@ -2386,6 +2422,8 @@ function createRefLocationHandler(deps) {
           const p1 = doc.ref.parent;
           const p2 = p1 && p1.parent;
           if (p2) targetRef = p2;
+        } else if (config.target === "mapped" && typeof config.mapTarget === "function") {
+          targetRef = config.mapTarget(doc.ref, db);
         }
 
         if (
@@ -2483,6 +2521,7 @@ function createRefLocationHandler(deps) {
               contextData,
               pairData,
               nowMs: now(),
+              Timestamp,
               DELETE: DELETE_SENTINEL,
             };
             const t = config.transform(data, env, targetPath);
@@ -2711,6 +2750,10 @@ module.exports = {
   transformManualIfAny,
   transformOpsMonitor,
   transformGrantAuditActor,
+  transformPmGroupAuditExpire,
+  pmGroupAuditMirrorRef,
+  PM_GROUP_AUDIT_EXPIRE_FIELD,
+  PM_GROUP_AUDIT_EXPIRE_MS,
   transformLegacyMessageFrom,
   LEGACY_MESSAGE_RECIPIENT_FIELDS,
   LEGACY_MESSAGE_AVATAR_FIELDS,

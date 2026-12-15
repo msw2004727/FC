@@ -669,6 +669,16 @@
       ]
     },
     {
+      "collectionGroup": "messages",
+      "fieldPath": "pmGroupAuditExpireAt",
+      "ttl": true,
+      "indexes": [
+        { "order": "ASCENDING", "queryScope": "COLLECTION" },
+        { "order": "DESCENDING", "queryScope": "COLLECTION" },
+        { "arrayConfig": "CONTAINS", "queryScope": "COLLECTION" }
+      ]
+    },
+    {
       "collectionGroup": "entries",
       "fieldPath": "actorUid",
       "indexes": [
