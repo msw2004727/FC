@@ -55,6 +55,15 @@ function sanitizeError(error, uid) {
   return sanitized;
 }
 
+/**
+ * record 範圍匿名值的序號：路徑雜湊取 48 位元，雜湊輸入混入該案種子（顧問 §3.1796 第 2 題）。
+ * 取代原本只對路徑做雜湊（fc-anon-idx-v1）的寫法：序號本身也不可由路徑單獨推得。
+ */
+function recordAnonIndex(seed, targetPath, hashFn) {
+  const text = `fc-anon-idx-v2|${seed.length}:${seed}|${targetPath}`;
+  return parseInt(String(hashFn(text)).slice(0, 12), 16);
+}
+
 function isValidUid(uid) {
   return (
     typeof uid === "string" &&
@@ -566,14 +575,10 @@ function createRefLocationHandler(deps) {
               uid,
               P,
               anonRecord: () => {
-                const idx = parseInt(
-                  hashFn("fc-anon-idx-v1|" + targetPath).slice(0, 12),
-                  16
-                );
                 return deriveAnonymousId({
                   seed,
                   locationId,
-                  index: idx,
+                  index: recordAnonIndex(seed, targetPath, hashFn),
                   hashFn,
                 });
               },
@@ -698,6 +703,7 @@ module.exports = {
   REF_PAGE_RESERVE_MS,
   REF_LOCATIONS,
   canHandleRef,
+  recordAnonIndex,
   transformManagement,
   transformCourseOwner,
   transformTeamReservation,

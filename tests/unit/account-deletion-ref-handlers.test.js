@@ -11,6 +11,7 @@ const {
   REF_PAGE_SIZE,
   REF_PAGE_RESERVE_MS,
   canHandleRef,
+  recordAnonIndex,
   createRefLocationHandler,
   transformManagement,
   transformCourseOwner,
@@ -247,7 +248,9 @@ describe("account-deletion-ref-handlers", () => {
       seed: SEED,
       locationId: "main.comments.author",
       index: parseInt(
-        hashFn("fc-anon-idx-v1|events/e1/comments/c1").slice(0, 12),
+        hashFn(
+          `fc-anon-idx-v2|${SEED.length}:${SEED}|events/e1/comments/c1`
+        ).slice(0, 12),
         16
       ),
       hashFn,
@@ -258,6 +261,35 @@ describe("account-deletion-ref-handlers", () => {
     const rA2 = await call("main.comments.author");
     expect(rA2.done).toBe(true);
     expect(db.dump()["events/e1/comments/c1"].authorUid).toBe(expectedC1);
+  });
+
+  test("2b. 匿名序號混入種子（§3.1796 第 2 題）：同案重跑相同、不同案不同", async () => {
+    const SEED2 = "b".repeat(64);
+    const path = "events/e1/comments/c1";
+    // 序號本身就依種子而變，不是只對路徑雜湊
+    expect(recordAnonIndex(SEED, path, hashFn)).toBe(recordAnonIndex(SEED, path, hashFn));
+    expect(recordAnonIndex(SEED, path, hashFn)).not.toBe(recordAnonIndex(SEED2, path, hashFn));
+    expect(recordAnonIndex(SEED, path, hashFn)).not.toBe(
+      parseInt(hashFn("fc-anon-idx-v1|" + path).slice(0, 12), 16)
+    );
+    const idx = recordAnonIndex(SEED, path, hashFn);
+    expect(Number.isSafeInteger(idx)).toBe(true);
+    expect(idx).toBeLessThan(2 ** 48);
+
+    async function runCase(seed) {
+      const db = createFakeFirestore({
+        [path]: { authorUid: UID, authorName: "Alice", body: "x" },
+      });
+      const { call } = setupHandler(db, loadTable(), Date.now());
+      const r = await call("main.comments.author", { seed });
+      expect(r.done).toBe(true);
+      return db.dump()[path].authorUid;
+    }
+    const a1 = await runCase(SEED);
+    const a2 = await runCase(SEED);
+    const b1 = await runCase(SEED2);
+    expect(a1).toBe(a2);
+    expect(a1).not.toBe(b1);
   });
 
   test("3. deleted-by 只改 deletedByUid", async () => {
