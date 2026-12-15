@@ -200,9 +200,11 @@ export async function acquireLease(deps: CpDeps, jobId: string, nowMs: number): 
   return deps.db.runTransaction(async tx => {
     const ref = deps.db.doc(`cpRemovalJobs/${jobId}`);
     const snap = await readDoc(deps, tx, ref);
+    // 工作文件不存在：同樣回 null，呼叫端會當成 busy 重試；平台重試有事件年齡上限。目前沒有任何路徑會刪掉工作文件（§3.1862）。
     if (!snap.exists) return null;
     const lease = snap.get('leaseUntil');
     if (lease && typeof (lease as { toMillis?: unknown }).toMillis === 'function') {
+      // 租約被佔：回 null，呼叫端當成 busy 重試；平台重試有事件年齡上限（§3.1862）。
       if ((lease as { toMillis: () => number }).toMillis() > nowMs) return null;
     }
     tx.update(ref, {
