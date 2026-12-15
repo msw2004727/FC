@@ -159,3 +159,95 @@ describe("W9 main.ops-monitor：監看狀態移除本人", () => {
     expect(bad.out).toMatchObject({ outcome: "failed", code: "bad_handler_result", failedLocation: "main.ops-monitor" });
   });
 });
+
+const del = require("../../functions/account-deletion-delete-handlers");
+const fs = require("fs");
+const path = require("path");
+
+async function runDelete(db, table, locationId) {
+  const handler = del.createDeleteLocationHandler({ db, FieldValue, FieldPath, now: () => NOW });
+  const entry = table.entries.find((e) => e.id === locationId);
+  let scanCursor = null;
+  for (let i = 0; i < 30; i += 1) {
+    const res = await handler({
+      uid: UID, seed: SEED, locationId, entry, scanCursor,
+      limits: { maxReads: 300, maxWrites: 400 }, deadlineMs: NOW + 300000,
+    });
+    if (res.done) return res;
+    scanCursor = res.scanCursor;
+  }
+  throw new Error("did not finish");
+}
+
+function hasCgIndex(group, field) {
+  const overrides = JSON.parse(fs.readFileSync(path.join(__dirname, "../../firestore.indexes.json"), "utf8")).fieldOverrides;
+  return overrides.some((item) => item.collectionGroup === group && item.fieldPath === field
+    && item.indexes.some((idx) => idx.queryScope === "COLLECTION_GROUP" && idx.order === "ASCENDING")
+    && item.indexes.filter((idx) => idx.queryScope === "COLLECTION").length === 3);
+}
+
+describe("W9 main.user-permission-grant-audit：對象側刪除、操作者側匿名", () => {
+  const table = loadLocationTable();
+
+  test("位置表與認領：對象側 delete_uid_keyed（collection 查詢、檢上層），操作者側 anonymize_author＋CG 索引", () => {
+    const own = table.entries.find((e) => e.id === "main.user-permission-grant-audit");
+    expect(own.action).toBe("delete_uid_keyed");
+    expect(own.query).toEqual({ kind: "collection", path: "userPermissionGrantAudit/{uid}/entries" });
+    expect(del.canHandleDelete(own)).toBe(true);
+    expect(ref.canHandleRef(own)).toBe(false);
+    expect(del.PARENT_DOC_CHECK["main.user-permission-grant-audit"]).toBe("userPermissionGrantAudit");
+
+    const actor = table.entries.find((e) => e.id === "main.user-permission-grant-audit.actor");
+    expect(actor).toMatchObject({ action: "anonymize_author", anonScope: "record" });
+    expect(actor.query).toEqual({
+      kind: "query", collection: "entries", group: true,
+      where: [{ field: "actorUid", op: "==", value: "{uid}" }],
+    });
+    expect(ref.canHandleRef(actor)).toBe(true);
+    expect(del.canHandleDelete(actor)).toBe(false);
+    expect(hasCgIndex("entries", "actorUid")).toBe(true);
+  });
+
+  test("對象側：本人 entries 刪光、上層文件不存在；別人的不動；重跑仍 done", async () => {
+    const db = createFakeFirestore({
+      [`userPermissionGrantAudit/${UID}`]: { marker: 1 },
+      [`userPermissionGrantAudit/${UID}/entries/a1`]: { targetUid: UID, targetName: "A", actorUid: BOB },
+      [`userPermissionGrantAudit/${UID}/entries/a2`]: { targetUid: UID, targetName: "A", actorUid: UID },
+      [`userPermissionGrantAudit/${BOB}/entries/b1`]: { targetUid: BOB, targetName: "B", actorUid: BOB },
+      [`userPermissionGrantAudit/${NEAR}/entries/n1`]: { targetUid: NEAR, actorUid: BOB },
+    });
+    const res = await runDelete(db, table, "main.user-permission-grant-audit");
+    expect(res.done).toBe(true);
+    const dump = db.dump();
+    expect(Object.keys(dump).filter((p) => p.startsWith(`userPermissionGrantAudit/${UID}/`) || p === `userPermissionGrantAudit/${UID}`)).toEqual([]);
+    expect(dump[`userPermissionGrantAudit/${BOB}/entries/b1`]).toEqual({ targetUid: BOB, targetName: "B", actorUid: BOB });
+    expect(dump[`userPermissionGrantAudit/${NEAR}/entries/n1`]).toEqual({ targetUid: NEAR, actorUid: BOB });
+    expect((await runDelete(db, table, "main.user-permission-grant-audit")).writes).toBe(0);
+  });
+
+  test("操作者側：別人 entries 的 actorUid 換匿名值；本人自己那份、賽事 entries、相近 uid 都不碰；重跑零寫", async () => {
+    const db = createFakeFirestore({
+      [`userPermissionGrantAudit/${BOB}/entries/b1`]: { targetUid: BOB, targetName: "B", actorUid: UID, permissions: ["x"] },
+      [`userPermissionGrantAudit/${BOB}/entries/b2`]: { targetUid: BOB, actorUid: NEAR },
+      [`userPermissionGrantAudit/${UID}/entries/a1`]: { targetUid: UID, actorUid: UID },
+      "tournaments/t1/entries/e1": { actorUid: UID, teamName: "T" },
+    });
+    const res = await runRef(db, table, "main.user-permission-grant-audit.actor");
+    expect(res.done).toBe(true);
+    const dump = db.dump();
+    const b1 = dump[`userPermissionGrantAudit/${BOB}/entries/b1`];
+    expect(b1.actorUid).toMatch(/^anon_/);
+    expect(b1).toMatchObject({ targetUid: BOB, targetName: "B", permissions: ["x"] });
+    expect(dump[`userPermissionGrantAudit/${BOB}/entries/b2`].actorUid).toBe(NEAR);
+    expect(dump[`userPermissionGrantAudit/${UID}/entries/a1`].actorUid).toBe(UID);
+    expect(dump["tournaments/t1/entries/e1"]).toEqual({ actorUid: UID, teamName: "T" });
+    expect((await runRef(db, table, "main.user-permission-grant-audit.actor")).writes).toBe(0);
+  });
+
+  test("執行順序：操作者側（deidentify）早於對象側刪除（delete_uid_keyed）", () => {
+    const { buildExecutionLocations } = require("../../functions/account-deletion-phases");
+    const byStep = buildExecutionLocations(table);
+    expect(byStep.deidentify).toContain("main.user-permission-grant-audit.actor");
+    expect(byStep.delete_uid_keyed).toContain("main.user-permission-grant-audit");
+  });
+});

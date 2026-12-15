@@ -3272,7 +3272,7 @@
       "id": "main.user-permission-grant-audit",
       "db": "main",
       "path": "userPermissionGrantAudit/{uid}（含 entries）",
-      "action": "auto_expire",
+      "action": "delete_uid_keyed",
       "basis": "owner_decision",
       "decisionRef": null,
       "rules": [
@@ -3286,10 +3286,38 @@
         }
       ],
       "query": {
-        "kind": "doc",
-        "path": "userPermissionGrantAudit/{uid}"
+        "kind": "collection",
+        "path": "userPermissionGrantAudit/{uid}/entries"
       },
-      "note": "D1 題 2b 權限授予稽核保留；repo 未見 TTL，「自動到期」尚無機制，待另案"
+      "note": "W9（§3.1832）：本人是對象，entries 刪光後確認上層文件不存在（取代原「保留、待另案」）"
+    },
+    {
+      "id": "main.user-permission-grant-audit.actor",
+      "db": "main",
+      "path": "userPermissionGrantAudit/*/entries.actorUid",
+      "action": "anonymize_author",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "userPermissionGrantAudit/{uid}/entries/{entryId}"
+        }
+      ],
+      "query": {
+        "kind": "query",
+        "collection": "entries",
+        "group": true,
+        "where": [
+          {
+            "field": "actorUid",
+            "op": "==",
+            "value": "{uid}"
+          }
+        ]
+      },
+      "anonScope": "record",
+      "note": "W9（§3.1832）：本人是操作者，別人稽核紀錄的 actorUid 換匿名值；collectionGroup entries 依路徑只改 userPermissionGrantAudit 底下；需 CG 索引 entries.actorUid"
     },
     {
       "id": "main.change-watch",

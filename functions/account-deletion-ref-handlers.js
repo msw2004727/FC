@@ -197,6 +197,17 @@ function isTournamentMatchPath(path) {
   );
 }
 
+// W9：權限授予稽核的別人那份（本人那份在 delete_uid_keyed 步驟整份刪）；collectionGroup entries 與賽事 entries 同名
+function isOthersGrantAuditEntryPath(path, uid) {
+  const segments = typeof path === "string" ? path.split("/") : [];
+  return (
+    segments.length === 4 &&
+    segments[0] === "userPermissionGrantAudit" &&
+    segments[2] === "entries" &&
+    segments[1] !== uid
+  );
+}
+
 function makeError(code) {
   const error = new Error("ref handler error");
   error.code = code;
@@ -1255,6 +1266,12 @@ function transformCheckedInBy(data, env) {
   return { patch: { checkedInByUid: env.anonRecord() } };
 }
 
+function transformGrantAuditActor(data, env) {
+  const d = data || {};
+  if (d.actorUid !== env.uid) return { skip: true };
+  return { patch: { actorUid: env.anonRecord() } };
+}
+
 function transformManualIfAny() {
   return { manual: "unverified_writer_rows" };
 }
@@ -1634,6 +1651,13 @@ const REF_LOCATIONS = Object.freeze({
     target: "self",
     clears: false,
     transform: transformManualIfAny,
+  }),
+  "main.user-permission-grant-audit.actor": Object.freeze({
+    source: "self",
+    target: "self",
+    clears: false,
+    pathFilter: isOthersGrantAuditEntryPath,
+    transform: transformGrantAuditActor,
   }),
   // W9：固定文件（不走查詢）；每份一筆交易重讀，重跑冪等
   "main.ops-monitor": Object.freeze({
@@ -2629,6 +2653,7 @@ module.exports = {
   transformCheckedInBy,
   transformManualIfAny,
   transformOpsMonitor,
+  transformGrantAuditActor,
   OPS_MONITOR_DOC_PATHS,
   OPS_MONITOR_SMOKE_RESET_NOTICE,
   UNVERIFIED_WRITER_LOCATIONS,
