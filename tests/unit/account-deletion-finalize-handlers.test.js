@@ -584,3 +584,60 @@ test("順序：_residual_scan → _auth → finalize 才被呼叫", async () => 
   assert.ok(iAuth > iResidual, `order=${order.join(",")}`);
   assert.ok(iFinalize > iAuth, `order=${order.join(",")}`);
 });
+
+// 第 ④ 批審查補測（§3.1807 B）：LINE secret 讀取失敗不中斷收尾；已認領未送達的中斷重跑不重發
+test("Finalizer＋真通知器：LINE secret 讀取失敗 → 不往外丟、收據 lineNoticeDelivered false、申請文件刪除", async () => {
+  const { createDeletionCompletedLineNotifier, createLinePushText } = require("../../functions/account-deletion-line-notice");
+  const LINE_UID = "U" + "0123456789abcdef".repeat(2);
+  const db = createFakeFirestore({
+    [`accountDeletionRequests/${LINE_UID}`]: makeRequest({ leaseUntil: 555, caseId: CASE_ID }),
+    "accountDeletionConfig/runtime": { completionLineNoticeEnabled: true },
+  });
+  const logger = createLogger();
+  let messagingApiLoaded = 0;
+  const pushText = createLinePushText({
+    getMessagingApi: () => {
+      messagingApiLoaded += 1;
+      return { MessagingApiClient: function Client() { this.pushMessage = async () => {}; } };
+    },
+    getChannelAccessToken: () => {
+      throw new Error("secret unavailable");
+    },
+  });
+  const notifyCompletion = createDeletionCompletedLineNotifier({
+    db,
+    FieldValue,
+    logger,
+    now: () => 1700000000000,
+    pushText,
+  });
+  const finalize = createCompletionFinalizer({
+    db,
+    cpDb: null,
+    FieldValue,
+    Timestamp,
+    now: () => 1700000000000,
+    logger,
+    notifyCompletion,
+  });
+  const ref = db.collection("accountDeletionRequests").doc(LINE_UID);
+  const result = await finalize({ ref, uid: LINE_UID, caseId: CASE_ID, myLease: 555 });
+
+  assert.equal(result.outcome, "completed");
+  assert.equal(messagingApiLoaded, 1);
+  const dump = db.dump();
+  assert.equal(`accountDeletionRequests/${LINE_UID}` in dump, false);
+  assert.equal(dump[`${RECEIPTS_COLLECTION}/${CASE_ID}`].lineNoticeDelivered, false);
+  assert.equal(JSON.stringify(dump[`${RECEIPTS_COLLECTION}/${CASE_ID}`]).includes(LINE_UID), false);
+  assert.equal(JSON.stringify(logger._logs).includes(LINE_UID), false);
+});
+
+test("Finalizer：已認領但未寫 delivered（推播後中斷）→ 重跑不再通知、收據 delivered false", async () => {
+  const { db, finalize, ref, notifyCalls } = makeFinalizerSetup({
+    requestOverrides: { completionNoticeClaimedAt: 100 },
+  });
+  const result = await finalize({ ref, uid: UID, caseId: CASE_ID, myLease: 555 });
+  assert.equal(result.outcome, "completed");
+  assert.equal(notifyCalls.length, 0);
+  assert.equal(db.dump()[`${RECEIPTS_COLLECTION}/${CASE_ID}`].lineNoticeDelivered, false);
+});
