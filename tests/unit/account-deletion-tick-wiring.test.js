@@ -171,6 +171,39 @@ test("接線第 ① 批：getFirestore 丟錯時當白名單不可用且不中�
   expectNoPiiInLogs(logs);
 });
 
+test("§3.1805：getFirestore 丟錯時記一筆 cp db unavailable，只帶錯誤碼", async () => {
+  const db = makeDb(makeExecutingFields(NOW - 24 * DAY_MS));
+  const { logs, logger } = makeLogger();
+  const getFirestore = jest.fn(() => {
+    const error = new Error(`connect failed for ${UID}`);
+    error.code = "unavailable";
+    throw error;
+  });
+
+  const handler = createAccountDeletionTickHandler(baseDeps(db, logger, {
+    executeOne: jest.fn(async () => "waiting"),
+    getFirestore,
+  }));
+
+  await handler();
+  const cpLogs = logs.filter(([, message]) => message === "[accountDeletionTick] cp db unavailable");
+  expect(cpLogs).toEqual([["warn", "[accountDeletionTick] cp db unavailable", { code: "unavailable" }]]);
+
+  getFirestore.mockImplementation(() => {
+    throw new Error("no code");
+  });
+  const handler2 = createAccountDeletionTickHandler(baseDeps(db, logger, {
+    now: () => NOW + DAY_MS,
+    executeOne: jest.fn(async () => "waiting"),
+    getFirestore,
+  }));
+  await handler2();
+  const cpLogs2 = logs.filter(([, message]) => message === "[accountDeletionTick] cp db unavailable");
+  expect(cpLogs2[1]).toEqual(["warn", "[accountDeletionTick] cp db unavailable", { code: null }]);
+
+  expectNoPiiInLogs(logs);
+});
+
 test("接線第 ① 批：同時給 cpDb 與 getFirestore 時以 cpDb 為準", async () => {
   const cpDb = createFakeFirestore({ "cpOwnerConfig/removal": { uids: [O1, O2] } });
   const db = makeDb(makeExecutingFields(NOW - 24 * DAY_MS));

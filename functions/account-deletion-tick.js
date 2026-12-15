@@ -77,6 +77,9 @@ function createAccountDeletionTickHandler(deps = {}) {
       try {
         cpDb = getFirestoreFn(CP_DATABASE_ID);
       } catch (error) {
+        // §3.1805：asia-main 連不上時留一筆 log（只帶錯誤碼），站長信不靜默不寄
+        const code = error && (typeof error.code === "string" || typeof error.code === "number") ? error.code : null;
+        logger.warn("[accountDeletionTick] cp db unavailable", { code });
         return null; // readOwnerUids(null) 回 null，照「白名單不可用」處理
       }
     }
