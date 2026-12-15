@@ -402,7 +402,7 @@ describe("檔案格式與純模組", () => {
 
   test("W7-5 補列（§3.1792 漏列 14 處＋私訊每日額度 perPeer）：位置與處理方式釘住", () => {
     const table = loadLocationTable();
-    expect(table.version).toBe("3a-loc-v4-20261215");
+    expect(table.version).toBe("3a-loc-v5-20261215");
     const get = (id) => table.entries.find((item) => item.id === id);
     const expected = [
       ["main.comments.recent-likers", "remove_reference", { kind: "derived", from: "main.likes" }],
@@ -425,11 +425,9 @@ describe("檔案格式與純模組", () => {
     const fields = (id) => get(id).query.queries.map((item) => `${item.collection}.${item.where[0].field}`);
     expect(get("main.pm-groups.member-added-by").query.where[0].field).toBe("addedByUid");
     expect(fields("main.tournaments.referees")).toEqual(["tournaments.refereeUids", "tournaments.refereeHeadUid"]);
-    expect(fields("main.tournaments.applications")).toEqual(["applications.requestedByUid", "applications.reviewedByUid", "applications.removedByUid"]);
-    expect(fields("main.teams.session-event-links")).toEqual(["sessionEventLinks.createdByUid", "sessionEventLinks.rebuiltByUid"]);
-    expect(fields("main.teams.course-plans.agents")).toEqual([
-      "coursePlans.rosterAgentUid", "coursePlans.responsibleAgentUid", "coursePlans.rosterAgentUids", "coursePlans.responsibleAgentUids",
-    ]);
+    expect(get("main.tournaments.applications").query).toEqual({ kind: "scan" });
+    expect(fields("main.teams.session-event-links")).toEqual(["sessionEventLinks.createdByUid"]);
+    expect(get("main.teams.course-plans.agents").query).toEqual({ kind: "scan" });
     expect(get("main.edu-attendance.agent").query.where).toEqual([{ field: "checkedInByUid", op: "==", value: "{uid}" }]);
     expect(fields("main.legacy-messages.to")).toContain("messages.recipientUid");
     expect(get("main.attendance-records.removed-by").anonScope).toBe("event");

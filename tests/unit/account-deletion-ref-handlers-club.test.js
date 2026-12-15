@@ -29,6 +29,10 @@ const {
   loadLocationTable,
 } = require("../../functions/account-deletion-locations");
 const {
+  FULL_SCAN_LOCATIONS,
+  createScanLocationHandler,
+} = require("../../functions/account-deletion-scan-handlers");
+const {
   DELETED_USER_DISPLAY_NAME,
 } = require("../../functions/account-deletion-deidentify");
 const {
@@ -251,6 +255,44 @@ async function runLocation(id, initialDocs, nowVal = 1000) {
   return { mem, result };
 }
 
+async function runScanLocation(id, initialDocs, nowVal = 1000) {
+  const mem = createMemoryDb(initialDocs);
+  const handler = createScanLocationHandler({
+    db: mem.db,
+    FieldPath,
+    FieldValue: FieldValueImpl,
+    now: () => nowVal,
+    hashFn,
+  });
+  let scanCursor = null;
+  let totalReads = 0;
+  let totalWrites = 0;
+  let result = null;
+  for (let i = 0; i < 20; i += 1) {
+    result = await handler({
+      uid: UID,
+      seed: SEED,
+      locationId: id,
+      entry: null,
+      scanCursor,
+      limits: { maxReads: 300, maxWrites: 400 },
+      deadlineMs: Infinity,
+    });
+    totalReads += result.reads;
+    totalWrites += result.writes;
+    if (result.done) break;
+    scanCursor = result.scanCursor;
+  }
+  return {
+    mem,
+    result: {
+      ...result,
+      reads: totalReads,
+      writes: totalWrites,
+    },
+  };
+}
+
 function envFor(opts = {}) {
   return {
     uid: opts.uid || UID,
@@ -292,13 +334,23 @@ describe("account-deletion-ref-handlers-club", () => {
 
   test("1. 新增位置都在 REF_LOCATIONS、凍結、位置表存在且 action 一致", () => {
     const table = loadTable();
+    const scanOnlyIds = new Set([
+      "main.teams.course-plans.agents",
+      "main.tournaments.applications",
+    ]);
     for (const [id, action] of newLocations) {
-      const config = REF_LOCATIONS[id];
-      expect(config).toBeDefined();
-      expect(Object.isFrozen(config)).toBe(true);
       const entry = table.entries.find((e) => e.id === id);
       expect(entry).toBeDefined();
       expect(entry.action).toBe(action);
+      if (scanOnlyIds.has(id)) {
+        expect(REF_LOCATIONS[id]).toBeUndefined();
+        expect(FULL_SCAN_LOCATIONS[id]).toBeDefined();
+        expect(Object.isFrozen(FULL_SCAN_LOCATIONS[id])).toBe(true);
+        continue;
+      }
+      const config = REF_LOCATIONS[id];
+      expect(config).toBeDefined();
+      expect(Object.isFrozen(config)).toBe(true);
       if (config.pathFilter) {
         expect(config.clears).toBe(false);
       }
@@ -539,7 +591,7 @@ describe("account-deletion-ref-handlers-club", () => {
   });
 
   test("6. course-plans.agents：單值刪除、陣列移除本人", async () => {
-    const { mem } = await runLocation(
+    const { mem } = await runScanLocation(
       "main.teams.course-plans.agents",
       {
         "teams/t1/coursePlans/p1": {
@@ -695,23 +747,57 @@ describe("account-deletion-ref-handlers-club", () => {
   });
 
   test("11. applications 三組各一；entries 只處理 tournaments 路徑", async () => {
-    const app = transformTournamentApplication(
+    const { mem: appMem } = await runScanLocation(
+      "main.tournaments.applications",
       {
-        requestedByUid: UID,
-        requestedByName: "R",
-        reviewedByUid: BOB,
-        reviewedByName: "Keep",
-        removedByUid: UID,
-        removedByName: "X",
-      },
-      envFor()
+        "tournaments/t1/applications/a1": {
+          requestedByUid: UID,
+          requestedByName: "R",
+          reviewedByUid: BOB,
+          reviewedByName: "Keep",
+        },
+        "tournaments/t2/applications/a2": {
+          reviewedByUid: UID,
+          reviewedByName: "V",
+        },
+        "tournaments/t3/applications/a3": {
+          removedByUid: UID,
+          removedByName: "X",
+        },
+        "teams/t1/applications/a1": {
+          requestedByUid: UID,
+          requestedByName: "Keep",
+        },
+      }
     );
-    expect(app.patch).toEqual({
-      requestedByUid: "anon_record",
-      requestedByName: P,
-      removedByUid: "anon_record",
-      removedByName: P,
+    const expected = deriveAnonymousId({
+      seed: SEED,
+      locationId: "main.tournaments.applications",
+      index: recordAnonIndex(
+        SEED,
+        "tournaments/t1/applications/a1",
+        hashFn
+      ),
+      hashFn,
     });
+    const a1 = appMem.docs.get("tournaments/t1/applications/a1");
+    expect(a1.requestedByUid).toBe(expected);
+    expect(a1.requestedByUid.startsWith("anon_")).toBe(true);
+    expect(a1.requestedByName).toBe(P);
+    expect(a1.reviewedByUid).toBe(BOB);
+    expect(a1.reviewedByName).toBe("Keep");
+
+    const a2 = appMem.docs.get("tournaments/t2/applications/a2");
+    expect(a2.reviewedByUid.startsWith("anon_")).toBe(true);
+    expect(a2.reviewedByName).toBe(P);
+
+    const a3 = appMem.docs.get("tournaments/t3/applications/a3");
+    expect(a3.removedByUid.startsWith("anon_")).toBe(true);
+    expect(a3.removedByName).toBe(P);
+
+    const untouched = appMem.docs.get("teams/t1/applications/a1");
+    expect(untouched.requestedByUid).toBe(UID);
+    expect(untouched.requestedByName).toBe("Keep");
 
     const { mem } = await runLocation(
       "main.tournaments.entries",

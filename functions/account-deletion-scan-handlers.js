@@ -3,6 +3,7 @@
 /**
  * 刪除帳號執行器：只能全掃位置的處理函式（W7-6）。
  * W7-6b 補完 4 個位置與讀數上限。
+ * §3.1802 第 4 項新增 applications、coursePlans 代點名兩個全掃位置（不建 collectionGroup 索引）。
  *
  * 本檔不 require 任何 firebase 套件；db、FieldPath、FieldValue、now、hashFn 全部由 deps 注入。
  * 契約：
@@ -15,7 +16,11 @@
 
 const { deriveAnonymousId } = require("./account-deletion-plan");
 const { DELETED_USER_DISPLAY_NAME } = require("./account-deletion-deidentify");
-const { recordAnonIndex } = require("./account-deletion-ref-handlers");
+const {
+  recordAnonIndex,
+  transformTournamentApplication,
+  transformCoursePlanAgents,
+} = require("./account-deletion-ref-handlers");
 
 const SCAN_PAGE_SIZE = 300;
 const SCAN_PAGE_RESERVE_MS = 15 * 1000;
@@ -88,6 +93,20 @@ const FULL_SCAN_LOCATIONS = deepFreeze({
     path: ["tournaments", "*", "entries", "*"],
     op: "transform",
     transform: "entriesRoster",
+  },
+  "main.tournaments.applications": {
+    mode: "group",
+    collection: "applications",
+    path: ["tournaments", "*", "applications", "*"],
+    op: "transform",
+    transform: "tournamentApplication",
+  },
+  "main.teams.course-plans.agents": {
+    mode: "group",
+    collection: "coursePlans",
+    path: ["teams", "*", "coursePlans", "*"],
+    op: "transform",
+    transform: "coursePlanAgents",
   },
   "main.social-graph.peers": {
     mode: "collection",
@@ -376,6 +395,8 @@ const SCAN_TRANSFORMS = Object.freeze({
   messageReactions: transformMessageReactions,
   opsParticipantDay: transformOpsParticipantDay,
   opsDailyBrief: transformOpsDailyBrief,
+  tournamentApplication: transformTournamentApplication,
+  coursePlanAgents: transformCoursePlanAgents,
 });
 
 function canHandleScan(entry) {

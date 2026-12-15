@@ -245,6 +245,30 @@ function isValidUid(uid) {
 // 不得修改傳入的 data。
 // ============================================================
 
+function managementCourseLinkPair(targetRef, data, db) {
+  if (!targetRef || targetRef.id !== "courseLink") return null;
+  const d = data || {};
+  const parts = [d.teamId, d.planId, d.sessionId];
+  for (const part of parts) {
+    if (
+      typeof part !== "string" ||
+      part.length < 1 ||
+      part.length > 128 ||
+      part.includes("/") ||
+      part.trim() !== part
+    ) {
+      return null;
+    }
+  }
+  return db
+    .collection("teams")
+    .doc(d.teamId)
+    .collection("coursePlans")
+    .doc(d.planId)
+    .collection("sessionEventLinks")
+    .doc(d.sessionId);
+}
+
 function transformManagement(data, env) {
   const d = data || {};
   const matchCreated = d.createdByUid === env.uid;
@@ -254,7 +278,16 @@ function transformManagement(data, env) {
   const patch = {};
   if (matchCreated) patch.createdByUid = anon;
   if (matchRebuilt) patch.rebuiltByUid = anon;
-  return { patch };
+  const result = { patch };
+  if (
+    matchRebuilt &&
+    env.pairData &&
+    typeof env.pairData === "object" &&
+    env.pairData.rebuiltByUid === env.uid
+  ) {
+    result.pairPatch = { rebuiltByUid: anon };
+  }
+  return result;
 }
 
 function transformCourseOwner(data, env) {
@@ -1263,6 +1296,7 @@ const REF_LOCATIONS = Object.freeze({
     source: "self",
     target: "self",
     clears: true,
+    pair: managementCourseLinkPair,
     transform: transformManagement,
   }),
   "main.registrations.course-owner": Object.freeze({
@@ -1456,13 +1490,6 @@ const REF_LOCATIONS = Object.freeze({
     pathFilter: isTeamSubgroupPath,
     transform: transformCreatedBy,
   }),
-  "main.teams.course-plans.agents": Object.freeze({
-    source: "self",
-    target: "self",
-    clears: false,
-    pathFilter: isTeamCoursePlanPath,
-    transform: transformCoursePlanAgents,
-  }),
   "main.teams.session-event-links": Object.freeze({
     source: "self",
     target: "self",
@@ -1501,13 +1528,6 @@ const REF_LOCATIONS = Object.freeze({
     target: "self",
     clears: true,
     transform: transformTournamentReferees,
-  }),
-  "main.tournaments.applications": Object.freeze({
-    source: "self",
-    target: "self",
-    clears: false,
-    pathFilter: isTournamentApplicationPath,
-    transform: transformTournamentApplication,
   }),
   "main.tournaments.entries": Object.freeze({
     source: "self",
@@ -2316,7 +2336,24 @@ function createRefLocationHandler(deps) {
                     : t.patch[key];
               }
               tx.update(targetRef, writePatch);
-              return { outcome: "patched" };
+              let pairUpdated = false;
+              if (
+                t.pairPatch &&
+                typeof t.pairPatch === "object" &&
+                pairExists &&
+                pairRef
+              ) {
+                const pairWritePatch = {};
+                for (const key of Object.keys(t.pairPatch)) {
+                  pairWritePatch[key] =
+                    t.pairPatch[key] === DELETE_SENTINEL
+                      ? FieldValue.delete()
+                      : t.pairPatch[key];
+                }
+                tx.update(pairRef, pairWritePatch);
+                pairUpdated = true;
+              }
+              return { outcome: "patched", pairUpdated };
             }
             if (t && t.skip) return { outcome: "skip" };
             if (t && t.wait) return { outcome: "wait" };
@@ -2335,7 +2372,7 @@ function createRefLocationHandler(deps) {
           writes +=
             txResult.outcome === "deleted"
               ? 1 + (txResult.pairUpdated ? 1 : 0)
-              : 1;
+              : 1 + (txResult.pairUpdated ? 1 : 0);
           cursor = {
             v: 1,
             q: cursor.q,

@@ -135,10 +135,12 @@ describe("account-deletion-scan-handlers", () => {
       "main.shot-game-rankings",
       "main.social-graph.peer-avatars",
       "main.social-graph.peers",
+      "main.teams.course-plans.agents",
       "main.teams.feed-comments",
       "main.teams.feed-field",
       "main.teams.feed-reactions",
       "main.teams.roster-snapshots",
+      "main.tournaments.applications",
       "main.tournaments.entries-roster",
       "main.tournaments.entry-members",
     ];

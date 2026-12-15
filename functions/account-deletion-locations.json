@@ -1,5 +1,5 @@
 {
-  "version": "3a-loc-v4-20261215",
+  "version": "3a-loc-v5-20261215",
   "schemaVersion": 1,
   "notes": [
     "刪除帳號資料位置表單一出處（3a 接線 W1）。每一列對應 buildDeletionPlan 的一個位置；rules 為對應的 Rules match（相對路徑，去掉根），Rules 外的伺服器集合為空陣列。",
@@ -330,7 +330,7 @@
         ]
       },
       "anonScope": "record",
-      "note": "D2 操作者戳記換匿名值"
+      "note": "D2 操作者戳記換匿名值；courseLink 文件的 rebuiltByUid 是本人時，同一交易一併改 teams/{teamId}/coursePlans/{planId}/sessionEventLinks/{sessionId} 的 rebuiltByUid（§3.1802 第 4 項）"
     },
     {
       "id": "main.registrations.active",
@@ -1820,55 +1820,9 @@
         }
       ],
       "query": {
-        "kind": "query_sum",
-        "queries": [
-          {
-            "collection": "coursePlans",
-            "group": true,
-            "where": [
-              {
-                "field": "rosterAgentUid",
-                "op": "==",
-                "value": "{uid}"
-              }
-            ]
-          },
-          {
-            "collection": "coursePlans",
-            "group": true,
-            "where": [
-              {
-                "field": "responsibleAgentUid",
-                "op": "==",
-                "value": "{uid}"
-              }
-            ]
-          },
-          {
-            "collection": "coursePlans",
-            "group": true,
-            "where": [
-              {
-                "field": "rosterAgentUids",
-                "op": "array-contains",
-                "value": "{uid}"
-              }
-            ]
-          },
-          {
-            "collection": "coursePlans",
-            "group": true,
-            "where": [
-              {
-                "field": "responsibleAgentUids",
-                "op": "array-contains",
-                "value": "{uid}"
-              }
-            ]
-          }
-        ]
+        "kind": "scan"
       },
-      "note": "§3.1792 Q15(a)：課程代點名／負責人移除本人（單值欄位刪除、陣列移除元素）"
+      "note": "§3.1792 Q15(a)：課程代點名／負責人移除本人（單值欄位刪除、陣列移除元素）；§3.1802 第 4 項：不另建索引，改全掃 teams/*/coursePlans，分頁每輪 ≤ 300 讀（含交易重讀）"
     },
     {
       "id": "main.teams.roster-snapshots",
@@ -1914,22 +1868,11 @@
                 "value": "{uid}"
               }
             ]
-          },
-          {
-            "collection": "sessionEventLinks",
-            "group": true,
-            "where": [
-              {
-                "field": "rebuiltByUid",
-                "op": "==",
-                "value": "{uid}"
-              }
-            ]
           }
         ]
       },
       "anonScope": "record",
-      "note": "D2；§3.1792 補列 rebuiltByUid（與 events/*/management/courseLink 同一份 mapping）"
+      "note": "D2；rebuiltByUid 不另建索引，§3.1802 第 4 項改由 main.events.management 處理 courseLink 對應文件時同一交易推導（同一份 mapping）"
     },
     {
       "id": "main.teams.enrollments.self",
@@ -2254,45 +2197,10 @@
         }
       ],
       "query": {
-        "kind": "query_sum",
-        "queries": [
-          {
-            "collection": "applications",
-            "group": true,
-            "where": [
-              {
-                "field": "requestedByUid",
-                "op": "==",
-                "value": "{uid}"
-              }
-            ]
-          },
-          {
-            "collection": "applications",
-            "group": true,
-            "where": [
-              {
-                "field": "reviewedByUid",
-                "op": "==",
-                "value": "{uid}"
-              }
-            ]
-          },
-          {
-            "collection": "applications",
-            "group": true,
-            "where": [
-              {
-                "field": "removedByUid",
-                "op": "==",
-                "value": "{uid}"
-              }
-            ]
-          }
-        ]
+        "kind": "scan"
       },
       "anonScope": "record",
-      "note": "D3 已結束者匿名保留；§3.1792 補列審核者、移除者（等於本人的那組 uid 換匿名值、名字換「已刪除的使用者」）"
+      "note": "D3 已結束者匿名保留；§3.1792 補列審核者、移除者；§3.1802 第 4 項：不另建 collectionGroup 索引，改全掃 tournaments/*/applications（requestedByUid／reviewedByUid／removedByUid 一併處理）"
     },
     {
       "id": "main.tournaments.entries",
