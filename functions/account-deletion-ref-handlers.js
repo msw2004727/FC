@@ -27,6 +27,11 @@ const REF_PAGE_RESERVE_MS = 15 * 1000;
 const P = DELETED_USER_DISPLAY_NAME;
 const PM_GROUP_FREED_COLORS_MAX = 38;
 
+const UNVERIFIED_WRITER_LOCATIONS = Object.freeze([
+  "main.trades",
+  "main.legacy-messages.from",
+]);
+
 // 刪欄位哨兵；本卡 transform 目前不需要用到，保留介面供未來擴充。
 const DELETE_SENTINEL = Object.freeze({ __refDeleteSentinel: true });
 
@@ -1137,6 +1142,40 @@ function transformTournamentMatch(data, env) {
   return changed ? { patch } : { skip: true };
 }
 
+function transformTournamentCardCreator(data, env) {
+  const d = data || {};
+  if (d.createdBy !== env.uid) return { skip: true };
+  return { patch: { createdBy: env.anonRecord() } };
+}
+
+function transformExpDedupe(data, env) {
+  const d = data || {};
+  const matchCaller = d.callerUid === env.uid;
+  const matchUser = d.userId === env.uid;
+  if (!matchCaller && !matchUser) return { skip: true };
+  const anon = env.anonRecord();
+  const patch = {};
+  if (matchCaller) patch.callerUid = anon;
+  if (matchUser) patch.userId = anon;
+  return { patch };
+}
+
+function transformCallerUid(data, env) {
+  const d = data || {};
+  if (d.callerUid !== env.uid) return { skip: true };
+  return { patch: { callerUid: env.anonRecord() } };
+}
+
+function transformCheckedInBy(data, env) {
+  const d = data || {};
+  if (d.checkedInByUid !== env.uid) return { skip: true };
+  return { patch: { checkedInByUid: env.anonRecord() } };
+}
+
+function transformManualIfAny() {
+  return { manual: "unverified_writer_rows" };
+}
+
 function childrenMessagesToPeer(sourceKeyInfo, uid) {
   return {
     collectionRef: sourceKeyInfo.ref.collection("messages"),
@@ -1419,6 +1458,42 @@ const REF_LOCATIONS = Object.freeze({
     contextRef: "parent.parent",
     pathFilter: isTournamentMatchPath,
     transform: transformTournamentMatch,
+  }),
+  "main.tournament-cards": Object.freeze({
+    source: "self",
+    target: "self",
+    clears: true,
+    transform: transformTournamentCardCreator,
+  }),
+  "main.exp-dedupe": Object.freeze({
+    source: "self",
+    target: "self",
+    clears: true,
+    transform: transformExpDedupe,
+  }),
+  "main.edu-course-migration-runs": Object.freeze({
+    source: "self",
+    target: "self",
+    clears: true,
+    transform: transformCallerUid,
+  }),
+  "main.edu-attendance.agent": Object.freeze({
+    source: "self",
+    target: "self",
+    clears: true,
+    transform: transformCheckedInBy,
+  }),
+  "main.trades": Object.freeze({
+    source: "self",
+    target: "self",
+    clears: false,
+    transform: transformManualIfAny,
+  }),
+  "main.legacy-messages.from": Object.freeze({
+    source: "self",
+    target: "self",
+    clears: false,
+    transform: transformManualIfAny,
   }),
 });
 
@@ -2242,5 +2317,11 @@ module.exports = {
   transformTournamentApplication,
   transformTournamentEntry,
   transformTournamentMatch,
+  transformTournamentCardCreator,
+  transformExpDedupe,
+  transformCallerUid,
+  transformCheckedInBy,
+  transformManualIfAny,
+  UNVERIFIED_WRITER_LOCATIONS,
   createRefLocationHandler,
 };

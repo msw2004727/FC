@@ -449,6 +449,7 @@ test("runRound：處理函式丟錯轉 failed，log 不含 uid", async () => {
   assert.deepEqual(result, {
     outcome: "failed",
     failedStep: "cancel_future",
+    failedLocation: "loc:cancel_future",
     code: "unavailable",
   });
 
@@ -484,6 +485,7 @@ test("runRound：缺處理函式回 no_handler", async () => {
   assert.deepEqual(result, {
     outcome: "failed",
     failedStep: "cancel_future",
+    failedLocation: "loc:cancel_future",
     code: "no_handler",
   });
 });
@@ -519,12 +521,14 @@ test("runRound：處理函式回傳不合法回 bad_handler_result", async () =>
   assert.deepEqual(await runWithResult({ done: true, writes: -1, reads: 0 }), {
     outcome: "failed",
     failedStep: "cancel_future",
+    failedLocation: "loc:cancel_future",
     code: "bad_handler_result",
   });
 
   assert.deepEqual(await runWithResult({ writes: 0, reads: 0 }), {
     outcome: "failed",
     failedStep: "cancel_future",
+    failedLocation: "loc:cancel_future",
     code: "bad_handler_result",
   });
 });
@@ -761,6 +765,55 @@ test("執行器：處理函式失敗時轉 manual_review 並寫 manualStep", asy
   assert.equal(doc.state, "manual_review");
   assert.equal(doc.manualFrom, "executing");
   assert.equal(doc.manualStep, "residual_scan");
+  // 虛擬位置 "_residual_scan" 不符位置 id 格式 → 不寫 manualLocation
+  assert.equal(doc.manualLocation, undefined);
+});
+
+test("W7-5e 執行器：位置處理函式轉需人工時 manualLocation 記位置代碼（只記位置 id，不含 uid 與錯誤原文）", async () => {
+  const FieldValue = createFakeFieldValue();
+  const db = createFakeDb();
+  const logger = createLogger();
+  const nowMs = 1700000000000;
+  const uid = "U_TEST_alice001";
+  const ref = db.seed("accountDeletionRequests", uid, makeRequestBase(nowMs));
+
+  const phaseHandlers = {};
+  for (const step of EXEC_STEPS) {
+    phaseHandlers[step] = async () => ({ done: true, writes: 0, reads: 1 });
+  }
+  phaseHandlers.deidentify = async ({ locationId }) => {
+    if (locationId === "main.trades") throw { code: "unverified_writer_rows" };
+    return { done: true, writes: 0, reads: 1 };
+  };
+
+  const execute = createAccountDeletionExecutor({
+    db,
+    authAdmin: {},
+    FieldValue,
+    logger,
+    now: () => nowMs,
+    phaseHandlers,
+    loadTable: () => ({
+      entries: [
+        { id: "main.tournament-cards", action: "anonymize_author", db: "main", query: { kind: "test" } },
+        { id: "main.trades", action: "anonymize_author", db: "main", query: { kind: "test" } },
+      ],
+    }),
+  });
+
+  assert.equal(await execute(ref), "failed");
+  const doc = db.getDoc("accountDeletionRequests", uid);
+  assert.equal(doc.state, "manual_review");
+  assert.equal(doc.manualStep, "deidentify");
+  assert.equal(doc.manualLocation, "main.trades");
+  const serialized = JSON.stringify(doc);
+  assert.equal(serialized.includes("unverified_writer_rows"), false);
+  assert.equal(serialized.includes(uid), false);
+
+  // 格式與位置表單一出處一致
+  const { MANUAL_LOCATION_RE } = require("../../functions/account-deletion-execute");
+  const planSrc = require("fs").readFileSync(require("path").join(__dirname, "../../functions/account-deletion-plan.js"), "utf8");
+  assert.ok(planSrc.includes(`const LOCATION_ID_RE = ${MANUAL_LOCATION_RE.toString()};`));
 });
 
 test("執行器：有效租約中回 leased，處理函式不被呼叫", async () => {

@@ -169,9 +169,10 @@ function createPhaseRunner(deps = {}) {
 
     let totalWrites = 0;
 
-    function fail(step, code) {
-      logger.warn("[accountDeletionPhases] round failed", { caseId, step, code });
-      return { outcome: "failed", failedStep: step, code };
+    // W7-5e：失敗時一併回報位置代碼（位置 id 不含個資），由執行器寫進 manualLocation（§3.1792「manualStep 記位置代碼」）
+    function fail(step, code, locationId) {
+      logger.warn("[accountDeletionPhases] round failed", { caseId, step, code, locationId: locationId || null });
+      return { outcome: "failed", failedStep: step, failedLocation: locationId || null, code };
     }
 
     while (true) {
@@ -184,7 +185,7 @@ function createPhaseRunner(deps = {}) {
 
       const handler = handlers[next.step];
       if (typeof handler !== "function") {
-        return fail(next.step, "no_handler");
+        return fail(next.step, "no_handler", next.locationId);
       }
 
       const entry = entryById.get(next.locationId) || null;
@@ -211,7 +212,7 @@ function createPhaseRunner(deps = {}) {
           deadlineMs: deadline,
         });
       } catch (error) {
-        return fail(next.step, normalizeErrorCode(error));
+        return fail(next.step, normalizeErrorCode(error), next.locationId);
       }
 
       if (
@@ -222,7 +223,7 @@ function createPhaseRunner(deps = {}) {
         !isNonNegativeSafeInteger(handlerResult.writes) ||
         !isNonNegativeSafeInteger(handlerResult.reads)
       ) {
-        return fail(next.step, "bad_handler_result");
+        return fail(next.step, "bad_handler_result", next.locationId);
       }
 
       let txResult;
@@ -261,7 +262,7 @@ function createPhaseRunner(deps = {}) {
           return { outcome: handlerResult.done ? "done_written" : "partial_written" };
         });
       } catch (error) {
-        return fail(next.step, normalizeErrorCode(error));
+        return fail(next.step, normalizeErrorCode(error), next.locationId);
       }
 
       if (!txResult || txResult.outcome === "raced") {

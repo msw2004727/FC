@@ -36,6 +36,9 @@ const MANUAL_STEP_CODES = Object.freeze([
   "unknown",
 ]);
 
+// 與 account-deletion-plan 的位置 id 格式相同（本檔頂層不 require 其他模組，冷啟動測試釘住，故另寫一份並以測試核對一致）
+const MANUAL_LOCATION_RE = /^[a-z0-9][a-z0-9_.-]{0,99}$/;
+
 function toManualStepCode(step) {
   return MANUAL_STEP_CODES.includes(step) ? step : "unknown";
 }
@@ -285,8 +288,11 @@ function createAccountDeletionExecutor(deps = {}) {
     logger.warn("[accountDeletionExecute] late lockout restored", { caseId });
   }
 
-  async function markFailed(ref, nowMs, step, code, caseId, lateRestoreSnapshot) {
-    logger.error("[accountDeletionExecute] step failed", { caseId, step, code });
+  async function markFailed(ref, nowMs, step, code, caseId, lateRestoreSnapshot, failedLocation) {
+    // W7-5e：位置代碼只收位置 id 格式（不含個資）；不符或沒有就刪掉舊值，避免殘留上一次的位置
+    const manualLocation = typeof failedLocation === "string" && MANUAL_LOCATION_RE.test(failedLocation)
+      ? failedLocation : null;
+    logger.error("[accountDeletionExecute] step failed", { caseId, step, code, location: manualLocation });
     let shouldRestore = false;
     try {
       await db.runTransaction(async (tx) => {
@@ -311,6 +317,7 @@ function createAccountDeletionExecutor(deps = {}) {
         for (const key of mods.RECORD_KEYS) updates[key] = tr.record[key];
         updates.leaseUntil = FieldValue.delete();
         updates.manualStep = toManualStepCode(step);
+        updates.manualLocation = manualLocation || FieldValue.delete();
         tx.update(ref, updates);
       });
     } catch (error) {
@@ -444,7 +451,8 @@ function createAccountDeletionExecutor(deps = {}) {
         if (!phaseResult || phaseResult.outcome === "failed") {
           const failedStep = phaseResult && phaseResult.failedStep ? phaseResult.failedStep : "unknown";
           const failedCode = phaseResult ? phaseResult.code : null;
-          return await markFailed(ref, nowMs, failedStep, failedCode, caseId);
+          const failedLocation = phaseResult ? phaseResult.failedLocation : null;
+          return await markFailed(ref, nowMs, failedStep, failedCode, caseId, undefined, failedLocation);
         }
 
         let finalOutcome;
@@ -593,6 +601,7 @@ module.exports = {
   buildStatsCleanupBatch,
   isValidRestoreSnapshot,
   MANUAL_STEP_CODES,
+  MANUAL_LOCATION_RE,
   EXEC_STEPS,
   toManualStepCode,
   EXEC_CURSORS,
