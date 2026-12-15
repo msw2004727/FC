@@ -730,3 +730,38 @@ test("統計輸入不變：本人統計搬到匿名值、他人統計不變、�
   expect(after["events/es"].participantsWithUid[1].uid).toBe(companionAnon);
   expect(companionAnon).not.toBe(anonId);
 });
+test("寫入路徑超出本場活動範圍：整場零寫入、轉需人工 deidentify_path_out_of_scope（顧問 §3.1806）", async () => {
+  const { isWritePathInEventScope } = require("../../functions/account-deletion-deidentify-handlers");
+  expect(isWritePathInEventScope("events/e1", "events/e1")).toBe(true);
+  expect(isWritePathInEventScope("events/e1/registrations/r1", "events/e1")).toBe(true);
+  expect(isWritePathInEventScope("events/e1/attendanceRecords/a1", "events/e1")).toBe(true);
+  expect(isWritePathInEventScope("events/e1/activityRecords/x1", "events/e1")).toBe(true);
+  expect(isWritePathInEventScope("events/e10/registrations/r1", "events/e1")).toBe(false);
+  expect(isWritePathInEventScope("events/e1/likes/l1", "events/e1")).toBe(false);
+  expect(isWritePathInEventScope("events/e1/registrations/r1/sub/x", "events/e1")).toBe(false);
+  expect(isWritePathInEventScope("events/e1/registrations/", "events/e1")).toBe(false);
+  expect(isWritePathInEventScope("users/u1", "events/e1")).toBe(false);
+  expect(isWritePathInEventScope(null, "events/e1")).toBe(false);
+
+  let handle;
+  jest.isolateModules(() => {
+    const actual = jest.requireActual("../../functions/account-deletion-deidentify");
+    jest.doMock("../../functions/account-deletion-deidentify", () => ({
+      ...actual,
+      buildEventDeidentifyWrites: (input) => {
+        const built = actual.buildEventDeidentifyWrites(input);
+        return { ...built, writes: [...built.writes, { path: "users/" + otherB, data: { note: "x" } }] };
+      },
+    }));
+    const isolated = require("../../functions/account-deletion-deidentify-handlers");
+    const db = createFakeFirestore(makeFullScene("e1", "evt_public_1"));
+    handle = { db, run: isolated.createDeidentifyEventHandler({ db, FieldValue, FieldPath, now: () => NOW_ENDED, hashFn }) };
+  });
+  jest.dontMock("../../functions/account-deletion-deidentify");
+
+  const before = JSON.stringify(handle.db.dump());
+  await expect(
+    handle.run(makeCtx({ locationId: "main.registrations.closed", nowMs: NOW_ENDED }))
+  ).rejects.toMatchObject({ code: "deidentify_path_out_of_scope" });
+  expect(JSON.stringify(handle.db.dump())).toBe(before);
+});

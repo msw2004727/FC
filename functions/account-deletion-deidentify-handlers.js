@@ -89,6 +89,28 @@ const DEIDENTIFY_EVENT_LOCATIONS = deepFreeze({
   },
 });
 
+const DEIDENTIFY_WRITE_SUBCOLLECTIONS = Object.freeze([
+  "registrations",
+  "attendanceRecords",
+  "activityRecords",
+]);
+
+// 寫入路徑邊界（顧問 §3.1806）：等於活動文件，或活動文件下 registrations／attendanceRecords／activityRecords 的單一文件
+function isWritePathInEventScope(path, eventPath) {
+  if (typeof path !== "string" || typeof eventPath !== "string" || eventPath === "") {
+    return false;
+  }
+  if (path === eventPath) return true;
+  const prefix = eventPath + "/";
+  if (!path.startsWith(prefix)) return false;
+  const rest = path.slice(prefix.length).split("/");
+  return (
+    rest.length === 2 &&
+    DEIDENTIFY_WRITE_SUBCOLLECTIONS.includes(rest[0]) &&
+    rest[1] !== ""
+  );
+}
+
 function makeError(code) {
   const error = new Error("deidentify handler failed");
   error.code = code;
@@ -250,6 +272,10 @@ function createDeidentifyEventHandler(deps) {
       const list = buildResult && Array.isArray(buildResult.writes) ? buildResult.writes : [];
 
       if (status === DEIDENTIFY_STATUS.READY || status === DEIDENTIFY_STATUS.WAIT) {
+        // 顧問 §3.1806：寫入只限本場活動文件與其報名／簽到／活動紀錄文件；任一筆超出就整場零寫入、轉需人工
+        if (!list.every((write) => isWritePathInEventScope(write && write.path, eventRef.path))) {
+          return { outcome: "manual", code: "deidentify_path_out_of_scope", writeCount: 0 };
+        }
         for (const write of list) {
           const patch = {};
           const data = write.data || {};
@@ -428,4 +454,5 @@ module.exports = {
   DEIDENTIFY_CONFIRM_READS,
   canHandleDeidentifyEvent,
   createDeidentifyEventHandler,
+  isWritePathInEventScope,
 };
