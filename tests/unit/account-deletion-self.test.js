@@ -10,6 +10,7 @@ const {
   SUBMIT_LIMITS,
   LINE_NOTICE_ENABLED,
   NOTICE_VERSION_RE,
+  ACCEPTED_NOTICE_VERSIONS,
   CASE_ID_CHARSET,
   ERROR_CODES,
   publicStatusOf,
@@ -440,7 +441,7 @@ describe("刪除帳號本人 Callable", () => {
   });
 
   test("送出參數與重新登入檢查", async () => {
-    const data = { action: "submit", confirm: true, noticeVersion: "v1-20231115" };
+    const data = { action: "submit", confirm: true, noticeVersion: "v1-20261215" };
     const cases = [
       { token: {}, expected: ERROR_CODES.REAUTH_REQUIRED },
       { token: { auth_time: NOW_SEC - 301 }, expected: ERROR_CODES.REAUTH_REQUIRED },
@@ -468,6 +469,29 @@ describe("刪除帳號本人 Callable", () => {
     }
   });
 
+  test("說明版本接受清單：清單內通過，格式正確但不在清單內拒絕且零寫入（§3.1881 第 1 點）", async () => {
+    const base = { action: "submit", confirm: true };
+    const okHarness = makeHarness({ data: { [`users/${UID}`]: { displayName: "Alice" } } });
+    const ok = await call(okHarness, requestWith(UID, { ...base, noticeVersion: "v1-20261215" }));
+    expect(ok.error).toBeNull();
+    expect(ok.result.created).toBe(true);
+
+    for (const version of ["v1-20231115", "v2-20261215", "v1-20261216"]) {
+      expect(NOTICE_VERSION_RE.test(version)).toBe(true);
+      const h = makeHarness({ data: { [`users/${UID}`]: { displayName: "Alice" } } });
+      const r = await call(h, requestWith(UID, { ...base, noticeVersion: version }));
+      expect(r.error.code).toBe("invalid-argument");
+      expect(r.error.message).toBe(ERROR_CODES.INVALID_ARGUMENT);
+      expect(h.db.writes.length).toBe(0);
+    }
+  });
+
+  test("說明版本接受清單固定值：必須等於 ['v1-20261215']，與 FC-B 前端固定值測試一致（§3.1881 第 1 點）", () => {
+    expect(ACCEPTED_NOTICE_VERSIONS).toEqual(["v1-20261215"]);
+    expect(Object.isFrozen(ACCEPTED_NOTICE_VERSIONS)).toBe(true);
+    for (const version of ACCEPTED_NOTICE_VERSIONS) expect(NOTICE_VERSION_RE.test(version)).toBe(true);
+  });
+
   test("送出成功：寫入申請、每日計數、旗標、刪訂閱與佇列、站內信", async () => {
     const h = makeHarness({
       data: {
@@ -484,7 +508,7 @@ describe("刪除帳號本人 Callable", () => {
     const r = await call(h, requestWith(UID, {
       action: "submit",
       confirm: true,
-      noticeVersion: "v1-20231115",
+      noticeVersion: "v1-20261215",
     }));
     expect(r.error).toBeNull();
     expect(r.result.created).toBe(true);
@@ -499,7 +523,7 @@ describe("刪除帳號本人 Callable", () => {
     expect(stored.seed).toBe(SEED);
     expect(stored.seedCommitment).toBe(computeSeedCommitment({ seed: SEED, hashFn: sha256Hex }));
     expect(stored.submitStamps).toEqual([NOW]);
-    expect(stored.noticeVersion).toBe("v1-20231115");
+    expect(stored.noticeVersion).toBe("v1-20261215");
     expect(stored.source).toBe("fcb");
     expect(stored.schemaVersion).toBe(1);
 
@@ -541,7 +565,7 @@ describe("刪除帳號本人 Callable", () => {
           seed: SEED,
           seedCommitment: computeSeedCommitment({ seed: SEED, hashFn: sha256Hex }),
           submitStamps: [NOW - 100000],
-          noticeVersion: "v1-20231115",
+          noticeVersion: "v1-20261215",
           source: "fcb",
           schemaVersion: 1,
         },
@@ -551,7 +575,7 @@ describe("刪除帳號本人 Callable", () => {
     const r = await call(h, requestWith(UID, {
       action: "submit",
       confirm: true,
-      noticeVersion: "v1-20231115",
+      noticeVersion: "v1-20261215",
     }));
     expect(r.error).toBeNull();
     expect(r.result.created).toBe(false);
@@ -572,7 +596,7 @@ describe("刪除帳號本人 Callable", () => {
     let r = await call(h, requestWith(UID, {
       action: "submit",
       confirm: true,
-      noticeVersion: "v1-20231115",
+      noticeVersion: "v1-20261215",
     }));
     expect(r.error.code).toBe("resource-exhausted");
     expect(r.error.message).toBe(ERROR_CODES.RATE_LIMITED);
@@ -590,7 +614,7 @@ describe("刪除帳號本人 Callable", () => {
     r = await call(h, requestWith(UID, {
       action: "submit",
       confirm: true,
-      noticeVersion: "v1-20231115",
+      noticeVersion: "v1-20261215",
     }));
     expect(r.error.message).toBe(ERROR_CODES.RATE_LIMITED);
     expect(h.db.writes.length).toBe(0);
@@ -609,7 +633,7 @@ describe("刪除帳號本人 Callable", () => {
     r = await call(h, requestWith(UID, {
       action: "submit",
       confirm: true,
-      noticeVersion: "v1-20231115",
+      noticeVersion: "v1-20261215",
     }));
     expect(r.error).toBeNull();
     expect(r.result.created).toBe(true);
@@ -625,7 +649,7 @@ describe("刪除帳號本人 Callable", () => {
     r = await call(h, requestWith(UID, {
       action: "submit",
       confirm: true,
-      noticeVersion: "v1-20231115",
+      noticeVersion: "v1-20261215",
     }));
     expect(r.error.code).toBe("resource-exhausted");
     expect(r.error.message).toBe(ERROR_CODES.DAILY_CAP);
@@ -650,7 +674,7 @@ describe("刪除帳號本人 Callable", () => {
     const r = await call(h, requestWith(UID, {
       action: "submit",
       confirm: true,
-      noticeVersion: "v1-20231115",
+      noticeVersion: "v1-20261215",
     }));
     expect(r.error).toBeNull();
     expect(r.result.created).toBe(true);
@@ -776,7 +800,7 @@ describe("刪除帳號本人 Callable", () => {
     const r = await call(h, requestWith(UID, {
       action: "submit",
       confirm: true,
-      noticeVersion: "v1-20231115",
+      noticeVersion: "v1-20261215",
     }));
     expect(r.error).toBeNull();
     expect(r.result.created).toBe(true);
@@ -952,7 +976,7 @@ describe("刪除帳號本人 Callable", () => {
     const r = await call(h, requestWith(UID, {
       action: "submit",
       confirm: true,
-      noticeVersion: "v1-20231115",
+      noticeVersion: "v1-20261215",
     }));
     expectNoUidOrSeed(r.result);
     expectNoUidOrSeed(h.logger.records);

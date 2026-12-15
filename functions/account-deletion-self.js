@@ -33,6 +33,9 @@ const SUBMIT_LIMITS = Object.freeze({
 });
 const LINE_NOTICE_ENABLED = false;
 const NOTICE_VERSION_RE = /^v[0-9]{1,3}-[0-9]{8}$/;
+// 伺服器接受的刪除帳號說明版本（顧問 §3.1881 第 1 點）：格式對但不在清單內一律拒絕；改版時可暫時同時列新舊兩版。
+// FC-B 前端有對應的固定值測試，兩邊必須一致。
+const ACCEPTED_NOTICE_VERSIONS = Object.freeze(["v1-20261215"]);
 const CASE_ID_CHARSET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 
 const ERROR_CODES = Object.freeze({
@@ -271,6 +274,9 @@ function createAccountDeletionSelfHandler(deps = {}) {
       throw httpsError("invalid-argument", ERROR_CODES.INVALID_ARGUMENT);
     }
     if (typeof data.noticeVersion !== "string" || !NOTICE_VERSION_RE.test(data.noticeVersion)) {
+      throw httpsError("invalid-argument", ERROR_CODES.INVALID_ARGUMENT);
+    }
+    if (!ACCEPTED_NOTICE_VERSIONS.includes(data.noticeVersion)) {
       throw httpsError("invalid-argument", ERROR_CODES.INVALID_ARGUMENT);
     }
 
@@ -625,6 +631,7 @@ module.exports = {
   SUBMIT_LIMITS,
   LINE_NOTICE_ENABLED,
   NOTICE_VERSION_RE,
+  ACCEPTED_NOTICE_VERSIONS,
   CASE_ID_CHARSET,
   ERROR_CODES,
   publicStatusOf,
