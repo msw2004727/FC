@@ -2281,3 +2281,90 @@ describe("W7 manualStep 與步驟 ③ 續跑（顧問 §3.1773）", () => {
     expect(authHandler.mock.calls[1][0].scanCursor).toBe("cur-2");
   });
 });
+
+// A14（顧問 §3.1860）：取消的交易內一併清掉 users 兩個旗標
+describe("account-deletion-admin cancel：旗標與撤回同一交易（A14）", () => {
+  function failNthTransaction(db, n) {
+    const original = db.runTransaction.bind(db);
+    let count = 0;
+    db.runTransaction = async (fn) => {
+      count += 1;
+      if (count === n) {
+        const error = new Error("tx down");
+        error.code = "unavailable";
+        throw error;
+      }
+      return original(fn);
+    };
+  }
+
+  test("執行前取消：兩個旗標在交易內清掉；交易後寄站內信失敗也不殘留", async () => {
+    const env = makeEnv({
+      request: makeRecord({ state: "awaiting_confirmation", executionStartedAt: null, execCursor: undefined }),
+      user: { displayName: "Alice", accountDeletionPending: true, accountDeletionExecuting: true },
+    });
+    const inboxCreate = jest.spyOn(FakeDocRef.prototype, "create").mockImplementation(async () => {
+      throw Object.assign(new Error("inbox down"), { code: "unavailable" });
+    });
+    try {
+      const result = await callCancel(env.handler);
+      expect(result).toMatchObject({ cancelled: true, state: "withdrawn" });
+    } finally {
+      inboxCreate.mockRestore();
+    }
+    expect(env.db.snapshot(USER_PATH).data()).toEqual({ displayName: "Alice" });
+    expect(env.db.snapshot(REQUEST_PATH).data().state).toBe("withdrawn");
+  });
+
+  test("執行前取消：交易失敗時申請與旗標都不變（不會只清一半）", async () => {
+    const env = makeEnv({
+      request: makeRecord({ state: "cooling_off", summaryHash: null, summaryIssuedAt: null, executionStartedAt: null, execCursor: undefined }),
+      user: { displayName: "Alice", accountDeletionPending: true },
+    });
+    failNthTransaction(env.db, 1);
+    await expect(callCancel(env.handler)).rejects.toMatchObject({ message: ERROR_CODES.CANCEL_FAILED });
+    expect(env.db.snapshot(REQUEST_PATH).data().state).toBe("cooling_off");
+    expect(env.db.snapshot(USER_PATH).data()).toEqual({ displayName: "Alice", accountDeletionPending: true });
+  });
+
+  test("執行中取消：還原後提交交易一併清旗標；users 文件不存在也能提交", async () => {
+    for (const user of [{ displayName: "Alice", accountDeletionPending: true, accountDeletionExecuting: true }, undefined]) {
+      const env = makeEnv({
+        request: makeRecord({
+          execCursor: "step2_wait",
+          lockoutDoneAt: NOW - MINUTE_MS,
+          lockoutRestore: makeRestoreSnapshot(),
+        }),
+        authUser: { disabled: true, customClaims: null },
+        user,
+      });
+      const result = await callCancel(env.handler);
+      expect(result).toMatchObject({ cancelled: true, state: "withdrawn", restored: true });
+      if (user === undefined) {
+        expect(env.db.store.has(USER_PATH)).toBe(false);
+      } else {
+        expect(env.db.snapshot(USER_PATH).data()).toEqual({ displayName: "Alice" });
+      }
+    }
+  });
+
+  test("執行中取消：提交交易失敗 → 轉人工、帳號重新鎖定、旗標維持（與申請狀態一致）", async () => {
+    const env = makeEnv({
+      request: makeRecord({
+        execCursor: "step2_wait",
+        lockoutDoneAt: NOW - MINUTE_MS,
+        lockoutRestore: makeRestoreSnapshot(),
+      }),
+      authUser: { disabled: true, customClaims: null },
+      user: { displayName: "Alice", accountDeletionPending: true, accountDeletionExecuting: true },
+    });
+    failNthTransaction(env.db, 2);
+    const result = await callCancel(env.handler);
+    expect(result).toMatchObject({ cancelled: false, reason: "cancel_commit_failed", state: "manual_review" });
+    expect(env.db.snapshot(REQUEST_PATH).data().state).toBe("manual_review");
+    expect(env.auth.users.get(UID).disabled).toBe(true);
+    expect(env.db.snapshot(USER_PATH).data()).toEqual({
+      displayName: "Alice", accountDeletionPending: true, accountDeletionExecuting: true,
+    });
+  });
+});

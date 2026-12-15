@@ -237,6 +237,16 @@ function createAccountDeletionAdminHandler(deps = {}) {
     // 顧問 §3.1767：三條取消路都必帶原因代碼（handle() 已驗證為六選一）
     const cancelReasonCode = request.data.reasonCode;
 
+    // A14（顧問 §3.1860）：users 兩個旗標與改成已撤回同一個交易清掉（原本交易後另寫、失敗只記 warn，旗標會殘留）
+    const userRef = db.collection("users").doc(uid);
+    function clearUserFlagsInTx(tx, userSnap) {
+      if (!userSnap || userSnap.exists !== true) return;
+      tx.update(userRef, {
+        accountDeletionPending: FieldValue.delete(),
+        accountDeletionExecuting: FieldValue.delete(),
+      });
+    }
+
     async function auditFailure(reasonCode) {
       try {
         await writeAudit({
@@ -315,22 +325,6 @@ function createAccountDeletionAdminHandler(deps = {}) {
             code: error && error.code !== undefined ? error.code : null,
           });
         }
-      }
-
-      try {
-        const userRef = db.collection("users").doc(uid);
-        const snap = await userRef.get();
-        if (snap && snap.exists === true) {
-          await userRef.update({
-            accountDeletionPending: FieldValue.delete(),
-            accountDeletionExecuting: FieldValue.delete(),
-          });
-        }
-      } catch (error) {
-        log.warn("[accountDeletionAdmin] cancel cleanup users failed", {
-          caseId,
-          code: error && error.code !== undefined ? error.code : null,
-        });
       }
 
       // 顧問 §3.1767：三條取消路的成功稽核欄位一致（原因代碼、操作者、取消時間、狀態前後）
@@ -421,6 +415,7 @@ function createAccountDeletionAdminHandler(deps = {}) {
           if (tr.ok !== true) {
             return { error: ERROR_CODES.CANCEL_NOT_ALLOWED };
           }
+          const userSnap = await tx.get(userRef);
           const updates = {};
           for (const key of mods.RECORD_KEYS) updates[key] = tr.record[key];
           updates.cancelledBy = actorUid;
@@ -429,6 +424,7 @@ function createAccountDeletionAdminHandler(deps = {}) {
           updates.submitStamps = (Array.isArray(fresh.submitStamps) ? fresh.submitStamps : [])
             .filter((stamp) => stamp !== fresh.requestedAt);
           tx.update(reqRef, updates);
+          clearUserFlagsInTx(tx, userSnap);
           return { ok: true };
         });
       } catch (error) {
@@ -661,6 +657,7 @@ function createAccountDeletionAdminHandler(deps = {}) {
             nowMs,
           });
           if (tr.ok !== true) return { ok: false };
+          const userSnap = await tx.get(userRef);
           const updates = {};
           for (const key of mods.RECORD_KEYS) updates[key] = tr.record[key];
           updates.cancelledBy = actorUid;
@@ -679,6 +676,7 @@ function createAccountDeletionAdminHandler(deps = {}) {
           updates.submitStamps = (Array.isArray(fresh.submitStamps) ? fresh.submitStamps : [])
             .filter((stamp) => stamp !== fresh.requestedAt);
           tx.update(reqRef, updates);
+          clearUserFlagsInTx(tx, userSnap);
           return { ok: true };
         });
         commitOk = !!(commitResult && commitResult.ok === true);

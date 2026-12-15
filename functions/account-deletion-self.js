@@ -447,9 +447,19 @@ function createAccountDeletionSelfHandler(deps = {}) {
             || (record.state === "manual_review" && record.manualFrom === "executing");
           return { reject: processing ? "ALREADY_PROCESSING" : "WITHDRAW_REJECTED" };
         }
+        // A14（顧問 §3.1860）：users 兩個旗標與撤回同一個交易清掉（原本交易後另寫、失敗只記 warn，旗標會殘留）；
+        // Executing 也一併清（摘要 v2 與接手主辦候選都依它排除本人）
+        const userRef = db.collection("users").doc(uid);
+        const userSnap = await tx.get(userRef);
         const updates = {};
         for (const key of mods.RECORD_KEYS) updates[key] = tr.record[key];
         tx.update(reqRef, updates);
+        if (userSnap && userSnap.exists === true) {
+          tx.update(userRef, {
+            accountDeletionPending: FieldValue.delete(),
+            accountDeletionExecuting: FieldValue.delete(),
+          });
+        }
         return {
           withdrawn: true,
           case: caseView(tr.record, docData),
@@ -477,16 +487,6 @@ function createAccountDeletionSelfHandler(deps = {}) {
 
     if (outcome.withdrawn === true) {
       const caseId = outcome.caseId;
-      try {
-        const userRef = db.collection("users").doc(uid);
-        const userSnap = await userRef.get();
-        if (userSnap && userSnap.exists === true) {
-          await userRef.update({ accountDeletionPending: FieldValue.delete() });
-        }
-      } catch (error) {
-        warnSideEffect("[accountDeletionSelf] user flag clear failed", uid, caseId, error);
-      }
-
       try {
         const body = `案號 ${caseId} 已撤回，帳號照常使用。網頁推播需要在裝置上重新開啟。`;
         await writeInbox(uid, caseId, "withdrawn", "已撤回刪除帳號申請", body, nowMs, mods);

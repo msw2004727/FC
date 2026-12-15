@@ -1051,3 +1051,48 @@ describe("刪除帳號本人 Callable", () => {
     expect(fnBody).toMatch(/accountDeletionPending === true\) return \{ skipped: "account_deletion_pending" \}/);
   });
 });
+
+// A14（顧問 §3.1860）：本人撤回在同一個交易清掉 users 兩個旗標（含 Executing）
+describe("本人撤回：旗標與撤回同一交易（A14）", () => {
+  const CASE = "DR-1115-ABCD";
+  function seed() {
+    return {
+      [`accountDeletionRequests/${UID}`]: { ...makeRecord(), caseId: CASE, submitStamps: [NOW - 3 * DAY_MS] },
+      [`users/${UID}`]: { displayName: "x", accountDeletionPending: true, accountDeletionExecuting: true },
+    };
+  }
+
+  test("撤回後兩個旗標都清掉；之後寄站內信失敗也不殘留", async () => {
+    const h = makeHarness({ data: seed() });
+    h.db.failures.push({
+      match: (info) => info.type === "doc_create" && info.path.startsWith(`users/${UID}/inbox/`),
+      error: { code: "unavailable" },
+    });
+    const r = await call(h, requestWith(UID, { action: "withdraw" }));
+    expect(r.error).toBeNull();
+    expect(r.result.withdrawn).toBe(true);
+    expect(h.db.store.get(`users/${UID}`)).toEqual({ displayName: "x" });
+    const txWrites = h.db.writes.filter((w) => w.type === "update").map((w) => w.path);
+    expect(txWrites).toEqual([`accountDeletionRequests/${UID}`, `users/${UID}`]);
+  });
+
+  test("users 文件不存在時照常撤回、不建立文件", async () => {
+    const data = seed();
+    delete data[`users/${UID}`];
+    const h = makeHarness({ data });
+    const r = await call(h, requestWith(UID, { action: "withdraw" }));
+    expect(r.result.withdrawn).toBe(true);
+    expect(h.db.store.has(`users/${UID}`)).toBe(false);
+  });
+
+  test("交易失敗時申請與旗標都不變（不會只清一半）", async () => {
+    const h = makeHarness({ data: seed() });
+    h.db.runTransaction = async () => { throw { code: "unavailable" }; };
+    const r = await call(h, requestWith(UID, { action: "withdraw" }));
+    expect(r.error.code).toBe("internal");
+    expect(h.db.store.get(`accountDeletionRequests/${UID}`).state).toBe("cooling_off");
+    expect(h.db.store.get(`users/${UID}`)).toEqual({
+      displayName: "x", accountDeletionPending: true, accountDeletionExecuting: true,
+    });
+  });
+});
