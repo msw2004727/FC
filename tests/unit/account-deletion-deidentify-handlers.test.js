@@ -30,6 +30,9 @@ const {
   canHandleDeidentifyEvent,
   createDeidentifyEventHandler,
 } = require("../../functions/account-deletion-deidentify-handlers");
+const {
+  canHandleCourse,
+} = require("../../functions/account-deletion-course-handlers");
 
 const hashFn = (value) => crypto.createHash("sha256").update(value, "utf8").digest("hex");
 
@@ -177,17 +180,14 @@ test("canHandleDeidentifyEvent 與 deidentify 位置認領數", () => {
   expect(canHandleDeidentifyEvent({ db: "cp", id: "main.activity-records" })).toBe(false);
   expect(canHandleDeidentifyEvent({ db: "main", id: "main.users.profile" })).toBe(false);
 
-  const unclaimed = new Set([
-    "main.teams.enrollments.self",
-    "main.teams.students",
-    "main.edu-attendance.self",
-  ]);
+  // 課程三列已由課程處理函式認領（3a 課程卡第 2 步，§3.1819），取代原本列為未認領的例外
   const claimers = [
     canHandleRef,
     canHandleScan,
     canHandleDelete,
     canHandleDuty,
     canHandleDeidentifyEvent,
+    canHandleCourse,
   ];
   const entries = Array.isArray(locationsTable.entries) ? locationsTable.entries : [];
   const deidentifyEntries = entries.filter(
@@ -196,11 +196,7 @@ test("canHandleDeidentifyEvent 與 deidentify 位置認領數", () => {
   expect(deidentifyEntries.length).toBeGreaterThan(0);
   for (const entry of deidentifyEntries) {
     const count = claimers.filter((fn) => fn(entry) === true).length;
-    if (unclaimed.has(entry.id)) {
-      expect(count).toBe(0);
-    } else {
-      expect(count).toBe(1);
-    }
+    expect(count).toBe(1);
   }
 });
 
