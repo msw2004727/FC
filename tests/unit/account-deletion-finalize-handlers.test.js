@@ -574,6 +574,27 @@ test("Finalizer：沒注入 notifyCompletion 且一次完成 → 收據 lineNoti
   assert.equal(db.dump()[`${RECEIPTS_COLLECTION}/${CASE_ID}`].lineNoticeDelivered, false);
 });
 
+test("Finalizer：沒注入 notifyCompletion → 記一筆 logger.error，只帶案號（§3.1812 第 2 項）；有注入則不記", async () => {
+  const errors = [];
+  const levelLogger = { info: () => {}, warn: () => {}, error: (...a) => errors.push(a) };
+  const { db, ref } = makeFinalizerSetup();
+  const bare = createCompletionFinalizer({ db, FieldValue, Timestamp, now: () => 1700000000000, logger: levelLogger });
+  const result = await bare({ ref, uid: UID, caseId: CASE_ID, myLease: 555 });
+  assert.equal(result.outcome, "completed");
+  assert.deepEqual(errors, [["[accountDeletionFinalize] notifyCompletion not injected", { caseId: CASE_ID }]]);
+  assert.equal(JSON.stringify(errors).includes(UID), false);
+
+  const injectedErrors = [];
+  const setup = makeFinalizerSetup();
+  const withNotify = createCompletionFinalizer({
+    db: setup.db, FieldValue, Timestamp, now: () => 1700000000000,
+    logger: { info: () => {}, warn: () => {}, error: (...a) => injectedErrors.push(a) },
+    notifyCompletion: async () => ({ delivered: true }),
+  });
+  assert.equal((await withNotify({ ref: setup.ref, uid: UID, caseId: CASE_ID, myLease: 555 })).outcome, "completed");
+  assert.deepEqual(injectedErrors, []);
+});
+
 // ───────────────────────────── 執行器串接 ─────────────────────────────
 
 function makeExecutablePhases() {

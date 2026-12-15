@@ -313,6 +313,10 @@ function createCompletionFinalizer(options = {}) {
       throw makeFinalizeError("finalize_transaction_failed");
     }
     if (txAResult.raced === true) return { outcome: "raced" };
+    // 顧問 §3.1812 第 2 項：沒注入通知函式是組裝錯誤，記 error（只放案號）
+    if (typeof notifyCompletion !== "function") {
+      logger.error("[accountDeletionFinalize] notifyCompletion not injected", { caseId });
+    }
 
     const claimed = txAResult.claimed === true;
     let delivered = claimed ? false : txAResult.delivered === true;
