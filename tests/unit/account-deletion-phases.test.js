@@ -533,6 +533,34 @@ test("runRound：處理函式回傳不合法回 bad_handler_result", async () =>
   });
 });
 
+test("runRound：回報讀數超過每位置每輪上限轉 failed（reads_over_limit），不寫進度；剛好等於上限照常完成", async () => {
+  const FieldValue = createFakeFieldValue();
+
+  async function runWithReads(reads) {
+    const db = createFakeDb();
+    const table = makeMiniTable();
+    const ref = db.seed("accountDeletionRequests", "U_TEST_alice001", makeRequestDoc());
+    const handlers = makeDoneHandlers({
+      cancel_future: async () => ({ done: true, writes: 0, reads }),
+    });
+    const runner = createPhaseRunner({ db, FieldValue, logger: createLogger(), now: () => 0, table, handlers });
+    const result = await runner({ ref, uid: "U_TEST_alice001", caseId: "DR-1214-ABCD", myLease: 12345, startedAtMs: 0 });
+    return { result, doc: db.getDoc("accountDeletionRequests", "U_TEST_alice001") };
+  }
+
+  const over = await runWithReads(PHASE_LIMITS.maxReadsPerLocationRound + 1);
+  assert.deepEqual(over.result, {
+    outcome: "failed",
+    failedStep: "cancel_future",
+    failedLocation: "loc:cancel_future",
+    code: "reads_over_limit",
+  });
+  assert.deepEqual(over.doc.execDone, []);
+
+  const exact = await runWithReads(PHASE_LIMITS.maxReadsPerLocationRound);
+  assert.equal(exact.result.outcome, "phases_done");
+});
+
 test("runRound：租約被換回 raced，不寫進度", async () => {
   const FieldValue = createFakeFieldValue();
   const db = createFakeDb();

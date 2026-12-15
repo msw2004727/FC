@@ -734,9 +734,11 @@ function createScanLocationHandler(deps) {
 
             let didWrite = false;
 
+            let txReads = 0;
             await db.runTransaction(async (tx) => {
+              txReads = 0;
               const freshSnap = await tx.get(doc.ref);
-              reads += 1;
+              txReads += 1;
               if (!freshSnap || freshSnap.exists !== true) return;
 
               const freshData = freshSnap.data() || {};
@@ -777,6 +779,7 @@ function createScanLocationHandler(deps) {
               didWrite = true;
             });
 
+            reads += txReads;
             if (didWrite) writes += 1;
             lastProcessed = cursorForDoc(doc);
           }
@@ -812,9 +815,11 @@ function createScanLocationHandler(deps) {
               const oldChildPath = childSnap.ref.path;
               let didMove = false;
 
+              let txReads = 0;
               await db.runTransaction(async (tx) => {
+                txReads = 0;
                 const freshChild = await tx.get(childSnap.ref);
-                reads += 1;
+                txReads += 1;
                 if (!freshChild || freshChild.exists !== true) return;
 
                 const oldData = freshChild.data() || {};
@@ -840,6 +845,7 @@ function createScanLocationHandler(deps) {
                 didMove = true;
               });
 
+              reads += txReads;
               if (didMove) writes += 2;
             }
 

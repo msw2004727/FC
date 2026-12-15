@@ -760,9 +760,10 @@ describe("account-deletion-ref-handlers msg", () => {
         "events/e2": { createdByUid: UID },
       });
       const { call } = setupHandler(db, table, 1000000);
+      // 讀數上限後半：每份最壞 2 讀（取頁＋交易重讀），上限 2 剛好處理 1 份（原用 1，會超讀）
       const res = await call("main.events.management", {
         entry,
-        limits: { maxReads: 1, maxWrites: 100 },
+        limits: { maxReads: 2, maxWrites: 100 },
       });
       expect(res.done).toBe(false);
       expect(res.scanCursor).toEqual({

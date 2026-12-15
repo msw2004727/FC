@@ -226,6 +226,11 @@ function createPhaseRunner(deps = {}) {
         return fail(next.step, "bad_handler_result", next.locationId);
       }
 
+      // 讀數上限後半（PM 待裁第 7 項先照 (a)）：處理函式回報的讀數（含確認讀與交易重讀）超過每位置每輪上限即拒收，轉需人工
+      if (handlerResult.reads > PHASE_LIMITS.maxReadsPerLocationRound) {
+        return fail(next.step, "reads_over_limit", next.locationId);
+      }
+
       let txResult;
       try {
         txResult = await db.runTransaction(async (tx) => {

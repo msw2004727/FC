@@ -1676,6 +1676,18 @@ function formatCursor(config, cursor) {
 }
 
 // ============================================================
+// refReadsPerDoc
+// ============================================================
+
+// 每份目標文件最壞讀數：取頁 1＋交易內目標 1＋pair 1（有設）＋上層 context 1（有設）
+function refReadsPerDoc(config) {
+  let n = 2;
+  if (typeof config.pair === "function" && config.target === "self") n += 1;
+  if (config.contextRef === "parent.parent") n += 1;
+  return n;
+}
+
+// ============================================================
 // createRefLocationHandler
 // ============================================================
 
@@ -1772,6 +1784,7 @@ function createRefLocationHandler(deps) {
 
     if (config.target === "children") {
       let allPeers = null;
+      const childFactor = refReadsPerDoc(config);
 
       while (true) {
         if (
@@ -1914,7 +1927,7 @@ function createRefLocationHandler(deps) {
                 scanCursor: formatCursor(config, cursor),
               };
             }
-            if (maxReads - reads < 1) {
+            if (maxReads - reads < childFactor) {
               cursor = { ...cursor, child: childCursor };
               return {
                 done: false,
@@ -1933,8 +1946,13 @@ function createRefLocationHandler(deps) {
               };
             }
 
-            const remainingReads = maxReads - reads;
-            const childPageSize = Math.min(REF_PAGE_SIZE, remainingReads);
+            const childPageSize = Math.max(
+              1,
+              Math.min(
+                REF_PAGE_SIZE,
+                Math.floor((maxReads - reads) / childFactor)
+              )
+            );
             let cq = childSpec.collectionRef;
             const whereList = Array.isArray(childSpec.where)
               ? childSpec.where
@@ -1972,9 +1990,12 @@ function createRefLocationHandler(deps) {
             for (const childDoc of childDocs) {
               const targetRef = childDoc.ref;
               const targetPath = targetRef.path;
+              let txReads = 0;
+              // 交易讀數只計最後一次嘗試；重試不重複累加（讀數上限後半）
               const txResult = await db.runTransaction(async (tx) => {
+                txReads = 0;
                 const snapInTx = await tx.get(targetRef);
-                reads += 1;
+                txReads += 1;
                 if (!snapInTx || snapInTx.exists !== true) {
                   return { outcome: "skip-missing" };
                 }
@@ -1987,7 +2008,7 @@ function createRefLocationHandler(deps) {
                     targetRef.parent && targetRef.parent.parent;
                   if (contextRef) {
                     const contextSnap = await tx.get(contextRef);
-                    reads += 1;
+                    txReads += 1;
                     contextDocId = contextRef.id;
                     contextData =
                       contextSnap && contextSnap.exists === true
@@ -2057,6 +2078,7 @@ function createRefLocationHandler(deps) {
                 }
                 return { outcome: "skip" };
               });
+              reads += txReads;
 
               if (txResult.outcome === "patched") {
                 writes += 1;
@@ -2112,6 +2134,8 @@ function createRefLocationHandler(deps) {
       }
     }
 
+    const factor = refReadsPerDoc(config);
+
     while (cursor.q < totalQueries) {
       if (overDeadline()) {
         return {
@@ -2121,7 +2145,7 @@ function createRefLocationHandler(deps) {
           scanCursor: formatCursor(config, cursor),
         };
       }
-      if (maxReads - reads < 1) {
+      if (maxReads - reads < factor) {
         return {
           done: false,
           reads,
@@ -2134,8 +2158,7 @@ function createRefLocationHandler(deps) {
       }
 
       const spec = querySpecs[cursor.q];
-      const remainingReads = maxReads - reads;
-      const pageSize = Math.min(REF_PAGE_SIZE, remainingReads);
+      const pageSize = Math.max(1, Math.min(REF_PAGE_SIZE, Math.floor((maxReads - reads) / factor)));
 
       let q = buildSourceQuery(db, FieldPath, spec);
       if (cursor.after !== null) {
@@ -2176,10 +2199,12 @@ function createRefLocationHandler(deps) {
         }
 
         let txResult = { outcome: "skip-missing" };
+        let txReads = 0;
         if (targetRef) {
           txResult = await db.runTransaction(async (tx) => {
+            txReads = 0;
             const targetSnap = await tx.get(targetRef);
-            reads += 1;
+            txReads += 1;
             if (!targetSnap || targetSnap.exists !== true) {
               return { outcome: "skip-missing" };
             }
@@ -2196,7 +2221,7 @@ function createRefLocationHandler(deps) {
               pairRef = config.pair(targetRef, data, db);
               if (pairRef) {
                 const pairSnap = await tx.get(pairRef);
-                reads += 1;
+                txReads += 1;
                 pairExists = Boolean(pairSnap && pairSnap.exists === true);
                 pairData = pairExists ? pairSnap.data() || {} : null;
               }
@@ -2208,7 +2233,7 @@ function createRefLocationHandler(deps) {
                 targetRef.parent && targetRef.parent.parent;
               if (contextRef) {
                 const contextSnap = await tx.get(contextRef);
-                reads += 1;
+                txReads += 1;
                 contextDocId = contextRef.id;
                 contextData =
                   contextSnap && contextSnap.exists === true
@@ -2301,6 +2326,7 @@ function createRefLocationHandler(deps) {
             return { outcome: "skip" };
           });
         }
+        reads += txReads;
 
         if (
           txResult.outcome === "patched" ||
@@ -2401,6 +2427,7 @@ module.exports = {
   REF_PAGE_RESERVE_MS,
   PM_GROUP_FREED_COLORS_MAX,
   REF_LOCATIONS,
+  refReadsPerDoc,
   canHandleRef,
   recordAnonIndex,
   transformManagement,

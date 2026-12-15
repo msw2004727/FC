@@ -43,6 +43,9 @@ const SPECIAL_LOCATION_IDS = Object.freeze([
   "main.friend-requests.incoming",
 ]);
 
+// 讀數上限後半：每份按讚文件最壞讀數（取頁 1＋交易內按讚 1＋父留言 1），頁大小依它算，每輪讀數不超過上限
+const LIKE_READS_PER_DOC = 3;
+
 const CURSOR_LOCATION_IDS = Object.freeze([
   "main.users.pm-thread-messages",
   "main.pm-groups.member-docs",
@@ -292,8 +295,16 @@ function createDeleteLocationHandler(deps) {
   }
 
   async function handleLikes(entry, state, uid) {
-    const base = Math.max(1, Math.min(state.maxReads, state.maxWrites));
-    const m = Math.max(1, Math.floor(base / 2));
+    if (state.maxReads - state.reads < LIKE_READS_PER_DOC) {
+      return { done: false };
+    }
+    const m = Math.max(
+      1,
+      Math.min(
+        Math.floor(Math.min(state.maxReads, state.maxWrites) / 2),
+        Math.floor((state.maxReads - state.reads) / LIKE_READS_PER_DOC)
+      )
+    );
 
     if (overBudget(state)) return { done: false };
 
@@ -311,12 +322,15 @@ function createDeleteLocationHandler(deps) {
         likeRef.parent && likeRef.parent.parent ? likeRef.parent.parent : null;
 
       let writesThis = 0;
+      let txReads = 0;
 
+      // 交易讀數只計最後一次嘗試；重試不重複累加（讀數上限後半）
       await db.runTransaction(async (tx) => {
+        txReads = 0;
         const likeSnap = await tx.get(likeRef);
         const parentSnap = parentRef ? await tx.get(parentRef) : null;
 
-        state.reads += parentRef ? 2 : 1;
+        txReads += parentRef ? 2 : 1;
 
         if (!likeSnap || likeSnap.exists !== true) {
           writesThis = 0;
@@ -347,6 +361,7 @@ function createDeleteLocationHandler(deps) {
         }
       });
 
+      state.reads += txReads;
       state.writes += writesThis;
     }
 
@@ -686,6 +701,7 @@ module.exports = {
   DELETE_ACTIONS,
   W7_6_SCAN_LOCATIONS,
   PARENT_DOC_CHECK,
+  LIKE_READS_PER_DOC,
   canHandleDelete,
   createDeleteLocationHandler,
 };

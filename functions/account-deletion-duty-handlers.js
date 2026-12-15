@@ -396,9 +396,11 @@ function createDutyHandler(deps) {
         }
 
         const eventRef = doc && doc.ref ? doc.ref : null;
+        let txReads = 0;
         const outcome = await deps.db.runTransaction(async (tx) => {
+            txReads = 0;
             const freshSnap = await tx.get(eventRef);
-            reads += 1;
+            txReads += 1;
             const eventData = getSnapshotData(freshSnap);
 
             if (
@@ -417,11 +419,14 @@ function createDutyHandler(deps) {
               0,
               MAX_DELEGATE_CANDIDATES
             );
+            if (reads + txReads + candidatesToRead.length > ctx.limits.maxReads) {
+              return { result: "budget" };
+            }
             const usersByUid = {};
             for (const candidate of candidatesToRead) {
               const userRef = deps.db.collection("users").doc(candidate);
               const userSnap = await tx.get(userRef);
-              reads += 1;
+              txReads += 1;
               usersByUid[candidate] = getSnapshotData(userSnap);
             }
 
@@ -475,6 +480,9 @@ function createDutyHandler(deps) {
               throw makeHandlerError("host_transfer_no_valid_delegate");
             }
 
+            if (reads + txReads + MAX_CANCEL_NOTICE_RECIPIENTS + 1 > ctx.limits.maxReads) {
+              return { result: "budget" };
+            }
             const regsQuery = eventRef
               .collection("registrations")
               .where("status", "in", ["confirmed", "waitlisted"])
@@ -482,7 +490,7 @@ function createDutyHandler(deps) {
             const regsSnap = await tx.get(regsQuery);
             const regDocs =
               regsSnap && Array.isArray(regsSnap.docs) ? regsSnap.docs : [];
-            reads += Math.max(1, regDocs.length);
+            txReads += Math.max(1, regDocs.length);
 
             if (regDocs.length > MAX_CANCEL_NOTICE_RECIPIENTS) {
               throw makeHandlerError("event_cancel_too_many_recipients");
@@ -543,6 +551,10 @@ function createDutyHandler(deps) {
               recipientCount: recipients.length,
             };
           });
+        reads += txReads;
+        if (outcome && outcome.result === "budget") {
+          return { done: false, reads, writes, scanCursor: cursor };
+        }
 
         if (outcome && outcome.result === "transferred") {
           writes += 2;
