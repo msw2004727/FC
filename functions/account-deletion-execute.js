@@ -33,6 +33,7 @@ const MANUAL_STEP_CODES = Object.freeze([
   "step2_wait",
   "cursor",
   ...EXEC_STEPS,
+  "finalize",
   "unknown",
 ]);
 
@@ -92,6 +93,7 @@ const EXEC_OUTCOMES = Object.freeze({
   FAILED: "failed",
   PHASES_DONE: "phases_done",
   PHASE_PROGRESS: "phase_progress",
+  COMPLETED: "completed",
 });
 
 let lazyModules = null;
@@ -457,7 +459,25 @@ function createAccountDeletionExecutor(deps = {}) {
 
         let finalOutcome;
         if (phaseResult.outcome === "phases_done") {
-          finalOutcome = EXEC_OUTCOMES.PHASES_DONE;
+          if (typeof deps.completionFinalizer === "function") {
+            let fin;
+            try {
+              fin = await deps.completionFinalizer({ ref, uid: ref.id, caseId, myLease });
+            } catch (error) {
+              return await markFailed(ref, nowMs, "finalize", getErrorCode(error), caseId);
+            }
+            if (fin && fin.outcome === "completed") {
+              logger.info("[accountDeletionExecute] completed", { caseId });
+              return EXEC_OUTCOMES.COMPLETED;
+            }
+            if (fin && fin.outcome === "raced") {
+              finalOutcome = EXEC_OUTCOMES.RACED;
+            } else {
+              return await markFailed(ref, nowMs, "finalize", null, caseId);
+            }
+          } else {
+            finalOutcome = EXEC_OUTCOMES.PHASES_DONE;
+          }
         } else if (
           phaseResult.outcome === "round_budget" ||
           phaseResult.outcome === "location_partial"
