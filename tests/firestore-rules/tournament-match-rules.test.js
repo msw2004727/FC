@@ -69,7 +69,7 @@ beforeAll(async () => {
       rules: fs.readFileSync(RULES_PATH, "utf8"),
     },
   });
-});
+}, 30000);
 
 beforeEach(async () => {
   await testEnv.clearFirestore();
