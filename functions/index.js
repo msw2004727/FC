@@ -17268,6 +17268,8 @@ const ACTIVITY_RECORD_REPAIR_LOG_LIMIT = 30;
 const NO_SHOW_FEATURE_ENABLED = true;
 const UID_HEALTH_CHECK_LOG_LIMIT = 30;
 const UID_HEALTH_SAMPLE_LIMIT = 8;
+// 存進 adminReports/uidHealth 的報告整份最多保留的樣本筆數（當次回應不受此限）
+const UID_HEALTH_STORED_SAMPLE_LIMIT = 20;
 const UID_HEALTH_ISSUE_LIMIT = 40;
 const COMPANION_ATTENDANCE_REPAIR_SAMPLE_LIMIT = 12;
 const LINE_UID_RE = /^U[a-f0-9]{32}$/i;
@@ -18100,8 +18102,47 @@ async function buildUidHealthCheckReport() {
   };
 }
 
+// 存檔用：整份報告的樣本依序保留，總數不超過 limit；count 等統計不變
+function capUidHealthReportSamples(report = {}, limit = UID_HEALTH_STORED_SAMPLE_LIMIT) {
+  let remaining = Math.max(0, Number(limit) || 0);
+  const sections = Array.isArray(report.sections) ? report.sections : [];
+  return {
+    ...report,
+    sections: sections.map((section) => ({
+      ...section,
+      issues: Array.isArray(section?.issues) ? section.issues.map((issue) => {
+        const samples = Array.isArray(issue?.samples) ? issue.samples : [];
+        const kept = samples.slice(0, remaining);
+        remaining -= kept.length;
+        return { ...issue, samples: kept };
+      }) : [],
+    })),
+  };
+}
+
+// 同行簽到修復結果寫回 realtimeConfig 時只留計數，樣本（含 uid／暱稱）不落在全員可讀的文件
+function summarizeCompanionRepairResultForConfig(result = {}) {
+  const { samples, ...counts } = result || {};
+  return { ...counts, samples: FieldValue.delete() };
+}
+
+// realtimeConfig 舊欄位清除：報告、存檔者身分、同行修復樣本（D4：下一次寫入報告時順手清）
+function buildRealtimeConfigLegacyCleanup(data = {}) {
+  const patch = {
+    uidHealthLastReport: FieldValue.delete(),
+    updatedBy: FieldValue.delete(),
+    updatedByName: FieldValue.delete(),
+  };
+  const companion = data.companionAttendanceRepairLastResult;
+  if (companion && typeof companion === "object" && Object.prototype.hasOwnProperty.call(companion, "samples")) {
+    patch.companionAttendanceRepairLastResult = { samples: FieldValue.delete() };
+  }
+  return patch;
+}
+
 async function appendUidHealthCheckLog(report = {}, access = {}, callerUid = "") {
   const ref = db.collection("siteConfig").doc("realtimeConfig");
+  const reportRef = db.collection("adminReports").doc("uidHealth");
   const now = Timestamp.now();
   const safeReport = {
     ...report,
@@ -18127,8 +18168,12 @@ async function appendUidHealthCheckLog(report = {}, access = {}, callerUid = "")
     const snap = await transaction.get(ref);
     const data = snap.exists ? (snap.data() || {}) : {};
     const prev = Array.isArray(data.uidHealthCheckLogs) ? data.uidHealthCheckLogs : [];
+    transaction.set(reportRef, {
+      report: capUidHealthReportSamples(safeReport),
+      updatedAt: now,
+    });
     transaction.set(ref, {
-      uidHealthLastReport: safeReport,
+      ...buildRealtimeConfigLegacyCleanup(data),
       uidHealthCheckLogs: [logEntry, ...prev].slice(0, UID_HEALTH_CHECK_LOG_LIMIT),
       uidHealthLastCheckedAt: now,
       uidHealthLastStatus: logEntry.status,
@@ -18458,6 +18503,7 @@ exports.saveRealtimeConfig = onCall(
     const payload = readRealtimeConfigPayload(request.data || {});
     const now = Timestamp.now();
     const ref = db.collection("siteConfig").doc("realtimeConfig");
+    const auditRef = db.collection("adminReports").doc("realtimeConfigAudit");
     const logEntry = {
       id: `cfg_${now.toMillis()}_${Math.random().toString(36).slice(2, 8)}`,
       at: now,
@@ -18480,6 +18526,11 @@ exports.saveRealtimeConfig = onCall(
         ...payload,
         activityRepairLogs: [logEntry, ...prev].slice(0, ACTIVITY_RECORD_REPAIR_LOG_LIMIT),
         activityRepairLastLogAt: now,
+        updatedAt: FieldValue.serverTimestamp(),
+        updatedBy: FieldValue.delete(),
+        updatedByName: FieldValue.delete(),
+      }, { merge: true });
+      transaction.set(auditRef, {
         updatedAt: FieldValue.serverTimestamp(),
         updatedBy: request.auth.uid,
         updatedByName: access.displayName || "",
@@ -18638,7 +18689,7 @@ exports.repairCompanionAttendanceRecords = onCall(
         skipped: result.skipped,
       }, {
         companionAttendanceRepairLastRunAt: FieldValue.serverTimestamp(),
-        companionAttendanceRepairLastResult: result,
+        companionAttendanceRepairLastResult: summarizeCompanionRepairResultForConfig(result),
         companionAttendanceRepairLastStatus: "success",
       });
       await writeOperationLog({
