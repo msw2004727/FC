@@ -108,7 +108,7 @@ test("封鎖後對方的各種操作都被拒，且回應與未封鎖時被拒�
     clientOpId: opId(),
   });
   expect(grpInviteA.ok).toBe(false);
-  expect(grpInviteA.details.code).toBe("NOT_FRIEND");
+  expect(grpInviteA.details.code).toBe("CANNOT_JOIN");
 
   const grp1 = await call("pmGroupAction", tokB, {
     action: "create",
@@ -253,7 +253,7 @@ test("封鎖邊存在但好友關係仍在時，群組與私訊仍視同封鎖�
       clientOpId: opId(),
     });
     expect(createInvA.ok).toBe(false);
-    expect(createInvA.details.code).toBe("NOT_FRIEND");
+    expect(createInvA.details.code).toBe("CANNOT_JOIN");
 
     const pm1 = await call("sendPrivateMessage", tokB, { toUid: A, body: "test" });
     expect(pm1.ok).toBe(false);

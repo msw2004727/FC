@@ -325,16 +325,13 @@ function createPmGroupActionHandler(deps) {
           const memberUsers = new Map();
           const isBlockedPair = createBlockChecker(db, tx);
           for (const uid of memberUids) {
+            // 3b3c（顧問 §3.1866）：非好友、封鎖、找不到、對方群組數已滿、受邀者彼此封鎖一律回同一個 CANNOT_JOIN，
+            // 外部分不出是哪一種（取代 3c 的 NOT_FRIEND／MEMBER_NOT_FOUND／MEMBER_GROUP_LIMIT）。
             const friendEntry = callerGraph.entries && callerGraph.entries[uid];
-            if (!friendEntry || friendEntry.fr !== true) {
-              throw toHttpsError(deps, "failed-precondition", "只能邀請好友", { code: "NOT_FRIEND" });
-            }
-            // 3c 封鎖：任一方向封鎖視同非好友，回同一句（不透露封鎖）。
-            if (await isBlockedPair(callerUid, uid)) {
-              throw toHttpsError(deps, "failed-precondition", "只能邀請好友", { code: "NOT_FRIEND" });
-            }
+            if (!friendEntry || friendEntry.fr !== true) throw cannotJoinError(deps);
+            if (await isBlockedPair(callerUid, uid)) throw cannotJoinError(deps);
             const userSnap = await get(db.collection("users").doc(uid));
-            if (!userSnap.exists) throw toHttpsError(deps, "failed-precondition", "找不到受邀會員", { code: "MEMBER_NOT_FOUND" });
+            if (!userSnap.exists) throw cannotJoinError(deps);
             const userData = getData(userSnap);
             if (userData.isRestricted === true || userData.restricted === true) {
               skipped.push({ uid, reason: "restricted" });
@@ -342,15 +339,11 @@ function createPmGroupActionHandler(deps) {
             }
             const peerStateSnap = await get(stateRef(db, uid));
             const peerState = getData(peerStateSnap);
-            if (Number(peerState.groupCount || 0) >= PM_GROUP_MAX_PER_USER) {
-              throw toHttpsError(deps, "failed-precondition", "對方加入的群組已達上限", { code: "MEMBER_GROUP_LIMIT" });
-            }
+            if (Number(peerState.groupCount || 0) >= PM_GROUP_MAX_PER_USER) throw cannotJoinError(deps);
             allowedMembers.push(uid);
             memberUsers.set(uid, userData);
           }
-          if (!allowedMembers.length) {
-            throw toHttpsError(deps, "failed-precondition", "沒有可邀請的有效成員", { code: "NO_VALID_MEMBERS" });
-          }
+          if (!allowedMembers.length) throw cannotJoinError(deps);
           const finalMemberUids = [callerUid, ...allowedMembers];
           if (finalMemberUids.length > PM_GROUP_MAX_MEMBERS) {
             throw toHttpsError(deps, "failed-precondition", "群組人數已達上限", { code: "GROUP_FULL" });

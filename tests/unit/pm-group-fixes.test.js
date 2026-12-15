@@ -296,7 +296,7 @@ describe("pm-group 退修卡 G3 修正", () => {
     expect(err.details.code).toBe("GROUP_FULL");
   });
 
-  it("非好友 create 丟 NOT_FRIEND 且未讀該人 users", async () => {
+  it("非好友 create 丟 CANNOT_JOIN 且未讀該人 users", async () => {
     const owner = uid(1);
     const peer = uid(2);
     const seed = seedGroupBase({ owner, members: [], friends: [] });
@@ -312,7 +312,8 @@ describe("pm-group 退修卡 G3 修正", () => {
     } catch (e) { err = e; }
     expect(err).toBeInstanceOf(FakeHttpsError);
     expect(err.code).toBe("failed-precondition");
-    expect(err.details.code).toBe("NOT_FRIEND");
+    expect(err.message).toBe("無法加入");
+    expect(err.details.code).toBe("CANNOT_JOIN");
     expect(ctx.db.data(`users/${peer}`)).toBeUndefined();
   });
 
@@ -463,7 +464,7 @@ describe("pm-group 退修卡 G3 修正", () => {
     expect(err.details.code).toBe("RATE_ADD");
   });
 
-  it("全部受邀者停權回 NO_VALID_MEMBERS 且不建群", async () => {
+  it("全部受邀者停權回 CANNOT_JOIN 且不建群", async () => {
     const owner = uid(1);
     const peer = uid(2);
     const seed = seedGroupBase({ owner, members: [peer], friends: [peer], restricted: [peer] });
@@ -479,7 +480,7 @@ describe("pm-group 退修卡 G3 修正", () => {
     } catch (e) { err = e; }
     expect(err).toBeInstanceOf(FakeHttpsError);
     expect(err.code).toBe("failed-precondition");
-    expect(err.details.code).toBe("NO_VALID_MEMBERS");
+    expect(err.details.code).toBe("CANNOT_JOIN");
     expect(ctx.db.paths("pmGroups/").length).toBe(0);
   });
 

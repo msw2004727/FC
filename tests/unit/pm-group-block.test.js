@@ -261,8 +261,8 @@ describe("create 封鎖檢查", () => {
     const c = uid(3);
     const expected = {
       code: "failed-precondition",
-      message: "只能邀請好友",
-      details: { code: "NOT_FRIEND" },
+      message: "無法加入",
+      details: { code: "CANNOT_JOIN" },
     };
 
     const nonFriendCtx = setup(seedGroupBase({ owner, members: [b], friends: [] }));
@@ -410,6 +410,28 @@ describe("群組成員彼此封鎖檢查（3b3c 方案 A）", () => {
       expect(db.paths(`users/${owner}/pmMeta/`)).toEqual([]);
     }
   );
+
+  test("create：非好友、與建立者封鎖、找不到、對方群組數已滿、受邀者彼此封鎖，五種拒絕完全相同", async () => {
+    const owner = uid(1);
+    const b = uid(2);
+    const c = uid(3);
+    const cases = {
+      notFriend: (s) => { delete s[`socialGraph/${owner}`].entries[c]; },
+      ownerBlock: (s) => { s[`blockEdges/${c}__${owner}`] = edge(c, owner); },
+      notFound: (s) => { delete s[`users/${c}`]; },
+      peerLimit: (s) => { s[`users/${c}/pmMeta/state`] = { groupCount: 50 }; },
+      peerBlock: (s) => { s[`blockEdges/${b}__${c}`] = edge(b, c); },
+    };
+    const errors = [];
+    for (const mutate of Object.values(cases)) {
+      const seed = seedGroupBase({ owner, members: [b, c] });
+      mutate(seed);
+      const { handler, db } = setup(seed);
+      errors.push(await captureError(createGroup(handler, owner, [b, c])));
+      expect(db.paths("pmGroups/")).toEqual([]);
+    }
+    for (const err of errors) expect(err).toEqual(CANNOT_JOIN);
+  });
 
   test("create：受邀者之間沒有封鎖照常建立；邊一次讀完", async () => {
     const owner = uid(1);

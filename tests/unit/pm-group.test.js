@@ -370,7 +370,8 @@ describe("create", () => {
     const { handler } = setup(seedGroupBase({ owner, members: [outsider], friends: [] }));
     await expect(createGroup(handler, owner, [outsider])).rejects.toMatchObject({
       code: "failed-precondition",
-      details: { code: "NOT_FRIEND" },
+      message: "無法加入",
+      details: { code: "CANNOT_JOIN" },
     });
   });
 
