@@ -44,6 +44,7 @@ function toManualStepCode(step) {
   return MANUAL_STEP_CODES.includes(step) ? step : "unknown";
 }
 
+// 賽事庫自清路徑與 Callable 也依賴這個值（Callable 不查撤銷，靠 ID token 60 分到期），不得調低（顧問 §3.1843）
 const TOKEN_DRAIN_MS = 65 * 60 * 1000;
 const EXEC_LEASE_MS = 5 * 60 * 1000;
 const OWNER_CANCEL_LEASE_HOLDER = "owner_cancel";

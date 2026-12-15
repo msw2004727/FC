@@ -1,5 +1,5 @@
 {
-  "version": "3a-loc-v5-20261215",
+  "version": "3a-loc-v7-20261215",
   "schemaVersion": 1,
   "notes": [
     "刪除帳號資料位置表單一出處（3a 接線 W1）。每一列對應 buildDeletionPlan 的一個位置；rules 為對應的 Rules match（相對路徑，去掉根），Rules 外的伺服器集合為空陣列。",
@@ -1196,6 +1196,24 @@
       "note": "§3.1794 Q7 站長定案（取代 §3.1792 Q7(a) 搬 ID）：對方副本的文件 ID、conversationId 與 peerUid 不動，列入「刪除後仍保留的資料」；名字頭像改匿名顯示值與 peerDeleted 由 main.pm-threads.others-peer 處理"
     },
     {
+      "id": "main.messages.audit-expire",
+      "db": "main",
+      "path": "pmGroupAudit/{groupId}/messages/{本人訊息 id}.pmGroupAuditExpireAt",
+      "action": "anonymize_author",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "pmGroupAudit/{groupId}/messages/{messageId}"
+        }
+      ],
+      "query": {
+        "kind": "uncounted"
+      },
+      "anonScope": "record",
+      "note": "W9（§3.1836 A、§3.1838）：實際動作是寫入到期日（借用 anonymize_author 以排進 deidentify 步驟），不改匿名、不計入「改成匿名」筆數；處理函式借 from-cg 查詢找本人群組訊息，對應稽核文件逐份補 pmGroupAuditExpireAt＝當下＋180 天，已有不改；須排在 from-cg 之前；這一列不計數，所以寫入量不在試算的預估寫入與上限判斷內；最壞情況是每則本人編輯過的群組訊息多一次寫入（§3.1839）"
+    },    {
       "id": "main.messages.from-cg",
       "db": "main",
       "path": "{path=**}/messages.fromUid（私訊對方副本、群組訊息）",
@@ -1432,7 +1450,7 @@
       "query": {
         "kind": "uncounted"
       },
-      "note": "D1 管理稽核保留到自動到期（180 天）"
+      "note": "D1 管理稽核保留到自動到期（180 天）；本人訊息那幾份由 main.messages.audit-expire 補專用到期欄位、各自 TTL 到期（§3.1836 A，最長約 181 天）"
     },
     {
       "id": "main.teams.chair",
@@ -1617,7 +1635,7 @@
         "kind": "scan"
       },
       "anonScope": "record",
-      "note": "顯示用陣列欄位，只能掃描；寫入者未查到"
+      "note": "顯示用陣列欄位，只能掃描；寫入者未查到；含本人轉人工（§3.1833 維持）；正式 12-15 僅 1 筆"
     },
     {
       "id": "main.teams.feed-posts",
@@ -2415,7 +2433,7 @@
         ]
       },
       "anonScope": "record",
-      "note": "寄件人是本人：內容保留、寄件者換匿名值"
+      "note": "W9（§3.1829、§3.1832）自動處理：收件人是本人跳過（交 .to 列刪）；meta.applicantUid 是本人的加入申請信整份刪；其餘內文保留，頂層與 meta 值等於本人 uid 換匿名值、senderName 換固定顯示名、頭像刪；正式 12-15 fromUid 非空 2 筆"
     },
     {
       "id": "main.legacy-messages.read-hidden",
@@ -3183,7 +3201,7 @@
           }
         ]
       },
-      "note": "D1 題 2b，180 天 TTL（W0 匯出未見正式 TTL，待核）"
+      "note": "D1 題 2b，180 天 TTL；正式 TTL ACTIVE、無缺欄位（顧問 §3.1803 讀回、§3.1829 確認）"
     },
     {
       "id": "main.pm-audit-logs",
@@ -3272,7 +3290,7 @@
       "id": "main.user-permission-grant-audit",
       "db": "main",
       "path": "userPermissionGrantAudit/{uid}（含 entries）",
-      "action": "auto_expire",
+      "action": "delete_uid_keyed",
       "basis": "owner_decision",
       "decisionRef": null,
       "rules": [
@@ -3286,10 +3304,38 @@
         }
       ],
       "query": {
-        "kind": "doc",
-        "path": "userPermissionGrantAudit/{uid}"
+        "kind": "collection",
+        "path": "userPermissionGrantAudit/{uid}/entries"
       },
-      "note": "D1 題 2b 權限授予稽核保留；repo 未見 TTL，「自動到期」尚無機制，待另案"
+      "note": "W9（§3.1832）：本人是對象，entries 刪光後確認上層文件不存在（取代原「保留、待另案」）"
+    },
+    {
+      "id": "main.user-permission-grant-audit.actor",
+      "db": "main",
+      "path": "userPermissionGrantAudit/*/entries.actorUid",
+      "action": "anonymize_author",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "userPermissionGrantAudit/{uid}/entries/{entryId}"
+        }
+      ],
+      "query": {
+        "kind": "query",
+        "collection": "entries",
+        "group": true,
+        "where": [
+          {
+            "field": "actorUid",
+            "op": "==",
+            "value": "{uid}"
+          }
+        ]
+      },
+      "anonScope": "record",
+      "note": "W9（§3.1832）：本人是操作者，別人稽核紀錄的 actorUid 換匿名值；collectionGroup entries 依路徑只改 userPermissionGrantAudit 底下；需 CG 索引 entries.actorUid"
     },
     {
       "id": "main.change-watch",
@@ -3311,13 +3357,13 @@
           }
         ]
       },
-      "note": "Rules 外；D1，entries 180 天 TTL（W0 匯出未見正式 TTL，待核）；S3 刪除流程自身的寫入不記快照"
+      "note": "Rules 外；D1，entries 180 天 TTL；正式 TTL ACTIVE、無缺欄位（顧問 §3.1803 讀回、§3.1829 確認）；S3 刪除流程自身的寫入不記快照"
     },
     {
       "id": "main.migration-backups",
       "db": "main",
       "path": "_migrationBackups.callerUid",
-      "action": "auto_expire",
+      "action": "delete_owned_docs",
       "basis": "owner_decision",
       "decisionRef": null,
       "rules": [],
@@ -3333,7 +3379,7 @@
           }
         ]
       },
-      "note": "Rules 外；D1；repo 未見 TTL，待另案"
+      "note": "Rules 外；W9（§3.1832）：本人操作的備份整份刪（頂層單欄自動索引）；別人備份 changes[] 內含本人舊／新 uid 無法按人查，整集合處置另裁"
     },
     {
       "id": "main.reg-dedupe",
@@ -4597,14 +4643,14 @@
       "id": "main.ops-monitor",
       "db": "main",
       "path": "opsMonitorState／opsMonitorConfig",
-      "action": "auto_expire",
+      "action": "remove_reference",
       "basis": "auto",
       "decisionRef": null,
       "rules": [],
       "query": {
         "kind": "uncounted"
       },
-      "note": "3a W3 查證：opsMonitorState.recentErrors[].uid 是最近一個監看視窗的錯誤樣本，每次檢查整欄重寫（functions/index.js recentErrors: errors.slice(0, 10)），自然汰換；config.smokeUid 是站方設定的測試帳號；opsMonitorConfig 無程式寫入"
+      "note": "W9（§3.1832）：固定三份文件；recentErrors 拿掉本人樣本、smokeUid 與狀態文件 config.smokeUid 是本人就清空後轉需人工（監看帳號需重設，§3.1836 B；續跑冪等）；排在 main.error-logs 之後"
     },
     {
       "id": "storage.identity-avatar",
@@ -4693,7 +4739,7 @@
         "kind": "constant",
         "value": 1
       },
-      "note": "賽事庫唯一的執行步驟；主庫執行器確認 cpRemovalJobs 完成或只剩等待項才往下走"
+      "note": "賽事庫唯一的執行步驟；主庫執行器先寫 cpRemovalRequests/{reqId}（一件一份，含 uid）由 functions-cp 自動排入移除工作，再確認 cpRemovalJobs 完成或只剩等待項才往下走；排入文件被拒立刻轉人工；完成時盡力刪排入文件的 uid，另有 expireAt 30 天 TTL 保底（顧問 §3.1840）"
     },
     {
       "id": "cp.config",

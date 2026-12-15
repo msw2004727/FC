@@ -49,6 +49,10 @@ const LOCATION_SEQUENCE_CONSTRAINTS = Object.freeze([
   Object.freeze({ before: "main.comments.recent-likers", after: Object.freeze(["main.likes"]) }),
   // 私訊訊息從本人會話清單列出；會話文件先刪，訊息列不到會留成孤兒
   Object.freeze({ before: "main.users.pm-thread-messages", after: Object.freeze(["main.users.pm-threads"]) }),
+  // W9（§3.1832）：監看狀態 recentErrors 的樣本指向 errorLogs；先刪本人錯誤紀錄再清樣本，清完後不再被重寫回本人的樣本
+  Object.freeze({ before: "main.error-logs", after: Object.freeze(["main.ops-monitor"]) }),
+  // W9（§3.1836 A）：稽核到期借用 from-cg 的 fromUid 查詢找本人群組訊息；from-cg 先匿名化就查不到
+  Object.freeze({ before: "main.messages.audit-expire", after: Object.freeze(["main.messages.from-cg"]) }),
 ]);
 
 const PHASE_LIMITS = Object.freeze({
@@ -232,6 +236,8 @@ function createPhaseRunner(deps = {}) {
           caseId,
           // W7-5：匿名值由申請文件的種子導出（設計書 3.2「由種子＋活動 id 決定，重跑得到同一個值」）；只傳給處理函式，不寫進任何文件或 log
           seed: typeof data.seed === "string" ? data.seed : null,
+          // W9（§3.1832 第 6 題）：本件確認時間，賽事庫移除工作要晚於它才算本件的
+          confirmedAtMs: Number.isSafeInteger(data.executionStartedAt) ? data.executionStartedAt : null,
           step: next.step,
           locationId: next.locationId,
           entry,

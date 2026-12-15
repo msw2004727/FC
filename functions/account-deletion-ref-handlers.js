@@ -27,9 +27,9 @@ const REF_PAGE_RESERVE_MS = 15 * 1000;
 const P = DELETED_USER_DISPLAY_NAME;
 const PM_GROUP_FREED_COLORS_MAX = 38;
 
+// W9（§3.1829、§3.1832 第 2 題）：legacy-messages.from 移出，改自動匿名（transformLegacyMessageFrom）
 const UNVERIFIED_WRITER_LOCATIONS = Object.freeze([
   "main.trades",
-  "main.legacy-messages.from",
 ]);
 
 // 刪欄位哨兵；本卡 transform 目前不需要用到，保留介面供未來擴充。
@@ -194,6 +194,17 @@ function isTournamentMatchPath(path) {
     segments.length === 4 &&
     segments[0] === "tournaments" &&
     segments[2] === "matches"
+  );
+}
+
+// W9：權限授予稽核的別人那份（本人那份在 delete_uid_keyed 步驟整份刪）；collectionGroup entries 與賽事 entries 同名
+function isOthersGrantAuditEntryPath(path, uid) {
+  const segments = typeof path === "string" ? path.split("/") : [];
+  return (
+    segments.length === 4 &&
+    segments[0] === "userPermissionGrantAudit" &&
+    segments[2] === "entries" &&
+    segments[1] !== uid
   );
 }
 
@@ -1255,8 +1266,124 @@ function transformCheckedInBy(data, env) {
   return { patch: { checkedInByUid: env.anonRecord() } };
 }
 
+// W9（§3.1836 A）：群組訊息稽核文件各自到期。稽核文件 pmGroupAudit/{gid}/messages/{mid} 與群組訊息
+// pmGroups/{gid}/messages/{mid} 同 id（functions/pm-group.js auditMessageRef；只有寄件人能編輯／撤回才會產生），
+// 寫入端一律 set merge 且不碰本欄，故以專用欄位 pmGroupAuditExpireAt 配合 TTL（集合群組 messages）到期。
+const PM_GROUP_AUDIT_EXPIRE_FIELD = "pmGroupAuditExpireAt";
+const PM_GROUP_AUDIT_EXPIRE_MS = 180 * 24 * 60 * 60 * 1000;
+
+function pmGroupAuditMirrorRef(sourceRef, db) {
+  const segments = sourceRef && typeof sourceRef.path === "string" ? sourceRef.path.split("/") : [];
+  if (segments.length !== 4 || segments[0] !== "pmGroups" || segments[2] !== "messages") return null;
+  return db.collection("pmGroupAudit").doc(segments[1]).collection("messages").doc(segments[3]);
+}
+
+function isPmGroupAuditMessagePath(path) {
+  const segments = typeof path === "string" ? path.split("/") : [];
+  return segments.length === 4 && segments[0] === "pmGroupAudit" && segments[2] === "messages";
+}
+
+// 冪等：已有到期日就不改（重跑不會往後延）
+function transformPmGroupAuditExpire(data, env) {
+  const d = data || {};
+  if (hasOwn(d, PM_GROUP_AUDIT_EXPIRE_FIELD)) return { skip: true };
+  if (!env.Timestamp) return { manual: "timestamp_missing" };
+  return { patch: { [PM_GROUP_AUDIT_EXPIRE_FIELD]: env.Timestamp.fromMillis(env.nowMs + PM_GROUP_AUDIT_EXPIRE_MS) } };
+}
+
+function transformGrantAuditActor(data, env) {
+  const d = data || {};
+  if (d.actorUid !== env.uid) return { skip: true };
+  return { patch: { actorUid: env.anonRecord() } };
+}
+
+// 頂層 messages（舊站站內信）收件人欄位：任一是本人就整份交給 main.legacy-messages.to 刪除，本列不認領（兩列不重疊）
+const LEGACY_MESSAGE_RECIPIENT_FIELDS = Object.freeze(["toUid", "targetUid", "recipientUid"]);
+// 頭像欄位：現行寫入端都沒有，名稱是防禦性清單（W9 設計頁第 2 節）；有才刪
+const LEGACY_MESSAGE_AVATAR_FIELDS = Object.freeze(["senderAvatar", "senderPictureUrl", "fromAvatar"]);
+
+/**
+ * W9（§3.1832 第 2 題）：頂層 messages 寄件人是本人（fromUid 或 senderUid）。
+ * - 收件人是本人：跳過（交給 .to 列刪）。
+ * - meta.applicantUid 是本人（加入申請系統範本信，內文嵌入申請人名字）：整份刪除。
+ * - 其他：內文保留；頂層與 meta 這一層「值完全等於本人 uid」的字串一律換同一個匿名值（比對值、不猜欄位名）；
+ *   senderName 換固定顯示名；頭像欄位刪除。reviewerName 等無對應 uid 的名字欄位不動（已知限制）。
+ */
+function transformLegacyMessageFrom(data, env) {
+  const d = data || {};
+  if (d.fromUid !== env.uid && d.senderUid !== env.uid) return { skip: true };
+  if (LEGACY_MESSAGE_RECIPIENT_FIELDS.some((field) => d[field] === env.uid)) {
+    return { skip: true };
+  }
+  if (isPlainObject(d.meta) && d.meta.applicantUid === env.uid) {
+    return { deleteSelf: true };
+  }
+
+  let anon = null;
+  const getAnon = () => {
+    if (anon === null) anon = env.anonRecord();
+    return anon;
+  };
+  const patch = {};
+  for (const key of Object.keys(d)) {
+    if (d[key] === env.uid) patch[key] = getAnon();
+  }
+  if (isPlainObject(d.meta)) {
+    const nextMeta = { ...d.meta };
+    let metaChanged = false;
+    for (const key of Object.keys(d.meta)) {
+      if (d.meta[key] === env.uid) {
+        nextMeta[key] = getAnon();
+        metaChanged = true;
+      }
+    }
+    if (metaChanged) patch.meta = nextMeta;
+  }
+  if (hasOwn(d, "senderName") && d.senderName !== env.P) {
+    patch.senderName = env.P;
+  }
+  for (const field of LEGACY_MESSAGE_AVATAR_FIELDS) {
+    if (hasOwn(d, field)) patch[field] = env.DELETE;
+  }
+  return Object.keys(patch).length > 0 ? { patch } : { skip: true };
+}
+
 function transformManualIfAny() {
   return { manual: "unverified_writer_rows" };
+}
+
+// W9（顧問 §3.1832 第 5 題；§3.1836 B）：監看帳號 smokeUid 是本人時清空，處理函式以這個代碼轉需人工（監看帳號需重設）
+const OPS_MONITOR_SMOKE_RESET_NOTICE = "ops_monitor_smoke_reset";
+
+// 監看狀態與設定固定三份文件（functions/index.js opsMonitorState／opsMonitorConfig；免索引）。
+// 設定文件排最後：notice 只會在這一輪內產生並回報。
+const OPS_MONITOR_DOC_PATHS = Object.freeze([
+  "opsMonitorState/registrationCallableHealth",
+  "opsMonitorState/registrationSyntheticSmoke",
+  "opsMonitorConfig/registrationSyntheticSmoke",
+]);
+
+// recentErrors 拿掉 uid＝本人的樣本（樣本 id 指向已刪的 errorLogs）；頂層 smokeUid 與狀態文件 config.smokeUid 是本人就清空
+function transformOpsMonitor(data, env) {
+  const d = data || {};
+  const patch = {};
+  let notice = null;
+  if (Array.isArray(d.recentErrors)) {
+    const kept = d.recentErrors.filter(
+      (item) => !(isPlainObject(item) && item.uid === env.uid)
+    );
+    if (kept.length !== d.recentErrors.length) patch.recentErrors = kept;
+  }
+  if (d.smokeUid === env.uid) {
+    patch.smokeUid = "";
+    notice = OPS_MONITOR_SMOKE_RESET_NOTICE;
+  }
+  if (isPlainObject(d.config) && d.config.smokeUid === env.uid) {
+    patch.config = { ...d.config, smokeUid: "" };
+    notice = OPS_MONITOR_SMOKE_RESET_NOTICE;
+  }
+  if (Object.keys(patch).length === 0) return { skip: true };
+  return notice ? { patch, notice } : { patch };
 }
 
 function childrenMessagesToPeer(sourceKeyInfo, uid) {
@@ -1402,6 +1529,15 @@ const REF_LOCATIONS = Object.freeze({
     clears: false,
     pathFilter: isOthersPeerThreadPath,
     transform: transformPmThreadPeer,
+  }),
+  // W9（§3.1836 A）：借用 from-cg 的查詢，必須排在 from-cg 匿名化之前（LOCATION_SEQUENCE_CONSTRAINTS）
+  "main.messages.audit-expire": Object.freeze({
+    source: "main.messages.from-cg",
+    target: "mapped",
+    mapTarget: pmGroupAuditMirrorRef,
+    clears: false,
+    pathFilter: isPmGroupAuditMessagePath,
+    transform: transformPmGroupAuditExpire,
   }),
   "main.messages.from-cg": Object.freeze({
     source: "self",
@@ -1598,8 +1734,24 @@ const REF_LOCATIONS = Object.freeze({
   "main.legacy-messages.from": Object.freeze({
     source: "self",
     target: "self",
+    // 收件人是本人的文件刻意跳過（留給 .to 列），結尾確認不能要求查不到
     clears: false,
-    transform: transformManualIfAny,
+    // 加入申請系統信整份刪（本列唯一允許沒有 pair 的 deleteSelf）
+    deleteSelfAllowed: true,
+    transform: transformLegacyMessageFrom,
+  }),
+  "main.user-permission-grant-audit.actor": Object.freeze({
+    source: "self",
+    target: "self",
+    clears: false,
+    pathFilter: isOthersGrantAuditEntryPath,
+    transform: transformGrantAuditActor,
+  }),
+  // W9：固定文件（不走查詢）；每份一筆交易重讀，重跑冪等
+  "main.ops-monitor": Object.freeze({
+    source: "fixed-docs",
+    docs: OPS_MONITOR_DOC_PATHS,
+    transform: transformOpsMonitor,
   }),
 });
 
@@ -1746,6 +1898,8 @@ function createRefLocationHandler(deps) {
   const FieldPath = deps.FieldPath;
   const now = deps.now;
   const hashFn = deps.hashFn;
+  // W9（§3.1836 A）：TTL 欄位必須是 Timestamp；wiring 一定注入，缺就讓需要它的位置轉需人工
+  const Timestamp = deps.Timestamp && typeof deps.Timestamp.fromMillis === "function" ? deps.Timestamp : null;
   const table = deps.table;
 
   const entriesById = new Map();
@@ -1755,6 +1909,46 @@ function createRefLocationHandler(deps) {
     if (e && typeof e.id === "string" && !entriesById.has(e.id)) {
       entriesById.set(e.id, e);
     }
+  }
+
+  // 固定文件位置（W9 main.ops-monitor）：份數固定且少，開頭檢查一次預算後逐份交易重讀、改寫，一輪做完。
+  // transform 回報 notice（監看帳號是本人、已清空）時，三份都改完才丟該代碼轉需人工（§3.1836 B：取代原「只記 warn」），
+  // 執行器把 manualLocation 記成目前位置 main.ops-monitor；站長重設監看帳號後續跑，資料已改完、不再有 notice，直接過（冪等）。
+  async function runFixedDocs(config, uid, ctx) {
+    const limits = ctx.limits || {};
+    const maxReads = typeof limits.maxReads === "number" ? limits.maxReads : 0;
+    const maxWrites = typeof limits.maxWrites === "number" ? limits.maxWrites : 0;
+    if (
+      now() + REF_PAGE_RESERVE_MS >= ctx.deadlineMs ||
+      maxReads < config.docs.length ||
+      maxWrites < config.docs.length
+    ) {
+      return { done: false, reads: 0, writes: 0, scanCursor: null };
+    }
+    let reads = 0;
+    let writes = 0;
+    let notice = null;
+    for (const docPath of config.docs) {
+      const targetRef = db.doc(docPath);
+      let txReads = 0;
+      const out = await db.runTransaction(async (tx) => {
+        txReads = 0;
+        const snap = await tx.get(targetRef);
+        txReads += 1;
+        if (!snap || snap.exists !== true) return { patched: false };
+        const t = config.transform(snap.data() || {}, { uid, P }, docPath);
+        if (!t || !t.patch) return { patched: false };
+        tx.update(targetRef, t.patch);
+        return { patched: true, notice: t.notice || null };
+      });
+      reads += txReads;
+      if (out.patched) {
+        writes += 1;
+        if (out.notice) notice = out.notice;
+      }
+    }
+    if (notice) throw makeError(notice);
+    return { done: true, reads, writes };
   }
 
   async function runHandle(ctx) {
@@ -1772,6 +1966,10 @@ function createRefLocationHandler(deps) {
     const uid = ctx.uid;
     const seed = ctx.seed;
     const locationId = ctx.locationId;
+
+    if (config.source === "fixed-docs") {
+      return runFixedDocs(config, uid, ctx);
+    }
 
     let cursor = normalizeCursor(ctx.scanCursor);
     let querySpecs = [];
@@ -2224,6 +2422,8 @@ function createRefLocationHandler(deps) {
           const p1 = doc.ref.parent;
           const p2 = p1 && p1.parent;
           if (p2) targetRef = p2;
+        } else if (config.target === "mapped" && typeof config.mapTarget === "function") {
+          targetRef = config.mapTarget(doc.ref, db);
         }
 
         if (
@@ -2321,11 +2521,15 @@ function createRefLocationHandler(deps) {
               contextData,
               pairData,
               nowMs: now(),
+              Timestamp,
               DELETE: DELETE_SENTINEL,
             };
             const t = config.transform(data, env, targetPath);
             if (t && hasOwn(t, "deleteSelf")) {
-              if (typeof config.pair !== "function" || t.deleteSelf !== true) {
+              if (
+                (typeof config.pair !== "function" && config.deleteSelfAllowed !== true) ||
+                t.deleteSelf !== true
+              ) {
                 return { outcome: "shape" };
               }
               tx.delete(targetRef);
@@ -2544,6 +2748,17 @@ module.exports = {
   transformCallerUid,
   transformCheckedInBy,
   transformManualIfAny,
+  transformOpsMonitor,
+  transformGrantAuditActor,
+  transformPmGroupAuditExpire,
+  pmGroupAuditMirrorRef,
+  PM_GROUP_AUDIT_EXPIRE_FIELD,
+  PM_GROUP_AUDIT_EXPIRE_MS,
+  transformLegacyMessageFrom,
+  LEGACY_MESSAGE_RECIPIENT_FIELDS,
+  LEGACY_MESSAGE_AVATAR_FIELDS,
+  OPS_MONITOR_DOC_PATHS,
+  OPS_MONITOR_SMOKE_RESET_NOTICE,
   UNVERIFIED_WRITER_LOCATIONS,
   createRefLocationHandler,
 };

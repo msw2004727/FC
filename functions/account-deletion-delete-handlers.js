@@ -26,6 +26,8 @@ const W7_6_SCAN_LOCATIONS = Object.freeze([
 const PARENT_DOC_CHECK = Object.freeze({
   "main.shot-game-scores": "shotGameScores",
   "main.kick-game-scores": "kickGameScores",
+  // W9（§3.1832）：權限授予稽核 userPermissionGrantAudit/{uid}/entries 刪完，再確認上層文件不存在
+  "main.user-permission-grant-audit": "userPermissionGrantAudit",
 });
 
 const ALLOWED_KINDS = Object.freeze([

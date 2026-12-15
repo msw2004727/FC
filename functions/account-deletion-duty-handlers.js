@@ -4,11 +4,15 @@
  * 刪除帳號執行器步驟 ③④ 的處理函式（W7-7，仍未接線）。
  * 設計裁定出處：顧問 §3.1788 第 1、2、4 點、§3.1789（轉給第一位有效委託人）、§3.1793（新主辦同一筆寫入移出委託人名單）；設計書 3a-wiring-design 3.2 ③④。
  * 取消報名只呼叫注入的既有外殼（functions/index.js cancelEventRegistrationsForAccountDeletion，R-REG 鎖定域不在本檔重寫）；外殼交易內讀數不計入本檔 reads，以每輪呼叫次數上限限制。
- * 錯誤只帶 code，不含 uid、路徑或文件 id；本檔不寫 log。
+ * 錯誤只帶 code，不含 uid、路徑或文件 id；本檔只在賽事庫排入文件寫入失敗時記 warn（案號＋錯誤碼，deps.logger 選填）。
  * transfer_ownership 步驟的 `main.pm-groups.owner`：擁有者是本人且有其他成員 → 同一交易移交給最早加入的有效成員並寄站內信；找不到有效成員轉需人工；只剩本人（或已軟刪除、沒有成員）→ 整組連子集合刪除；不寫群組系統訊息（顧問 §3.1802 第 1 項）。
  */
 
-const { readCpRemovalJobStatus } = require("./account-deletion-cleanup");
+const {
+  readCpRemovalJobStatus,
+  createCpRemovalRequest,
+  readCpRemovalRequestStatus,
+} = require("./account-deletion-cleanup");
 const { buildInboxMessageDoc } = require("./inbox-message-doc");
 const { classifyEventTiming, EVENT_TIMING } = require("./account-deletion-deidentify");
 
@@ -1124,7 +1128,8 @@ function createDutyHandler(deps) {
   async function handleCpRemovalWait(uid, ctx) {
     let jobStatus;
     try {
-      jobStatus = await readCpRemovalJobStatus({ cpDb: deps.cpDb, uid });
+      // W9（§3.1832 第 6 題）：只認本件確認後排入的移除工作
+      jobStatus = await readCpRemovalJobStatus({ cpDb: deps.cpDb, uid, confirmedAtMs: ctx.confirmedAtMs });
     } catch (error) {
       const code =
         error && typeof error.code === "string"
@@ -1141,6 +1146,7 @@ function createDutyHandler(deps) {
     if (outcome === "missing" || outcome === "pending") {
       const nowMs = deps.now();
       let waitingSince = nowMs;
+      let requested = false;
       const cursor = ctx.scanCursor;
       if (
         cursor &&
@@ -1152,17 +1158,65 @@ function createDutyHandler(deps) {
         cursor.waitingSince <= nowMs
       ) {
         waitingSince = cursor.waitingSince;
+        // 游標新形狀 { v:1, waitingSince, requested:true }；requested 不是 true 一律當還沒排入（create 冪等，重寫無害）
+        requested = cursor.requested === true;
       }
 
       if (nowMs - waitingSince >= CP_REMOVAL_WAIT_LIMIT_MS) {
         throw makeHandlerError("cp_removal_timeout");
       }
 
+      let reads = 1;
+      let writes = 0;
+      const confirmedAtMs = ctx.confirmedAtMs;
+      if (!requested) {
+        // 自動觸發（顧問 §3.1840 第 1 題）：寫排入文件交 functions-cp 接手；確認時間缺漏不寫（fail-closed），照原本等待與逾時。
+        // Timestamp 由接線端 common 注入（account-deletion-wiring）；沒注入同樣不寫
+        if (
+          deps.Timestamp &&
+          Number.isSafeInteger(confirmedAtMs) && confirmedAtMs > 0 && confirmedAtMs <= nowMs
+        ) {
+          const created = await createCpRemovalRequest({
+            cpDb: deps.cpDb,
+            uid,
+            caseId: ctx.caseId,
+            confirmedAtMs,
+            nowMs,
+            Timestamp: deps.Timestamp,
+            FieldValue: deps.FieldValue,
+          });
+          if (created.outcome === "created") {
+            writes = 1;
+            requested = true;
+          } else if (created.outcome === "exists") {
+            requested = true;
+          } else if (deps.logger && typeof deps.logger.warn === "function") {
+            // 寫入失敗不丟錯，下一輪再寫；log 只帶案號與錯誤碼
+            deps.logger.warn("[accountDeletionCpRemoval] request write failed", {
+              caseId: ctx.caseId,
+              code: created.code,
+            });
+          }
+        }
+      } else if (!(jobStatus.status === "queued" && jobStatus.forCase === true)) {
+        // 第 6 題 (a)：已排入但工作還不是本件的 → 讀排入文件，rejected 立刻轉人工；讀取失敗不丟錯，照常等待
+        reads += 1;
+        let request = null;
+        try {
+          request = await readCpRemovalRequestStatus({ cpDb: deps.cpDb, uid, caseId: ctx.caseId });
+        } catch (_) {
+          request = null;
+        }
+        if (request && request.outcome === "rejected") {
+          throw makeHandlerError("cp_request_rejected");
+        }
+      }
+
       return {
         done: false,
-        reads: 1,
-        writes: 0,
-        scanCursor: { v: 1, waitingSince },
+        reads,
+        writes,
+        scanCursor: requested ? { v: 1, waitingSince, requested: true } : { v: 1, waitingSince },
       };
     }
 

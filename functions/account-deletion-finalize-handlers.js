@@ -15,6 +15,7 @@ const {
   deleteStoragePrefixes,
   deleteAuthUserAndVerify,
   readCpRemovalJobStatus,
+  clearCpRemovalRequestUid,
 } = require("./account-deletion-cleanup");
 const { CASE_ID_RE } = require("./account-deletion-config");
 
@@ -276,7 +277,11 @@ function createCompletionFinalizer(options = {}) {
     let cpDeferredCount = null;
     if (cpDb) {
       try {
-        const status = await readCpRemovalJobStatus({ cpDb, uid });
+        // W9（§3.1832 第 6 題）：只認本件確認後排入的移除工作；確認時間取自申請文件
+        const caseSnap = await ref.get();
+        const caseData = caseSnap && caseSnap.exists === true ? caseSnap.data() || {} : {};
+        const confirmedAtMs = Number.isSafeInteger(caseData.executionStartedAt) ? caseData.executionStartedAt : null;
+        const status = await readCpRemovalJobStatus({ cpDb, uid, confirmedAtMs });
         if (status && status.outcome === "ready") {
           if (status.status === "waiting") {
             cpDeferredCount = status.waitingCount;
@@ -398,6 +403,11 @@ function createCompletionFinalizer(options = {}) {
     }
     if (txCResult.transitionRejected === true) {
       throw makeFinalizeError("finalize_transition_rejected");
+    }
+
+    // 自動觸發第 5 題 (a)：完成後盡力刪掉賽事庫排入文件的 uid；失敗不擋完成（另有 30 天 TTL 保底）
+    if (cpDb) {
+      await clearCpRemovalRequestUid({ cpDb, uid, caseId, FieldValue });
     }
 
     logger.info("[accountDeletionFinalize] completed", { caseId });
