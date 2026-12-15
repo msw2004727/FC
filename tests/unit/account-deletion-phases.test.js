@@ -1,0 +1,749 @@
+"use strict";
+
+// jest 的全域 test；斷言沿用 node:assert（Opus 審：原稿誤用 node:test，jest 下會在環境拆除後才執行）
+const assert = require("node:assert/strict");
+
+const {
+  EXEC_STEPS,
+  NON_LOCATION_STEPS,
+  PHASE_LIMITS,
+  buildExecutionLocations,
+  pickNext,
+  createPhaseRunner,
+} = require("../../functions/account-deletion-phases");
+
+const { loadLocationTable } = require("../../functions/account-deletion-locations");
+const { EXEC_LEASE_MS, createAccountDeletionExecutor } = require("../../functions/account-deletion-execute");
+const { ACCOUNT_DELETION_TICK_OPTIONS } = require("../../functions/account-deletion-tick");
+
+function clone(value) {
+  if (value === undefined) return undefined;
+  return JSON.parse(JSON.stringify(value));
+}
+
+function createFakeFieldValue() {
+  return {
+    delete() {
+      return { __fakeFieldValue: "delete" };
+    },
+    arrayUnion(...values) {
+      return { __fakeFieldValue: "arrayUnion", values };
+    },
+  };
+}
+
+function applyPatch(base, patch) {
+  const obj = base && typeof base === "object" ? { ...base } : {};
+  for (const [key, value] of Object.entries(patch)) {
+    if (value && value.__fakeFieldValue === "delete") {
+      delete obj[key];
+    } else if (value && value.__fakeFieldValue === "arrayUnion") {
+      const current = Array.isArray(obj[key]) ? [...obj[key]] : [];
+      for (const item of value.values) {
+        if (!current.includes(item)) current.push(item);
+      }
+      obj[key] = current;
+    } else {
+      obj[key] = value;
+    }
+  }
+  return obj;
+}
+
+function createFakeDb() {
+  const docs = new Map();
+
+  function pathOf(collectionName, id) {
+    return `${collectionName}/${id}`;
+  }
+
+  function makeRef(collectionName, id) {
+    const path = pathOf(collectionName, id);
+    return {
+      id,
+      path,
+      collectionName,
+      get() {
+        if (!docs.has(path)) {
+          return { exists: false, data: () => ({}) };
+        }
+        const data = clone(docs.get(path));
+        return { exists: true, data: () => data };
+      },
+      update(patch) {
+        if (!docs.has(path)) throw new Error("not-found");
+        docs.set(path, applyPatch(clone(docs.get(path)), patch));
+      },
+      delete() {
+        docs.delete(path);
+      },
+      set(data, options) {
+        if (options && options.merge === true) {
+          const base = docs.has(path) ? clone(docs.get(path)) : {};
+          docs.set(path, applyPatch(base, data));
+        } else {
+          docs.set(path, clone(data));
+        }
+      },
+    };
+  }
+
+  return {
+    seed(collectionName, id, data) {
+      docs.set(pathOf(collectionName, id), clone(data));
+      return makeRef(collectionName, id);
+    },
+    getDoc(collectionName, id) {
+      const path = pathOf(collectionName, id);
+      return docs.has(path) ? clone(docs.get(path)) : undefined;
+    },
+    collection(name) {
+      return {
+        doc(id) {
+          return makeRef(name, id);
+        },
+      };
+    },
+    async runTransaction(fn) {
+      const tx = {
+        async get(ref) {
+          return ref.get();
+        },
+        update(ref, patch) {
+          ref.update(patch);
+        },
+      };
+      return await fn(tx);
+    },
+  };
+}
+
+function createLogger() {
+  const calls = [];
+  function make(level) {
+    return (...args) => {
+      calls.push({ level, args });
+    };
+  }
+  return {
+    calls,
+    info: make("info"),
+    warn: make("warn"),
+    error: make("error"),
+  };
+}
+
+function makeMiniTable() {
+  return {
+    entries: [
+      { id: "loc:cancel_future", action: "cancel_via_core", db: "core", query: { kind: "test" } },
+      { id: "loc:transfer_ownership", action: "transfer_group_owner", db: "core", query: { kind: "test" } },
+      { id: "loc:cp_removal", action: "cp_removal", db: "core", query: { kind: "test" } },
+      { id: "loc:deidentify", action: "anonymize_author", db: "core", query: { kind: "test" } },
+      { id: "loc:delete_in_shared", action: "remove_reference", db: "core", query: { kind: "test" } },
+      { id: "loc:delete_uid_keyed", action: "delete_uid_keyed", db: "core", query: { kind: "test" } },
+      { id: "loc:delete_user_subcollections", action: "delete_user_subcollection", db: "core", query: { kind: "test" } },
+      { id: "loc:delete_user_doc", action: "delete_user_doc", db: "core", query: { kind: "test" } },
+      { id: "loc:storage", action: "delete_storage", db: "core", query: { kind: "test" } },
+      { id: "loc:recompute", action: "recompute_derived", db: "core", query: { kind: "test" } },
+    ],
+  };
+}
+
+function makeRequestDoc(overrides = {}) {
+  return {
+    state: "executing",
+    execCursor: "step3_ready",
+    leaseUntil: 12345,
+    caseId: "DR-1214-ABCD",
+    execDone: [],
+    ...overrides,
+  };
+}
+
+function makeDoneHandlers(overrides = {}) {
+  const handlers = {};
+  for (const step of EXEC_STEPS) {
+    handlers[step] = async () => ({ done: true, writes: 0, reads: 1 });
+  }
+  return { ...handlers, ...overrides };
+}
+
+test("buildExecutionLocations：步驟齊全、排除項目、唯一、排序、凍結", () => {
+  const table = loadLocationTable();
+  const locations = buildExecutionLocations(table);
+
+  for (const step of EXEC_STEPS) {
+    assert.ok(Array.isArray(locations[step]), `缺少步驟 ${step}`);
+  }
+
+  assert.deepEqual(locations.residual_scan, ["_residual_scan"]);
+  assert.deepEqual(locations.auth, ["_auth"]);
+  assert.deepEqual(locations.cp_removal, ["cp.removal-job"]);
+
+  const allIds = [];
+  for (const step of EXEC_STEPS) {
+    allIds.push(...locations[step]);
+  }
+  assert.equal(new Set(allIds).size, allIds.length);
+
+  const allIdSet = new Set(allIds);
+  const excludedActions = ["none", "auto_expire", "manual_out_of_scope", "blocking_duty"];
+  for (const entry of table.entries) {
+    if (excludedActions.includes(entry.action)) {
+      assert.equal(allIdSet.has(entry.id), false, `不應出現位置 ${entry.id}`);
+    }
+  }
+
+  for (const step of EXEC_STEPS) {
+    const ids = locations[step];
+    assert.deepEqual(ids, [...ids].sort(), `步驟 ${step} 未排序`);
+    assert.equal(Object.isFrozen(ids), true);
+  }
+  assert.equal(Object.isFrozen(locations), true);
+});
+
+test("pickNext：依序挑選、跳過完成、全部完成回 null、新增較前位置仍會挑到", () => {
+  function makePickTable(ids) {
+    return {
+      entries: ids.map((id) => ({
+        id,
+        action: "cancel_via_core",
+        db: "core",
+        query: { kind: "test" },
+      })),
+    };
+  }
+
+  const tableAB = makePickTable(["a", "b"]);
+  const locationsAB = buildExecutionLocations(tableAB);
+
+  assert.deepEqual(pickNext(locationsAB, new Set()), {
+    step: "cancel_future",
+    locationId: "a",
+  });
+  assert.deepEqual(pickNext(locationsAB, new Set(["a"])), {
+    step: "cancel_future",
+    locationId: "b",
+  });
+
+  const all = new Set();
+  for (const step of EXEC_STEPS) {
+    for (const id of locationsAB[step]) all.add(id);
+  }
+  assert.equal(pickNext(locationsAB, all), null);
+
+  const tableB = makePickTable(["b"]);
+  const locationsB = buildExecutionLocations(tableB);
+  const doneB = new Set(["b"]);
+  const beforeAdd = pickNext(locationsB, doneB);
+  assert.notEqual(beforeAdd.locationId, "a");
+
+  const afterAdd = pickNext(locationsAB, doneB);
+  assert.deepEqual(afterAdd, {
+    step: "cancel_future",
+    locationId: "a",
+  });
+});
+
+test("時間餘裕與讀寫上限釘住", () => {
+  assert.ok(
+    PHASE_LIMITS.roundBudgetMs + PHASE_LIMITS.minSafetyMarginMs <= EXEC_LEASE_MS,
+    "roundBudgetMs + minSafetyMarginMs 必須小於執行租約"
+  );
+  assert.ok(
+    PHASE_LIMITS.roundBudgetMs + PHASE_LIMITS.minSafetyMarginMs <=
+      ACCOUNT_DELETION_TICK_OPTIONS.timeoutSeconds * 1000,
+    "roundBudgetMs + minSafetyMarginMs 必須小於排程 timeout"
+  );
+  assert.equal(PHASE_LIMITS.maxReadsPerLocationRound, 300);
+  assert.equal(PHASE_LIMITS.maxWritesPerLocationRound, 400);
+  assert.equal(PHASE_LIMITS.maxWritesPerRound, 400);
+});
+
+test("runRound：全部處理完成，依 EXEC_STEPS 順序呼叫", async () => {
+  const FieldValue = createFakeFieldValue();
+  const db = createFakeDb();
+  const logger = createLogger();
+  const table = makeMiniTable();
+  const ref = db.seed("accountDeletionRequests", "U_TEST_alice001", makeRequestDoc());
+
+  const calls = [];
+  const handlers = {};
+  for (const step of EXEC_STEPS) {
+    handlers[step] = async (args) => {
+      calls.push(args);
+      return { done: true, writes: 0, reads: 1 };
+    };
+  }
+
+  const runner = createPhaseRunner({
+    db,
+    FieldValue,
+    logger,
+    now: () => 0,
+    table,
+    handlers,
+  });
+
+  const result = await runner({
+    ref,
+    uid: "U_TEST_alice001",
+    caseId: "DR-1214-ABCD",
+    myLease: 12345,
+    startedAtMs: 0,
+  });
+
+  assert.deepEqual(result, { outcome: "phases_done" });
+  assert.deepEqual(calls.map((call) => call.step), EXEC_STEPS);
+
+  const doc = db.getDoc("accountDeletionRequests", "U_TEST_alice001");
+  const locations = buildExecutionLocations(table);
+  const expected = [];
+  for (const step of EXEC_STEPS) expected.push(...locations[step]);
+  assert.deepEqual(new Set(doc.execDone), new Set(expected));
+  assert.equal("execStep" in doc, false);
+  assert.equal("execLocation" in doc, false);
+  assert.equal("execScanCursor" in doc, false);
+});
+
+test("runRound：partial 保存 scanCursor，下一輪帶入，完成後刪除三欄", async () => {
+  const FieldValue = createFakeFieldValue();
+  const db = createFakeDb();
+  const logger = createLogger();
+  const table = makeMiniTable();
+  const ref = db.seed("accountDeletionRequests", "U_TEST_alice001", makeRequestDoc());
+
+  let cancelCalls = 0;
+  let secondScanCursor;
+  const handlers = makeDoneHandlers({
+    cancel_future: async (args) => {
+      cancelCalls += 1;
+      if (cancelCalls === 1) {
+        return { done: false, writes: 0, reads: 1, scanCursor: { after: "x" } };
+      }
+      secondScanCursor = args.scanCursor;
+      return { done: true, writes: 0, reads: 1 };
+    },
+  });
+
+  const runner = createPhaseRunner({
+    db,
+    FieldValue,
+    logger,
+    now: () => 0,
+    table,
+    handlers,
+  });
+
+  const first = await runner({
+    ref,
+    uid: "U_TEST_alice001",
+    caseId: "DR-1214-ABCD",
+    myLease: 12345,
+    startedAtMs: 0,
+  });
+
+  assert.deepEqual(first, { outcome: "location_partial" });
+  let doc = db.getDoc("accountDeletionRequests", "U_TEST_alice001");
+  assert.equal(doc.execStep, "cancel_future");
+  assert.equal(doc.execLocation, "loc:cancel_future");
+  assert.deepEqual(doc.execScanCursor, { after: "x" });
+
+  const second = await runner({
+    ref,
+    uid: "U_TEST_alice001",
+    caseId: "DR-1214-ABCD",
+    myLease: 12345,
+    startedAtMs: 0,
+  });
+
+  assert.deepEqual(second, { outcome: "phases_done" });
+  assert.deepEqual(secondScanCursor, { after: "x" });
+
+  doc = db.getDoc("accountDeletionRequests", "U_TEST_alice001");
+  assert.equal("execStep" in doc, false);
+  assert.equal("execLocation" in doc, false);
+  assert.equal("execScanCursor" in doc, false);
+});
+
+test("runRound：處理函式丟錯轉 failed，log 不含 uid", async () => {
+  const FieldValue = createFakeFieldValue();
+  const db = createFakeDb();
+  const logger = createLogger();
+  const table = makeMiniTable();
+  const ref = db.seed("accountDeletionRequests", "U_TEST_alice001", makeRequestDoc());
+
+  const handlers = makeDoneHandlers({
+    cancel_future: async () => {
+      throw { code: "unavailable" };
+    },
+  });
+
+  const runner = createPhaseRunner({
+    db,
+    FieldValue,
+    logger,
+    now: () => 0,
+    table,
+    handlers,
+  });
+
+  const result = await runner({
+    ref,
+    uid: "U_TEST_alice001",
+    caseId: "DR-1214-ABCD",
+    myLease: 12345,
+    startedAtMs: 0,
+  });
+
+  assert.deepEqual(result, {
+    outcome: "failed",
+    failedStep: "cancel_future",
+    code: "unavailable",
+  });
+
+  const warnArgs = logger.calls.filter((call) => call.level === "warn").map((call) => call.args);
+  assert.ok(warnArgs.length > 0);
+  assert.equal(JSON.stringify(warnArgs).includes("U_TEST_alice001"), false);
+});
+
+test("runRound：缺處理函式回 no_handler", async () => {
+  const FieldValue = createFakeFieldValue();
+  const db = createFakeDb();
+  const logger = createLogger();
+  const table = makeMiniTable();
+  const ref = db.seed("accountDeletionRequests", "U_TEST_alice001", makeRequestDoc());
+
+  const runner = createPhaseRunner({
+    db,
+    FieldValue,
+    logger,
+    now: () => 0,
+    table,
+    handlers: {},
+  });
+
+  const result = await runner({
+    ref,
+    uid: "U_TEST_alice001",
+    caseId: "DR-1214-ABCD",
+    myLease: 12345,
+    startedAtMs: 0,
+  });
+
+  assert.deepEqual(result, {
+    outcome: "failed",
+    failedStep: "cancel_future",
+    code: "no_handler",
+  });
+});
+
+test("runRound：處理函式回傳不合法回 bad_handler_result", async () => {
+  const FieldValue = createFakeFieldValue();
+
+  async function runWithResult(badResult) {
+    const db = createFakeDb();
+    const logger = createLogger();
+    const table = makeMiniTable();
+    const ref = db.seed("accountDeletionRequests", "U_TEST_alice001", makeRequestDoc());
+    const handlers = makeDoneHandlers({
+      cancel_future: async () => badResult,
+    });
+    const runner = createPhaseRunner({
+      db,
+      FieldValue,
+      logger,
+      now: () => 0,
+      table,
+      handlers,
+    });
+    return await runner({
+      ref,
+      uid: "U_TEST_alice001",
+      caseId: "DR-1214-ABCD",
+      myLease: 12345,
+      startedAtMs: 0,
+    });
+  }
+
+  assert.deepEqual(await runWithResult({ done: true, writes: -1, reads: 0 }), {
+    outcome: "failed",
+    failedStep: "cancel_future",
+    code: "bad_handler_result",
+  });
+
+  assert.deepEqual(await runWithResult({ writes: 0, reads: 0 }), {
+    outcome: "failed",
+    failedStep: "cancel_future",
+    code: "bad_handler_result",
+  });
+});
+
+test("runRound：租約被換回 raced，不寫進度", async () => {
+  const FieldValue = createFakeFieldValue();
+  const db = createFakeDb();
+  const logger = createLogger();
+  const table = makeMiniTable();
+  const ref = db.seed("accountDeletionRequests", "U_TEST_alice001", makeRequestDoc());
+
+  const handlers = makeDoneHandlers({
+    cancel_future: async () => {
+      ref.update({ leaseUntil: 99999 });
+      return { done: true, writes: 0, reads: 1 };
+    },
+  });
+
+  const runner = createPhaseRunner({
+    db,
+    FieldValue,
+    logger,
+    now: () => 0,
+    table,
+    handlers,
+  });
+
+  const result = await runner({
+    ref,
+    uid: "U_TEST_alice001",
+    caseId: "DR-1214-ABCD",
+    myLease: 12345,
+    startedAtMs: 0,
+  });
+
+  assert.deepEqual(result, { outcome: "raced" });
+  const doc = db.getDoc("accountDeletionRequests", "U_TEST_alice001");
+  assert.deepEqual(doc.execDone, []);
+  assert.equal("execStep" in doc, false);
+});
+
+test("runRound：時間預算到停止，已完成位置保留", async () => {
+  const FieldValue = createFakeFieldValue();
+  const db = createFakeDb();
+  const logger = createLogger();
+  const table = makeMiniTable();
+  const ref = db.seed("accountDeletionRequests", "U_TEST_alice001", makeRequestDoc());
+
+  let t = 0;
+  const now = () => {
+    t += 50 * 1000;
+    return t;
+  };
+
+  const handlers = makeDoneHandlers();
+  const runner = createPhaseRunner({
+    db,
+    FieldValue,
+    logger,
+    now,
+    table,
+    handlers,
+  });
+
+  const result = await runner({
+    ref,
+    uid: "U_TEST_alice001",
+    caseId: "DR-1214-ABCD",
+    myLease: 12345,
+    startedAtMs: 0,
+  });
+
+  assert.deepEqual(result, { outcome: "round_budget" });
+  const doc = db.getDoc("accountDeletionRequests", "U_TEST_alice001");
+  assert.ok(doc.execDone.includes("loc:cancel_future"));
+  assert.ok(doc.execDone.includes("loc:transfer_ownership"));
+  assert.equal(doc.execDone.includes("loc:cp_removal"), false);
+});
+
+test("runRound：完成後再跑一次冪等，處理函式不再被呼叫", async () => {
+  const FieldValue = createFakeFieldValue();
+  const db = createFakeDb();
+  const logger = createLogger();
+  const table = makeMiniTable();
+  const ref = db.seed("accountDeletionRequests", "U_TEST_alice001", makeRequestDoc());
+
+  const calls = [];
+  const handlers = {};
+  for (const step of EXEC_STEPS) {
+    handlers[step] = async () => {
+      calls.push(step);
+      return { done: true, writes: 0, reads: 1 };
+    };
+  }
+
+  const runner = createPhaseRunner({
+    db,
+    FieldValue,
+    logger,
+    now: () => 0,
+    table,
+    handlers,
+  });
+
+  const first = await runner({
+    ref,
+    uid: "U_TEST_alice001",
+    caseId: "DR-1214-ABCD",
+    myLease: 12345,
+    startedAtMs: 0,
+  });
+  assert.deepEqual(first, { outcome: "phases_done" });
+
+  const callsBefore = calls.length;
+  const second = await runner({
+    ref,
+    uid: "U_TEST_alice001",
+    caseId: "DR-1214-ABCD",
+    myLease: 12345,
+    startedAtMs: 0,
+  });
+
+  assert.deepEqual(second, { outcome: "phases_done" });
+  assert.equal(calls.length, callsBefore);
+});
+
+function makeRequestBase(nowMs) {
+  const early = nowMs - 60 * 60 * 1000;
+  return {
+    state: "executing",
+    requestedAt: early,
+    summaryHash: "a".repeat(64),
+    summaryIssuedAt: early,
+    executionStartedAt: early,
+    manualFrom: null,
+    withdrawnBy: null,
+    completedAt: null,
+    caseId: "DR-1214-ABCD",
+    execCursor: "step3_ready",
+    lockoutDoneAt: early,
+    drainedAt: early,
+  };
+}
+
+test("執行器：沒傳 phaseHandlers 時 step3_ready 回 already_ready 且文件不變", async () => {
+  const FieldValue = createFakeFieldValue();
+  const db = createFakeDb();
+  const logger = createLogger();
+  const nowMs = 1700000000000;
+  const uid = "U_TEST_alice001";
+  const base = makeRequestBase(nowMs);
+  const ref = db.seed("accountDeletionRequests", uid, base);
+
+  const execute = createAccountDeletionExecutor({
+    db,
+    authAdmin: {},
+    FieldValue,
+    logger,
+    now: () => nowMs,
+  });
+
+  const outcome = await execute(ref);
+  assert.equal(outcome, "already_ready");
+  assert.deepEqual(db.getDoc("accountDeletionRequests", uid), base);
+});
+
+test("執行器：有 phaseHandlers 且全部完成，回 phases_done 並釋放租約", async () => {
+  const FieldValue = createFakeFieldValue();
+  const db = createFakeDb();
+  const logger = createLogger();
+  const nowMs = 1700000000000;
+  const uid = "U_TEST_alice001";
+  const ref = db.seed("accountDeletionRequests", uid, makeRequestBase(nowMs));
+
+  let called = 0;
+  const phaseHandlers = {};
+  for (const step of EXEC_STEPS) {
+    phaseHandlers[step] = async () => {
+      called += 1;
+      return { done: true, writes: 0, reads: 1 };
+    };
+  }
+
+  const execute = createAccountDeletionExecutor({
+    db,
+    authAdmin: {},
+    FieldValue,
+    logger,
+    now: () => nowMs,
+    phaseHandlers,
+    loadTable: () => ({ entries: [] }),
+  });
+
+  const outcome = await execute(ref);
+  assert.equal(outcome, "phases_done");
+  assert.ok(called >= 2);
+
+  const doc = db.getDoc("accountDeletionRequests", uid);
+  assert.equal("leaseUntil" in doc, false);
+  assert.ok(doc.execDone.includes("_residual_scan"));
+  assert.ok(doc.execDone.includes("_auth"));
+});
+
+test("執行器：處理函式失敗時轉 manual_review 並寫 manualStep", async () => {
+  const FieldValue = createFakeFieldValue();
+  const db = createFakeDb();
+  const logger = createLogger();
+  const nowMs = 1700000000000;
+  const uid = "U_TEST_alice001";
+  const ref = db.seed("accountDeletionRequests", uid, makeRequestBase(nowMs));
+
+  const phaseHandlers = {};
+  for (const step of EXEC_STEPS) {
+    phaseHandlers[step] = async () => ({ done: true, writes: 0, reads: 1 });
+  }
+  phaseHandlers.residual_scan = async () => {
+    throw { code: "boom" };
+  };
+
+  const execute = createAccountDeletionExecutor({
+    db,
+    authAdmin: {},
+    FieldValue,
+    logger,
+    now: () => nowMs,
+    phaseHandlers,
+    loadTable: () => ({ entries: [] }),
+  });
+
+  const outcome = await execute(ref);
+  assert.equal(outcome, "failed");
+
+  const doc = db.getDoc("accountDeletionRequests", uid);
+  assert.equal(doc.state, "manual_review");
+  assert.equal(doc.manualFrom, "executing");
+  assert.equal(doc.manualStep, "residual_scan");
+});
+
+test("執行器：有效租約中回 leased，處理函式不被呼叫", async () => {
+  const FieldValue = createFakeFieldValue();
+  const db = createFakeDb();
+  const logger = createLogger();
+  const nowMs = 1700000000000;
+  const uid = "U_TEST_alice001";
+  const base = makeRequestBase(nowMs);
+  base.leaseUntil = nowMs + 10 * 60 * 1000;
+  const ref = db.seed("accountDeletionRequests", uid, base);
+
+  let called = 0;
+  const phaseHandlers = {};
+  for (const step of EXEC_STEPS) {
+    phaseHandlers[step] = async () => {
+      called += 1;
+      return { done: true, writes: 0, reads: 1 };
+    };
+  }
+
+  const execute = createAccountDeletionExecutor({
+    db,
+    authAdmin: {},
+    FieldValue,
+    logger,
+    now: () => nowMs,
+    phaseHandlers,
+    loadTable: () => ({ entries: [] }),
+  });
+
+  const outcome = await execute(ref);
+  assert.equal(outcome, "leased");
+  assert.equal(called, 0);
+});

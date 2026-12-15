@@ -11,7 +11,30 @@ const EXEC_CURSORS = Object.freeze({
 });
 
 // W7（顧問 §3.1773 第 3 點）：需人工時寫進申請文件的失敗步驟代碼；只記代碼，不記個資或錯誤原文。不在清單內一律記 "unknown"。
-const MANUAL_STEP_CODES = Object.freeze(["step1_lockout", "step2_wait", "cursor", "unknown"]);
+// 步驟 ③ 以後的執行步驟順序（設計書 3.2 的 ③～⑩；殘留掃描在 Auth 之前）。定義在這裡、由 account-deletion-phases 引用，
+// 因為本檔頂層不得 require 任何模組（冷啟動測試釘住）。
+const EXEC_STEPS = Object.freeze([
+  "cancel_future",
+  "transfer_ownership",
+  "cp_removal",
+  "deidentify",
+  "delete_in_shared",
+  "delete_uid_keyed",
+  "delete_user_subcollections",
+  "delete_user_doc",
+  "storage",
+  "recompute",
+  "residual_scan",
+  "auth",
+]);
+
+const MANUAL_STEP_CODES = Object.freeze([
+  "step1_lockout",
+  "step2_wait",
+  "cursor",
+  ...EXEC_STEPS,
+  "unknown",
+]);
 
 function toManualStepCode(step) {
   return MANUAL_STEP_CODES.includes(step) ? step : "unknown";
@@ -64,6 +87,8 @@ const EXEC_OUTCOMES = Object.freeze({
   LEASED: "leased",
   RACED: "raced",
   FAILED: "failed",
+  PHASES_DONE: "phases_done",
+  PHASE_PROGRESS: "phase_progress",
 });
 
 let lazyModules = null;
@@ -339,7 +364,15 @@ function createAccountDeletionExecutor(deps = {}) {
           }
 
           if (cursor === EXEC_CURSORS.STEP3_READY) {
-            return { outcome: EXEC_OUTCOMES.ALREADY_READY, caseId: docCaseId };
+            if (deps.phaseHandlers === undefined) {
+              return { outcome: EXEC_OUTCOMES.ALREADY_READY, caseId: docCaseId };
+            }
+            if (Number.isSafeInteger(data.leaseUntil) && data.leaseUntil > nowMs) {
+              return { outcome: EXEC_OUTCOMES.LEASED, caseId: docCaseId };
+            }
+            const leaseUntil = nowMs + EXEC_LEASE_MS;
+            tx.update(ref, { leaseUntil });
+            return { doPhases: true, caseId: docCaseId, leaseUntil };
           }
 
           if (cursor === EXEC_CURSORS.STEP2_WAIT) {
@@ -382,6 +415,70 @@ function createAccountDeletionExecutor(deps = {}) {
       if (txAResult && txAResult.failedStep) {
         return await markFailed(ref, nowMs, txAResult.failedStep, null, caseId);
       }
+
+      if (txAResult && txAResult.doPhases === true) {
+        const myLease = txAResult.leaseUntil;
+        let phaseResult;
+        try {
+          const loadTable = deps.loadTable || require("./account-deletion-locations").loadLocationTable;
+          const { createPhaseRunner } = require("./account-deletion-phases");
+          const runner = createPhaseRunner({
+            db,
+            FieldValue,
+            logger,
+            now,
+            table: loadTable(),
+            handlers: deps.phaseHandlers,
+          });
+          phaseResult = await runner({
+            ref,
+            uid: ref.id,
+            caseId,
+            myLease,
+            startedAtMs: nowMs,
+          });
+        } catch (error) {
+          phaseResult = { outcome: "failed", failedStep: "unknown", code: getErrorCode(error) };
+        }
+
+        if (!phaseResult || phaseResult.outcome === "failed") {
+          const failedStep = phaseResult && phaseResult.failedStep ? phaseResult.failedStep : "unknown";
+          const failedCode = phaseResult ? phaseResult.code : null;
+          return await markFailed(ref, nowMs, failedStep, failedCode, caseId);
+        }
+
+        let finalOutcome;
+        if (phaseResult.outcome === "phases_done") {
+          finalOutcome = EXEC_OUTCOMES.PHASES_DONE;
+        } else if (
+          phaseResult.outcome === "round_budget" ||
+          phaseResult.outcome === "location_partial"
+        ) {
+          finalOutcome = EXEC_OUTCOMES.PHASE_PROGRESS;
+        } else if (phaseResult.outcome === "raced") {
+          finalOutcome = EXEC_OUTCOMES.RACED;
+        } else {
+          return await markFailed(ref, nowMs, "unknown", null, caseId);
+        }
+
+        try {
+          await db.runTransaction(async (tx) => {
+            const snap = await tx.get(ref);
+            if (!snap || snap.exists !== true) return;
+            const fresh = snap.data() || {};
+            if (fresh.leaseUntil !== myLease) return;
+            tx.update(ref, { leaseUntil: FieldValue.delete() });
+          });
+        } catch (error) {
+          logger.warn("[accountDeletionExecute] release lease failed", {
+            caseId,
+            code: getErrorCode(error),
+          });
+        }
+
+        return finalOutcome;
+      }
+
       if (!txAResult || txAResult.doLockout !== true) {
         return EXEC_OUTCOMES.RACED;
       }
@@ -496,6 +593,7 @@ module.exports = {
   buildStatsCleanupBatch,
   isValidRestoreSnapshot,
   MANUAL_STEP_CODES,
+  EXEC_STEPS,
   toManualStepCode,
   EXEC_CURSORS,
   TOKEN_DRAIN_MS,
