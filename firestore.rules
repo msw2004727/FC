@@ -3005,6 +3005,15 @@ service cloud.firestore {
     }
 
     // ═══════════════════════════════════════════
+    //  Admin Reports（後台報告：UID 檢查報告、即時設定存檔紀錄）
+    //  只有 super_admin 或持有 admin.repair.data_sync 可讀單份；只由 Functions（Admin SDK）寫
+    // ═══════════════════════════════════════════
+    match /adminReports/{docId} {
+      allow get: if isSuperAdmin() || hasEffectivePerm('admin.repair.data_sync');
+      allow list, write: if false;
+    }
+
+    // ═══════════════════════════════════════════
     //  Social Graph（好友／關注，2026-12-08）
     //  只有本人可讀自己的名單（管理員也不行）；所有寫入只走 socialAction（Admin SDK）。
     //  friendRequests/{fromUid}__{toUid} 伺服器專用，客戶端一律拒絕。
@@ -3445,7 +3454,7 @@ service cloud.firestore {
     }
     // inv_settings — 全域設定（auth、權限），不分庫存
     match /inv_settings/{docId} {
-      allow get: if request.auth != null;
+      allow get: if isInventoryAdmin();
       allow list: if isInventoryAdmin();
       allow write: if isInventoryAdmin();
     }

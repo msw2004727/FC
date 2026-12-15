@@ -3028,10 +3028,10 @@ describe("/inv_stocktakes/{docId}", () => {
 });
 
 describe("/inv_settings/{docId}", () => {
-  test("get: any authenticated user can get", async () => {
-    // The config doc already exists from seedBaseDocs
-    await assertSucceeds(getDoc(doc(user(), "inv_settings", "config")));
-    await assertSucceeds(getDoc(doc(memberA(), "inv_settings", "config")));
+  test("get: non-inventory authenticated user cannot get (讀取權限收斂)", async () => {
+    // The config doc already exists from seedBaseDocs；測試同步更新：get 改為 isInventoryAdmin()
+    await assertFails(getDoc(doc(user(), "inv_settings", "config")));
+    await assertFails(getDoc(doc(memberA(), "inv_settings", "config")));
   });
 
   test("get: guest cannot get", async () => {
@@ -3308,14 +3308,146 @@ describe("/inv_settings — extended", () => {
     );
   });
 
-  test("get: admin (non-inventory) can get config", async () => {
-    await assertSucceeds(getDoc(doc(admin(), "inv_settings", "config")));
+  test("get: admin (non-inventory) cannot get config (讀取權限收斂)", async () => {
+    // 測試同步更新：get 改為 isInventoryAdmin()
+    await assertFails(getDoc(doc(admin(), "inv_settings", "config")));
   });
 
   test("write: admin (non-inventory) cannot write", async () => {
     await assertFails(
       setDoc(doc(admin(), "inv_settings", "admin_prefs"), { theme: "hack" })
     );
+  });
+});
+
+describe("讀取權限收斂：inv_settings 讀取範圍矩陣", () => {
+  const { getDocs, collection } = require("firebase/firestore");
+
+  // 不在 adminUids 的 super_admin，用來單獨驗 isSuperAdmin() 分支
+  async function seedOutsideSuperAdmin() {
+    await seedUserDoc("uidSAOutside", { role: "super_admin" });
+    return roleContext("uidSAOutside", "super_admin");
+  }
+
+  beforeEach(async () => {
+    await seedDoc("inv_settings", "prefs", { theme: "dark" });
+  });
+
+  test("未登入：get config／get 其他／list／write 全部拒絕", async () => {
+    await assertFails(getDoc(doc(guest(), "inv_settings", "config")));
+    await assertFails(getDoc(doc(guest(), "inv_settings", "prefs")));
+    await assertFails(getDocs(collection(guest(), "inv_settings")));
+    await assertFails(setDoc(doc(guest(), "inv_settings", "prefs"), { theme: "x" }));
+  });
+
+  test("一般 user、memberA：get config／get 其他／list／write 全部拒絕", async () => {
+    for (const db of [user(), memberA()]) {
+      await assertFails(getDoc(doc(db, "inv_settings", "config")));
+      await assertFails(getDoc(doc(db, "inv_settings", "prefs")));
+      await assertFails(getDocs(collection(db, "inv_settings")));
+      await assertFails(setDoc(doc(db, "inv_settings", "prefs"), { theme: "x" }));
+    }
+  });
+
+  test("FC admin（不是庫存人員）：get config／get 其他／list／write 全部拒絕", async () => {
+    await assertFails(getDoc(doc(admin(), "inv_settings", "config")));
+    await assertFails(getDoc(doc(admin(), "inv_settings", "prefs")));
+    await assertFails(getDocs(collection(admin(), "inv_settings")));
+    await assertFails(setDoc(doc(admin(), "inv_settings", "prefs"), { theme: "x" }));
+  });
+
+  test("庫存人員（在 adminUids）：get config／get 其他／list／write 全部允許", async () => {
+    await assertSucceeds(getDoc(doc(invAdmin(), "inv_settings", "config")));
+    await assertSucceeds(getDoc(doc(invAdmin(), "inv_settings", "prefs")));
+    await assertSucceeds(getDocs(collection(invAdmin(), "inv_settings")));
+    await assertSucceeds(setDoc(doc(invAdmin(), "inv_settings", "prefs"), { theme: "light" }));
+  });
+
+  test("super_admin（不在 adminUids）：get config／get 其他／list／write 全部允許", async () => {
+    const db = await seedOutsideSuperAdmin();
+    await assertSucceeds(getDoc(doc(db, "inv_settings", "config")));
+    await assertSucceeds(getDoc(doc(db, "inv_settings", "prefs")));
+    await assertSucceeds(getDocs(collection(db, "inv_settings")));
+    await assertSucceeds(setDoc(doc(db, "inv_settings", "prefs"), { theme: "light" }));
+  });
+
+  test("跨集合回歸：庫存人員讀寫 inv_stores 不受影響、非庫存人員仍拒絕", async () => {
+    await seedDoc("inv_stores", "store1", { name: "Store 1" });
+    await assertSucceeds(getDoc(doc(invAdmin(), "inv_stores", "store1")));
+    await assertSucceeds(setDoc(doc(invAdmin(), "inv_stores", "store1", "products", "p1"), { name: "P1" }));
+    await assertFails(getDoc(doc(user(), "inv_stores", "store1")));
+  });
+});
+
+describe("讀取權限收斂：adminReports 讀取範圍矩陣", () => {
+  const { getDocs, collection } = require("firebase/firestore");
+  const REPORT_ID = "uidHealth";
+  const DATA_SYNC = "admin.repair.data_sync";
+
+  beforeEach(async () => {
+    await seedDoc("adminReports", REPORT_ID, { report: { status: "ok", sections: [] } });
+  });
+
+  async function expectGetListWrite(db, { get }) {
+    const ref = doc(db, "adminReports", REPORT_ID);
+    if (get) await assertSucceeds(getDoc(ref));
+    else await assertFails(getDoc(ref));
+    await assertFails(getDocs(collection(db, "adminReports")));
+    await assertFails(setDoc(doc(db, "adminReports", "newDoc"), { report: {} }));
+    await assertFails(updateDoc(ref, { report: { status: "error" } }));
+    await assertFails(deleteDoc(ref));
+  }
+
+  test("未登入：get／list／create／update／delete 全部拒絕", async () => {
+    await expectGetListWrite(guest(), { get: false });
+  });
+
+  test("一般 user：全部拒絕", async () => {
+    await expectGetListWrite(user(), { get: false });
+    await expectGetListWrite(memberA(), { get: false });
+  });
+
+  test("coach／captain（沒有該權限）：全部拒絕", async () => {
+    await expectGetListWrite(coach(), { get: false });
+    await expectGetListWrite(captain(), { get: false });
+  });
+
+  test("admin，rolePermissions/admin 沒有該權限：全部拒絕", async () => {
+    await expectGetListWrite(admin(), { get: false });
+  });
+
+  test("admin，rolePermissions/admin 有該權限：get 允許，其餘拒絕", async () => {
+    await seedRolePermissions("admin", [DATA_SYNC]);
+    await expectGetListWrite(admin(), { get: true });
+  });
+
+  test("一般 user 透過 userPermissionGrants 個別取得該權限（enabled）：get 允許，其餘拒絕", async () => {
+    await seedUserPermissionGrant("uidUser", [DATA_SYNC]);
+    await expectGetListWrite(user(), { get: true });
+  });
+
+  test("一般 user 個別授權但 enabled == false：全部拒絕", async () => {
+    await seedUserPermissionGrant("uidUser", [DATA_SYNC], { enabled: false });
+    await expectGetListWrite(user(), { get: false });
+  });
+
+  test("一般 user 個別授權是其他權限碼：全部拒絕", async () => {
+    await seedUserPermissionGrant("uidUser", ["admin.repair.no_show_adjust"]);
+    await expectGetListWrite(user(), { get: false });
+  });
+
+  test("super_admin（rolePermissions 沒有該權限）：get 允許，其餘拒絕", async () => {
+    await expectGetListWrite(superAdmin(), { get: true });
+  });
+
+  test("回歸：siteConfig/realtimeConfig 一般 user 仍可 get（開機讀上限設定）", async () => {
+    await seedDoc("siteConfig", "realtimeConfig", {
+      attendanceLimit: 1500,
+      registrationLimit: 3000,
+      eventLimit: 100,
+    });
+    await assertSucceeds(getDoc(doc(user(), "siteConfig", "realtimeConfig")));
+    await assertFails(getDoc(doc(guest(), "siteConfig", "realtimeConfig")));
   });
 });
 
