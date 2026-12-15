@@ -8,7 +8,7 @@
  * 處理項目（每項都可重跑）：
  * 1. cpConfig/launch/testers/{uid}、cpLineThrottle/u_{actorHash('line',uid)}：刪除。
  * 2. 檢舉 competitions/{cid}/reports（CG reports where reporterUid==uid，需 asia-main 集合群組單欄索引）：
- *    已結案、未結案都把 reporterUid 設 null、記 reporterRemovedAt；detail 與文件 id 不改。
+ *    已結案、未結案都把 reporterUid 設 null、記 reporterRemovedAt；detail 與文件 id 不改。依文件路徑游標翻頁（globalCursor.reportsAfter）。
  *    缺索引（FAILED_PRECONDITION）→ 丟 REPORTS_INDEX_MISSING（轉人工，不略過）。
  * 3. cpWithdrawJobs：依文件 id 全掃（游標存工作文件 globalCursor），比對 actor／notifiedHashes 是否為本人雜湊。
  *    不在執行中 → 刪除；執行中（status running，或賽事 withdrawJob 仍指向它）→ actor 換新假名、notifiedHashes 移除本人。
@@ -40,7 +40,7 @@ export interface GlobalsResult {
   more: boolean;
 }
 
-interface GlobalCursor { withdrawAfter?: string; withdrawDone?: boolean; mineAfter?: string; mineDone?: boolean }
+interface GlobalCursor { reportsAfter?: string; reportsDone?: boolean; withdrawAfter?: string; withdrawDone?: boolean; mineAfter?: string; mineDone?: boolean }
 
 function isFailedPrecondition(e: unknown): boolean {
   const code = (e as { code?: unknown })?.code;
@@ -54,17 +54,35 @@ function isCompReport(path: string): boolean {
   return seg.length === 4 && seg[0] === 'competitions' && seg[2] === 'reports';
 }
 
-async function purgeReports(deps: CpDeps, uid: string, deadlineMs: number): Promise<'done' | 'more'> {
+/**
+ * 依文件路徑游標往後翻（orderBy 文件路徑＋startAfter），翻到底才算完成；游標存 globalCursor.reportsAfter。
+ * 取代先前「改完再用同條件重查」：路徑不符的同名集合文件不會被改掉，塞滿一頁時會誤判完成（顧問 §3.1841 第 1 項）。
+ */
+async function purgeReports(
+  deps: CpDeps, jobRef: DocumentReference, uid: string, cur: GlobalCursor, deadlineMs: number
+): Promise<'done' | 'more'> {
+  if (cur.reportsDone) return 'done';
+  let after = cur.reportsAfter ?? null;
   for (;;) {
-    if (deps.now().getTime() >= deadlineMs) return 'more';
-    const snap = await readQuery(deps, null,
-      deps.db.collectionGroup('reports').where('reporterUid', '==', uid).limit(REPORT_PAGE));
+    if (deps.now().getTime() >= deadlineMs) {
+      await jobRef.update({ 'globalCursor.reportsAfter': after ?? FieldValue.delete() });
+      return 'more';
+    }
+    let q = deps.db.collectionGroup('reports').where('reporterUid', '==', uid).orderBy(FieldPath.documentId());
+    if (after) q = q.startAfter(after);
+    const snap = await readQuery(deps, null, q.limit(REPORT_PAGE));
     const docs = snap.docs.filter(d => isCompReport(d.ref.path) && d.get('reporterUid') === uid);
-    if (docs.length === 0) return 'done';
-    const batch = deps.db.batch();
-    for (const d of docs) batch.update(d.ref, { reporterUid: null, reporterRemovedAt: FieldValue.serverTimestamp() });
-    await batch.commit();
-    if (snap.size < REPORT_PAGE) return 'done';
+    if (docs.length > 0) {
+      const batch = deps.db.batch();
+      for (const d of docs) batch.update(d.ref, { reporterUid: null, reporterRemovedAt: FieldValue.serverTimestamp() });
+      await batch.commit();
+    }
+    const last = snap.docs[snap.docs.length - 1];
+    if (snap.size < REPORT_PAGE || !last) {
+      await jobRef.update({ 'globalCursor.reportsDone': true, 'globalCursor.reportsAfter': FieldValue.delete() });
+      return 'done';
+    }
+    after = last.ref.path;
   }
 }
 
@@ -207,7 +225,7 @@ export async function purgeGlobals(
   // 2. 檢舉：缺索引要轉人工，不略過
   let more = false;
   try {
-    if ((await purgeReports(deps, uid, opts.deadlineMs)) === 'more') more = true;
+    if ((await purgeReports(deps, jobRef, uid, cur, opts.deadlineMs)) === 'more') more = true;
   } catch (e) {
     if (!isFailedPrecondition(e)) throw e;
     errors.push('REPORTS_INDEX_MISSING');

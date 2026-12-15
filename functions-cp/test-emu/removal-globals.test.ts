@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { Timestamp, type DocumentSnapshot } from 'firebase-admin/firestore';
 import { adminDb } from '../test-rules/_harness.js';
 import { ADMIN, DAY, TESTER, TESTER2, call, makeDeps, ok, resetAll } from './_cp.js';
-import { actorHash } from '../src/cp/context.js';
+import { ReadMeter, actorHash } from '../src/cp/context.js';
 import { removalJobId } from '../src/cp/removal-plan.js';
 import { adminRemoveUserData, requestMyDataRemoval, runRemovalJob } from '../src/cp/removal-actions.js';
 import { type Handler } from '../src/cp/callable.js';
@@ -292,6 +292,28 @@ function depsWithoutReportsIndex() {
   return { ...base, db: wrapped } as typeof base;
 }
 
+/** 讀到一整頁（size 筆）的查詢後，時鐘跳過時間預算：模擬「掃到一半時間用完」。 */
+function clockJumpDeps(pageSize: number) {
+  const base = makeDeps();
+  let jumped = false;
+  const meter = new ReadMeter();
+  const add = meter.add.bind(meter);
+  meter.add = (n: number) => { if (n === pageSize) jumped = true; add(n); };
+  return { ...base, meter, now: () => new Date(Date.now() + (jumped ? 10 * 60_000 : 0)) };
+}
+
+/** 退件工作 wj_000～wj_200（201 份，超過一頁 200）；wj_150、wj_200 是本人的已完成工作，其餘無關。 */
+async function seedWithdrawJobs(h: string): Promise<void> {
+  const db = adminDb();
+  const b = db.batch();
+  for (let i = 0; i <= 200; i += 1) {
+    const id = `wj_${String(i).padStart(3, '0')}`;
+    const mine = i === 150 || i === 200;
+    b.set(db.doc(`cpWithdrawJobs/${id}`), { cid: CID_LIVE, actor: mine ? h : 'x', notifiedHashes: [], status: 'done' });
+  }
+  await b.commit();
+}
+
 describe('W9 purgeGlobals', () => {
   beforeEach(async () => {
     await resetAll({ isPublic: true });
@@ -424,6 +446,95 @@ describe('W9 purgeGlobals', () => {
     // 其他項照做；檢舉仍是本人（沒有被當成處理完）
     expect((await db.doc(`cpConfig/launch/testers/${UID}`).get()).exists).toBe(false);
     expect((await db.doc(`competitions/${CID_LIVE}/reports/${rid}`).get()).get('reporterUid')).toBe(UID);
+  });
+
+  it('檢舉分頁：前 100 筆都是路徑不符的同名集合，仍往後翻到賽事檢舉（顧問 §3.1841 第 1 項）', async () => {
+    const db = adminDb();
+    await seedRoot(CID_LIVE);
+    // 路徑排在 competitions/ 之前、集合名稱同為 reports、reporterUid 也是本人：查得到但不能改
+    const b = db.batch();
+    for (let i = 0; i < 100; i += 1) {
+      b.set(db.doc(`aaaOther/x/reports/r${String(i).padStart(3, '0')}`), { reporterUid: UID, detail: 'n' });
+    }
+    await b.commit();
+    const rid = `rp_${actorHash(CID_LIVE, UID)}`;
+    await db.doc(`competitions/${CID_LIVE}/reports/${rid}`).set({ reporterUid: UID, reason: 'fake', detail: 'x', status: 'open' });
+    const jobId = await queueGlobalJob(UID);
+
+    expect((await runJob(jobId)).status).toBe('done');
+    expect((await db.doc(`competitions/${CID_LIVE}/reports/${rid}`).get()).get('reporterUid')).toBeNull();
+    expect((await db.doc('aaaOther/x/reports/r000').get()).get('reporterUid')).toBe(UID);
+    expect((await db.doc('aaaOther/x/reports/r099').get()).get('reporterUid')).toBe(UID);
+    expect((await db.doc(`cpRemovalJobs/${jobId}`).get()).get('globalCursor')).toBeUndefined();
+  });
+
+  it('退件工作掃到一半時間用完：記游標，下一輪從游標接著掃（游標前新加的不會被掃）', async () => {
+    const db = adminDb();
+    await seedRoot(CID_LIVE);
+    const h = actorHash(CID_LIVE, UID);
+    await seedWithdrawJobs(h);
+    const jobId = await queueGlobalJob(UID);
+
+    await runJob(jobId, clockJumpDeps(200));
+    let job = await db.doc(`cpRemovalJobs/${jobId}`).get();
+    expect(job.get('globalCursor.withdrawAfter')).toBe('wj_199');
+    expect(job.get('pending')).toEqual(['_global']);
+    expect(job.get('status')).toBe('queued');
+    expect((await db.doc('cpWithdrawJobs/wj_150').get()).exists).toBe(false);
+    expect((await db.doc('cpWithdrawJobs/wj_200').get()).exists).toBe(true);
+
+    // 游標之前新加一份本人的：照游標接著掃就不會碰到
+    await db.doc('cpWithdrawJobs/wj_0000x').set({ cid: CID_LIVE, actor: h, notifiedHashes: [], status: 'done' });
+    expect((await runJob(jobId)).status).toBe('done');
+    expect((await db.doc('cpWithdrawJobs/wj_200').get()).exists).toBe(false);
+    expect((await db.doc('cpWithdrawJobs/wj_0000x').get()).exists).toBe(true);
+    job = await db.doc(`cpRemovalJobs/${jobId}`).get();
+    expect(job.get('globalCursor')).toBeUndefined();
+  });
+
+  it('cpMine 孤兒掃到一半時間用完：記游標，下一輪從游標接著掃', async () => {
+    const db = adminDb();
+    const b = db.batch();
+    for (let i = 0; i <= 100; i += 1) {
+      b.set(db.doc(`cpMine/${UID}/items/cp_m${String(i).padStart(3, '0')}${'x'.repeat(16)}`), { roles: ['player'] });
+    }
+    await b.commit();
+    const jobId = await queueGlobalJob(UID);
+
+    await runJob(jobId, clockJumpDeps(100));
+    let job = await db.doc(`cpRemovalJobs/${jobId}`).get();
+    expect(job.get('globalCursor.mineAfter')).toBe(`cp_m099${'x'.repeat(16)}`);
+    expect(job.get('globalCursor.withdrawDone')).toBe(true);
+    expect(job.get('status')).toBe('queued');
+    expect((await db.doc(`cpMine/${UID}/items/cp_m000${'x'.repeat(16)}`).get()).exists).toBe(false);
+    expect((await db.doc(`cpMine/${UID}/items/cp_m100${'x'.repeat(16)}`).get()).exists).toBe(true);
+
+    const before = `cp_m000a${'x'.repeat(15)}`;
+    await db.doc(`cpMine/${UID}/items/${before}`).set({ roles: ['player'] });
+    expect((await runJob(jobId)).status).toBe('done');
+    expect((await db.doc(`cpMine/${UID}/items/cp_m100${'x'.repeat(16)}`).get()).exists).toBe(false);
+    expect((await db.doc(`cpMine/${UID}/items/${before}`).get()).exists).toBe(true);
+    job = await db.doc(`cpRemovalJobs/${jobId}`).get();
+    expect(job.get('globalCursor')).toBeUndefined();
+  });
+
+  it('掃到一半時重新執行（管理員再執行帳號刪除）：游標作廢、從頭掃', async () => {
+    const db = adminDb();
+    await seedRoot(CID_LIVE);
+    const h = actorHash(CID_LIVE, UID);
+    await seedWithdrawJobs(h);
+    const jobId = await queueGlobalJob(UID);
+    await runJob(jobId, clockJumpDeps(200));
+    expect((await db.doc(`cpRemovalJobs/${jobId}`).get()).get('globalCursor.withdrawAfter')).toBe('wj_199');
+
+    await db.doc('cpWithdrawJobs/wj_0000x').set({ cid: CID_LIVE, actor: h, notifiedHashes: [], status: 'done' });
+    const dr = await ok<{ confirmToken: string }>(call(adminHandler, ADMIN, { uid: UID, reasonCode: 'account_deleted', dryRun: true }));
+    const r = await ok<{ status: string }>(call(adminHandler, SUPER_ADMIN, {
+      uid: UID, reasonCode: 'account_deleted', dryRun: false, confirmToken: dr.confirmToken
+    }));
+    expect(r.status).toBe('done');
+    expect((await db.doc('cpWithdrawJobs/wj_0000x').get()).exists).toBe(false);
+    expect((await db.doc('cpWithdrawJobs/wj_200').get()).exists).toBe(false);
   });
 
   it('試算摘要：account_deleted 列出全站收尾；subject_request 不列', async () => {
