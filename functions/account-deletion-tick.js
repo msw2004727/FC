@@ -27,6 +27,7 @@ const TICK_STATES = Object.freeze(["cooling_off", "pending_duties", "awaiting_co
 // manual_review 只為提醒而查，不走 transition、不交執行器（只能站長續跑的規則不變）
 const TICK_QUERY_STATES = Object.freeze([...TICK_STATES, "manual_review"]);
 const TICK_BATCH_LIMIT = 200;
+const CP_DATABASE_ID = "asia-main";
 
 let lazyModules = null;
 
@@ -66,8 +67,21 @@ function createAccountDeletionTickHandler(deps = {}) {
   const logger = deps.logger;
   const now = deps.now;
   const FieldValue = deps.FieldValue || null;
-  // 賽事庫 asia-main（選填）；站長提醒信只在同時注入 FieldValue 與 cpDb 時寄，接線卡要注入
-  const cpDb = deps.cpDb || null;
+  // 賽事庫 asia-main（選填）；站長提醒信只在同時注入 FieldValue 與 cpDb（或 getFirestore）時寄。
+  // 接線第 ① 批（§3.1805）：index.js 注入 getFirestore，第一次要讀白名單時才建立 asia-main 連線（比照 admin.js getCpDb），閒置輪不建立
+  let cpDb = deps.cpDb || null;
+  const getFirestoreFn = typeof deps.getFirestore === "function" ? deps.getFirestore : null;
+  const hasCpDb = cpDb !== null || getFirestoreFn !== null;
+  const getCpDb = () => {
+    if (cpDb === null && getFirestoreFn !== null) {
+      try {
+        cpDb = getFirestoreFn(CP_DATABASE_ID);
+      } catch (error) {
+        return null; // readOwnerUids(null) 回 null，照「白名單不可用」處理
+      }
+    }
+    return cpDb;
+  };
   const loadTable = typeof deps.loadTable === "function"
     ? deps.loadTable
     : () => loadModules().loadLocationTable();
@@ -80,9 +94,12 @@ function createAccountDeletionTickHandler(deps = {}) {
   let executeOne = typeof deps.executeOne === "function" ? deps.executeOne : null;
   const getExecuteOne = () => {
     if (executeOne === null) {
-      executeOne = require("./account-deletion-execute").createAccountDeletionExecutor({
-        db, authAdmin: deps.authAdmin, FieldValue: deps.FieldValue, logger, now,
-      });
+      // 步驟 ③ 以後的處理函式與收尾函式只在接線端注入時才轉交；沒注入時執行器停在 step3_ready（already_ready），不會跑到缺處理函式的步驟
+      const executorDeps = { db, authAdmin: deps.authAdmin, FieldValue: deps.FieldValue, logger, now };
+      if (deps.phaseHandlers !== undefined) executorDeps.phaseHandlers = deps.phaseHandlers;
+      if (typeof deps.completionFinalizer === "function") executorDeps.completionFinalizer = deps.completionFinalizer;
+      if (typeof deps.loadTable === "function") executorDeps.loadTable = deps.loadTable;
+      executeOne = require("./account-deletion-execute").createAccountDeletionExecutor(executorDeps);
     }
     return executeOne;
   };
@@ -307,11 +324,11 @@ function createAccountDeletionTickHandler(deps = {}) {
         }
 
         // 站長職務逾期信：與每日站長提醒分開判斷，一案一封
-        if (cpDb !== null
+        if (hasCpDb
           && (mods.isOwnerDutyManualNoticeDue(data, record)
             || justDutyManual.has(doc.id))) {
           if (!ownerAllowlistResolved) {
-            ownerAllowlist = await mods.readOwnerUids(cpDb);
+            ownerAllowlist = await mods.readOwnerUids(getCpDb());
             ownerAllowlistResolved = true;
           }
           if (ownerAllowlist === null) {
@@ -365,11 +382,11 @@ function createAccountDeletionTickHandler(deps = {}) {
         }
 
         // 站長提醒：只有 FieldValue 與 cpDb 都注入時才處理
-        if (cpDb === null) continue;
+        if (!hasCpDb) continue;
         if (!mods.isOwnerAlertDue(data, record, nowMs)) continue;
 
         if (!ownerAllowlistResolved) {
-          ownerAllowlist = await mods.readOwnerUids(cpDb);
+          ownerAllowlist = await mods.readOwnerUids(getCpDb());
           ownerAllowlistResolved = true;
         }
         if (ownerAllowlist === null) {

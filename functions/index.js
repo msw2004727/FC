@@ -19972,7 +19972,8 @@ const { ACCOUNT_DELETION_ADMIN_OPTIONS, createAccountDeletionAdminHandler } = re
 const { ACCOUNT_DELETION_SELF_OPTIONS, createAccountDeletionSelfHandler } = require("./account-deletion-self");
 exports.accountDeletionSelf = onCall({ ...ACCOUNT_DELETION_SELF_OPTIONS }, createAccountDeletionSelfHandler({ db, FieldValue, FieldPath, HttpsError, logger, now: () => Date.now(), randomBytes: crypto.randomBytes, randomInt: crypto.randomInt }));
 const { ACCOUNT_DELETION_TICK_OPTIONS, createAccountDeletionTickHandler } = require("./account-deletion-tick");
-exports.accountDeletionTick = onSchedule({ ...ACCOUNT_DELETION_TICK_OPTIONS }, createAccountDeletionTickHandler({ db, FieldPath, FieldValue, authAdmin, logger, now: () => Date.now() }));
+// 接線第 ① 批（§3.1805）：注入 getFirestore，站長提醒信（白名單在 asia-main）才會啟動；phaseHandlers／completionFinalizer 待全部處理函式批審過再接（沒接時執行器停在 step3_ready）
+exports.accountDeletionTick = onSchedule({ ...ACCOUNT_DELETION_TICK_OPTIONS }, createAccountDeletionTickHandler({ db, FieldPath, FieldValue, authAdmin, logger, now: () => Date.now(), getFirestore }));
 exports.accountDeletionAdmin = onCall({ ...ACCOUNT_DELETION_ADMIN_OPTIONS }, createAccountDeletionAdminHandler({ db, FieldPath, FieldValue, HttpsError, logger, getStorage: getStorageAdmin, getAuth: () => authAdmin, getCallerRole: getCallerRoleWithFallback, getUserRole: getUserRoleFromFirestore, getFirestore, writeAudit: writeAuditEntryInternal }));
 
 Object.assign(exports, createSportsApiProScoreboardExports({
