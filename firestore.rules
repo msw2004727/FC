@@ -3081,9 +3081,43 @@ service cloud.firestore {
         || (isAuth() && isOpLogOwnerResource() && isOpLogOwnerRequest()));
       allow delete: if false;
     }
+    // 審查帳號寫 errorLogs 只收 FC-B 錯誤上報（src/core/error-report.ts）的欄位形狀：固定欄位、本人 uid、
+    // 伺服器時間、每欄長度上限。一般使用者分支不變（舊站 A 與 FC-B 其他上報形狀照舊）。
+    // 次數 Rules 做不到（addDoc 隨機 id、Rules 不能計數）：由審查工作階段上限 12 小時＋前端每裝置每小時 5 筆擋，
+    // 要伺服器端硬上限需改走 Callable（另案）。
+    function logStrOk(v, max) {
+      return v is string && v.size() <= max;
+    }
+    function reviewerErrorLogOk() {
+      let d = request.resource.data;
+      return d.keys().hasOnly(['time', 'clientTimeIso', 'uid', 'userName', 'role', 'context', 'errorCode',
+          'errorMessage', 'errorStack', 'errorCategory', 'severityHint', 'noise', 'page', 'appVersion',
+          'url', 'hash', 'userAgent', 'diag', 'createdAt', 'source'])
+        && d.keys().hasAll(['uid', 'context', 'errorMessage', 'createdAt', 'source'])
+        && d.uid == request.auth.uid
+        && d.source == 'fcb'
+        && d.createdAt == request.time
+        && d.get('noise', false) == false
+        && logStrOk(d.get('time', ''), 40)
+        && logStrOk(d.get('clientTimeIso', ''), 40)
+        && logStrOk(d.get('userName', ''), 100)
+        && logStrOk(d.get('role', ''), 40)
+        && logStrOk(d.context, 100)
+        && logStrOk(d.get('errorCode', ''), 100)
+        && logStrOk(d.errorMessage, 1500)
+        && logStrOk(d.get('errorStack', ''), 1500)
+        && logStrOk(d.get('errorCategory', ''), 40)
+        && logStrOk(d.get('severityHint', ''), 40)
+        && logStrOk(d.get('page', ''), 300)
+        && logStrOk(d.get('appVersion', ''), 60)
+        && logStrOk(d.get('url', ''), 2000)
+        && logStrOk(d.get('hash', ''), 500)
+        && logStrOk(d.get('userAgent', ''), 1000)
+        && logStrOk(d.get('diag', ''), 2500);
+    }
     match /errorLogs/{docId} {
       allow read: if isSuperAdmin() || hasEffectivePerm('admin.logs.error_read');
-      allow create: if (reviewOk() || reviewerLive()) && (isAuth());
+      allow create: if (reviewOk() || reviewerLive()) && (isAuth() && (reviewOk() || reviewerErrorLogOk()));
       allow update: if false;
       allow delete: if reviewOk() && (isSuperAdmin() || hasEffectivePerm('admin.logs.error_delete'));
     }

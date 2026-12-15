@@ -410,14 +410,85 @@ describe('寫入白名單：只給未過期的審查帳號', () => {
     await assertFails(updateDoc(doc(db(RV, expired()), 'users', RV, 'inbox', 'm1'), { read: false }));
   });
   test('errorLogs 建立：未過期可、過期拒', async () => {
-    await assertSucceeds(setDoc(doc(db(RV, live()), 'errorLogs', 'e1'), { msg: 'x' }));
-    await assertFails(setDoc(doc(db(RV, expired()), 'errorLogs', 'e2'), { msg: 'x' }));
+    await assertSucceeds(setDoc(doc(db(RV, live()), 'errorLogs', 'e1'), errorLog()));
+    await assertFails(setDoc(doc(db(RV, expired()), 'errorLogs', 'e2'), errorLog()));
   });
   test('reviewerExpiresAt 不是數字時不算未過期', async () => {
-    await assertFails(setDoc(doc(db(RV, { ...live(), reviewerExpiresAt: String(Date.now() + 3600e3) }), 'errorLogs', 'e3'), { msg: 'x' }));
+    await assertFails(setDoc(doc(db(RV, { ...live(), reviewerExpiresAt: String(Date.now() + 3600e3) }), 'errorLogs', 'e3'), errorLog()));
   });
   test('reviewer 不是布林 true 時白名單也不給', async () => {
-    await assertFails(setDoc(doc(db(RV, { ...live(), reviewer: 'true' }), 'errorLogs', 'e4'), { msg: 'x' }));
+    await assertFails(setDoc(doc(db(RV, { ...live(), reviewer: 'true' }), 'errorLogs', 'e4'), errorLog()));
+  });
+});
+
+// FC-B src/core/error-report.ts 的上報形狀（3b3c 修正批第 3 項：審查帳號只收這個形狀）。
+function errorLog(overrides = {}) {
+  const base = {
+    time: '2026/12/15 18:00:00',
+    clientTimeIso: '2026-12-15T10:00:00.000Z',
+    uid: RV,
+    userName: 'Reviewer',
+    role: '',
+    context: 'error',
+    errorCode: '',
+    errorMessage: 'TypeError: x is undefined',
+    errorStack: 'at a (b.js:1:1)',
+    errorCategory: '',
+    severityHint: '',
+    noise: false,
+    page: '/events/rv-demo-event-0001',
+    appVersion: '0.20261215a',
+    url: 'https://example.test/events/rv-demo-event-0001',
+    hash: '',
+    userAgent: 'Mozilla/5.0 (Linux; Android 14) Chrome/131.0 Mobile',
+    createdAt: serverTimestamp(),
+    source: 'fcb',
+  };
+  for (const [k, v] of Object.entries(overrides)) {
+    if (v === undefined) delete base[k];
+    else base[k] = v;
+  }
+  return base;
+}
+
+describe('errorLogs：審查帳號欄位白名單與長度上限（一般使用者照舊）', () => {
+  beforeEach(seedWorld);
+  const rv = () => db(RV, live());
+  let n = 0;
+  const id = () => 'el' + (n += 1);
+
+  test('完整形狀＋diag 可寫；缺選填欄位也可', async () => {
+    await assertSucceeds(setDoc(doc(rv(), 'errorLogs', id()), errorLog({ diag: '{"sw":"none","n":0,"assets":[]}' })));
+    await assertSucceeds(setDoc(doc(rv(), 'errorLogs', id()), errorLog({ errorStack: undefined, hash: undefined, time: undefined })));
+  });
+  test('errorMessage／errorStack 剛好 1500 字（中文）可寫、1501 字拒', async () => {
+    await assertSucceeds(setDoc(doc(rv(), 'errorLogs', id()), errorLog({ errorMessage: '錯'.repeat(1500), errorStack: '錯'.repeat(1500) })));
+    await assertFails(setDoc(doc(rv(), 'errorLogs', id()), errorLog({ errorMessage: 'x'.repeat(1501) })));
+    await assertFails(setDoc(doc(rv(), 'errorLogs', id()), errorLog({ errorStack: 'x'.repeat(1501) })));
+  });
+  test.each([
+    ['多一個欄位', { extra: 'x' }],
+    ['uid 不是本人', { uid: 'other' }],
+    ['source 不是 fcb', { source: 'a' }],
+    ['createdAt 不是伺服器時間', { createdAt: new Date('2026-01-01T00:00:00Z') }],
+    ['缺 uid', { uid: undefined }],
+    ['缺 errorMessage', { errorMessage: undefined }],
+    ['缺 createdAt', { createdAt: undefined }],
+    ['noise 為 true', { noise: true }],
+    ['errorMessage 不是字串', { errorMessage: 1 }],
+    ['url 超長', { url: 'x'.repeat(2001) }],
+    ['userAgent 超長', { userAgent: 'x'.repeat(1001) }],
+    ['diag 超長', { diag: 'x'.repeat(2501) }],
+    ['context 超長', { context: 'x'.repeat(101) }],
+  ])('審查帳號：%s → 拒', async (_label, overrides) => {
+    await assertFails(setDoc(doc(rv(), 'errorLogs', id()), errorLog(overrides)));
+  });
+  test('一般使用者：任意形狀照舊可寫（舊站 A 與其他上報不受影響）', async () => {
+    await assertSucceeds(setDoc(doc(db('owner'), 'errorLogs', id()), { msg: 'x' }));
+    await assertSucceeds(setDoc(doc(db('owner'), 'errorLogs', id()), errorLog({ uid: 'owner', extra: 'y', noise: true })));
+  });
+  test('未登入：拒', async () => {
+    await assertFails(setDoc(doc(env.unauthenticatedContext().firestore(), 'errorLogs', id()), errorLog()));
   });
 });
 
