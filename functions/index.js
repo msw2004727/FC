@@ -5,7 +5,11 @@ const {
   onDocumentWritten,
   onDocumentWrittenWithAuthContext,
 } = require("firebase-functions/v2/firestore");
-const { onCall, onRequest, HttpsError } = require("firebase-functions/v2/https");
+const { onCall: rawOnCall, onRequest, HttpsError } = require("firebase-functions/v2/https");
+// 3b 審查專用登入：所有 Callable 都經審查帳號入口守門（預設全拒）；登入類四支改用 onCall.authIndependent。
+const onCall = require("./reviewer-call-guard").createReviewerCallGuard({
+  onCall: rawOnCall, HttpsError, logger: require("firebase-functions/logger"),
+});
 const { onSchedule } = require("firebase-functions/v2/scheduler");
 const { defineSecret } = require("firebase-functions/params");
 const { initializeApp } = require("firebase-admin/app");
@@ -16,6 +20,7 @@ const { getStorage } = require("firebase-admin/storage");
 const { createListUserDirectoryCallable } = require("./user-directory");
 const { createIncrementEventViewCountCallable } = require("./event-view-count");
 const { createSocialActionCallable } = require("./social-graph");
+const { edgeRefs, moderationConfigRef, evaluateBlock } = require("./block-edges");
 const {
   createPmGroupActionCallable,
   createReactPrivateMessageCallable,
@@ -25,6 +30,7 @@ const {
 const PM_CLIENT_MSG_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 const { createRecordProfileViewCallable } = require("./profile-view-count");
 const { createIssueQaTestTokenCallable } = require("./qa-test-mode");
+const { createIssueReviewerTokenCallable } = require("./reviewer-login");
 const { createAutoPromoteTeamRoleCallable } = require("./team-role-promotion");
 const { createRoleGraphLoader } = require("./role-hierarchy");
 const { decideAdminManageUser } = require("./admin-user-authz");
@@ -60,6 +66,8 @@ const { selectEnqueuePool } = require("./notification-pool");
 const { relationMode } = require("./notification-relation-enforcement");
 const { maskUid } = require("./notification-fields");
 const { createSubmitContactMessageCallable } = require("./contact-message");
+const { createSubmitReportCallable } = require("./moderation");
+const { createListReportsCallable, createResolveReportCallable } = require("./moderation-admin");
 const { createLineLoginHandoffCallable } = require("./line-login-handoff");
 const { createSportsApiProScoreboardExports } = require("./scoreboard-sportsapipro");
 const {
@@ -153,6 +161,8 @@ const DATA_SYNC_SETTINGS_PASSWORD = defineSecret("DATA_SYNC_SETTINGS_PASSWORD");
 // T-024：放檔頭避免 Callable 載入時觸發 TDZ；密碼只存 Secret Manager。
 // 多筆密碼格式見 qa-test-mode-core.js。
 const QA_TEST_PASSWORD = defineSecret("QA_TEST_PASSWORD");
+// 3b 審查專用登入：密碼只由站長本人放入 Secret Manager；格式見 reviewer-login-core.js。
+const REVIEWER_LOGIN_PASSWORD = defineSecret("REVIEWER_LOGIN_PASSWORD");
 // 網頁推播 W2-B：VAPID 私鑰只綁 sendWebPushFromQueue（報名核心兩支與訂閱 Callable 都不宣告）
 const WEB_PUSH_VAPID_PRIVATE_KEY = defineSecret("WEB_PUSH_VAPID_PRIVATE_KEY");
 const VALID_ROLES = new Set([
@@ -344,6 +354,7 @@ const ALLOWED_AUDIT_ACTIONS = new Set([
   "event_waitlist_promote",
   "event_waitlist_demote",
   "late_cancel_red_clear",
+  "report_resolve",
 ]);
 const ALLOWED_AUDIT_TARGET_TYPES = new Set([
   "system",
@@ -377,6 +388,11 @@ const ALLOWED_AUDIT_META_KEYS = new Set([
   "qaAgentId",
   "qaPersona",
   "ipHash",
+  // 3b 審查專用登入：稽核要記是哪個審查帳號名（設計書 1.3 第 10 步）
+  "reviewerAgentId",
+  // 3c 檢舉處理稽核：只記對象雜湊 id 與處理結果
+  "reportTargetId",
+  "outcome",
 ]);
 const AUDIT_RETENTION_DAYS = 180;
 const LOGIN_FAILURE_AUDIT_DEDUPE_WINDOW_MS = 60 * 1000;
@@ -3342,7 +3358,7 @@ exports.deleteTournament = onCall(
   }
 );
 
-exports.createCustomToken = onCall(
+exports.createCustomToken = onCall.authIndependent("createCustomToken",
   { region: "asia-east1", timeoutSeconds: 15, minInstances: 1 },
   async (request) => {
     const { accessToken } = request.data;
@@ -3471,11 +3487,22 @@ exports.createCustomToken = onCall(
 );
 
 exports.issueQaTestToken = createIssueQaTestTokenCallable({
-  onCall,
+  onCall: onCall.authIndependentFor("issueQaTestToken"),
   HttpsError,
   db,
   authAdmin,
   secret: QA_TEST_PASSWORD,
+  writeAuditEntry,
+  writeDedupedAuditEntry,
+});
+
+// 3b 審查專用登入：登入類，不經審查守門（handler 不讀 request 的登入身分）；App Check 未使用。
+exports.issueReviewerToken = createIssueReviewerTokenCallable({
+  onCall: onCall.authIndependentFor("issueReviewerToken"),
+  HttpsError,
+  db,
+  authAdmin,
+  secret: REVIEWER_LOGIN_PASSWORD,
   writeAuditEntry,
   writeDedupedAuditEntry,
 });
@@ -19250,6 +19277,15 @@ exports.sendPrivateMessage = onCall(
           throw new HttpsError("failed-precondition", "clientMsgId reused");
         }
       }
+      // 3c 封鎖：任一方向封鎖都回與 pmCanSendTo 拒絕相同的錯誤（不透露封鎖、不扣額度）；放在冪等之後，已送過的重送仍回 deduped。
+      const blockRefs = edgeRefs(db, fromUid, toUid);
+      const [edgeOutSnap, edgeInSnap, moderationSnap] = await tx.getAll(blockRefs.out, blockRefs.in, moderationConfigRef(db));
+      const blockState = evaluateBlock({
+        config: moderationSnap.exists ? moderationSnap.data() : null,
+        edgeOut: edgeOutSnap.exists,
+        edgeIn: edgeInSnap.exists,
+      });
+      if (blockState !== "none") throw new HttpsError("permission-denied", "pm permission denied");
       const hasExistingConversation = senderThreadSnap.exists || recipientThreadSnap.exists;
       if (!pmCanSendTo(senderInfo.role, recipientInfo.role, hasExistingConversation, pmSettings)) {
         throw new HttpsError("permission-denied", "pm permission denied");
@@ -19825,9 +19861,33 @@ exports.submitContactMessage = createSubmitContactMessageCallable({
   isStaffRole: (role) => notificationGuards.isStaffRole(role),
 });
 
+// 3c 檢舉：預設全拒的 onCall（審查帳號不執行）；只通知 super_admin 站內信，不推 LINE。
+exports.submitReport = createSubmitReportCallable({
+  onCall,
+  HttpsError,
+  db,
+  FieldValue,
+  Timestamp,
+  logger,
+  pmBuildConversationId,
+});
+
+// 3c 後台檢舉：權限碼 admin.reports.entry／admin.reports.resolve；預設只有 super_admin（站長 S3），不進預設規則與個別授權。
+const moderationAdminDeps = {
+  db,
+  HttpsError,
+  FieldValue,
+  Timestamp,
+  logger,
+  getCallerAccessContext,
+  writeAuditEntry,
+};
+exports.listReports = createListReportsCallable({ onCall, ...moderationAdminDeps });
+exports.resolveReport = createResolveReportCallable({ onCall, ...moderationAdminDeps });
+
 // LINE 登入交接：瀏覽器暫存授權碼，主畫面 App 憑密鑰取回。
 exports.lineLoginHandoff = createLineLoginHandoffCallable({
-  onCall,
+  onCall: onCall.authIndependentFor("lineLoginHandoff"),
   HttpsError,
   db,
   isLocalRequest: isLocalDevelopmentCreateCustomTokenRequest,

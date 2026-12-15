@@ -3,7 +3,8 @@
 /**
  * socialAction（好友／關注，2026-12-08 build-spec B 段）
  *
- * - 單一 Callable，action：follow／unfollow／request／cancel／accept／reject／unfriend／setPrefs。
+ * - 單一 Callable，action：follow／unfollow／request／cancel／accept／reject／unfriend／setPrefs／block／unblock。
+ * - block／unblock（3c）：不受好友總開關影響；封鎖邊 blockEdges 是封鎖檢查唯一真相來源，users/{uid}/pmMeta/blocks 是本人封鎖名單（上限 500），兩者同一交易寫。
  * - 每次呼叫恰好 1 次 tx.getAll ＋ 1 次 commit；交易內不 tx.get、交易外不碰 Firestore（測試鎖住）。
  * - 台北日期鍵只用 socialDayKey()，handler 開頭算一次往下傳（顧問 §3.1429 第 8 點）。
  * - 收件匣訊息 ID（frq_）要讀申請文件才知道，不能和申請文件併進同一次 getAll；
@@ -19,6 +20,7 @@ const crypto = require("crypto");
 const { getTaipeiDayKey } = require("./event-view-count");
 const { buildInboxMessageDoc } = require("./inbox-message-doc");
 const { maskUid, formatTaipeiDateTime } = require("./notification-fields");
+const { edgeRefs, moderationConfigRef, evaluateBlock } = require("./block-edges");
 
 // ── 可調參數（同步 local-only docs/tunables.md）──
 const SOCIAL_MAX_ENTRIES = 500;
@@ -33,13 +35,15 @@ const SOCIAL_FOLLOW_NOTICE_MAX_FOLLOWERS = 20;
 const SOCIAL_FOLLOW_NOTICE_WARN_COUNTS = [100, 200];
 const SOCIAL_TX_ATTEMPTS_WARN = 3;
 const SOCIAL_OPID_MAX = 40;
+const SOCIAL_BLOCK_LIST_MAX = 500;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const PEER_UID_RE = /^U[0-9a-f]{32}$/i;
 const OPID_RE = /^[A-Za-z0-9_-]{1,40}$/;
-const ACTIONS = ["follow", "unfollow", "request", "cancel", "accept", "reject", "unfriend", "setPrefs"];
+const ACTIONS = ["follow", "unfollow", "request", "cancel", "accept", "reject", "unfriend", "setPrefs", "block", "unblock"];
 // 增加關係的動作：呼叫者停權／無 users 文件、對方停權／不存在都要擋；其餘（減少關係）一律放行。
 const GROWING_ACTIONS = new Set(["follow", "request", "accept"]);
+const BLOCK_ACTIONS = new Set(["block", "unblock"]);
 
 const MODULE_LOAD_MS = Date.now();
 let PERF_FIRST_CALL_DONE = false;
@@ -222,22 +226,43 @@ function buildReadPlan(db, { action, callerUid, peerUid, day }) {
     case "follow":
       plan.push(["peerUser", users(peerUid)]);
       plan.push(["notice", users(peerUid).collection("inbox").doc(`flw_${day}`)]);
+      plan.push(["edgeOut", edgeRefs(db, callerUid, peerUid).out]);
+      plan.push(["edgeIn", edgeRefs(db, callerUid, peerUid).in]);
+      plan.push(["modConfig", moderationConfigRef(db)]);
       break;
     case "request":
       plan.push(["peerUser", users(peerUid)], ["peerGraph", graph(peerUid)]);
       plan.push(["reqOut", reqDoc(callerUid, peerUid)], ["reqIn", reqDoc(peerUid, callerUid)]);
+      plan.push(["edgeOut", edgeRefs(db, callerUid, peerUid).out]);
+      plan.push(["edgeIn", edgeRefs(db, callerUid, peerUid).in]);
+      plan.push(["modConfig", moderationConfigRef(db)]);
       break;
     case "cancel":
       plan.push(["peerGraph", graph(peerUid)], ["reqOut", reqDoc(callerUid, peerUid)]);
       break;
     case "accept":
       plan.push(["peerUser", users(peerUid)], ["peerGraph", graph(peerUid)], ["reqIn", reqDoc(peerUid, callerUid)]);
+      plan.push(["edgeOut", edgeRefs(db, callerUid, peerUid).out]);
+      plan.push(["edgeIn", edgeRefs(db, callerUid, peerUid).in]);
+      plan.push(["modConfig", moderationConfigRef(db)]);
       break;
     case "reject":
       plan.push(["peerGraph", graph(peerUid)], ["reqIn", reqDoc(peerUid, callerUid)]);
       break;
     case "unfriend":
       plan.push(["peerGraph", graph(peerUid)]);
+      break;
+    case "block":
+      plan.push(["peerUser", users(peerUid)]);
+      plan.push(["peerGraph", graph(peerUid)]);
+      plan.push(["reqOut", reqDoc(callerUid, peerUid)]);
+      plan.push(["reqIn", reqDoc(peerUid, callerUid)]);
+      plan.push(["blockList", users(callerUid).collection("pmMeta").doc("blocks")]);
+      plan.push(["edgeOut", edgeRefs(db, callerUid, peerUid).out]);
+      break;
+    case "unblock":
+      plan.push(["blockList", users(callerUid).collection("pmMeta").doc("blocks")]);
+      plan.push(["edgeOut", edgeRefs(db, callerUid, peerUid).out]);
       break;
     default:
       break;
@@ -247,7 +272,7 @@ function buildReadPlan(db, { action, callerUid, peerUid, day }) {
 
 /**
  * 純規劃：依讀到的文件決定寫入。回傳 { writes, graph, deferredError, noop, notice }。
- * writes：{ op: 'set'|'setMerge'|'create'|'update', ref, data, inbox? }。
+ * writes：{ op: 'set'|'setMerge'|'create'|'update'|'delete', ref, data, inbox? }。
  */
 function planSocialAction(ctx) {
   const {
@@ -256,7 +281,7 @@ function planSocialAction(ctx) {
   } = ctx;
   const days = { nowMs, day, prevDay };
   const site = docs.siteConfig;
-  if (site.exists && site.data && site.data.enabled === false) {
+  if (!BLOCK_ACTIONS.has(action) && site.exists && site.data && site.data.enabled === false) {
     fail("failed-precondition", "SOCIAL_DISABLED", "好友功能暫停中");
   }
   const growing = GROWING_ACTIONS.has(action);
@@ -268,6 +293,14 @@ function planSocialAction(ctx) {
     if (!peerUser || !peerUser.exists || isRestrictedUser(peerUser.data)) {
       fail("not-found", "PEER_UNAVAILABLE", "目前無法對這位會員操作");
     }
+    const blockState = evaluateBlock({
+      config: docs.modConfig ? docs.modConfig.data : null,
+      edgeOut: !!(docs.edgeOut && docs.edgeOut.exists),
+      edgeIn: !!(docs.edgeIn && docs.edgeIn.exists),
+    });
+    if (blockState === "blocked_by_me") fail("failed-precondition", "BLOCKED_BY_YOU", "你已封鎖這位會員，解除封鎖後才能操作");
+    // 被對方封鎖：與對方停權／不存在完全相同的錯誤，不透露封鎖。
+    if (blockState === "blocked_by_peer") fail("not-found", "PEER_UNAVAILABLE", "目前無法對這位會員操作");
   }
   const callerName = userDisplayName(callerUser.data);
   const peerName = docs.peerUser ? userDisplayName(docs.peerUser.data) : "";
@@ -285,8 +318,12 @@ function planSocialAction(ctx) {
   let touchPeerGraph = false;
   let deferredError = null;
   let notice = null;
+  let block = null;
 
   const noop = () => ({ noop: true, writes: [], graph: finalizeGraph(g, days) });
+  const blockNoop = (blocked, count) => ({
+    noop: true, writes: [], graph: finalizeGraph(g, days), block: { blocked, count },
+  });
   // 頭像改成先收集、最後併成一筆 set merge（同一文件只寫一次）。
   const avatarPatch = {};
   const writeAvatar = () => {
@@ -323,6 +360,9 @@ function planSocialAction(ctx) {
   };
 
   const entry = g.entries[peerUid];
+  const blockListRef = db.collection("users").doc(callerUid).collection("pmMeta").doc("blocks");
+  const blockListData = docs.blockList && docs.blockList.exists && isPlainObject(docs.blockList.data) ? docs.blockList.data : {};
+  const blockList = isPlainObject(blockListData.list) ? blockListData.list : {};
   switch (action) {
     case "follow": {
       if (entry && entry.f) return noop();
@@ -510,6 +550,91 @@ function planSocialAction(ctx) {
       if (prefs.openNotify !== undefined) g.prefs.openNotify = prefs.openNotify;
       break;
     }
+    case "block": {
+      const currentCount = Object.keys(blockList).length;
+      if (docs.edgeOut && docs.edgeOut.exists) {
+        return blockNoop(true, currentCount);
+      }
+      if (!docs.peerUser || !docs.peerUser.exists) {
+        fail("not-found", "PEER_UNAVAILABLE", "目前無法對這位會員操作");
+      }
+      const alreadyInList = !!blockList[peerUid];
+      const newCount = alreadyInList ? currentCount : currentCount + 1;
+      if (!alreadyInList && currentCount >= SOCIAL_BLOCK_LIST_MAX) {
+        fail("resource-exhausted", "BLOCK_LIST_FULL", "封鎖名單已達上限");
+      }
+      writes.push({
+        op: "set",
+        ref: edgeRefs(db, callerUid, peerUid).out,
+        data: { blockerUid: callerUid, blockedUid: peerUid, createdAt: nowMs },
+      });
+      writes.push({
+        op: "setMerge",
+        ref: blockListRef,
+        data: {
+          list: { [peerUid]: { n: peerName, p: userAvatarUrl(docs.peerUser.data), at: nowMs } },
+          count: newCount,
+          updatedAt: FieldValue.serverTimestamp(),
+        },
+      });
+      delete g.entries[peerUid];
+      delete g.pendingOut[peerUid];
+      delete g.pendingIn[peerUid];
+      if (peerGraphExists && pg) {
+        let peerChanged = false;
+        if (isPlainObject(pg.entries[callerUid]) && (pg.entries[callerUid].f || pg.entries[callerUid].fr)) {
+          pg.entries[callerUid].f = false;
+          pg.entries[callerUid].fr = false;
+          peerChanged = true;
+        }
+        if (pg.pendingOut[callerUid]) { delete pg.pendingOut[callerUid]; peerChanged = true; }
+        if (pg.pendingIn[callerUid]) { delete pg.pendingIn[callerUid]; peerChanged = true; }
+        if (peerChanged) touchPeerGraph = true;
+      }
+      const reqOut = docs.reqOut && docs.reqOut.exists ? docs.reqOut.data : null;
+      if (reqOut && reqOut.status === "pending") {
+        writes.push({
+          op: "setMerge",
+          ref: reqRef(callerUid, peerUid),
+          data: { status: "cancelled", respondedAt: nowMs, purgeAt },
+        });
+        updateInboxStatus(peerUid, reqOut.inboxMsgId, "cancelled");
+      }
+      const reqIn = docs.reqIn && docs.reqIn.exists ? docs.reqIn.data : null;
+      if (reqIn && reqIn.status === "pending") {
+        writes.push({
+          op: "setMerge",
+          ref: reqRef(peerUid, callerUid),
+          data: { status: "cancelled", respondedAt: nowMs, purgeAt },
+        });
+        updateInboxStatus(callerUid, reqIn.inboxMsgId, "cancelled");
+      }
+      block = { blocked: true, count: newCount };
+      break;
+    }
+    case "unblock": {
+      const currentCount = Object.keys(blockList).length;
+      if (!(docs.edgeOut && docs.edgeOut.exists)) {
+        return blockNoop(false, currentCount);
+      }
+      writes.push({
+        op: "delete",
+        ref: edgeRefs(db, callerUid, peerUid).out,
+      });
+      const inList = !!blockList[peerUid];
+      const newCount = inList ? currentCount - 1 : currentCount;
+      writes.push({
+        op: "setMerge",
+        ref: blockListRef,
+        data: {
+          list: { [peerUid]: FieldValue.delete() },
+          count: newCount,
+          updatedAt: FieldValue.serverTimestamp(),
+        },
+      });
+      block = { blocked: false, count: newCount };
+      break;
+    }
     default:
       fail("invalid-argument", "INVALID_ACTION");
   }
@@ -547,7 +672,7 @@ function planSocialAction(ctx) {
       });
     }
   }
-  return { noop: false, writes, graph: g, deferredError, notice };
+  return { noop: false, writes, graph: g, deferredError, notice, block: block || undefined };
 }
 
 function buildResponse(g, peerUid, nowMs) {
@@ -614,6 +739,7 @@ function createSocialActionHandler({
           else if (w.op === "setMerge") tx.set(w.ref, w.data, { merge: true });
           else if (w.op === "create") tx.create(w.ref, w.data);
           else if (w.op === "update") tx.update(w.ref, w.data);
+          else if (w.op === "delete") tx.delete(w.ref);
         });
         logFields.commitStart = Date.now();
         return plan;
@@ -642,7 +768,12 @@ function createSocialActionHandler({
       }
       if (plan.deferredError) throw plan.deferredError;
       logFields.result = plan.noop ? "noop" : "ok";
-      return buildResponse(plan.graph, parsed.peerUid, nowMs);
+      const res = buildResponse(plan.graph, parsed.peerUid, nowMs);
+      if (plan.block) {
+        res.blocked = plan.block.blocked;
+        res.blockCount = plan.block.count;
+      }
+      return res;
     } catch (err) {
       delete logFields.commitStart;
       if (err instanceof SocialError) {
@@ -674,6 +805,7 @@ function _resetPerfStateForTest() {
 module.exports = {
   SOCIAL_MAX_ENTRIES,
   SOCIAL_MAX_PENDING_IN,
+  SOCIAL_BLOCK_LIST_MAX,
   SOCIAL_RATE_MINUTE_OPS,
   SOCIAL_RATE_DAY_REQUESTS,
   SOCIAL_REQUEST_TTL_MS,

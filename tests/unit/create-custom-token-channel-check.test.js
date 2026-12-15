@@ -167,7 +167,8 @@ describe("maskLineUserIdForLog", () => {
 describe("createCustomToken 呼叫順序契約（Opus 終審 F1）", () => {
   test("近期拒絕檢查 → 發 verify → await profile → await verify → 判定 → 建使用者 → 簽發 custom token", () => {
     const source = fs.readFileSync(path.join(__dirname, "../../functions/index.js"), "utf8");
-    const start = source.indexOf("exports.createCustomToken = onCall(");
+    // 測試同步更新：3b 起 createCustomToken 改用 onCall.authIndependent，handler 本體不變。
+    const start = source.indexOf('exports.createCustomToken = onCall.authIndependent("createCustomToken",');
     const end = source.indexOf("exports.issueQaTestToken = ");
     const block = source.slice(start, end);
     const order = [
