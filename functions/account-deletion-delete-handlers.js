@@ -46,6 +46,10 @@ const SPECIAL_LOCATION_IDS = Object.freeze([
 // 讀數上限後半：每份按讚文件最壞讀數（取頁 1＋交易內按讚 1＋父留言 1），頁大小依它算，每輪讀數不超過上限
 const LIKE_READS_PER_DOC = 3;
 
+// pmThreadMessages 兩層游標：清單頁上限 100 及最少剩餘讀數
+const PM_THREAD_LIST_PAGE_MAX = 100;
+const PM_THREAD_MIN_READS = 3;
+
 const CURSOR_LOCATION_IDS = Object.freeze([
   "main.users.pm-thread-messages",
   "main.pm-groups.member-docs",
@@ -92,6 +96,31 @@ function getCursorAfter(scanCursor) {
 
 function cursorObject(after) {
   return after !== null && after !== undefined ? { after } : undefined;
+}
+
+function getPmThreadCursor(scanCursor) {
+  let after = null;
+  let thread = null;
+  if (
+    scanCursor &&
+    typeof scanCursor === "object" &&
+    !Array.isArray(scanCursor)
+  ) {
+    if (
+      typeof scanCursor.after === "string" &&
+      scanCursor.after.length > 0
+    ) {
+      after = scanCursor.after;
+    }
+    if (
+      typeof scanCursor.thread === "string" &&
+      scanCursor.thread.length > 0 &&
+      !scanCursor.thread.includes("/")
+    ) {
+      thread = scanCursor.thread;
+    }
+  }
+  return { after, thread };
 }
 
 function isCursorLocation(locationId) {
@@ -381,51 +410,86 @@ function createDeleteLocationHandler(deps) {
   }
 
   async function handlePmThreadMessages(state, uid, scanCursor) {
-    const after = getCursorAfter(scanCursor);
-    const n = baseN(state);
+    const parsed = getPmThreadCursor(scanCursor);
+    let after = parsed.after;
+    let thread = parsed.thread;
 
-    if (overBudget(state)) {
-      return { done: false, scanCursor: cursorObject(after) };
-    }
-
-    const limit = effectiveQueryLimit(state, n);
-    if (limit < 1) {
-      return { done: false, scanCursor: cursorObject(after) };
+    function makeCursor() {
+      const obj = {};
+      if (after !== null) obj.after = after;
+      if (thread !== null) obj.thread = thread;
+      return Object.keys(obj).length > 0 ? obj : undefined;
     }
 
     const collectionPath = `users/${uid}/pmThreads`;
-    let query = db
-      .collection(collectionPath)
-      .orderBy(FieldPath.documentId());
-    if (after !== null) query = query.startAfter(after);
 
-    const snapshot = await query.select().limit(limit).get();
-    const docs =
-      snapshot && Array.isArray(snapshot.docs) ? snapshot.docs : [];
-    addQueryRead(state, docs);
+    // 1. 剩餘讀數不足或超預算：游標原樣回傳
+    if (
+      state.maxReads - state.reads < PM_THREAD_MIN_READS ||
+      overBudget(state)
+    ) {
+      return { done: false, scanCursor: makeCursor() };
+    }
 
-    let lastCompleted = after;
-
-    for (const doc of docs) {
-      if (overBudget(state)) {
-        return { done: false, scanCursor: cursorObject(lastCompleted) };
-      }
-
-      const threadId = doc.ref.id;
-      const messagesPath = `users/${uid}/pmThreads/${threadId}/messages`;
+    // 2. 游標帶 thread：先對該 thread 刪到確認清空
+    if (thread !== null) {
+      const messagesPath = `users/${uid}/pmThreads/${thread}/messages`;
       const result = await deleteCollectionPath(messagesPath, state);
       if (!result.done) {
-        return { done: false, scanCursor: cursorObject(lastCompleted) };
+        return { done: false, scanCursor: makeCursor() };
+      }
+      after = thread;
+      thread = null;
+    }
+
+    // 3. 清單分頁 + 逐 thread 刪訊息
+    while (true) {
+      if (
+        state.maxReads - state.reads < PM_THREAD_MIN_READS ||
+        overBudget(state)
+      ) {
+        return { done: false, scanCursor: makeCursor() };
       }
 
-      lastCompleted = threadId;
-    }
+      const remainingReads = state.maxReads - state.reads;
+      const pageSize = Math.max(
+        1,
+        Math.min(
+          PM_THREAD_LIST_PAGE_MAX,
+          Math.floor(remainingReads / 3)
+        )
+      );
 
-    if (docs.length < limit) {
-      return { done: true };
-    }
+      let query = db
+        .collection(collectionPath)
+        .orderBy(FieldPath.documentId());
+      if (after !== null) query = query.startAfter(after);
 
-    return { done: false, scanCursor: cursorObject(lastCompleted) };
+      const snapshot = await query.select().limit(pageSize).get();
+      const docs =
+        snapshot && Array.isArray(snapshot.docs) ? snapshot.docs : [];
+      addQueryRead(state, docs);
+
+      for (const doc of docs) {
+        if (overBudget(state)) {
+          return { done: false, scanCursor: makeCursor() };
+        }
+
+        const threadId = doc.ref.id;
+        const messagesPath = `users/${uid}/pmThreads/${threadId}/messages`;
+        const result = await deleteCollectionPath(messagesPath, state);
+        if (!result.done) {
+          thread = threadId;
+          return { done: false, scanCursor: makeCursor() };
+        }
+
+        after = threadId;
+      }
+
+      if (docs.length < pageSize) {
+        return { done: true };
+      }
+    }
   }
 
   async function deleteCollectionPath(path, state) {
@@ -608,9 +672,13 @@ function createDeleteLocationHandler(deps) {
 
       if (overBudget(state)) {
         const result = { done: false, reads: 0, writes: 0 };
-        if (isCursorLocation(entry.id)) {
-          const after = getCursorAfter(ctx.scanCursor);
-          if (after !== null) result.scanCursor = { after };
+        if (
+          isCursorLocation(entry.id) &&
+          ctx.scanCursor &&
+          typeof ctx.scanCursor === "object" &&
+          !Array.isArray(ctx.scanCursor)
+        ) {
+          result.scanCursor = { ...ctx.scanCursor };
         }
         return result;
       }
@@ -702,6 +770,8 @@ module.exports = {
   W7_6_SCAN_LOCATIONS,
   PARENT_DOC_CHECK,
   LIKE_READS_PER_DOC,
+  PM_THREAD_LIST_PAGE_MAX,
+  PM_THREAD_MIN_READS,
   canHandleDelete,
   createDeleteLocationHandler,
 };
