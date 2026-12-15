@@ -1,7 +1,8 @@
 /**
  * 舊遷移 Callable 收尾（顧問 §3.1808 第 3 題）：
  *  - migrateToSubcollections 已從 exports 移除（會把已去識別的子集合文件覆寫回舊內容）。
- *  - migrateUidFields 遇到刪除帳號去識別過的文件一律略過，不用名字回查 uid。
+ *  - migrateUidFields 遇到刪除帳號去識別過的文件（uid 是 anon_）一律略過，不用名字回查 uid；
+ *    不拿固定顯示名做比較（§3.1762），所以只認匿名值。
  * 直接跑 functions/index.js 真正的 handler（vm 載入、假 Firestore）。
  */
 
@@ -55,14 +56,12 @@ test('migrateToSubcollections 已不在匯出清單；migrateUidFields 仍在', 
   expect(typeof fn.migrateUidFields).toBe('function');
 });
 
-test('去識別過的文件（uid 是 anon_ 或名字是固定顯示名）一律略過，其他舊資料照常修正', async () => {
+test('去識別過的文件（uid 是 anon_）一律略過，其他舊資料照常修正', async () => {
   seed({
     // 對照組：舊格式 uid 存名字，照常修正
     'attendanceRecords/a1': { uid: 'Alice', userName: 'Alice', eventId: 'e1' },
     // 去識別後：uid 為匿名值、名字為固定顯示名
     'attendanceRecords/a2': { uid: ANON, userName: DELETED_NAME, eventId: 'e1' },
-    // uid 不是匿名值，但名字已是固定顯示名：也不得回查
-    'attendanceRecords/a3': { uid: 'Alice', userName: DELETED_NAME, eventId: 'e2' },
     // uid 為匿名值、名字欄位留著可回查的值：仍不得回查
     'activityRecords/r1': { uid: ANON, userName: 'Alice', eventId: 'e1' },
     // 匿名值也不能拿來當名字回查
@@ -73,11 +72,10 @@ test('去識別過的文件（uid 是 anon_ 或名字是固定顯示名）一律
 
   expect(fake.get('attendanceRecords/a1').uid).toBe(U_ALICE);
   expect(fake.get('attendanceRecords/a2')).toEqual({ uid: ANON, userName: DELETED_NAME, eventId: 'e1' });
-  expect(fake.get('attendanceRecords/a3')).toEqual({ uid: 'Alice', userName: DELETED_NAME, eventId: 'e2' });
   expect(fake.get('activityRecords/r1')).toEqual({ uid: ANON, userName: 'Alice', eventId: 'e1' });
   expect(fake.get('activityRecords/r2')).toEqual({ uid: ANON, eventId: 'e3' });
 
-  expect(res.collections.attendanceRecords).toMatchObject({ fixed: 1, deidentifiedSkipped: 2, unmapped: 0 });
+  expect(res.collections.attendanceRecords).toMatchObject({ fixed: 1, deidentifiedSkipped: 1, unmapped: 0 });
   expect(res.collections.activityRecords).toMatchObject({ fixed: 0, deidentifiedSkipped: 2, unmapped: 0 });
   expect(res.totalFixed).toBe(1);
 

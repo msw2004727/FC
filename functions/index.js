@@ -11558,12 +11558,10 @@ exports.fetchSportsNews = onSchedule(
 
 // ─── UID 欄位遷移 ───────────────────────────────────────────────
 // 修正 attendanceRecords / activityRecords 中 uid 為 displayName 的歷史資料
-const { DELETED_USER_DISPLAY_NAME } = require("./account-deletion-deidentify");
-
-// 刪除帳號去識別過的文件（身分欄位是匿名值，或名字已換成固定顯示名）一律略過，不用名字回查 uid（顧問 §3.1808 第 3 題）。
+// 刪除帳號去識別過的文件（uid 已換成 anon_ 匿名值）一律略過，不用名字回查 uid（顧問 §3.1808 第 3 題）。
+// 去識別一定同時換 uid，所以只認匿名值；不拿固定顯示名做比較（顧問 §3.1762）。
 function isAccountDeletionDeidentifiedRecord(data = {}) {
-  return String(data.uid || "").trim().startsWith(ACCOUNT_DELETION_ANON_PREFIX)
-    || String(data.userName || "").trim() === DELETED_USER_DISPLAY_NAME;
+  return String(data.uid || "").trim().startsWith(ACCOUNT_DELETION_ANON_PREFIX);
 }
 
 exports.migrateUidFields = onCall(
