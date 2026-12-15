@@ -834,13 +834,32 @@ function createDutyHandler(deps) {
       if (deps.now() + DUTY_PAGE_RESERVE_MS >= ctx.deadlineMs) {
         return false;
       }
-      if (ctx.limits.maxWrites - writes < 1) {
+      if (
+        ctx.limits.maxWrites - writes < 1 ||
+        ctx.limits.maxReads - reads < 1
+      ) {
         return false;
       }
-      const batch = deps.db.batch();
-      batch.delete(groupRef);
-      await batch.commit();
-      writes += 1;
+      // 顧問 §3.1815 第 1 項：最後刪群組文件改交易內重讀，扣掉本人後仍無其他成員才刪；
+      // 空窗期間有人被加入就不刪、轉需人工（取代原本以頁查詢資料直接批次刪除）。
+      let purgeTxReads = 0;
+      const purgeOutcome = await deps.db.runTransaction(async (tx) => {
+        purgeTxReads = 0;
+        const freshSnap = await tx.get(groupRef);
+        purgeTxReads += 1;
+        const freshData = getSnapshotData(freshSnap);
+        if (!freshData) return "gone";
+        if (normalizeGroupOthers(freshData.memberUids, uid).length > 0) {
+          return "raced";
+        }
+        tx.delete(groupRef);
+        return "deleted";
+      });
+      reads += purgeTxReads;
+      if (purgeOutcome === "raced") {
+        throw makeHandlerError("pm_group_purge_raced");
+      }
+      if (purgeOutcome === "deleted") writes += 1;
       return true;
     }
 

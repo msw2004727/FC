@@ -309,6 +309,65 @@ describe("account-deletion group owner handler", () => {
     expect(Object.keys(dump).some((path) => path.includes("/inbox/"))).toBe(false);
   });
 
+  test("D2 整組刪除空窗有人被加入：交易內重讀後不刪群組、丟 pm_group_purge_raced 且不含本人 uid（§3.1815）", async () => {
+    const db = createFakeFirestore({
+      "pmGroups/g2": { ownerUid: ALICE, memberUids: [ALICE], status: "active" },
+      [`pmGroups/g2/members/${ALICE}`]: { uid: ALICE, role: "owner", joinedSeq: 0 },
+      "pmGroups/g2/messages/m1": { body: "a" },
+    });
+    const origRun = db.runTransaction.bind(db);
+    let txCalls = 0;
+    db.runTransaction = async (fn) => {
+      txCalls += 1;
+      if (txCalls === 1) {
+        const batch = db.batch();
+        batch.update(db.collection("pmGroups").doc("g2"), { memberUids: [ALICE, BOB] });
+        batch.set(db.collection("pmGroups").doc("g2").collection("members").doc(BOB), {
+          uid: BOB,
+          role: "member",
+          joinedSeq: 1,
+        });
+        await batch.commit();
+      }
+      return origRun(fn);
+    };
+    const handler = createDutyHandler(makeDeps(db));
+
+    let caught = null;
+    try {
+      await handler(makeCtx());
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeTruthy();
+    expect(caught.code).toBe("pm_group_purge_raced");
+    expect(String(caught.code)).not.toContain(ALICE);
+    expect(String(caught.message)).not.toContain(ALICE);
+    expect(txCalls).toBe(1);
+    const dump = db.dump();
+    expect(dump["pmGroups/g2"].memberUids).toEqual([ALICE, BOB]);
+    expect(dump["pmGroups/g2"].ownerUid).toBe(ALICE);
+    expect(dump[`pmGroups/g2/members/${BOB}`]).toBeTruthy();
+    expect(Object.keys(dump).some((path) => path.includes("/inbox/"))).toBe(false);
+  });
+
+  test("D3 整組刪除交易：群組文件已不存在時視為完成、不重複計寫入", async () => {
+    const db = createFakeFirestore({
+      "pmGroups/g2": { ownerUid: ALICE, memberUids: [ALICE], status: "active" },
+    });
+    const origRun = db.runTransaction.bind(db);
+    db.runTransaction = async (fn) => {
+      const batch = db.batch();
+      batch.delete(db.collection("pmGroups").doc("g2"));
+      await batch.commit();
+      return origRun(fn);
+    };
+    const result = await createDutyHandler(makeDeps(db))(makeCtx());
+    expect(result.done).toBe(true);
+    expect(result.writes).toBe(0);
+    expect(db.dump()["pmGroups/g2"]).toBeUndefined();
+  });
+
   test("E2 軟刪除且擁有者是本人：owner 階段撿到並整組刪除", async () => {
     const db = createFakeFirestore({
       "pmGroups/g3": {
