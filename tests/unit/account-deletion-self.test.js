@@ -1391,3 +1391,175 @@ describe("本人撤回：旗標與撤回同一交易（A14）", () => {
     });
   });
 });
+
+// 本人撤回 LINE 通知（顧問 §3.1889 補）
+describe("本人撤回 LINE 通知", () => {
+  const {
+    WITHDRAWN_NOTICE_TEXT,
+    SUBMITTED_NOTICE_TEMPLATE,
+    SUBMIT_PUSH_TIMEOUT_MS,
+    buildWithdrawnNoticeText,
+    createDeletionWithdrawnLineNotifier,
+  } = require("../../functions/account-deletion-line-notice");
+  const { WITHDRAW_LINE_NOTICE_FLAG, readWithdrawLineNoticeEnabled } = require("../../functions/account-deletion-config");
+
+  const LINE_UID = `U${"0f1e2d3c".repeat(4)}`;
+  const CASE = "DR-1215-WXYZ";
+
+  function harness({ record = makeRecord(), config = { enabled: true }, pushImpl, extra = {} } = {}) {
+    const db = createFakeFirestore({
+      "accountDeletionConfig/runtime": config,
+      [`accountDeletionRequests/${LINE_UID}`]: { ...record, caseId: CASE, submitStamps: [NOW - 3 * DAY_MS] },
+      [`users/${LINE_UID}`]: { displayName: "x", accountDeletionPending: true },
+      ...extra,
+    });
+    const logger = createLogger();
+    const pushText = jest.fn(async (msg) => { if (pushImpl) await pushImpl(msg); });
+    const handler = createAccountDeletionSelfHandler({
+      db, FieldValue, FieldPath: { documentId: () => "__name__" }, HttpsError: FakeHttpsError, logger,
+      now: () => NOW, randomBytes: () => Buffer.alloc(32, 0xab), randomInt: () => 0,
+      loadTable: () => loadLocationTable(), pushText,
+    });
+    return { db, logger, handler, pushText };
+  }
+
+  function expectLogsWithoutUid(logger) {
+    const text = JSON.stringify(logger.records);
+    expect(text).not.toContain(LINE_UID);
+    expect(text).not.toContain(LINE_UID.slice(1));
+  }
+
+  test("文字定稿：撤回文字＋案號；送出文字已無草稿字樣", () => {
+    expect(buildWithdrawnNoticeText(CASE)).toBe(
+      `已撤回你的刪除帳號申請，帳號照常使用。如果不是你本人操作，請立刻私訊 @toosterx\n案號 ${CASE}`,
+    );
+    expect(WITHDRAWN_NOTICE_TEXT).not.toContain("草稿");
+    expect(SUBMITTED_NOTICE_TEMPLATE).not.toContain("草稿");
+    const src = fs.readFileSync(path.join(__dirname, "..", "..", "functions", "account-deletion-line-notice.js"), "utf8");
+    expect(src).not.toContain("草稿");
+  });
+
+  test("撤回成立時發一則給本人，不寫 linePushQueue，log 不含 uid", async () => {
+    const h = harness();
+    const r = await call(h, requestWith(LINE_UID, { action: "withdraw" }));
+    expect(r.error).toBeNull();
+    expect(r.result.withdrawn).toBe(true);
+    expect(h.pushText).toHaveBeenCalledTimes(1);
+    expect(h.pushText.mock.calls[0][0]).toEqual({ to: LINE_UID, text: buildWithdrawnNoticeText(CASE) });
+    expect(h.db.writes.some((w) => w.path.startsWith("linePushQueue/"))).toBe(false);
+    expect(h.logger.records).toContainEqual({
+      level: "info", message: "[accountDeletionWithdrawLineNotice] result", meta: { caseId: CASE, outcome: "sent" },
+    });
+    expectLogsWithoutUid(h.logger);
+  });
+
+  test("重複撤回（已撤回）、沒有申請、不可撤回、交易失敗都不發", async () => {
+    const again = harness({ record: makeRecord({ state: "withdrawn", withdrawnBy: "self" }) });
+    let r = await call(again, requestWith(LINE_UID, { action: "withdraw" }));
+    expect(r.result.withdrawn).toBe(false);
+    expect(again.pushText).not.toHaveBeenCalled();
+
+    const twice = harness();
+    await call(twice, requestWith(LINE_UID, { action: "withdraw" }));
+    r = await call(twice, requestWith(LINE_UID, { action: "withdraw" }));
+    expect(r.result.withdrawn).toBe(false);
+    expect(twice.pushText).toHaveBeenCalledTimes(1);
+
+    const none = harness();
+    none.db.store.delete(`accountDeletionRequests/${LINE_UID}`);
+    r = await call(none, requestWith(LINE_UID, { action: "withdraw" }));
+    expect(r.result.withdrawn).toBe(false);
+    expect(none.pushText).not.toHaveBeenCalled();
+
+    const executing = harness({ record: makeRecord({ state: "executing", executionStartedAt: NOW - 1000, summaryHash: "a".repeat(64), summaryIssuedAt: NOW - 2000 }) });
+    r = await call(executing, requestWith(LINE_UID, { action: "withdraw" }));
+    expect(r.error.message).toBe(ERROR_CODES.ALREADY_PROCESSING);
+    expect(executing.pushText).not.toHaveBeenCalled();
+
+    const txFail = harness();
+    txFail.db.runTransaction = async () => { throw { code: "unavailable" }; };
+    r = await call(txFail, requestWith(LINE_UID, { action: "withdraw" }));
+    expect(r.error.code).toBe("internal");
+    expect(txFail.pushText).not.toHaveBeenCalled();
+  });
+
+  test("站長取消路徑不發本人撤回通知（admin 模組不引用撤回通知器）", () => {
+    const src = fs.readFileSync(path.join(__dirname, "..", "..", "functions", "account-deletion-admin.js"), "utf8");
+    expect(src).not.toMatch(/createDeletionWithdrawnLineNotifier|account-deletion-line-notice/);
+  });
+
+  test("開關 withdrawLineNoticeEnabled：false 不發、預設開、讀取失敗視為關；與送出開關互不影響", async () => {
+    expect(WITHDRAW_LINE_NOTICE_FLAG).toBe("withdrawLineNoticeEnabled");
+    const off = harness({ config: { enabled: true, withdrawLineNoticeEnabled: false } });
+    const r = await call(off, requestWith(LINE_UID, { action: "withdraw" }));
+    expect(r.result.withdrawn).toBe(true);
+    expect(off.pushText).not.toHaveBeenCalled();
+
+    const submitOff = harness({ config: { enabled: true, submitLineNoticeEnabled: false } });
+    await call(submitOff, requestWith(LINE_UID, { action: "withdraw" }));
+    expect(submitOff.pushText).toHaveBeenCalledTimes(1);
+
+    const dbErr = { collection: () => ({ doc: () => ({ get: async () => { throw new Error("boom"); } }) }) };
+    await expect(readWithdrawLineNoticeEnabled(dbErr)).resolves.toBe(false);
+    const dbMissing = { collection: () => ({ doc: () => ({ get: async () => ({ exists: false }) }) }) };
+    await expect(readWithdrawLineNoticeEnabled(dbMissing)).resolves.toBe(true);
+  });
+
+  test("推播丟錯：撤回仍成立、旗標已清，log 不含 uid", async () => {
+    for (const err of [
+      Object.assign(new Error(`boom ${LINE_UID}`), { statusCode: 500 }),
+      Object.assign(new Error(`not friend ${LINE_UID}`), { status: 400 }),
+    ]) {
+      const h = harness({ pushImpl: async () => { throw err; } });
+      const r = await call(h, requestWith(LINE_UID, { action: "withdraw" }));
+      expect(r.error).toBeNull();
+      expect(r.result.withdrawn).toBe(true);
+      expect(h.db.store.get(`accountDeletionRequests/${LINE_UID}`).state).toBe("withdrawn");
+      expect(h.db.store.get(`users/${LINE_UID}`)).toEqual({ displayName: "x" });
+      expectLogsWithoutUid(h.logger);
+    }
+  });
+
+  test("推播一直不回應：5 秒逾時算 failed，撤回仍回成功，log 只記 caseId", async () => {
+    jest.useFakeTimers();
+    try {
+      const h = harness({ pushImpl: () => new Promise(() => {}) });
+      let settled = null;
+      const pending = call(h, requestWith(LINE_UID, { action: "withdraw" })).then((res) => { settled = res; });
+      await jest.advanceTimersByTimeAsync(SUBMIT_PUSH_TIMEOUT_MS - 1);
+      expect(settled).toBeNull();
+      await jest.advanceTimersByTimeAsync(1);
+      await pending;
+      expect(settled.error).toBeNull();
+      expect(settled.result.withdrawn).toBe(true);
+      expect(h.logger.records).toContainEqual({
+        level: "error", message: "[accountDeletionWithdrawLineNotice] push timeout", meta: { caseId: CASE },
+      });
+      expect(jest.getTimerCount()).toBe(0);
+      expectLogsWithoutUid(h.logger);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test("logger 本身丟錯不影響撤回成立；通知器缺依賴丟 TypeError", async () => {
+    const h = harness();
+    const info = h.logger.info;
+    h.logger.info = (message, meta) => {
+      if (message === "[accountDeletionWithdrawLineNotice] result") throw new Error(`x ${LINE_UID}`);
+      info(message, meta);
+    };
+    const r = await call(h, requestWith(LINE_UID, { action: "withdraw" }));
+    expect(r.result.withdrawn).toBe(true);
+    expectLogsWithoutUid(h.logger);
+
+    const pushText = jest.fn();
+    for (const key of ["db", "logger", "pushText"]) {
+      const deps = { db: {}, logger: createLogger(), pushText };
+      delete deps[key];
+      expect(() => createDeletionWithdrawnLineNotifier(deps)).toThrow(
+        new TypeError(`createDeletionWithdrawnLineNotifier: missing ${key}`),
+      );
+    }
+  });
+});

@@ -13,6 +13,8 @@ const CASE_ID_RE = /^DR-[0-9]{4}-[2-9A-HJ-NP-Z]{4}$/;
 const COMPLETION_LINE_NOTICE_FLAG = "completionLineNoticeEnabled";
 // 送出申請 LINE 通知的獨立開關（顧問 §3.1886 第一點，站長已同意）：預設開，只有明確設成 false 才關；讀取失敗視為關。
 const SUBMIT_LINE_NOTICE_FLAG = "submitLineNoticeEnabled";
+// 本人撤回 LINE 通知的獨立開關（顧問 §3.1889 補）：規則同送出通知；獨立是為了 LINE 額度吃緊時可只關其中一種。
+const WITHDRAW_LINE_NOTICE_FLAG = "withdrawLineNoticeEnabled";
 
 async function readAccountDeletionEnabled(db) {
   try {
@@ -36,15 +38,24 @@ async function readCompletionLineNoticeEnabled(db) {
   }
 }
 
-async function readSubmitLineNoticeEnabled(db) {
+// 預設開的通知開關：只有明確設成 false 才關；讀取失敗視為關
+async function readDefaultOnFlag(db, flag) {
   try {
     const snap = await db.collection(ACCOUNT_DELETION_CONFIG_COLLECTION).doc(ACCOUNT_DELETION_CONFIG_DOC).get();
     if (!snap || snap.exists !== true) return true;
     const data = snap.data();
-    return !(data && data[SUBMIT_LINE_NOTICE_FLAG] === false);
+    return !(data && data[flag] === false);
   } catch (err) {
     return false;
   }
+}
+
+function readSubmitLineNoticeEnabled(db) {
+  return readDefaultOnFlag(db, SUBMIT_LINE_NOTICE_FLAG);
+}
+
+function readWithdrawLineNoticeEnabled(db) {
+  return readDefaultOnFlag(db, WITHDRAW_LINE_NOTICE_FLAG);
 }
 
 module.exports = {
@@ -54,7 +65,9 @@ module.exports = {
   CASE_ID_RE,
   COMPLETION_LINE_NOTICE_FLAG,
   SUBMIT_LINE_NOTICE_FLAG,
+  WITHDRAW_LINE_NOTICE_FLAG,
   readAccountDeletionEnabled,
   readCompletionLineNoticeEnabled,
   readSubmitLineNoticeEnabled,
+  readWithdrawLineNoticeEnabled,
 };

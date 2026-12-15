@@ -9,6 +9,7 @@ const {
   CASE_ID_RE,
   readCompletionLineNoticeEnabled,
   readSubmitLineNoticeEnabled,
+  readWithdrawLineNoticeEnabled,
 } = require("./account-deletion-config");
 const { taipeiDayKey } = require("./notification-fields");
 
@@ -35,16 +36,23 @@ function buildCompletionNoticeText(caseId) {
   ].join("\n");
 }
 
-// 送出申請通知文字（顧問 §3.1886 第一點）：草稿，站長按鈕同意後才算定稿，定稿時只換這個常數。
+// 送出申請通知文字（顧問 §3.1886 第一點，§3.1889 補定稿）。
 // {days} 由冷靜期天數（account-deletion-state COOLING_OFF_DAYS）代入，不寫死。
 const SUBMITTED_NOTICE_TEMPLATE = "已收到你的刪除帳號申請，{days} 天後開始處理；"
   + "如果不是你本人操作，請立刻到 App 撤回，並私訊 @toosterx";
+// 本人撤回通知文字（顧問 §3.1889 補，站長已同意）
+const WITHDRAWN_NOTICE_TEXT = "已撤回你的刪除帳號申請，帳號照常使用。"
+  + "如果不是你本人操作，請立刻私訊 @toosterx";
 
 function buildSubmittedNoticeText(caseId, coolingOffDays) {
   return [
     SUBMITTED_NOTICE_TEMPLATE.replace("{days}", String(coolingOffDays)),
     `案號 ${caseId}`,
   ].join("\n");
+}
+
+function buildWithdrawnNoticeText(caseId) {
+  return [WITHDRAWN_NOTICE_TEXT, `案號 ${caseId}`].join("\n");
 }
 
 function getPushErrorStatus(err) {
@@ -222,19 +230,20 @@ function createDeletionCompletedLineNotifier(deps) {
 }
 
 /**
- * 送出申請 LINE 通知（顧問 §3.1886 第一點）：同完成通知直接推播給本人（uid 即 LINE userId），不經 linePushQueue 與收件人解析，
- * 所以送出時清除本人待送佇列、以及收件人解析遇 accountDeletionPending 略過的守衛都不會攔到它。
- * 不另設每日計數：只在新建案件時發，次數已受送出的每人限流與每日上限約束。永不丟錯；log 只記 caseId 與結果。
+ * 本人 Callable 內的 LINE 通知（送出申請 §3.1886 第一點、本人撤回 §3.1889 補）：同完成通知直接推播給本人（uid 即 LINE userId），
+ * 不經 linePushQueue 與收件人解析，所以送出時清除本人待送佇列、以及收件人解析遇 accountDeletionPending 略過的守衛都不會攔到它。
+ * 不另設每日計數：只在新建案件／撤回成立時各發一次，次數已受送出的每人限流與每日上限約束。永不丟錯；log 只記 caseId 與結果。
+ * buildText(payload) 回 null 表示參數不合法（算 FAILED）。
  */
-function createDeletionSubmittedLineNotifier(deps) {
+function createSelfLineNotifier(deps, { name, label, readEnabled, buildText }) {
   for (const key of ["db", "logger", "pushText"]) {
     if (deps == null || deps[key] === undefined || deps[key] === null) {
-      throw new TypeError(`createDeletionSubmittedLineNotifier: missing ${key}`);
+      throw new TypeError(`${name}: missing ${key}`);
     }
   }
   const { db, logger, pushText } = deps;
   const { SENT, DISABLED, INVALID_TARGET, NOT_REACHABLE, FAILED } = LINE_NOTICE_OUTCOMES;
-  const LABEL = "[accountDeletionSubmitLineNotice]";
+  const LABEL = label;
 
   function logSafely(method, ...args) {
     try {
@@ -246,13 +255,13 @@ function createDeletionSubmittedLineNotifier(deps) {
 
   return async function notify(input) {
     const payload = input && typeof input === "object" ? input : {};
-    const { uid, caseId, coolingOffDays } = payload;
+    const { uid, caseId } = payload;
     try {
       if (typeof caseId !== "string" || !CASE_ID_RE.test(caseId)) {
         logSafely("info", `${LABEL} result`, { caseId: null, outcome: INVALID_TARGET });
         return { outcome: INVALID_TARGET, delivered: false };
       }
-      const enabled = await readSubmitLineNoticeEnabled(db);
+      const enabled = await readEnabled(db);
       if (enabled !== true) {
         logSafely("info", `${LABEL} result`, { caseId, outcome: DISABLED });
         return { outcome: DISABLED, delivered: false };
@@ -261,7 +270,8 @@ function createDeletionSubmittedLineNotifier(deps) {
         logSafely("info", `${LABEL} result`, { caseId, outcome: INVALID_TARGET });
         return { outcome: INVALID_TARGET, delivered: false };
       }
-      if (!Number.isSafeInteger(coolingOffDays) || coolingOffDays <= 0) {
+      const text = buildText(payload);
+      if (typeof text !== "string") {
         logSafely("error", `${LABEL} push failed`, { caseId, status: null });
         return { outcome: FAILED, delivered: false };
       }
@@ -270,7 +280,7 @@ function createDeletionSubmittedLineNotifier(deps) {
       const timedOut = {};
       try {
         const result = await Promise.race([
-          pushText({ to: uid, text: buildSubmittedNoticeText(caseId, coolingOffDays) }),
+          pushText({ to: uid, text }),
           new Promise((resolve) => { timer = setTimeout(() => resolve(timedOut), SUBMIT_PUSH_TIMEOUT_MS); }),
         ]);
         if (result === timedOut) {
@@ -300,16 +310,40 @@ function createDeletionSubmittedLineNotifier(deps) {
   };
 }
 
+function createDeletionSubmittedLineNotifier(deps) {
+  return createSelfLineNotifier(deps, {
+    name: "createDeletionSubmittedLineNotifier",
+    label: "[accountDeletionSubmitLineNotice]",
+    readEnabled: readSubmitLineNoticeEnabled,
+    buildText: ({ caseId, coolingOffDays }) => (Number.isSafeInteger(coolingOffDays) && coolingOffDays > 0
+      ? buildSubmittedNoticeText(caseId, coolingOffDays)
+      : null),
+  });
+}
+
+// 本人撤回成立時通知（§3.1889 補）；站長取消不走這裡
+function createDeletionWithdrawnLineNotifier(deps) {
+  return createSelfLineNotifier(deps, {
+    name: "createDeletionWithdrawnLineNotifier",
+    label: "[accountDeletionWithdrawLineNotice]",
+    readEnabled: readWithdrawLineNoticeEnabled,
+    buildText: ({ caseId }) => buildWithdrawnNoticeText(caseId),
+  });
+}
+
 module.exports = {
   LINE_NOTICE_DAILY_CAP,
   LINE_USER_ID_RE,
   LINE_NOTICE_OUTCOMES,
   LINE_NOTICE_COUNTER_PREFIX,
   SUBMITTED_NOTICE_TEMPLATE,
+  WITHDRAWN_NOTICE_TEXT,
   SUBMIT_PUSH_TIMEOUT_MS,
   buildCompletionNoticeText,
   buildSubmittedNoticeText,
+  buildWithdrawnNoticeText,
   createDeletionSubmittedLineNotifier,
+  createDeletionWithdrawnLineNotifier,
   getPushErrorStatus,
   classifyPushError,
   createLinePushText,

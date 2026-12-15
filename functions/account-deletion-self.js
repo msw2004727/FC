@@ -239,11 +239,11 @@ function createAccountDeletionSelfHandler(deps = {}) {
     return new HttpsError(kind, code, { code });
   }
 
-  // 送出申請 LINE 通知（§3.1886 第一點）：選填 pushText（測試）或 getMessagingApi＋getChannelAccessToken（index.js），
+  // 送出申請／本人撤回 LINE 通知（§3.1886 第一點、§3.1889 補）：選填 pushText（測試）或 getMessagingApi＋getChannelAccessToken（index.js），
   // 第一次用到才載入 line-notice 模組；兩者都沒注入時不發，只記 not_configured。
-  let submitLineNotifier = null;
-  function getSubmitLineNotifier() {
-    if (submitLineNotifier !== null) return submitLineNotifier;
+  let lineNotifiers = null;
+  function getLineNotifiers() {
+    if (lineNotifiers !== null) return lineNotifiers;
     const lineNotice = require("./account-deletion-line-notice");
     let pushText = typeof deps.pushText === "function" ? deps.pushText : null;
     if (pushText === null && typeof deps.getMessagingApi === "function"
@@ -254,8 +254,25 @@ function createAccountDeletionSelfHandler(deps = {}) {
       });
     }
     if (pushText === null) return null;
-    submitLineNotifier = lineNotice.createDeletionSubmittedLineNotifier({ db, logger, pushText });
-    return submitLineNotifier;
+    lineNotifiers = {
+      submit: lineNotice.createDeletionSubmittedLineNotifier({ db, logger, pushText }),
+      withdraw: lineNotice.createDeletionWithdrawnLineNotifier({ db, logger, pushText }),
+    };
+    return lineNotifiers;
+  }
+
+  // 失敗只記 warn（uid 遮罩），不影響主結果
+  async function sendSelfLineNotice(kind, uid, caseId, extra) {
+    try {
+      const notifiers = getLineNotifiers();
+      if (notifiers === null) {
+        logger.info(`[accountDeletionSelf] ${kind} line notice`, { caseId, outcome: "not_configured" });
+        return;
+      }
+      await notifiers[kind]({ uid, caseId, ...extra });
+    } catch (error) {
+      warnSideEffect(`[accountDeletionSelf] ${kind} line notice failed`, uid, caseId, error);
+    }
   }
 
   function warnSideEffect(message, uid, caseId, error) {
@@ -444,16 +461,7 @@ function createAccountDeletionSelfHandler(deps = {}) {
 
       // 排在清除待送 linePushQueue 之後，且直接推播不入佇列：不會被上面的清除刪掉，也不經收件人解析的
       // accountDeletionPending 守衛；冷靜期照常送達。失敗只記 warn，不影響申請成立。
-      try {
-        const notifier = getSubmitLineNotifier();
-        if (notifier === null) {
-          logger.info("[accountDeletionSelf] submit line notice", { caseId, outcome: "not_configured" });
-        } else {
-          await notifier({ uid, caseId, coolingOffDays: mods.COOLING_OFF_DAYS });
-        }
-      } catch (error) {
-        warnSideEffect("[accountDeletionSelf] submit line notice failed", uid, caseId, error);
-      }
+      await sendSelfLineNotice("submit", uid, caseId, { coolingOffDays: mods.COOLING_OFF_DAYS });
     }
 
     logger.info("[accountDeletionSelf] submit", {
@@ -531,6 +539,8 @@ function createAccountDeletionSelfHandler(deps = {}) {
       } catch (error) {
         warnSideEffect("[accountDeletionSelf] withdraw inbox write failed", uid, caseId, error);
       }
+      // 本人撤回 LINE 通知（§3.1889 補）：只在這次撤回真的成立時發；重複撤回、失敗、不可撤回都走不到這裡
+      await sendSelfLineNotice("withdraw", uid, caseId, {});
     }
 
     return { withdrawn: outcome.withdrawn, case: outcome.case };
