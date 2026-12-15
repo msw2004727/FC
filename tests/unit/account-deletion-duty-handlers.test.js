@@ -794,6 +794,45 @@ describe("account-deletion-duty-handlers", () => {
     expect(db.dump()["events/s2"]).toEqual(initial["events/s2"]);
   });
 
+  test("取消後、框架寫回游標前中斷：重跑從舊游標開始，已取消場次略過、零寫入、不重發（§3.1807 第 3 題）", async () => {
+    const initial = {
+      "events/e1": {
+        creatorUid: UID,
+        status: "ended",
+        title: "已結束",
+        date: "2026/12/01",
+      },
+      "events/e2": {
+        creatorUid: UID,
+        status: "open",
+        title: "T",
+        date: "2026/12/20",
+        location: "L",
+      },
+      "events/e2/registrations/r1": { userId: "BOB", status: "confirmed" },
+      "events/e2/activityRecords/a1": { uid: "CAROL", status: "cancelled" },
+    };
+    const db = createFakeFirestore(initial);
+    const { deps, writeAudit } = makeDeps(db);
+    const handler = createDutyHandler(deps);
+    const oldCursor = { v: 1, after: "e1" };
+
+    const first = await handler(makeCtx({ scanCursor: oldCursor }));
+    expect(first.done).toBe(true);
+    expect(db.dump()["events/e2"].status).toBe("cancelled");
+    const afterFirst = db.dump();
+
+    // 中斷：框架沒寫回本輪結果，下一輪仍以舊游標呼叫
+    const rerun = await handler(makeCtx({ scanCursor: oldCursor }));
+    expect(rerun.done).toBe(true);
+    expect(rerun.writes).toBe(0);
+    // 只讀一頁查詢（1 份文件），不另讀操作紀錄、範本或 activityRecords
+    expect(rerun.reads).toBe(1);
+    expect(db.dump()).toEqual(afterFirst);
+    expect(db.dump()["events/e2/activityRecords/a1"]).toEqual(initial["events/e2/activityRecords/a1"]);
+    expect(writeAudit).toHaveBeenCalledTimes(1);
+  });
+
   test("已結束／已取消／別人的活動不動；低讀取上限分頁續跑直到全部移交", async () => {
     const db = createFakeFirestore({
       "events/ended": {
