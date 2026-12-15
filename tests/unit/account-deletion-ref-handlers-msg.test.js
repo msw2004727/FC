@@ -271,6 +271,59 @@ describe("account-deletion-ref-handlers msg", () => {
     expect(groupMsg.preview).toBe("Alice: hi");
   });
 
+  test("3b. from-cg 群組訊息已撤回：recalledByUid 換成與 fromUid 相同的匿名值；私訊對方副本 fromUid／recalledByUid 不動", async () => {
+    const db = createFakeFirestore({
+      "pmGroups/g1/messages/m2": {
+        fromUid: UID,
+        senderName: "Alice",
+        senderAvatar: "",
+        body: "",
+        status: "recalled",
+        recalledByUid: UID,
+      },
+      "pmGroups/g1/messages/m3": {
+        fromUid: UID,
+        senderName: "Alice",
+        body: "keep",
+        recalledByUid: null,
+      },
+      [`users/${BOB}/pmThreads/c1/messages/m4`]: {
+        fromUid: UID,
+        senderName: "Alice",
+        toUid: BOB,
+        status: "recalled",
+        recalledByUid: UID,
+      },
+    });
+    const table = loadLocationTable();
+    const { call } = setupHandler(db, table, 1000000);
+
+    const res = await call("main.messages.from-cg");
+    expect(res.done).toBe(true);
+
+    const dump = db.dump();
+    const recalled = dump["pmGroups/g1/messages/m2"];
+    expectAnon(recalled.fromUid);
+    expect(recalled.recalledByUid).toBe(recalled.fromUid);
+    expect(JSON.stringify(recalled)).not.toContain(UID);
+
+    const kept = dump["pmGroups/g1/messages/m3"];
+    expectAnon(kept.fromUid);
+    expect(kept.recalledByUid).toBeNull();
+
+    const pm = dump[`users/${BOB}/pmThreads/c1/messages/m4`];
+    expect(pm.fromUid).toBe(UID);
+    expect(pm.recalledByUid).toBe(UID);
+    expect(pm.senderName).toBe(P);
+
+    const before = db.dump();
+    const res2 = await call("main.messages.from-cg");
+    expect(res2.writes).toBe(0);
+    const after = db.dump();
+    expect(after["pmGroups/g1/messages/m2"]).toEqual(before["pmGroups/g1/messages/m2"]);
+    expect(after["pmGroups/g1/messages/m3"]).toEqual(before["pmGroups/g1/messages/m3"]);
+  });
+
   test("4. to-peer 逐子文件改收件者，分段游標可續跑且有 child", async () => {
     const initial = {
       [`users/${BOB}/pmThreads/c1`]: {

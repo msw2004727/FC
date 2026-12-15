@@ -566,6 +566,8 @@ function transformMessageFrom(data, env, path) {
     }
   } else {
     patch.fromUid = env.anonRecord();
+    // 群組訊息只有寄件人能撤回，recalledByUid＝本人時換成同一個匿名值，否則 fromUid 匿名後仍留本人 uid（盤點表 from-cg 列）
+    if (d.recalledByUid === env.uid) patch.recalledByUid = patch.fromUid;
     if (hasOwn(d, "senderName") && d.senderName !== env.P) {
       patch.senderName = env.P;
     }
