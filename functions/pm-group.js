@@ -9,6 +9,7 @@
  */
 
 const crypto = require("crypto");
+const { edgeRefs, moderationConfigRef, evaluateBlock, isBlockEnforcementOn } = require("./block-edges");
 
 const PM_GROUP_MAX_MEMBERS = 20;
 const PM_GROUP_NAME_MAX = 20;
@@ -27,6 +28,8 @@ const PM_GROUP_DAILY_SEND = 300;
 const PM_GROUP_DAILY_CREATE = 5;
 const PM_GROUP_DAILY_ADD = 50;
 const PM_GROUP_DAILY_RENAME = 20;
+// 3b3c（顧問 §3.1870）：建群／加人被回 CANNOT_JOIN 的每日次數上限；達到後當天建群與加人一律回 RATE 錯誤。
+const PM_GROUP_DAILY_REJECTED = 20;
 const PM_DAILY_REACTIONS = 500;
 const PM_GROUP_PURGE_DAYS = 180;
 const PM_GROUP_PURGE_MS = PM_GROUP_PURGE_DAYS * 24 * 60 * 60 * 1000;
@@ -149,6 +152,58 @@ function getData(snap) {
   return snap && snap.exists ? (snap.data() || {}) : {};
 }
 
+/** 3c 封鎖：交易內判斷兩人是否有任一方向封鎖；開關文件每個交易只讀一次，關閉時不讀邊。 */
+function createBlockChecker(db, tx) {
+  let config;
+  const loadConfig = async () => {
+    if (config === undefined) {
+      const configSnap = await tx.get(moderationConfigRef(db));
+      config = configSnap.exists ? getData(configSnap) : null;
+    }
+  };
+  const isBlockedPair = async (uidA, uidB) => {
+    await loadConfig();
+    if (!isBlockEnforcementOn(config)) return false;
+    const refs = edgeRefs(db, uidA, uidB);
+    const [outSnap, inSnap] = await tx.getAll(refs.out, refs.in);
+    return evaluateBlock({ config, edgeOut: outSnap.exists, edgeIn: inSnap.exists }) !== "none";
+  };
+  // 3b3c（顧問 §3.1862 方案 A）：新加入者與其他成員、新加入者彼此之間，任一配對有任一方向封鎖即回 true。
+  // 既有成員彼此不重查；與擁有者的配對由呼叫端逐一檢查，不放進 otherUids。邊一次 getAll 讀完。
+  isBlockedPair.anyAmong = async (newUids, otherUids) => {
+    await loadConfig();
+    if (!isBlockEnforcementOn(config)) return false;
+    const refs = [];
+    newUids.forEach((uid, i) => {
+      for (const peer of [...otherUids, ...newUids.slice(i + 1)]) {
+        if (peer === uid) continue;
+        const pair = edgeRefs(db, uid, peer);
+        refs.push(pair.out, pair.in);
+      }
+    });
+    if (!refs.length) return false;
+    const snaps = await tx.getAll(...refs);
+    for (let i = 0; i < snaps.length; i += 2) {
+      if (evaluateBlock({ config, edgeOut: snaps[i].exists, edgeIn: snaps[i + 1].exists }) !== "none") return true;
+    }
+    return false;
+  };
+  return isBlockedPair;
+}
+
+/** 群組成員之間有封鎖時的統一錯誤：不指出是誰、也不指出方向。 */
+function cannotJoinError(deps) {
+  return toHttpsError(deps, "failed-precondition", "無法加入", { code: "CANNOT_JOIN" });
+}
+
+function isCannotJoin(err) {
+  return !!(err && err.details && err.details.code === "CANNOT_JOIN");
+}
+
+function rejectedLimitReached(rateData) {
+  return Number(rateData.groupRejected || 0) >= PM_GROUP_DAILY_REJECTED;
+}
+
 function getMillis(ts) {
   if (!ts) return 0;
   if (typeof ts.toMillis === "function") return ts.toMillis();
@@ -211,6 +266,8 @@ function createPmGroupActionHandler(deps) {
     let callerUid = "";
     let gidHash = "";
     let parsedAction = "";
+    let rejectDateKey = "";
+    let rejectNowTs = null;
     try {
       const parsed = parseRequest(deps, request, allowed);
       callerUid = parsed.callerUid;
@@ -219,6 +276,8 @@ function createPmGroupActionHandler(deps) {
       const now = new Date();
       const nowTs = nowTimestamp(deps, now);
       const dateKey = deps.pmTaipeiDateKey(now);
+      rejectDateKey = dateKey;
+      rejectNowTs = nowTs;
 
       const result = await db.runTransaction(async (tx) => {
         const get = (ref) => tx.get(ref);
@@ -271,40 +330,36 @@ function createPmGroupActionHandler(deps) {
           }
           const callerRateSnap = await get(rateRef(db, callerUid, dateKey));
           const callerRate = getData(callerRateSnap);
-          if (Number(callerRate.groupCreated || 0) >= PM_GROUP_DAILY_CREATE) {
+          if (Number(callerRate.groupCreated || 0) >= PM_GROUP_DAILY_CREATE || rejectedLimitReached(callerRate)) {
             throw toHttpsError(deps, "resource-exhausted", "今天建立群組次數已達上限", { code: "RATE_CREATE" });
           }
 
           const allowedMembers = [];
-          const skipped = [];
           const memberUsers = new Map();
+          const isBlockedPair = createBlockChecker(db, tx);
           for (const uid of memberUids) {
+            // 3b3c（顧問 §3.1866）：非好友、封鎖、找不到、對方群組數已滿、受邀者彼此封鎖一律回同一個 CANNOT_JOIN，
+            // 外部分不出是哪一種（取代 3c 的 NOT_FRIEND／MEMBER_NOT_FOUND／MEMBER_GROUP_LIMIT）。
             const friendEntry = callerGraph.entries && callerGraph.entries[uid];
-            if (!friendEntry || friendEntry.fr !== true) {
-              throw toHttpsError(deps, "failed-precondition", "只能邀請好友", { code: "NOT_FRIEND" });
-            }
+            if (!friendEntry || friendEntry.fr !== true) throw cannotJoinError(deps);
+            if (await isBlockedPair(callerUid, uid)) throw cannotJoinError(deps);
             const userSnap = await get(db.collection("users").doc(uid));
-            if (!userSnap.exists) throw toHttpsError(deps, "failed-precondition", "找不到受邀會員", { code: "MEMBER_NOT_FOUND" });
+            if (!userSnap.exists) throw cannotJoinError(deps);
             const userData = getData(userSnap);
-            if (userData.isRestricted === true || userData.restricted === true) {
-              skipped.push({ uid, reason: "restricted" });
-              continue;
-            }
+            // 3b3c（顧問 §3.1870）：停權也併入 CANNOT_JOIN，不再列 skipped（取代 3c 的 restricted skipped）。
+            if (userData.isRestricted === true || userData.restricted === true) throw cannotJoinError(deps);
             const peerStateSnap = await get(stateRef(db, uid));
             const peerState = getData(peerStateSnap);
-            if (Number(peerState.groupCount || 0) >= PM_GROUP_MAX_PER_USER) {
-              throw toHttpsError(deps, "failed-precondition", "對方加入的群組已達上限", { code: "MEMBER_GROUP_LIMIT" });
-            }
+            if (Number(peerState.groupCount || 0) >= PM_GROUP_MAX_PER_USER) throw cannotJoinError(deps);
             allowedMembers.push(uid);
             memberUsers.set(uid, userData);
-          }
-          if (!allowedMembers.length) {
-            throw toHttpsError(deps, "failed-precondition", "沒有可邀請的有效成員", { code: "NO_VALID_MEMBERS" });
           }
           const finalMemberUids = [callerUid, ...allowedMembers];
           if (finalMemberUids.length > PM_GROUP_MAX_MEMBERS) {
             throw toHttpsError(deps, "failed-precondition", "群組人數已達上限", { code: "GROUP_FULL" });
           }
+          // 受邀者彼此之間有封鎖就整筆拒絕（建立者與各受邀者已在上面逐一檢查）。
+          if (await isBlockedPair.anyAmong(allowedMembers, [])) throw cannotJoinError(deps);
 
           const memberColors = {};
           const freedColors = [];
@@ -421,7 +476,7 @@ function createPmGroupActionHandler(deps) {
             action: "group_create",
             payload: { actorUid: callerUid, conversationId: gid, messageId: mid, result: "success" },
           });
-          response = { ok: true, action: "create", groupId: gid, skipped };
+          response = { ok: true, action: "create", groupId: gid, skipped: [] };
         } else if (parsedAction === "send") {
           const gid = typeof data.groupId === "string" ? data.groupId : "";
           if (!PM_GROUP_ID_RE.test(gid)) throw toHttpsError(deps, "invalid-argument", "invalid groupId", { code: "INVALID_GROUP_ID" });
@@ -824,9 +879,12 @@ function createPmGroupActionHandler(deps) {
           const callerGraph = getData(callerGraphSnap);
           const callerRateSnap = await get(rateRef(db, callerUid, dateKey));
           const callerRate = getData(callerRateSnap);
+          if (rejectedLimitReached(callerRate)) {
+            throw toHttpsError(deps, "resource-exhausted", "今天邀請成員次數已達上限", { code: "RATE_ADD" });
+          }
 
           const existingMemberUids = Array.isArray(group.memberUids) ? group.memberUids : [];
-          // 只算「不在群內且是好友」的人；非好友稍後列入 skipped，不佔名額（PM 終審 P3-1）。
+          // 只算「不在群內且是好友」的人；非好友稍後整筆回 CANNOT_JOIN，不佔名額（PM 終審 P3-1）。
           const toAdd = requested.filter((uid) => !existingMemberUids.includes(uid)
             && !!(callerGraph.entries && callerGraph.entries[uid] && callerGraph.entries[uid].fr === true));
           if (Number(group.memberCount || 0) + toAdd.length > PM_GROUP_MAX_MEMBERS) {
@@ -836,32 +894,24 @@ function createPmGroupActionHandler(deps) {
           const added = [];
           const skipped = [];
           const candidateUsers = new Map();
+          const isBlockedPair = createBlockChecker(db, tx);
           for (const uid of requested) {
             if (existingMemberUids.includes(uid)) {
               skipped.push({ uid, reason: "already-member" });
               continue;
             }
+            // 3b3c（顧問 §3.1866、§3.1870）：非好友、與擁有者封鎖、找不到、停權、對方群組數已滿，改為整筆回 CANNOT_JOIN，
+            // 與成員之間封鎖同一個回應（取代 3c 的 skipped not-friend／not-found／restricted／user-group-limit）。
             const friendEntry = callerGraph.entries && callerGraph.entries[uid];
-            if (!friendEntry || friendEntry.fr !== true) {
-              skipped.push({ uid, reason: "not-friend" });
-              continue;
-            }
+            if (!friendEntry || friendEntry.fr !== true) throw cannotJoinError(deps);
+            if (await isBlockedPair(callerUid, uid)) throw cannotJoinError(deps);
             const userSnap = await get(db.collection("users").doc(uid));
-            if (!userSnap.exists) {
-              skipped.push({ uid, reason: "not-found" });
-              continue;
-            }
+            if (!userSnap.exists) throw cannotJoinError(deps);
             const userData = getData(userSnap);
-            if (userData.isRestricted === true || userData.restricted === true) {
-              skipped.push({ uid, reason: "restricted" });
-              continue;
-            }
+            if (userData.isRestricted === true || userData.restricted === true) throw cannotJoinError(deps);
             const peerStateSnap = await get(stateRef(db, uid));
             const peerState = getData(peerStateSnap);
-            if (Number(peerState.groupCount || 0) >= PM_GROUP_MAX_PER_USER) {
-              skipped.push({ uid, reason: "user-group-limit" });
-              continue;
-            }
+            if (Number(peerState.groupCount || 0) >= PM_GROUP_MAX_PER_USER) throw cannotJoinError(deps);
             added.push(uid);
             candidateUsers.set(uid, userData);
           }
@@ -873,6 +923,10 @@ function createPmGroupActionHandler(deps) {
           }
           if (Number(group.memberCount || 0) + added.length > PM_GROUP_MAX_MEMBERS) {
             throw toHttpsError(deps, "failed-precondition", "群組人數已達上限", { code: "GROUP_FULL" });
+          }
+          // 新成員與其他既有成員、新成員彼此之間有封鎖就整筆拒絕（擁有者與各新成員已在上面逐一檢查）。
+          if (await isBlockedPair.anyAmong(added, existingMemberUids.filter((uid) => uid !== callerUid))) {
+            throw cannotJoinError(deps);
           }
 
           const memberColors = isPlainObject(group.memberColors) ? { ...group.memberColors } : {};
@@ -1149,7 +1203,23 @@ function createPmGroupActionHandler(deps) {
       await runAudits(deps, result.audits);
       return result.response;
     } catch (err) {
-      if (err instanceof deps.HttpsError) throw err;
+      if (err instanceof deps.HttpsError) {
+        // 3b3c（顧問 §3.1870）：交易已結束、確定回 CANNOT_JOIN 後才記一筆拒絕次數；記錄失敗只寫日誌，不改變回應。
+        if (isCannotJoin(err) && rejectDateKey) {
+          try {
+            await rateRef(db, callerUid, rejectDateKey).set({
+              dateKey: rejectDateKey,
+              groupRejected: FieldValue.increment(1),
+              updatedAt: rejectNowTs,
+            }, { merge: true });
+          } catch (countErr) {
+            safeLog(deps, "warn", "[pmGroupAction] reject count failed", {
+              uid: idHash(callerUid), action: parsedAction, error: String((countErr && countErr.message) || countErr).slice(0, 80),
+            });
+          }
+        }
+        throw err;
+      }
       const fields = { uid: idHash(callerUid), gid: gidHash, action: parsedAction, error: String((err && err.message) || err).slice(0, 120) };
       if (err && err.code === "invalid-argument") {
         safeLog(deps, "warn", "[pmGroupAction] invalid input", fields);
@@ -1265,6 +1335,15 @@ function createReactPrivateMessageHandler(deps) {
         if (!callerUserSnap.exists) throw toHttpsError(deps, "failed-precondition", "請重新登入後再試", { code: "NO_PROFILE" });
         const callerUser = getData(callerUserSnap);
         assertNotRestricted(callerUser, deps);
+        // 3c 封鎖：一對一任一方向封鎖都不能按表情，回與私訊相同的錯誤。
+        const blockRefs = edgeRefs(db, callerUid, peerUid);
+        const [edgeOutSnap, edgeInSnap, moderationSnap] = await tx.getAll(blockRefs.out, blockRefs.in, moderationConfigRef(db));
+        const blockState = evaluateBlock({
+          config: moderationSnap.exists ? getData(moderationSnap) : null,
+          edgeOut: edgeOutSnap.exists,
+          edgeIn: edgeInSnap.exists,
+        });
+        if (blockState !== "none") throw toHttpsError(deps, "permission-denied", "pm permission denied");
         const rateSnap = await tx.get(rateRef(db, callerUid, dateKey));
         const rate = getData(rateSnap);
         if (Number(rate.reactions || 0) >= PM_DAILY_REACTIONS) {

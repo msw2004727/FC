@@ -544,6 +544,30 @@ describe('user directory callable', () => {
     expect(get).toHaveBeenCalledTimes(2);
   });
 
+  test('excludes the reviewer reserved uid range (009x) from full and verify modes', async () => {
+    const reserved = `U${'0'.repeat(28)}0091`;
+    const legacyDocId = `U${'0'.repeat(28)}0095`;
+    const neighbour = `U${'0'.repeat(28)}0089`;
+    const { db } = createFakeDb([
+      fakeDoc(reserved, { uid: reserved, displayName: 'Demo Reviewer', role: 'reviewer' }),
+      fakeDoc(legacyDocId, { displayName: 'Legacy Reserved', role: 'user' }),
+      fakeDoc(neighbour, { uid: neighbour, displayName: 'Neighbour', role: 'user' }),
+    ], {
+      [reserved]: { uid: reserved, displayName: 'Demo Reviewer', role: 'reviewer' },
+      [neighbour]: { uid: neighbour, displayName: 'Neighbour', role: 'user' },
+    });
+    const handler = createListUserDirectoryHandler({ db, HttpsError: FakeHttpsError });
+
+    const full = await handler({ auth: { uid: 'caller' } });
+    expect(full.users.map(user => user.uid)).toEqual([neighbour]);
+
+    const verified = await handler({ auth: { uid: 'caller' }, data: { verifyUids: [reserved, neighbour] } });
+    expect(verified.users.map(user => user.uid)).toEqual([neighbour]);
+
+    expect(projectUserDirectoryEntry({ uid: reserved, displayName: 'x' })).toBeNull();
+    expect(projectUserDirectoryEntry({ displayName: 'x' }, legacyDocId)).toBeNull();
+  });
+
   test('registers listUserDirectory in the canonical region', () => {
     const { db } = createFakeDb([]);
     const onCall = jest.fn((options, handler) => ({ options, handler }));

@@ -177,6 +177,11 @@ class FakeTx {
     return this;
   }
 
+  delete(ref) {
+    this.ops.push({ kind: "delete", path: ref.path });
+    return this;
+  }
+
   commit() {
     // 原子性：先全部檢查，再一起套用。
     this.ops.forEach((op) => {
@@ -186,6 +191,7 @@ class FakeTx {
     this.ops.forEach((op) => {
       const cur = this.db.store.get(op.path);
       if (op.kind === "set" || op.kind === "create") this.db.store.set(op.path, resolveSentinels(op.data));
+      else if (op.kind === "delete") this.db.store.delete(op.path);
       else this.db.store.set(op.path, deepMerge(cur, op.data));
     });
     this.db.stats.commits += 1;

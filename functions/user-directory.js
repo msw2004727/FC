@@ -1,5 +1,7 @@
 "use strict";
 
+const { REVIEWER_RESERVED_UID_RE } = require("./qa-test-mode-core");
+
 const DEFAULT_CACHE_TTL_MS = 30 * 1000;
 const MAX_VERIFY_UIDS = 50;
 const MAX_UID_LENGTH = 128;
@@ -59,6 +61,8 @@ function projectUserDirectoryEntry(data = {}, documentId = "", forcedUid = "") {
     || normalizeUid(data.lineUserId)
     || normalizeUid(documentId);
   if (!uid) return null;
+  // 3b：審查帳號保留區（009x）不進名錄
+  if (REVIEWER_RESERVED_UID_RE.test(uid) || REVIEWER_RESERVED_UID_RE.test(String(documentId || ""))) return null;
   const name = firstSafeText([data.name, data.displayName, uid], 80);
   const displayName = firstSafeText([data.displayName, data.name, uid], 80);
   const pictureUrl = firstSafeText([data.pictureUrl, data.photoURL], 2000);

@@ -13,6 +13,8 @@ key*/
 .firebase-config/
 firebase-debug.log
 firestore-debug.log
+firebase.emu-*.json
+functions/.secret.local
 
 # OS files
 .DS_Store
