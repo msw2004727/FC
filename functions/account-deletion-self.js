@@ -25,7 +25,6 @@ const ACCOUNT_DELETION_SELF_OPTIONS = Object.freeze({
 });
 
 const SELF_ACTIONS = Object.freeze(["status", "submit", "withdraw", "listMyComments"]);
-const REAUTH_MAX_AGE_MS = 5 * 60 * 1000;
 const SUBMIT_LIMITS = Object.freeze({
   minIntervalMs: 60000,
   maxPer24h: 3,
@@ -43,7 +42,6 @@ const ERROR_CODES = Object.freeze({
   ACCOUNT_NOT_ELIGIBLE: "ACCOUNT_NOT_ELIGIBLE",
   DISABLED: "DISABLED",
   INVALID_ARGUMENT: "INVALID_ARGUMENT",
-  REAUTH_REQUIRED: "REAUTH_REQUIRED",
   RATE_LIMITED: "RATE_LIMITED",
   DAILY_CAP: "DAILY_CAP",
   SUBMIT_REJECTED: "SUBMIT_REJECTED",
@@ -305,7 +303,7 @@ function createAccountDeletionSelfHandler(deps = {}) {
     }
   }
 
-  async function handleSubmit(request, uid, data, mods, nowMs) {
+  async function handleSubmit(uid, data, mods, nowMs) {
     if (data.confirm !== true) {
       throw httpsError("invalid-argument", ERROR_CODES.INVALID_ARGUMENT);
     }
@@ -315,15 +313,7 @@ function createAccountDeletionSelfHandler(deps = {}) {
     if (!ACCEPTED_NOTICE_VERSIONS.includes(data.noticeVersion)) {
       throw httpsError("invalid-argument", ERROR_CODES.INVALID_ARGUMENT);
     }
-
-    const authTime = request.auth && request.auth.token ? request.auth.token.auth_time : undefined;
-    if (typeof authTime !== "number" || !Number.isFinite(authTime)) {
-      throw httpsError("failed-precondition", ERROR_CODES.REAUTH_REQUIRED);
-    }
-    const authMs = authTime * 1000;
-    if (nowMs - authMs > REAUTH_MAX_AGE_MS || authMs > nowMs + 60000) {
-      throw httpsError("failed-precondition", ERROR_CODES.REAUTH_REQUIRED);
-    }
+    // 2026-12 §3.1983 站長決定取消送出前 5 分鐘重新登入（LIFF 下只能證明持有 LINE 權杖，且在 iOS／TWA 造成迴圈）；保護改由勾選、7 天冷靜期、可撤回、站內信與 LINE 通知、站長逐筆確認承擔
 
     const reqRef = db.collection(ACCOUNT_DELETION_REQUESTS).doc(uid);
     const dayKey = taipeiDayKey(nowMs);
@@ -663,7 +653,7 @@ function createAccountDeletionSelfHandler(deps = {}) {
     }
 
     if (action === "submit") {
-      return handleSubmit(request, uid, data, mods, nowMs);
+      return handleSubmit(uid, data, mods, nowMs);
     }
     if (action === "withdraw") {
       return handleWithdraw(uid, nowMs, mods);
@@ -675,7 +665,6 @@ function createAccountDeletionSelfHandler(deps = {}) {
 module.exports = {
   ACCOUNT_DELETION_SELF_OPTIONS,
   SELF_ACTIONS,
-  REAUTH_MAX_AGE_MS,
   SUBMIT_LIMITS,
   NOTICE_VERSION_RE,
   ACCEPTED_NOTICE_VERSIONS,

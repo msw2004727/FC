@@ -6,7 +6,6 @@ const crypto = require("crypto");
 const {
   ACCOUNT_DELETION_SELF_OPTIONS,
   SELF_ACTIONS,
-  REAUTH_MAX_AGE_MS,
   SUBMIT_LIMITS,
   NOTICE_VERSION_RE,
   ACCEPTED_NOTICE_VERSIONS,
@@ -439,19 +438,18 @@ describe("刪除帳號本人 Callable", () => {
     expect(statusRes.result.status).toBe("none");
   });
 
-  test("送出參數與重新登入檢查", async () => {
+  test("送出參數檢查（不再檢查登入時間，§3.1983）", async () => {
     const data = { action: "submit", confirm: true, noticeVersion: "v1-20261215" };
-    const cases = [
-      { token: {}, expected: ERROR_CODES.REAUTH_REQUIRED },
-      { token: { auth_time: NOW_SEC - 301 }, expected: ERROR_CODES.REAUTH_REQUIRED },
-      { token: { auth_time: NOW_SEC + 61 }, expected: ERROR_CODES.REAUTH_REQUIRED },
-    ];
-    for (const item of cases) {
-      const h = makeHarness();
-      const r = await call(h, { auth: { uid: UID, token: item.token }, data });
-      expect(r.error.code).toBe("failed-precondition");
-      expect(r.error.message).toBe(item.expected);
-      expect(h.db.writes.length).toBe(0);
+    expect(ERROR_CODES).not.toHaveProperty("REAUTH_REQUIRED");
+    // 沒有 auth_time、30 天前登入、時間在未來：都直接建立案件
+    for (const token of [{}, { auth_time: NOW_SEC - 30 * 24 * 3600 }, { auth_time: NOW_SEC + 61 }]) {
+      const h = makeHarness({ data: { [`users/${UID}`]: { displayName: "Alice" } } });
+      const r = await call(h, { auth: { uid: UID, token }, data });
+      expect(r.error).toBeNull();
+      expect(r.result.created).toBe(true);
+      expect(h.db.store.get(`accountDeletionRequests/${UID}`).state).toBe("cooling_off");
+      expect(h.db.store.get(`accountDeletionLimits/daily-${DAY_KEY}`).count).toBe(1);
+      expect(h.db.store.get(`users/${UID}`).accountDeletionPending).toBe(true);
     }
 
     for (const bad of [{ ...data, confirm: "true" }, { ...data, confirm: undefined }]) {
@@ -1071,7 +1069,6 @@ describe("刪除帳號本人 Callable", () => {
     expect(Object.isFrozen(ACCOUNT_DELETION_SELF_OPTIONS)).toBe(true);
     expect(SELF_ACTIONS).toEqual(["status", "submit", "withdraw", "listMyComments"]);
     expect(Object.isFrozen(SELF_ACTIONS)).toBe(true);
-    expect(REAUTH_MAX_AGE_MS).toBe(5 * 60 * 1000);
     expect(SUBMIT_LIMITS).toEqual({ minIntervalMs: 60000, maxPer24h: 3, dailyCap: 50 });
     expect(Object.isFrozen(SUBMIT_LIMITS)).toBe(true);
     expect(NOTICE_VERSION_RE.test("v1-20231115")).toBe(true);
@@ -1202,6 +1199,17 @@ describe("送出申請 LINE 通知", () => {
       meta: { caseId, outcome: "sent" },
     });
     expectLogsWithoutUid(h.logger);
+  });
+
+  test("登入時間很舊（90 天前）也直接送出成功，照發站內信與 LINE 通知（§3.1983）", async () => {
+    const h = lineHarness();
+    const r = await call(h, requestWith(LINE_UID, SUBMIT, NOW_SEC - 90 * 24 * 3600));
+    expect(r.error).toBeNull();
+    expect(r.result.created).toBe(true);
+    const caseId = h.db.store.get(`accountDeletionRequests/${LINE_UID}`).caseId;
+    expect(h.db.store.has(`users/${LINE_UID}/inbox/acctdel_${caseId}_submitted`)).toBe(true);
+    expect(h.pushText).toHaveBeenCalledTimes(1);
+    expect(h.pushed[0].text).toBe(buildSubmittedNoticeText(caseId, COOLING_OFF_DAYS));
   });
 
   test("冷靜期狀態（accountDeletionPending 已設）下守衛不擋：直接推播、不經收件人解析", async () => {
@@ -1604,5 +1612,93 @@ describe("本人撤回 LINE 通知", () => {
         new TypeError(`createDeletionWithdrawnLineNotifier: missing ${key}`),
       );
     }
+  });
+});
+
+// 取消送出前重新登入後仍保留的檢查（§3.1983、§3.1988）
+describe("取消重新登入後仍保留的檢查", () => {
+  const { createReviewerCallGuard } = require("../../functions/reviewer-call-guard");
+  const SUBMIT = { action: "submit", confirm: true, noticeVersion: "v1-20261215" };
+  const STALE = NOW_SEC - 90 * 24 * 3600;
+
+  test("未登入送出仍被拒（unauthenticated），零寫入", async () => {
+    for (const request of [{ data: SUBMIT }, { auth: undefined, data: SUBMIT }, { auth: { token: { auth_time: NOW_SEC } }, data: SUBMIT }]) {
+      const h = makeHarness();
+      const r = await call(h, request);
+      expect(r.error.code).toBe("unauthenticated");
+      expect(r.error.details.code).toBe(ERROR_CODES.UNAUTHENTICATED);
+      expect(h.db.writes.length).toBe(0);
+    }
+  });
+
+  test("審查帳號經 reviewer-call-guard 仍回示範值，handler 不執行、零寫入", async () => {
+    const h = makeHarness();
+    const handler = jest.fn(h.handler);
+    const guard = createReviewerCallGuard({ onCall: (_opts, fn) => fn, HttpsError: FakeHttpsError, now: () => NOW });
+    const wrapped = guard.named("accountDeletionSelf", {}, handler);
+    const reviewerToken = { reviewer: true, reviewerExpiresAt: NOW + HOUR_MS, auth_time: STALE };
+    for (const data of [SUBMIT, { action: "withdraw" }, { action: "status" }]) {
+      const out = await wrapped({ auth: { uid: `U${"0".repeat(28)}0091`, token: reviewerToken }, data });
+      expect(out).toEqual({ reviewerDemo: true });
+    }
+    expect(handler).not.toHaveBeenCalled();
+    expect(h.db.writes.length).toBe(0);
+  });
+
+  test("登入時間很舊時頻率限制與每日上限仍生效", async () => {
+    let h = makeHarness({
+      data: {
+        [`accountDeletionRequests/${UID}`]: {
+          ...makeRecord({ state: "withdrawn", withdrawnBy: "self", requestedAt: NOW - 200000 }),
+          caseId: "DR-1115-2222",
+          submitStamps: [NOW - 30000],
+        },
+      },
+    });
+    let r = await call(h, requestWith(UID, SUBMIT, STALE));
+    expect(r.error.code).toBe("resource-exhausted");
+    expect(r.error.message).toBe(ERROR_CODES.RATE_LIMITED);
+    expect(h.db.writes.length).toBe(0);
+
+    h = makeHarness({
+      data: {
+        [`accountDeletionRequests/${UID}`]: {
+          ...makeRecord({ state: "withdrawn", withdrawnBy: "self", requestedAt: NOW - 200000 }),
+          caseId: "DR-1115-2222",
+          submitStamps: [NOW - 3 * HOUR_MS, NOW - 2 * HOUR_MS, NOW - 1 * HOUR_MS],
+        },
+      },
+    });
+    r = await call(h, requestWith(UID, SUBMIT, STALE));
+    expect(r.error.message).toBe(ERROR_CODES.RATE_LIMITED);
+    expect(h.db.writes.length).toBe(0);
+
+    h = makeHarness({ data: { [`accountDeletionLimits/daily-${DAY_KEY}`]: { count: SUBMIT_LIMITS.dailyCap } } });
+    r = await call(h, requestWith(UID, SUBMIT, STALE));
+    expect(r.error.code).toBe("resource-exhausted");
+    expect(r.error.message).toBe(ERROR_CODES.DAILY_CAP);
+    expect(h.db.writes.length).toBe(0);
+  });
+
+  test("登入時間很舊時 status 與 withdraw 照常", async () => {
+    const caseId = "DR-1115-ABCD";
+    const h = makeHarness({
+      data: {
+        [`accountDeletionRequests/${UID}`]: { ...makeRecord(), caseId, submitStamps: [NOW - 100000] },
+        [`users/${UID}`]: { accountDeletionPending: true },
+      },
+    });
+    const status = await call(h, requestWith(UID, { action: "status" }, STALE));
+    expect(status.error).toBeNull();
+    expect(status.result.status).toBe("submitted");
+    expect(status.result.caseId).toBe(caseId);
+    expect(status.result.canWithdraw).toBe(true);
+    expect(h.db.writes.length).toBe(0);
+
+    const withdraw = await call(h, requestWith(UID, { action: "withdraw" }, STALE));
+    expect(withdraw.error).toBeNull();
+    expect(withdraw.result.withdrawn).toBe(true);
+    expect(h.db.store.get(`accountDeletionRequests/${UID}`).state).toBe("withdrawn");
+    expect(h.db.store.get(`users/${UID}`).accountDeletionPending).toBeUndefined();
   });
 });

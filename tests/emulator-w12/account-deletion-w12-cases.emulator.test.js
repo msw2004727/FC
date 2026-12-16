@@ -72,7 +72,7 @@ const logger = {
 
 const CASES = [
   "B1", "B1-b", "B2-a", "B2-b", "B3-a", "B3-b", "B3-c", "B3-d", "B3-e",
-  "A14-本人撤回", "A1-取消中斷",
+  "A14-本人撤回", "A1-取消中斷", "N1-舊登入送出",
 ];
 const result = { passed: false, projectId: PROJECT_ID, isolation: null, completed: [], notes: {}, loggerUidLeaks: 0 };
 
@@ -470,6 +470,30 @@ async function seedPerson() {
 const submitAs = (self) => self({
   auth: { uid: U_SELF, token: { auth_time: Math.floor(clock / 1000) } },
   data: { action: "submit", confirm: true, noticeVersion: "v1-20261215" },
+});
+
+// 取消送出前重新登入（§3.1983）：token 不帶 auth_time，或登入時間在 30 天前
+const submitAsStaleAuth = (self, token) => self({
+  auth: { uid: U_SELF, token },
+  data: { action: "submit", confirm: true, noticeVersion: "v1-20261215" },
+});
+
+test("N1 登入時間很舊也能送出：建立案件、accountDeletionPending 為 true（§3.1983）", async () => {
+  await seedPerson();
+  const { self } = makeHandlers();
+  const tokens = [{}, { auth_time: Math.floor(clock / 1000) - 30 * 24 * 3600 }];
+  for (const [i, token] of tokens.entries()) {
+    const out = await submitAsStaleAuth(self, token);
+    expect(out.created).toBe(true);
+    expect((await data(`accountDeletionRequests/${U_SELF}`)).state).toBe("cooling_off");
+    expect((await data(`users/${U_SELF}`)).accountDeletionPending).toBe(true);
+    if (i < tokens.length - 1) {
+      // 撤回後隔 2 分鐘再送（避開 60 秒頻率限制）
+      expect((await self({ auth: { uid: U_SELF, token }, data: { action: "withdraw" } })).withdrawn).toBe(true);
+      clock += 2 * MIN;
+    }
+  }
+  result.completed.push("N1-舊登入送出");
 });
 
 test("A14 本人撤回：兩個旗標同交易清掉，摘要收得到、可被選為接手主辦（§3.1860）", async () => {
