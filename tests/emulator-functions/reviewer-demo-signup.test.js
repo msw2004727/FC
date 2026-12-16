@@ -1,6 +1,8 @@
 "use strict";
 
-// 審查帳號示範活動報名／取消：Functions＋Firestore＋Auth 模擬器整合測試（3b3c 修正批第 1 項）。
+// 審查帳號報名／取消：Functions＋Firestore＋Auth 模擬器整合測試（3b3c 修正批第 1 項；§3.2001／§3.2002 改寫）。
+// §3.2002 Q1 起：未過期審查帳號在立即開關（reviewerLogin/config.enabled === true）開著時報名真實活動比照一般會員；
+// 開關關閉 → REVIEWER_DENIED；示範活動對所有人都不開放報名；刪除帳號仍只回示範值（護欄 a）。
 // 執行方式（隔離：demo- 專案、自訂埠、空的 CLOUDSDK_CONFIG、不存在的 GOOGLE_APPLICATION_CREDENTIALS）：
 //   node scripts/emu-isolated.js --only functions,firestore,auth --project demo-reviewer-signup \
 //     --tag reviewer-signup --port-base 18590 --secret \
@@ -23,7 +25,8 @@ const { REVIEWER_DENIED_MESSAGE } = require("../../functions/reviewer-call-guard
 jest.setTimeout(180000);
 
 const REVIEWER_UID = "U" + "0".repeat(28) + "0091";
-const OTHER_EVENT_ID = "ce_1800000000000_rvother";
+const REAL_EVENT_ID = "ce_1800000000000_rvreal";
+const SWITCH = "reviewerLogin/config";
 
 let db;
 let auth;
@@ -40,10 +43,19 @@ function fakeAuth() {
   };
 }
 
-async function activeRegistrations(eventId) {
+async function liveRegistrations(eventId) {
   const snap = await db.collection("events").doc(eventId).collection("registrations")
     .where("userId", "==", REVIEWER_UID).get();
-  return snap.docs.map((d) => ({ id: d.id, status: d.data().status }));
+  return snap.docs.map((d) => ({ id: d.id, status: d.data().status }))
+    .filter((r) => r.status === "confirmed" || r.status === "waitlisted");
+}
+
+function registerPayload(eventId, tag) {
+  return {
+    eventId,
+    participants: [{ userId: REVIEWER_UID, userName: "Reviewer" }],
+    requestId: `rv_${tag}_${Date.now()}`,
+  };
 }
 
 beforeAll(async () => {
@@ -73,9 +85,12 @@ beforeAll(async () => {
     role: "reviewer",
     exp: 0,
   });
-  await db.collection("events").doc(OTHER_EVENT_ID).set({
-    id: OTHER_EVENT_ID,
-    title: "other",
+  await db.collection("events").doc(REAL_EVENT_ID).set({
+    id: REAL_EVENT_ID,
+    title: "real event",
+    date: "2099/06/15 10:00~12:00",
+    location: "field",
+    type: "play",
     status: "open",
     max: 10,
     current: 0,
@@ -83,6 +98,7 @@ beforeAll(async () => {
     participants: [],
     waitlistNames: [],
   });
+  await db.doc(SWITCH).set({ enabled: true });
 
   await auth.createUser({ uid: REVIEWER_UID }).catch(() => undefined);
   await auth.setCustomUserClaims(REVIEWER_UID, { role: "reviewer" });
@@ -93,38 +109,45 @@ afterAll(async () => {
   await teardown();
 });
 
-describe("審查帳號：示範活動報名 → 取消（模擬器）", () => {
-  test("報名示範活動成功，再取消成功", async () => {
-    const reg = await call("registerForEvent", token, {
-      eventId: REVIEWER_DEMO_EVENT_ID,
-      participants: [{ userId: REVIEWER_UID, userName: "Reviewer" }],
-      requestId: "rv_signup_" + Date.now(),
-    });
+describe("審查帳號：開關開著比照一般會員（模擬器）", () => {
+  test("報名真實活動成功，再取消成功", async () => {
+    const reg = await call("registerForEvent", token, registerPayload(REAL_EVENT_ID, "signup"));
     expect(reg).toMatchObject({ ok: true });
 
-    const afterSignup = await activeRegistrations(REVIEWER_DEMO_EVENT_ID);
-    const live = afterSignup.filter((r) => r.status === "confirmed" || r.status === "waitlisted");
+    const live = await liveRegistrations(REAL_EVENT_ID);
     expect(live).toHaveLength(1);
 
     const cancel = await call("cancelRegistration", token, {
-      eventId: REVIEWER_DEMO_EVENT_ID,
+      eventId: REAL_EVENT_ID,
       registrationIds: [live[0].id],
       reason: "user_cancel",
       requestId: "rv_cancel_" + Date.now(),
     });
     expect(cancel).toMatchObject({ ok: true });
-
-    const afterCancel = await activeRegistrations(REVIEWER_DEMO_EVENT_ID);
-    expect(afterCancel.filter((r) => r.status === "confirmed" || r.status === "waitlisted")).toHaveLength(0);
+    expect(await liveRegistrations(REAL_EVENT_ID)).toHaveLength(0);
   });
 
-  test("非示範活動：伺服器回 REVIEWER_DENIED，不寫入", async () => {
-    const reg = await call("registerForEvent", token, {
-      eventId: OTHER_EVENT_ID,
-      participants: [{ userId: REVIEWER_UID, userName: "Reviewer" }],
-      requestId: "rv_other_" + Date.now(),
-    });
-    expect(reg).toMatchObject({ ok: false, status: "PERMISSION_DENIED", message: REVIEWER_DENIED_MESSAGE });
-    expect(await activeRegistrations(OTHER_EVENT_ID)).toEqual([]);
+  test("示範活動：回 EVENT_UNAVAILABLE，不寫入", async () => {
+    const reg = await call("registerForEvent", token, registerPayload(REVIEWER_DEMO_EVENT_ID, "demo"));
+    expect(reg).toMatchObject({ ok: false, status: "FAILED_PRECONDITION", details: "EVENT_UNAVAILABLE" });
+    expect(await liveRegistrations(REVIEWER_DEMO_EVENT_ID)).toEqual([]);
+  });
+
+  test("刪除帳號本人：只回示範值（護欄 a）", async () => {
+    const out = await call("accountDeletionSelf", token, { action: "submit" });
+    expect(out).toEqual({ ok: true, result: { reviewerDemo: true } });
+  });
+});
+
+describe("審查帳號：開關關閉立即拒絕（模擬器）", () => {
+  test("關閉後報名回 REVIEWER_DENIED，不寫入", async () => {
+    await db.doc(SWITCH).set({ enabled: false });
+    try {
+      const reg = await call("registerForEvent", token, registerPayload(REAL_EVENT_ID, "off"));
+      expect(reg).toMatchObject({ ok: false, status: "PERMISSION_DENIED", message: REVIEWER_DENIED_MESSAGE });
+      expect(await liveRegistrations(REAL_EVENT_ID)).toEqual([]);
+    } finally {
+      await db.doc(SWITCH).set({ enabled: true });
+    }
   });
 });

@@ -1634,7 +1634,10 @@ describe("取消重新登入後仍保留的檢查", () => {
   test("審查帳號經 reviewer-call-guard 仍回示範值，handler 不執行、零寫入", async () => {
     const h = makeHarness();
     const handler = jest.fn(h.handler);
-    const guard = createReviewerCallGuard({ onCall: (_opts, fn) => fn, HttpsError: FakeHttpsError, now: () => NOW });
+    // §3.2002：審查帳號放行前讀立即開關；開著時刪除帳號仍只回示範值（護欄 a）
+    const guard = createReviewerCallGuard({
+      onCall: (_opts, fn) => fn, HttpsError: FakeHttpsError, now: () => NOW, isReviewerEnabled: async () => true,
+    });
     const wrapped = guard.named("accountDeletionSelf", {}, handler);
     const reviewerToken = { reviewer: true, reviewerExpiresAt: NOW + HOUR_MS, auth_time: STALE };
     for (const data of [SUBMIT, { action: "withdraw" }, { action: "status" }]) {

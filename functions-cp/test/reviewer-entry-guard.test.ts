@@ -1,10 +1,11 @@
 /**
- * 3b 審查專用登入 B2：賽事三支入口拒絕審查帳號（設計書 4.2、4.4；顧問 §3.1740）。
- * 每支入口抽既有 action（最多 5 個）＋1 個不存在的 action，審查帳號一律 REVIEWER_DENIED、零讀取；
+ * 3b 審查專用登入 B2：賽事三支入口的審查帳號守門（設計書 4.2、4.4；顧問 §3.1740）。
+ * §3.2001／§3.2002 起：未過期審查帳號比照一般會員放行；過期、到期值無效、旗標不是布林 true 仍一律
+ * REVIEWER_DENIED、零讀取。每支入口抽既有 action（最多 5 個）＋1 個不存在的 action。
  * 一般使用者對照組不會被這道守門擋。
  */
 import { describe, expect, it } from 'vitest';
-import { REVIEWER_DENIED, isReviewerToken, runCallable, type Handler } from '../src/cp/callable.js';
+import { REVIEWER_DENIED, isReviewerToken, reviewerTokenAllowed, runCallable, type Handler } from '../src/cp/callable.js';
 import { ReadMeter, type CpDeps } from '../src/cp/context.js';
 import { ENTRY_ACTIONS, handleCpEntry } from '../src/cp/entry.js';
 import { HOST_ACTIONS, handleCpHost } from '../src/cp/host.js';
@@ -64,14 +65,38 @@ describe('isReviewerToken 真值表（與主庫 reviewer-guard 第一層同語�
   });
 });
 
-describe.each(ENTRIES)('%s 入口拒絕審查帳號', (_name, handler, actions) => {
+describe('reviewerTokenAllowed 真值表（§3.2002：未過期才放行）', () => {
+  const NOW = Date.UTC(2030, 0, 1);
+  it.each([
+    ['未過期', { reviewer: true, reviewerExpiresAt: NOW + 1 }, true],
+    ['剛好到期（now == exp）', { reviewer: true, reviewerExpiresAt: NOW }, false],
+    ['已過期', { reviewer: true, reviewerExpiresAt: NOW - 1 }, false],
+    ['缺 reviewerExpiresAt', { reviewer: true }, false],
+    ['到期值是字串', { reviewer: true, reviewerExpiresAt: String(NOW + 1000) }, false],
+    ['到期值 NaN', { reviewer: true, reviewerExpiresAt: Number.NaN }, false],
+    ['到期值 Infinity', { reviewer: true, reviewerExpiresAt: Number.POSITIVE_INFINITY }, false],
+    ['旗標字串 "true"', { reviewer: 'true', reviewerExpiresAt: NOW + 1 }, false],
+    ['旗標 1', { reviewer: 1, reviewerExpiresAt: NOW + 1 }, false],
+    ['null', null, false]
+  ] as const)('%s', (_label, token, expected) => {
+    expect(reviewerTokenAllowed(token, () => NOW)).toBe(expected);
+  });
+  it('現在時間丟例外或不是有限數字 → 拒絕', () => {
+    const token = { reviewer: true, reviewerExpiresAt: NOW + 1 };
+    expect(reviewerTokenAllowed(token, () => { throw new Error('clock'); })).toBe(false);
+    expect(reviewerTokenAllowed(token, () => Number.NaN)).toBe(false);
+  });
+});
+
+describe.each(ENTRIES)('%s 入口：無效審查帳號拒絕、未過期放行', (_name, handler, actions) => {
   const sample = [...actions.slice(0, 5), 'noSuchAction_' + Math.random().toString(36).slice(2, 8)];
 
-  it.each(sample)('action %s：REVIEWER_DENIED、零讀取、deps 完全沒碰', async action => {
+  it.each(sample)('action %s：過期／無效審查帳號 REVIEWER_DENIED、零讀取、db 完全沒碰', async action => {
     for (const token of [
-      { reviewer: true, reviewerExpiresAt: FUTURE, role: 'reviewer' },
-      { reviewer: true, reviewerExpiresAt: 0 },
-      { reviewer: 'true' },
+      { reviewer: true, reviewerExpiresAt: 0, role: 'reviewer' },
+      { reviewer: true },
+      { reviewer: true, reviewerExpiresAt: String(FUTURE) },
+      { reviewer: 'true', reviewerExpiresAt: FUTURE },
       { reviewer: null }
     ]) {
       const { deps, meter, touched } = trapDeps();
@@ -79,8 +104,18 @@ describe.each(ENTRIES)('%s 入口拒絕審查帳號', (_name, handler, actions) 
       expect(out.ok).toBe(false);
       if (!out.ok) expect(out.error).toEqual({ code: 'permission-denied', reason: REVIEWER_DENIED });
       expect(meter.reads).toBe(0);
-      expect(touched).toEqual([]);
+      // 只可能讀現在時間判斷到期，不得碰 db／mainDb／storage
+      expect(touched.filter(k => k !== 'now')).toEqual([]);
     }
+  });
+
+  it('未過期審查帳號比照一般會員：進到 handler，不是 REVIEWER_DENIED', async () => {
+    const { deps } = trapDeps();
+    const out = await runCallable(
+      deps, { uid: RESERVED_UID, token: { reviewer: true, reviewerExpiresAt: FUTURE, role: 'reviewer' } },
+      { action: sample[0] }, handler
+    );
+    expect(out.ok ? null : out.error.reason).not.toBe(REVIEWER_DENIED);
   });
 
   it('一般使用者對照組（沒有 reviewer key、或嚴格 false）不被這道守門擋', async () => {

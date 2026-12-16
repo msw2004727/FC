@@ -36,6 +36,27 @@ export function isReviewerToken(token: unknown): boolean {
 
 export const REVIEWER_DENIED = 'REVIEWER_DENIED';
 
+/**
+ * §3.2001／§3.2002（審查帳號權限比照一般會員）：已確定是審查帳號時，只有「旗標為布林 true、
+ * reviewerExpiresAt 為有限數字且尚未到期」才放行，其餘一律拒絕（與主庫 reviewer-guard 第二層到期判斷同語意）。
+ * 賽事庫不跨庫讀立即開關（與 firestore.asia-main.rules 一致），停用靠撤銷登入與 12 小時到期。
+ * 現在時間取得失敗 → 拒絕。
+ */
+export function reviewerTokenAllowed(token: unknown, nowMs: () => number): boolean {
+  try {
+    if (token === null || typeof token !== 'object') return false;
+    const t = token as Record<string, unknown>;
+    if (!Object.prototype.hasOwnProperty.call(t, 'reviewer') || t.reviewer !== true) return false;
+    if (!Object.prototype.hasOwnProperty.call(t, 'reviewerExpiresAt')) return false;
+    const exp = t.reviewerExpiresAt;
+    if (typeof exp !== 'number' || !Number.isFinite(exp)) return false;
+    const now = nowMs();
+    return typeof now === 'number' && Number.isFinite(now) && now < exp;
+  } catch {
+    return false;
+  }
+}
+
 export async function runCallable(
   deps: CpDeps,
   auth: { uid?: unknown; token?: Record<string, unknown> } | null | undefined,
@@ -43,8 +64,10 @@ export async function runCallable(
   handler: Handler
 ): Promise<{ ok: true; result: unknown } | { ok: false; error: CallableErrorShape; cause: unknown }> {
   try {
-    // 三支入口、所有 action 一律拒絕審查帳號；在任何讀取之前（零讀取）。
-    if (auth && isReviewerToken(auth.token)) throw new CpError('permission-denied', REVIEWER_DENIED);
+    // 三支入口：審查帳號未過期才比照一般會員放行，否則拒絕；在任何讀取之前（零讀取）。
+    if (auth && isReviewerToken(auth.token) && !reviewerTokenAllowed(auth.token, () => deps.now().getTime())) {
+      throw new CpError('permission-denied', REVIEWER_DENIED);
+    }
     const caller = callerOf(auth);
     return { ok: true, result: await handler(deps, caller, data) };
   } catch (e) {

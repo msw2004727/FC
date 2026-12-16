@@ -7,7 +7,9 @@
  *   2. 免守門（authIndependent）恰好是登入類四支，而且它們的 handler 不讀 request.auth。
  *   3. 守門自己丟例外時：token 帶 reviewer key 的一律拒絕；沒帶的一般使用者照常放行。
  *   4. onRequest 端點逐支列為例外並寫明理由；多一支、少一支都紅。
- *   5. 審查帳號（含過期、旗標型別錯）打任何預設版 Callable 都被拒，handler 不執行。
+ *   5. 過期、旗標型別錯的審查帳號打任何預設版 Callable 都被拒，handler 不執行。
+ *   6. §3.2001／§3.2002：未過期審查帳號在立即開關（reviewerLogin/config.enabled === true）開著時比照一般會員；
+ *      開關關閉、文件不存在或讀取失敗一律拒絕；DENYLIST（只有 accountDeletionSelf 回示範）逐項以 named 接線。
  */
 const fs = require('fs');
 const path = require('path');
@@ -19,15 +21,15 @@ const {
   REVIEWER_DENIED_MESSAGE,
   createReviewerCallGuard,
 } = require('../../functions/reviewer-call-guard');
-const { REVIEWER_ALLOWLIST } = require('../../functions/reviewer-guard');
+const { REVIEWER_DENYLIST } = require('../../functions/reviewer-guard');
 
 const NOW = Date.now();
 const FUNCTIONS_DIR = path.join(__dirname, '..', '..', 'functions');
 
-// ── 期望表：預設全拒（第一階段沒有任何讀取類白名單，顧問必修 1）──
+// ── 期望表：預設包裝（MODES.DENY；§3.2002 起未過期審查帳號在開關開著時放行，其餘拒絕）──
 // 新增 Callable 時必須加進這裡（或其他表），否則本測試紅。
 const EXPECTED_DENY = [
-  // 3a 刪除帳號後台用預設全拒的 onCall；本人那支 accountDeletionSelf 改 named 回示範值（§3.1740 第 8 點、§3.1924，見 EXPECTED_NAMED）
+  // 3a 刪除帳號後台用預設包裝；本人那支 accountDeletionSelf 用 named 回示範值（§3.1740 第 8 點、§3.1924，見 EXPECTED_NAMED）
   'accountDeletionAdmin',
   'adjustEventCapacity', 'adjustExp', 'adjustTeamReservation', 'adminManageUser',
   'applyFriendlyTournament', 'approveCourseEnrollment', 'autoPromoteTeamRole', 'backfillAuditActorNames',
@@ -61,24 +63,14 @@ const EXPECTED_DENY = [
 const EXPECTED_AUTH_INDEPENDENT = [
   'createCustomToken', 'issueQaTestToken', 'issueReviewerToken', 'lineLoginHandoff',
 ];
-// ── named 包裝：報名兩支，白名單條件為 demo_target（3b 乙 D1）；刪除帳號本人那支為 demo_response_only（§3.1924）──
+// ── named 包裝：報名兩支（§3.2002 起沒有 DENYLIST 條目，與預設包裝同結果）；刪除帳號本人那支 DENYLIST 為 demo（§3.1924）──
 const EXPECTED_NAMED = {
-  registerForEvent: 'demo_target',
-  cancelRegistration: 'demo_target',
-  accountDeletionSelf: 'demo_response_only',
+  registerForEvent: undefined,
+  cancelRegistration: undefined,
+  accountDeletionSelf: 'demo',
 };
 // 尚未落地的匯出：B1 的 issueReviewerToken 已接線，清單為空（之後新增尚未落地的登入類 Callable 才放這裡）
 const PENDING_EXPORTS = [];
-
-// ── 白名單明列例外（卡 ③A 附件第三節）：純函式白名單裡除 EXPECTED_NAMED 三支外，其餘都還沒用 onCall.named 接線 ──
-// 白名單多一個動作名而這裡沒更新即紅；接線時把該項移出、改在期望表標 named。
-const PENDING_ALLOWLIST = {
-  markInboxRead: '站內信標已讀走前端直寫 Firestore，由 Rules 白名單管，不經 Callable',
-  writeErrorLog: '錯誤紀錄走前端直寫 Firestore（errorLogs），由 Rules 管，不經 Callable',
-  'socialAction.block': '3c C1 已落地於 socialAction；整支用預設全拒的 onCall，前端給示範回應',
-  'socialAction.unblock': '同上',
-  submitReport: '3c C3 已落地；用預設全拒的 onCall，前端給示範回應',
-};
 
 // ── onRequest 例外（§3.1740 第 2 點）：不經 onCall，逐支寫明審查帳號的憑證打得到什麼 ──
 // 四支都不讀 Authorization 標頭、不驗 ID token，審查帳號打到的結果與未登入訪客完全相同。
@@ -125,6 +117,11 @@ function modeOf(name) {
   return info || null;
 }
 
+// 立即開關文件（reviewerLogin/config）；enabled 為 undefined 代表文件不存在
+function switchSeed(enabled) {
+  return enabled === undefined ? {} : { 'reviewerLogin/config': { enabled } };
+}
+
 function reviewerRequest(tokenOverrides = {}, extra = {}) {
   return {
     auth: {
@@ -143,7 +140,7 @@ describe('全 Callable 列舉：每一支都經守門包裝', () => {
     expect(unknown.map(([k]) => k)).toEqual([]);
   });
 
-  test('Callable 集合恰好等於期望表（預設全拒＋登入類四支＋named 三支，扣掉尚未落地的）', () => {
+  test('Callable 集合恰好等於期望表（預設包裝＋登入類四支＋named 三支，扣掉尚未落地的）', () => {
     const namedKeys = Object.keys(EXPECTED_NAMED);
     const expected = [...EXPECTED_DENY, ...EXPECTED_AUTH_INDEPENDENT, ...namedKeys]
       .filter((name) => !PENDING_EXPORTS.includes(name) || callables[name])
@@ -156,25 +153,24 @@ describe('全 Callable 列舉：每一支都經守門包裝', () => {
     expect(EXPECTED_AUTH_INDEPENDENT.filter((n) => namedKeys.includes(n))).toEqual([]);
   });
 
-  test.each(EXPECTED_DENY)('%s 使用預設全拒包裝', (name) => {
+  test.each(EXPECTED_DENY)('%s 使用預設包裝', (name) => {
     expect(modeOf(name)).toEqual({ mode: MODES.DENY, name: null });
   });
 
-  test('named 包裝恰好是報名、取消、刪除帳號本人三支，且白名單條件與期望表一致', () => {
+  test('named 包裝恰好是報名、取消、刪除帳號本人三支，且 DENYLIST 條目與期望表一致', () => {
     const named = Object.keys(callables).filter((n) => modeOf(n) && modeOf(n).mode === MODES.NAMED);
     expect(named.sort()).toEqual(Object.keys(EXPECTED_NAMED).sort());
     for (const name of named) {
       expect(modeOf(name)).toEqual({ mode: MODES.NAMED, name });
-      expect(REVIEWER_ALLOWLIST[name]).toBe(EXPECTED_NAMED[name]);
+      expect(REVIEWER_DENYLIST[name]).toBe(EXPECTED_NAMED[name]);
     }
   });
 
-  test('白名單動作名逐項列在明列例外表或 named 期望表（多一項、少一項都紅）', () => {
-    const pending = Object.keys(PENDING_ALLOWLIST);
-    const named = Object.keys(EXPECTED_NAMED);
-    expect([...pending, ...named].sort()).toEqual(Object.keys(REVIEWER_ALLOWLIST).sort());
-    for (const reason of Object.values(PENDING_ALLOWLIST)) expect(reason.length).toBeGreaterThan(0);
-    expect(pending.filter((n) => named.includes(n))).toEqual([]);
+  test('DENYLIST 每一項都以 named 接線（預設包裝的動作名是 "<default>"，條目沒接線等於沒擋）', () => {
+    expect({ ...REVIEWER_DENYLIST }).toEqual({ accountDeletionSelf: 'demo' });
+    for (const name of Object.keys(REVIEWER_DENYLIST)) {
+      expect(modeOf(name)).toEqual({ mode: MODES.NAMED, name });
+    }
   });
 });
 
@@ -259,9 +255,8 @@ describe('登入類四支免守門（T4）', () => {
   });
 });
 
-describe('審查帳號打預設版 Callable 一律拒絕、handler 不執行', () => {
+describe('無效審查帳號或開關未開：預設版 Callable 一律拒絕、handler 不執行', () => {
   const variants = [
-    ['有效審查帳號', {}],
     ['已過期', { reviewerExpiresAt: NOW - 1 }],
     ['旗標為字串 "true"', { reviewer: 'true' }],
     ['旗標為 1', { reviewer: 1 }],
@@ -287,6 +282,33 @@ describe('審查帳號打預設版 Callable 一律拒絕、handler 不執行', (
     }
   });
 
+  test.each([
+    ['開關文件不存在', undefined],
+    ['enabled 為 false', false],
+    ['enabled 為字串 "true"', 'true'],
+    ['enabled 為 1', 1],
+  ])('未過期審查帳號＋%s → 全部拒絕、零寫入', async (_label, enabled) => {
+    for (const name of EXPECTED_DENY) {
+      const fake = createFakeFirestore(switchSeed(enabled));
+      harness.current = fake;
+      let error = null;
+      try {
+        await callables[name].handler(reviewerRequest());
+      } catch (err) {
+        error = err;
+      }
+      expect({ name, code: error && error.code, message: error && error.message })
+        .toEqual({ name, code: 'permission-denied', message: REVIEWER_DENIED_MESSAGE });
+      expect(fake.state.writes).toEqual([]);
+    }
+  });
+
+  test('未過期審查帳號＋開關讀取失敗（DB 丟例外）→ 拒絕', async () => {
+    harness.current = null;
+    await expect(callables.listUserDirectory.handler(reviewerRequest()))
+      .rejects.toMatchObject({ code: 'permission-denied', message: REVIEWER_DENIED_MESSAGE });
+  });
+
   test('旗標為嚴格 false 或沒有旗標的一般使用者照常執行（以 listUserDirectory 為對照）', async () => {
     harness.current = createFakeFirestore({});
     for (const token of [{}, { reviewer: false }, { role: 'user' }]) {
@@ -296,22 +318,77 @@ describe('審查帳號打預設版 Callable 一律拒絕、handler 不執行', (
   });
 });
 
-describe('報名兩支 named：審查帳號只放行示範活動 id', () => {
-  const namedNames = ['registerForEvent', 'cancelRegistration'];
-
-  beforeEach(() => {
-    harness.current = null; // handler 一碰 db 就丟別的錯
+describe('未過期審查帳號＋開關開著：比照一般會員（§3.2002）', () => {
+  test('預設版 Callable 照常執行（以 listUserDirectory 為對照）', async () => {
+    harness.current = createFakeFirestore(switchSeed(true));
+    await expect(callables.listUserDirectory.handler(reviewerRequest())).resolves.toEqual({ users: [] });
   });
 
+  test('同一 token 在開關關掉後的下一次呼叫立即被拒（不快取）', async () => {
+    const fake = createFakeFirestore(switchSeed(true));
+    harness.current = fake;
+    await expect(callables.listUserDirectory.handler(reviewerRequest())).resolves.toEqual({ users: [] });
+    fake.put('reviewerLogin/config', { enabled: false });
+    await expect(callables.listUserDirectory.handler(reviewerRequest()))
+      .rejects.toMatchObject({ code: 'permission-denied', message: REVIEWER_DENIED_MESSAGE });
+  });
+
+  test('一般使用者不讀開關（零額外讀取）', async () => {
+    let switchReads = 0;
+    const guard = createReviewerCallGuard({
+      onCall: (o, h) => h, HttpsError, isReviewerEnabled: async () => { switchReads += 1; return true; },
+    });
+    const inner = jest.fn(async () => 'ran');
+    const wrapped = guard({}, inner);
+    const named = guard.named('accountDeletionSelf', {}, inner);
+    for (const token of [{}, { reviewer: false }, { role: 'user' }]) {
+      await expect(wrapped({ auth: { uid: 'u', token } })).resolves.toBe('ran');
+      await expect(named({ auth: { uid: 'u', token } })).resolves.toBe('ran');
+    }
+    await expect(wrapped({ data: {} })).resolves.toBe('ran');
+    expect(switchReads).toBe(0);
+  });
+
+  test('isReviewerEnabled 丟例外、回非嚴格 true、或沒提供 → 審查帳號拒絕', async () => {
+    const req = reviewerRequest();
+    for (const isReviewerEnabled of [
+      async () => { throw new Error('read failed'); }, async () => 'true', async () => 1, async () => undefined, undefined,
+    ]) {
+      const inner = jest.fn(async () => 'ran');
+      const guard = createReviewerCallGuard({ onCall: (o, h) => h, HttpsError, isReviewerEnabled });
+      await expect(guard({}, inner)(req)).rejects.toMatchObject({ code: 'permission-denied', message: REVIEWER_DENIED_MESSAGE });
+      await expect(guard.named('accountDeletionSelf', {}, inner)(req))
+        .rejects.toMatchObject({ code: 'permission-denied', message: REVIEWER_DENIED_MESSAGE });
+      expect(inner).not.toHaveBeenCalled();
+    }
+  });
+});
+
+describe('報名兩支 named：未過期審查帳號＋開關開著比照一般會員（§3.2002 Q1）', () => {
+  const namedNames = ['registerForEvent', 'cancelRegistration'];
+
   test.each([
-    ['非示範活動 id', { eventId: 'ce_1800000000000_abc' }],
-    ['尾端空白', { eventId: 'rv-demo-event-0001 ' }],
-    ['大小寫不同', { eventId: 'RV-DEMO-EVENT-0001' }],
+    ['一般活動 id', { eventId: 'ce_1800000000000_abc' }],
+    ['示範活動 id', { eventId: 'rv-demo-event-0001' }],
     ['缺 eventId', {}],
-    ['eventId 非字串', { eventId: 123 }],
-  ])('有效審查帳號＋%s → 兩支都拒絕（permission-denied）', async (_label, data) => {
+  ])('有效審查帳號＋開關開著＋%s（缺必要欄位）→ handler 有執行，錯誤是 invalid-argument', async (_label, data) => {
     for (const name of namedNames) {
+      harness.current = createFakeFirestore(switchSeed(true));
       const request = reviewerRequest({}, { data });
+      let error = null;
+      try {
+        await callables[name].handler(request);
+      } catch (err) {
+        error = err;
+      }
+      expect({ name, code: error && error.code }).toEqual({ name, code: 'invalid-argument' });
+    }
+  });
+
+  test('有效審查帳號＋開關關閉 → REVIEWER_DENIED', async () => {
+    for (const name of namedNames) {
+      harness.current = createFakeFirestore(switchSeed(false));
+      const request = reviewerRequest({}, { data: { eventId: 'ce_1800000000000_abc' } });
       let error = null;
       try {
         await callables[name].handler(request);
@@ -323,21 +400,9 @@ describe('報名兩支 named：審查帳號只放行示範活動 id', () => {
     }
   });
 
-  test('有效審查帳號＋示範 id（缺必要欄位）→ handler 有執行，錯誤是 invalid-argument', async () => {
+  test('已過期審查帳號 → REVIEWER_DENIED', async () => {
     for (const name of namedNames) {
-      const request = reviewerRequest({}, { data: { eventId: 'rv-demo-event-0001' } });
-      let error = null;
-      try {
-        await callables[name].handler(request);
-      } catch (err) {
-        error = err;
-      }
-      expect({ name, code: error && error.code }).toEqual({ name, code: 'invalid-argument' });
-    }
-  });
-
-  test('已過期審查帳號＋示範 id → REVIEWER_DENIED', async () => {
-    for (const name of namedNames) {
+      harness.current = createFakeFirestore(switchSeed(true));
       const request = reviewerRequest(
         { reviewerExpiresAt: NOW - 1 },
         { data: { eventId: 'rv-demo-event-0001' } }
@@ -354,6 +419,7 @@ describe('報名兩支 named：審查帳號只放行示範活動 id', () => {
   });
 
   test('一般使用者 token {} ＋非示範 id → 照常執行（invalid-argument）', async () => {
+    harness.current = null; // 一般使用者不讀開關；handler 在參數驗證就停
     for (const name of namedNames) {
       const request = { auth: { uid: 'U-normal', token: {} }, data: { eventId: 'ce_x' } };
       let error = null;
@@ -367,31 +433,38 @@ describe('報名兩支 named：審查帳號只放行示範活動 id', () => {
   });
 });
 
-describe('刪除帳號本人 named：審查帳號一律回示範值、handler 不執行（§3.1740 第 8 點、§3.1924）', () => {
-  // 計數用假 DB：任何屬性存取（collection、doc、runTransaction、batch…）都記一次
-  function countingDb() {
-    const fake = createFakeFirestore({});
+describe('刪除帳號本人 named：審查帳號一律回示範值、handler 不執行（§3.1740 第 8 點、§3.1924、§3.2002 護欄 a）', () => {
+  // 計數用假 DB：任何屬性存取（collection、doc、runTransaction、batch…）都記一次；collection 另記集合名
+  function countingDb(seed = {}) {
+    const fake = createFakeFirestore(seed);
     const touched = [];
     const db = new Proxy(fake.db, {
       get(target, key) {
-        touched.push(String(key));
         const value = target[key];
+        if (key === 'collection') {
+          return (name, ...rest) => {
+            touched.push(`collection:${name}`);
+            return value.call(target, name, ...rest);
+          };
+        }
+        touched.push(String(key));
         return typeof value === 'function' ? value.bind(target) : value;
       },
     });
-    return { touched, current: { db } };
+    return { touched, current: { db }, fake };
   }
 
   test.each(['submit', 'status', 'withdraw', 'listMyComments', 'noSuchAction', undefined])(
-    '有效審查帳號＋action=%s → { reviewerDemo: true }，零 Firestore 存取',
+    '有效審查帳號＋開關開著＋action=%s → { reviewerDemo: true }，只讀開關一次、零寫入',
     async (action) => {
-      const counting = countingDb();
+      const counting = countingDb(switchSeed(true));
       harness.current = counting.current;
       const logsBefore = harness.logs.length;
       const data = action === undefined ? {} : { action };
       const result = await callables.accountDeletionSelf.handler(reviewerRequest({}, { data }));
       expect(result).toEqual({ reviewerDemo: true });
-      expect(counting.touched).toEqual([]);
+      expect(counting.touched).toEqual(['collection:reviewerLogin']);
+      expect(counting.fake.state.writes).toEqual([]);
       // handler 未執行：沒有留下任何 [accountDeletionSelf] 記錄
       const selfLogs = harness.logs.slice(logsBefore)
         .filter((entry) => entry.some((part) => typeof part === 'string' && part.includes('[accountDeletionSelf]')));
@@ -399,13 +472,22 @@ describe('刪除帳號本人 named：審查帳號一律回示範值、handler �
     },
   );
 
-  test('已過期審查帳號 → REVIEWER_DENIED、零 Firestore 存取', async () => {
-    const counting = countingDb();
+  test('已過期審查帳號 → REVIEWER_DENIED、零 Firestore 存取（不讀開關）', async () => {
+    const counting = countingDb(switchSeed(true));
     harness.current = counting.current;
     const request = reviewerRequest({ reviewerExpiresAt: NOW - 1 }, { data: { action: 'submit' } });
     await expect(callables.accountDeletionSelf.handler(request))
       .rejects.toMatchObject({ code: 'permission-denied', message: REVIEWER_DENIED_MESSAGE });
     expect(counting.touched).toEqual([]);
+  });
+
+  test('有效審查帳號＋開關關閉 → REVIEWER_DENIED、只讀開關、零寫入', async () => {
+    const counting = countingDb(switchSeed(false));
+    harness.current = counting.current;
+    await expect(callables.accountDeletionSelf.handler(reviewerRequest({}, { data: { action: 'submit' } })))
+      .rejects.toMatchObject({ code: 'permission-denied', message: REVIEWER_DENIED_MESSAGE });
+    expect(counting.touched).toEqual(['collection:reviewerLogin']);
+    expect(counting.fake.state.writes).toEqual([]);
   });
 
   test('一般使用者照常進 handler（status 會讀 Firestore，不回示範值）', async () => {
@@ -423,12 +505,18 @@ describe('刪除帳號本人 named：審查帳號一律回示範值、handler �
     }
   });
 
-  test('accountDeletionAdmin 維持預設全拒（審查帳號 permission-denied、零 Firestore 存取）', async () => {
-    const counting = countingDb();
+  test('accountDeletionAdmin 用預設包裝：開關開著時進 handler，由 handler 自己的管理員檢查擋（比照一般會員）', async () => {
+    const counting = countingDb(switchSeed(true));
     harness.current = counting.current;
-    await expect(callables.accountDeletionAdmin.handler(reviewerRequest({}, { data: { action: 'list' } })))
-      .rejects.toMatchObject({ code: 'permission-denied', message: REVIEWER_DENIED_MESSAGE });
-    expect(counting.touched).toEqual([]);
+    let error = null;
+    try {
+      await callables.accountDeletionAdmin.handler(reviewerRequest({}, { data: { action: 'list' } }));
+    } catch (err) {
+      error = err;
+    }
+    expect(error && error.message).not.toBe(REVIEWER_DENIED_MESSAGE);
+    expect(error && error.code).toBe('permission-denied');
+    expect(counting.fake.state.writes).toEqual([]);
     expect(modeOf('accountDeletionAdmin')).toEqual({ mode: MODES.DENY, name: null });
   });
 });
@@ -532,7 +620,9 @@ describe('防繞過（靜態）', () => {
     const decisions = ['demo', 'allow', 'not_applicable', 'deny', 'weird'];
     const results = [];
     for (const decision of decisions) {
-      const guard = createReviewerCallGuard({ onCall: (o, h) => h, HttpsError, evaluate: () => ({ decision, reason: 'x' }) });
+      const guard = createReviewerCallGuard({
+        onCall: (o, h) => h, HttpsError, evaluate: () => ({ decision, reason: 'x' }), isReviewerEnabled: async () => true,
+      });
       const fn = guard.named('socialAction', {}, inner);
       try {
         results.push(await fn({ auth: { uid: 'u', token: { reviewer: true } } }));

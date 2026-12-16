@@ -3,15 +3,23 @@
 /**
  * 審查帳號 Callable 入口守門（3b 審查專用登入 B2；設計書 4.3，顧問 §3.1740 T3、T4、第 1 點）
  *
+ * §3.2001／§3.2002（審查帳號權限比照一般會員）起：未過期審查帳號預設放行，只有 reviewer-guard.js 的
+ * REVIEWER_DENYLIST 例外；放行前再讀一次立即開關 reviewerLogin/config.enabled（取代原「預設全拒＋白名單」）。
+ *
  * functions/index.js 把 firebase-functions 的 onCall 換成本檔產生的版本，所有 Callable 都經過這裡。三種包裝：
- *   1. 預設 onCall(opts, handler)：審查帳號一律拒絕（permission-denied），handler 不執行、零讀寫；
- *      一般使用者（token 沒有 reviewer 這個 key，或為嚴格 false）照常執行，只多一次純函式判斷。
- *   2. onCall.named(name, opts, handler, namedOptions)：以匯出名評估白名單；allow 才執行、demo 回 { reviewerDemo: true }、其餘拒絕。
- *      目前 registerForEvent、cancelRegistration 以 onCall.named 搭配 targetOf（只判斷 eventId 是否為示範活動）使用；
- *      accountDeletionSelf 以 onCall.named 不帶 targetOf 使用（白名單 demo_response_only，審查帳號一律回示範值，§3.1924）。
+ *   1. 預設 onCall(opts, handler)：以 DEFAULT_OPERATION 評估；審查帳號未過期且開關開著才執行 handler，
+ *      否則 permission-denied（REVIEWER_DENIED）、handler 不執行。
+ *      一般使用者（token 沒有 reviewer 這個 key，或為嚴格 false）照常執行，只多一次純函式判斷、零讀取。
+ *   2. onCall.named(name, opts, handler)：以匯出名評估；allow 執行、demo 回 { reviewerDemo: true }、其餘拒絕。
+ *      目前只有 accountDeletionSelf 有 DENYLIST 條目（demo，§3.1924）；registerForEvent、cancelRegistration
+ *      仍用 named 包裝但沒有條目，結果與預設包裝相同。
  *   3. onCall.authIndependent(name, opts, handler)：只給登入類（AUTH_INDEPENDENT_CALLABLES 恰好四支）。
  *      不評估、不讀 request.auth，handler 原樣交給 firebase。理由：用戶端 SDK 會自動附上目前登入者的憑證，
  *      審查帳號 12 小時到期後重新登入時帶的是過期憑證，走預設版本會永遠登不回來。
+ *
+ * 立即開關：createReviewerCallGuard 的 isReviewerEnabled（async，回 true 才算開）只在審查帳號判定為 allow／demo 時才呼叫，
+ * 每次都讀、不快取（關閉立即生效；只有審查帳號會多一次讀取，一般使用者零讀取）。讀取丟例外、回傳不是嚴格 true、
+ * 或沒有提供 isReviewerEnabled 一律當關閉（fail-closed）。
  *
  * 守門失效方向（§3.1740 第 1 點）：evaluateReviewerGuard 自己丟例外時，token 帶 reviewer key 的一律拒絕，
  * 沒帶的一般使用者照常放行；連 key 都判斷不了時拒絕。
@@ -21,6 +29,7 @@ const { evaluateReviewerGuard, DECISIONS, REVIEWER_FLAG_CLAIM } = require("./rev
 
 const DEFAULT_OPERATION = "<default>";
 const REVIEWER_DENIED_MESSAGE = "REVIEWER_DENIED";
+
 const GUARD_MODE = Symbol.for("toosterx.reviewerGuardMode");
 const MODES = Object.freeze({
   DENY: "deny",
@@ -65,47 +74,18 @@ function createReviewerCallGuard({
   logger,
   evaluate = evaluateReviewerGuard,
   now = Date.now,
+  isReviewerEnabled,
 } = {}) {
   if (typeof rawOnCall !== "function") throw new TypeError("onCall is required");
   if (typeof HttpsError !== "function") throw new TypeError("HttpsError is required");
 
-  function decide(request, mode, operation, targetOf) {
+  function decide(request, mode, operation) {
     try {
-      const evaluateInput = {
+      const out = evaluate({
         claims: request && request.auth ? request.auth.token : undefined,
         nowMs: now(),
         operation,
-      };
-      if (targetOf !== undefined) {
-        let target = {};
-        if (hasReviewerKey(request)) {
-          let raw;
-          let failed = false;
-          try {
-            raw = targetOf(request);
-          } catch (_) {
-            failed = true;
-          }
-          if (!failed) {
-            if (raw !== null && typeof raw === "object" && !Array.isArray(raw)) {
-              target = raw;
-            } else {
-              failed = true;
-            }
-          }
-          if (failed) {
-            try {
-              if (logger && typeof logger.warn === "function") {
-                logger.warn("[reviewerGuard] target_failed", { mode, operation });
-              }
-            } catch (_) {
-              // 記錄器故障不得改變結果
-            }
-          }
-        }
-        evaluateInput.targetIsDemo = target.targetIsDemo;
-      }
-      const out = evaluate(evaluateInput);
+      });
       return out && typeof out.decision === "string"
         ? out : { decision: DECISIONS.DENY, reason: "guard_result_invalid" };
     } catch (err) {
@@ -126,6 +106,23 @@ function createReviewerCallGuard({
     }
   }
 
+  // 立即開關（fail-closed）：只在審查帳號將被放行或回示範時呼叫
+  async function switchOn(mode, operation) {
+    if (typeof isReviewerEnabled !== "function") return false;
+    try {
+      return (await isReviewerEnabled()) === true;
+    } catch (err) {
+      try {
+        if (logger && typeof logger.error === "function") {
+          logger.error("[reviewerGuard] switch_read_failed", { mode, operation, error: String(err && err.message || err) });
+        }
+      } catch (_) {
+        // 記錄器故障不得改變結果
+      }
+      return false;
+    }
+  }
+
   function deny(mode, operation, reason) {
     if (logger && typeof logger.warn === "function") {
       logger.warn("[reviewerGuard] denied", { mode, operation, reason });
@@ -133,39 +130,36 @@ function createReviewerCallGuard({
     return new HttpsError("permission-denied", REVIEWER_DENIED_MESSAGE);
   }
 
+  // 回傳 "run"｜"demo"；拒絕時丟 HttpsError
+  async function gate(request, mode, operation) {
+    const out = decide(request, mode, operation);
+    if (out.decision === DECISIONS.NOT_APPLICABLE) return "run";
+    if (out.decision !== DECISIONS.ALLOW && out.decision !== DECISIONS.DEMO) throw deny(mode, operation, out.reason);
+    if (!(await switchOn(mode, operation))) throw deny(mode, operation, "switch_off");
+    return out.decision === DECISIONS.ALLOW ? "run" : "demo";
+  }
+
   function guardedOnCall(...args) {
     const { opts, handler } = splitArgs(args);
     if (typeof handler !== "function") throw new TypeError("handler is required");
     const wrapped = async function reviewerGuardedHandler(request, ...rest) {
-      const out = decide(request, MODES.DENY, DEFAULT_OPERATION);
-      if (out.decision === DECISIONS.NOT_APPLICABLE) return handler(request, ...rest);
-      throw deny(MODES.DENY, DEFAULT_OPERATION, out.reason);
+      const verdict = await gate(request, MODES.DENY, DEFAULT_OPERATION);
+      // 預設包裝沒有 demo 條目；保險起見 demo 也不執行 handler
+      if (verdict === "demo") return { reviewerDemo: true };
+      return handler(request, ...rest);
     };
     return callRaw(rawOnCall, opts, tagMode(wrapped, MODES.DENY));
   }
 
   guardedOnCall.named = function named(name, ...args) {
     if (typeof name !== "string" || !name) throw new TypeError("named onCall requires a name");
-    const namedOptions = args.length >= 3 ? args[2] : undefined;
-    const { opts, handler } = splitArgs(args.slice(0, 2));
+    if (args.length >= 3) throw new TypeError("named options are no longer supported");
+    const { opts, handler } = splitArgs(args);
     if (typeof handler !== "function") throw new TypeError("handler is required");
-    let targetOf;
-    if (namedOptions !== undefined) {
-      if (namedOptions === null || typeof namedOptions !== "object" || Array.isArray(namedOptions)) {
-        throw new TypeError("named options invalid");
-      }
-      if (namedOptions.targetOf !== undefined && typeof namedOptions.targetOf !== "function") {
-        throw new TypeError("named options invalid");
-      }
-      targetOf = namedOptions.targetOf;
-    }
     const wrapped = async function reviewerNamedHandler(request, ...rest) {
-      const out = decide(request, MODES.NAMED, name, targetOf);
-      if (out.decision === DECISIONS.NOT_APPLICABLE || out.decision === DECISIONS.ALLOW) {
-        return handler(request, ...rest);
-      }
-      if (out.decision === DECISIONS.DEMO) return { reviewerDemo: true };
-      throw deny(MODES.NAMED, name, out.reason);
+      const verdict = await gate(request, MODES.NAMED, name);
+      if (verdict === "demo") return { reviewerDemo: true };
+      return handler(request, ...rest);
     };
     return callRaw(rawOnCall, opts, tagMode(wrapped, MODES.NAMED, name));
   };
@@ -196,6 +190,6 @@ module.exports = {
   GUARD_MODE,
   MODES,
   REVIEWER_DENIED_MESSAGE,
+
   createReviewerCallGuard,
-  hasReviewerKey,
 };
