@@ -77,6 +77,7 @@ const { createSportsApiProScoreboardExports } = require("./scoreboard-sportsapip
 const {
   createUserAttendanceStatsExports,
   rebuildUserAttendanceSummary,
+  ACCOUNT_DELETION_ANON_PREFIX,
 } = require("./user-attendance-stats");
 const {
   addDaysKey,
@@ -397,6 +398,12 @@ const ALLOWED_AUDIT_META_KEYS = new Set([
   // 3c 檢舉處理稽核：只記對象雜湊 id 與處理結果
   "reportTargetId",
   "outcome",
+  // 刪除帳號站長取消（卡 F，顧問 §3.1765）：稽核 meta 記操作者與取消時間
+  "actorUid",
+  "cancelledAt",
+  // 刪除帳號站長續跑（卡 G，顧問 §3.1771）：稽核 meta 記續跑時間與續跑的游標
+  "resumedAt",
+  "resumeCursor",
 ]);
 const AUDIT_RETENTION_DAYS = 180;
 const LOGIN_FAILURE_AUDIT_DEDUPE_WINDOW_MS = 60 * 1000;
@@ -3455,7 +3462,13 @@ exports.createCustomToken = onCall.authIndependent("createCustomToken",
       throw new HttpsError("unauthenticated", "LINE 驗證失敗");
     }
 
-    await ensureAuthUser(lineUserId);
+    const authUser = await ensureAuthUser(lineUserId);
+    // 刪除帳號執行中（3a W4）：步驟 ① 會停用 Auth 帳號；在讀寫 users 文件與設定 role 標記之前就拒絕，避免重建任何資料。
+    // getUser 本來就有呼叫，不多一次讀取；repo 內沒有其他停用 Auth 帳號的流程，停用專門代表刪除執行中。
+    if (authUser && authUser.disabled === true) {
+      logger.warn("[createCustomToken] account disabled", { ...buildLogTraceField(request) });
+      throw new HttpsError("permission-denied", "ACCOUNT_DELETION_IN_PROGRESS");
+    }
     const ensureUserDoneMs = Date.now();
     const login = await findUserDocForLogin(lineUserId);
     const role = login.role;
@@ -4644,6 +4657,8 @@ exports.enqueuePrivilegedLineNotification = onCall(
 async function resolveLineNotificationRecipient({ uid, category, source }) {
   const found = await findUserDocByUidOrLineUserId(uid);
   if (!found) return { skipped: "target_not_found" };
+  // 刪除帳號申請中（3a W3：送出即停 LINE 通知；撤回時伺服器清掉此旗標即恢復，不動 lineNotify 綁定）
+  if (found.data?.accountDeletionPending === true) return { skipped: "account_deletion_pending" };
 
   const lineNotify = (found.data && typeof found.data.lineNotify === "object")
     ? found.data.lineNotify
@@ -11574,6 +11589,12 @@ exports.fetchSportsNews = onSchedule(
 
 // ─── UID 欄位遷移 ───────────────────────────────────────────────
 // 修正 attendanceRecords / activityRecords 中 uid 為 displayName 的歷史資料
+// 刪除帳號去識別過的文件（uid 已換成 anon_ 匿名值）一律略過，不用名字回查 uid（顧問 §3.1808 第 3 題）。
+// 去識別一定同時換 uid，所以只認匿名值；不拿固定顯示名做比較（顧問 §3.1762）。
+function isAccountDeletionDeidentifiedRecord(data = {}) {
+  return String(data.uid || "").trim().startsWith(ACCOUNT_DELETION_ANON_PREFIX);
+}
+
 exports.migrateUidFields = onCall(
   {
     region: "asia-east1",
@@ -11669,6 +11690,7 @@ exports.migrateUidFields = onCall(
       const colResult = {
         total: colSnap.size,
         alreadyCorrect: 0,
+        deidentifiedSkipped: 0,
         fixed: 0,
         unmapped: 0,
         fixedSamples: [],
@@ -11681,6 +11703,11 @@ exports.migrateUidFields = onCall(
         const data = doc.data() || {};
         const uid = String(data.uid || "").trim();
         if (!uid) continue;
+
+        if (isAccountDeletionDeidentifiedRecord(data)) {
+          colResult.deidentifiedSkipped++;
+          continue;
+        }
 
         // 已經是合法 UID → 跳過
         if (validUids.has(uid)) {
@@ -11800,105 +11827,8 @@ exports.migrateUidFields = onCall(
   }
 );
 
-// ═══════════════════════════════════════════════════
-//  migrateToSubcollections — 全域集合 → 活動子集合遷移
-//  將 registrations / attendanceRecords / activityRecords
-//  複製到 events/{docId}/ 子集合（保留原 doc ID，set() 冪等）
-// ═══════════════════════════════════════════════════
-exports.migrateToSubcollections = onCall(
-  { region: "asia-east1", timeoutSeconds: 540, memory: "1GiB", maxInstances: 1 },
-  async (request) => {
-    if (!request.auth) {
-      throw new HttpsError("unauthenticated", "Authentication required");
-    }
-    const access = await getCallerAccessContext(request);
-    if (access.role !== "super_admin") {
-      throw new HttpsError("permission-denied", "super_admin only");
-    }
-
-    const { dryRun = true, batchSize = 400 } = request.data || {};
-    const collections = ["registrations", "attendanceRecords", "activityRecords"];
-
-    // Step 1: 建立 event data.id → doc.id 映射
-    const eventsSnap = await db.collection("events").get();
-    const eventMap = new Map(); // data.id → doc.id
-    eventsSnap.docs.forEach((doc) => {
-      const dataId = (doc.data() || {}).id;
-      if (dataId) eventMap.set(dataId, doc.id);
-    });
-
-    const stats = {
-      totalEvents: eventsSnap.size,
-      mappedEvents: eventMap.size,
-      collections: {},
-    };
-
-    // Step 2: 逐集合遷移
-    for (const col of collections) {
-      const colStats = { total: 0, migrated: 0, skipped: 0, orphan: 0, errors: 0 };
-
-      const snap = await db.collection(col).get();
-      colStats.total = snap.size;
-
-      // 分批處理
-      const docs = snap.docs;
-      for (let i = 0; i < docs.length; i += batchSize) {
-        const chunk = docs.slice(i, i + batchSize);
-        const batch = db.batch();
-        let opsInBatch = 0;
-
-        for (const rootDoc of chunk) {
-          const data = rootDoc.data();
-          const eventId = data ? data.eventId : null;
-
-          if (!eventId) {
-            colStats.orphan++;
-            continue;
-          }
-
-          const eventDocId = eventMap.get(eventId);
-          if (!eventDocId) {
-            colStats.orphan++;
-            continue;
-          }
-
-          // 子集合路徑：events/{eventDocId}/{col}/{原 doc ID}
-          const subRef = db.collection("events").doc(eventDocId).collection(col).doc(rootDoc.id);
-
-          if (!dryRun) {
-            // set() 覆寫語義 — 冪等，Phase 1 雙寫已建立的文件不會重複
-            batch.set(subRef, data);
-            opsInBatch++;
-          } else {
-            colStats.migrated++;
-          }
-        }
-
-        if (!dryRun && opsInBatch > 0) {
-          try {
-            await batch.commit();
-            colStats.migrated += opsInBatch;
-          } catch (err) {
-            colStats.errors++;
-            console.error(`[migrateToSubcollections] batch commit error for ${col}:`, err.message);
-          }
-        }
-      }
-
-      stats.collections[col] = colStats;
-    }
-
-    return {
-      success: true,
-      dryRun,
-      stats,
-      message: dryRun
-        ? "DRY RUN 完成 — 未寫入任何資料，以上為預計遷移數量"
-        : "遷移完成",
-    };
-  }
-);
-
+// migrateToSubcollections（頂層三集合整份覆寫到活動子集合）2026-12-15 下架：會把已去識別的子集合文件
+// 覆寫回舊內容；兩站都沒有呼叫端（顧問 §3.1808 第 3 題）。不要加回。
 // backfillAutoExp（回推補發歷史 Auto-EXP）2026-12-14 下架：它讀整個 expLogs 判斷「是否發過」，
 // 紀錄滿 180 天刪除後會重複發 EXP；新站沒有呼叫端、經驗值已停發（顧問 §3.1732 條件 3）。不要加回。
 
@@ -14781,65 +14711,25 @@ exports.manageCourseLinkedRegistrationStatus = onCall(
   }
 );
 
+// 3a 刪除帳號 W5：刪帳號造成的取消用專用原因碼；稽核與記錄的操作者寫系統代號，不寫被刪帳號的 uid
+const ACCOUNT_DELETION_CANCEL_REASON = "account_deleted";
+const ACCOUNT_DELETION_ACTOR = "system_account_deletion";
+
 // ═══════════════════════════════════════════════════════════════
-//  cancelRegistration — 取消/移除/候補調整 callable
+//  runCancelRegistrationCore — cancelRegistration 交易本體（3a 刪除帳號 W5 抽出）
 // ═══════════════════════════════════════════════════════════════
-exports.cancelRegistration = onCall.named("cancelRegistration",
-  // 2026-04-28：minInstances: 1 暖機（消除 cold start tax、月成本約 NT$650）
-  { region: "asia-east1", timeoutSeconds: 30, memory: "512MiB", minInstances: 1 },
-  registrationGuards.withRegistrationErrorBoundary({ fn: "cancelRegistration", HttpsError }, async (request) => {
-    const startedAt = Date.now();
-    const timing = { authMs: 0, txnMs: 0, postMs: 0, authStamped: false };
-    let outcome = "ok";
-    const stampAuth = () => {
-      if (timing.authStamped) return;
-      timing.authMs = Date.now() - startedAt;
-      timing.authStamped = true;
-    };
-    try {
-      return await (async () => {
-    // ── 身份驗證 ──
-    if (!request.auth) {
-      throw new HttpsError("unauthenticated", "Authentication required");
-    }
-    const callerUid = request.auth.uid;
-
-    const { eventId, registrationIds, reason, requestId } = request.data || {};
-
-    // ── 參數驗證 ──
-    if (typeof eventId !== "string" || !eventId.trim()) {
-      throw new HttpsError("invalid-argument", "eventId is required");
-    }
-    if (!Array.isArray(registrationIds) || registrationIds.length === 0 || registrationIds.length > 20) {
-      throw new HttpsError("invalid-argument", "registrationIds must be an array (1-20)");
-    }
-    const validReasons = ["user_cancel", "manager_remove", "capacity_change"];
-    const cancelReason = validReasons.includes(reason) ? reason : "user_cancel";
-
-    // 3b 乙 D1：審查帳號只能本人取消（reason 必須是 user_cancel）
-    const reviewerCaller = hasReviewerKey(request);
-    if (reviewerCaller) reviewerDemo.assertReviewerCancelPayload(request.data, reviewerDemoDeps);
-
-    // ── 冪等性保護（T-087：去重文件改在交易內讀寫；鍵含函式名與呼叫者 UID）──
-    // 取代原交易外 dedupRef.create()：交易失敗時去重文件仍在，同 requestId 重送會回假成功。
-    const dedupRef = registrationGuards.buildRegistrationDedupeRef(db, "cancel", callerUid, requestId);
-    if (!dedupRef) {
-      console.warn("[cancelRegistration] dedupe skipped", { function: "cancelRegistration", reason: "REQUEST_ID_MISSING_OR_INVALID" });
-    }
-
-    // ── 預先查詢呼叫者角色（在 Transaction 外，避免 Transaction 內非交易讀取）──
-    let callerAccess = null;
-    if (cancelReason !== "user_cancel") {
-      callerAccess = await getCallerAccessContext(request);
-    }
-
-    // ── Firestore Transaction ──
-    stampAuth();
-    const txnStart = Date.now();
-    let result;
-    // 交易耗時用 try/finally 量測（R-CODE-001：新增程式不用 .then() chain，Opus 審 P2）；callback 本體不動。
-    try {
-      result = await db.runTransaction(async (transaction) => {
+// 純搬移：交易內讀取順序、名額與遞補判定、寫入集合都不變；callable 外殼只驗參數、呼叫核心、跑後置操作。
+async function runCancelRegistrationCore({
+  eventId,
+  registrationIds,
+  cancelReason,
+  callerUid,
+  callerAccess,
+  dedupRef,
+  ownerUidForAccountDeletion = null,
+  reviewerCaller = false,
+}) {
+  return db.runTransaction(async (transaction) => {
       // T0（T-087）：交易第一個讀取＝去重文件；命中直接回存的結果，不寫任何東西
       // 按鈕加速③：活動直讀併進同一次 getAll（去重仍最先判斷，命中時不看活動讀取結果）
       const { dedupSnap, eventDirectSnap } = await readRegistrationDedupeAndEventDirectInTransaction(
@@ -14896,8 +14786,13 @@ exports.cancelRegistration = onCall.named("cancelRegistration",
       const targetRegs = [];
       const alreadyCancelledRegs = [];
       const idSet = new Set(registrationIds);
+      // W5：刪帳號路徑在交易內以「報名者＝被刪帳號、非課程報名」選取（本人與其同行者，設計書 5.6）；其他路徑照舊用 registrationIds
+      const isAccountDeletion = cancelReason === ACCOUNT_DELETION_CANCEL_REASON;
       for (const reg of allEventRegs) {
-        if (idSet.has(reg.id) || idSet.has(reg._docId)) {
+        const isTarget = isAccountDeletion
+          ? (sanitizeStr(reg.userId, 128) === ownerUidForAccountDeletion && !isCourseLinkedRegistrationData(reg))
+          : (idSet.has(reg.id) || idSet.has(reg._docId));
+        if (isTarget) {
           if (reg.status === "cancelled" || reg.status === "removed") {
             alreadyCancelledRegs.push(reg);
             continue;
@@ -14920,7 +14815,7 @@ exports.cancelRegistration = onCall.named("cancelRegistration",
         if (unauthorized) {
           throw new HttpsError("permission-denied", "PERMISSION_DENIED");
         }
-      } else {
+      } else if (!isAccountDeletion) { // W5：刪帳號路徑的選取已限定本人報名，不走管理者權限判斷
         const hasSingleEventRosterAccess = canManageSingleEventRosterForAccess(
           callerAccess,
           ed,
@@ -14953,6 +14848,14 @@ exports.cancelRegistration = onCall.named("cancelRegistration",
         });
         if (deadlineRejection) {
           throw new HttpsError("failed-precondition", deadlineRejection.message, deadlineRejection.code);
+        }
+      }
+
+      // W5：刪帳號只取消尚未開始的活動；已開始未結束的留待活動結束後去識別（設計書 5.6）。放在第一個寫入之前。
+      if (isAccountDeletion && targetRegs.length > 0) {
+        const eventStartMs = parseEventStartDateInTaipei(ed.date)?.getTime?.() ?? NaN;
+        if (!Number.isFinite(eventStartMs) || eventStartMs <= Date.now()) {
+          throw new HttpsError("failed-precondition", "EVENT_ALREADY_STARTED", "EVENT_ALREADY_STARTED");
         }
       }
 
@@ -15162,7 +15065,193 @@ exports.cancelRegistration = onCall.named("cancelRegistration",
         }));
       }
       return txResult;
+  });
+}
+
+// 3a 刪除帳號 W5：取消單一活動中被刪帳號「本人＋其同行者」尚未開始的報名（設計書 5.6）。
+// 走共用核心（遞補照常）；不扣 EXP、不記臨時取消點、不通知本人；遞補者照常收通知與 EXP。
+// 回傳只有筆數，不含 uid；重跑時已取消者落在 alreadyCancelled，不重寫後置操作。
+async function cancelEventRegistrationsForAccountDeletion({ uid, eventId } = {}) {
+  if (typeof uid !== "string" || !uid.trim() || uid.length > 128 || uid.includes("/")) {
+    throw new HttpsError("invalid-argument", "uid is required");
+  }
+  if (typeof eventId !== "string" || !eventId.trim()) {
+    throw new HttpsError("invalid-argument", "eventId is required");
+  }
+
+  let result;
+  try {
+    result = await runCancelRegistrationCore({
+      eventId,
+      registrationIds: [],
+      cancelReason: ACCOUNT_DELETION_CANCEL_REASON,
+      callerUid: uid,
+      callerAccess: null,
+      dedupRef: null,
+      ownerUidForAccountDeletion: uid,
     });
+  } catch (error) {
+    if (error?.message === "REG_NOT_FOUND") {
+      return { cancelledCount: 0, alreadyCancelledCount: 0, promotedCount: 0, noRegistration: true };
+    }
+    throw error;
+  }
+
+  if (result.cancelled.length === 0) {
+    return {
+      cancelledCount: result.cancelled.length,
+      alreadyCancelledCount: (result.alreadyCancelled || []).length,
+      promotedCount: result.promoted.length,
+      noRegistration: false,
+    };
+  }
+
+  const postOps = [];
+
+  // P1: 只通知遞補者（取消者清單傳空，不通知被刪帳號本人）
+  postOps.push(registrationNotify.notifyRegistrationResult(
+    {
+      fn: "cancelRegistration",
+      result: { ...result, cancelled: [] },
+      callerUid: ACCOUNT_DELETION_ACTOR,
+      cancelReason: ACCOUNT_DELETION_CANCEL_REASON,
+      eventId,
+      requestId: null,
+    },
+    registrationNotifyDeps
+  ));
+
+  // P2: 遞補者補發 EXP
+  for (const candidate of result.promoted) {
+    if (!candidate.courseLinked) {
+      postOps.push(
+        adjustExpInternal({
+          targetUid: candidate.userId,
+          amount: 10,
+          reason: `候補遞補報名：${result.eventData.title}`,
+          ruleKey: "register_activity",
+          operatorUid: ACCOUNT_DELETION_ACTOR,
+          dedupKey: `regexp_${candidate.userId}_${eventId}`,
+        })
+      );
+    }
+  }
+
+  // P4: auditLog
+  postOps.push(
+    writeAuditEntryInternal({
+      action: "event_cancel_signup",
+      targetType: "event",
+      targetId: eventId,
+      targetLabel: result.eventData.title,
+      result: "success",
+      source: "cloud_function",
+      meta: {
+        eventId,
+        reason: ACCOUNT_DELETION_CANCEL_REASON,
+        cancelledCount: result.cancelled.length,
+        alreadyCancelledCount: result.alreadyCancelled?.length || 0,
+        promotedCount: result.promoted.length,
+      },
+      actorUid: ACCOUNT_DELETION_ACTOR,
+    })
+  );
+
+  // P5: 遞補者 operationLog
+  for (const promoted of result.promoted) {
+    const now = new Date();
+    const timeStr = `${String(now.getMonth() + 1).padStart(2, "0")}/${String(now.getDate()).padStart(2, "0")} ${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+    postOps.push(
+      db.collection("operationLogs").add({
+        type: "auto_promote",
+        typeName: "自動遞補",
+        content: `活動「${result.eventData.title}」候補 ${promoted.userName || "?"} 自動遞補為正取`,
+        operator: "系統",
+        actorUid: ACCOUNT_DELETION_ACTOR,
+        eventId: eventId,
+        time: timeStr,
+        createdAt: FieldValue.serverTimestamp(),
+      })
+    );
+  }
+
+  await settleBestEffortPostCommitOps("cancelEventRegistrationsForAccountDeletion", postOps);
+
+  return {
+    cancelledCount: result.cancelled.length,
+    alreadyCancelledCount: (result.alreadyCancelled || []).length,
+    promotedCount: result.promoted.length,
+    noRegistration: false,
+  };
+}
+
+// ═══════════════════════════════════════════════════════════════
+//  cancelRegistration — 取消/移除/候補調整 callable
+// ═══════════════════════════════════════════════════════════════
+exports.cancelRegistration = onCall.named("cancelRegistration",
+  // 2026-04-28：minInstances: 1 暖機（消除 cold start tax、月成本約 NT$650）
+  { region: "asia-east1", timeoutSeconds: 30, memory: "512MiB", minInstances: 1 },
+  registrationGuards.withRegistrationErrorBoundary({ fn: "cancelRegistration", HttpsError }, async (request) => {
+    const startedAt = Date.now();
+    const timing = { authMs: 0, txnMs: 0, postMs: 0, authStamped: false };
+    let outcome = "ok";
+    const stampAuth = () => {
+      if (timing.authStamped) return;
+      timing.authMs = Date.now() - startedAt;
+      timing.authStamped = true;
+    };
+    try {
+      return await (async () => {
+    // ── 身份驗證 ──
+    if (!request.auth) {
+      throw new HttpsError("unauthenticated", "Authentication required");
+    }
+    const callerUid = request.auth.uid;
+
+    const { eventId, registrationIds, reason, requestId } = request.data || {};
+
+    // ── 參數驗證 ──
+    if (typeof eventId !== "string" || !eventId.trim()) {
+      throw new HttpsError("invalid-argument", "eventId is required");
+    }
+    if (!Array.isArray(registrationIds) || registrationIds.length === 0 || registrationIds.length > 20) {
+      throw new HttpsError("invalid-argument", "registrationIds must be an array (1-20)");
+    }
+    const validReasons = ["user_cancel", "manager_remove", "capacity_change"];
+    const cancelReason = validReasons.includes(reason) ? reason : "user_cancel";
+
+    // 3b 乙 D1：審查帳號只能本人取消（reason 必須是 user_cancel）
+    const reviewerCaller = hasReviewerKey(request);
+    if (reviewerCaller) reviewerDemo.assertReviewerCancelPayload(request.data, reviewerDemoDeps);
+
+    // ── 冪等性保護（T-087：去重文件改在交易內讀寫；鍵含函式名與呼叫者 UID）──
+    // 取代原交易外 dedupRef.create()：交易失敗時去重文件仍在，同 requestId 重送會回假成功。
+    const dedupRef = registrationGuards.buildRegistrationDedupeRef(db, "cancel", callerUid, requestId);
+    if (!dedupRef) {
+      console.warn("[cancelRegistration] dedupe skipped", { function: "cancelRegistration", reason: "REQUEST_ID_MISSING_OR_INVALID" });
+    }
+
+    // ── 預先查詢呼叫者角色（在 Transaction 外，避免 Transaction 內非交易讀取）──
+    let callerAccess = null;
+    if (cancelReason !== "user_cancel") {
+      callerAccess = await getCallerAccessContext(request);
+    }
+
+    // ── Firestore Transaction ──
+    stampAuth();
+    const txnStart = Date.now();
+    let result;
+    // 交易耗時用 try/finally 量測（R-CODE-001：新增程式不用 .then() chain，Opus 審 P2）；callback 本體不動。
+    try {
+      result = await runCancelRegistrationCore({
+        eventId,
+        registrationIds,
+        cancelReason,
+        callerUid,
+        callerAccess,
+        dedupRef,
+        reviewerCaller,
+      });
     } finally {
       timing.txnMs = Date.now() - txnStart;
     }
@@ -17546,6 +17635,11 @@ function isCompanionPseudoUid(value) {
   return String(value || "").trim().startsWith("comp_");
 }
 
+// 刪除帳號去識別後的匿名值（anon_…）是預期格式，UID 健檢辨識後略過、不列異常（顧問 §3.1808 第 3 題）。
+function isAccountDeletionAnonUid(value) {
+  return String(value || "").trim().startsWith(ACCOUNT_DELETION_ANON_PREFIX);
+}
+
 function isActiveAuditStatus(status) {
   const safeStatus = String(status || "").trim().toLowerCase();
   return safeStatus !== "cancelled" && safeStatus !== "removed";
@@ -17676,7 +17770,7 @@ function scanUidFieldSection(section, docs, specs, options = {}) {
         }
         return;
       }
-      if (!isLineUid(safeValue)) {
+      if (!isLineUid(safeValue) && !isAccountDeletionAnonUid(safeValue)) {
         addUidHealthIssue(section, "error", "invalid_uid_field", `${field} 不是 LINE UID`, compactUidHealthSample(doc, data, {
           field,
           value: safeValue,
@@ -17806,7 +17900,7 @@ function buildRegistrationUidHealthSection(regDocs) {
           value: uid,
         }));
       }
-    } else if (!isLineUid(userId)) {
+    } else if (!isLineUid(userId) && !isAccountDeletionAnonUid(userId)) {
       addUidHealthIssue(section, "error", "invalid_registration_user_id", "registrations.userId 不是 LINE UID", compactUidHealthSample(doc, data, {
         field: "userId",
         value: userId,
@@ -17865,7 +17959,7 @@ function buildActivityRecordUidHealthSection(activityDocs) {
     const uid = normalizeAuditString(data.uid, 120);
     if (!uid) {
       addUidHealthIssue(section, "error", "missing_activity_uid", "activityRecords.uid 缺少值", compactUidHealthSample(doc, data, { field: "uid" }));
-    } else if (!isLineUid(uid)) {
+    } else if (!isLineUid(uid) && !isAccountDeletionAnonUid(uid)) {
       addUidHealthIssue(section, "error", "invalid_activity_uid", "activityRecords.uid 不是 LINE UID", compactUidHealthSample(doc, data, {
         field: "uid",
         value: uid,
@@ -17899,7 +17993,7 @@ function buildAttendanceUidHealthSection(attDocs) {
       addUidHealthIssue(section, "error", "missing_attendance_uid", "attendanceRecords.uid 缺少值", compactUidHealthSample(doc, data, { field: "uid" }));
       return;
     }
-    if (!isLineUid(uid)) {
+    if (!isLineUid(uid) && !isAccountDeletionAnonUid(uid)) {
       const severity = isCompanionPseudoUid(uid) ? "warning" : "error";
       const type = isCompanionPseudoUid(uid) ? "attendance_comp_uid" : "invalid_attendance_uid";
       if (isCompanionPseudoUid(uid)) compUidCount += 1;
@@ -18076,7 +18170,7 @@ function buildEventProjectionUidHealthSection(projectionDocs) {
         });
         if (!uid) {
           addUidHealthIssue(section, "warning", "projection_missing_uid", `${field}.uid 缺少值`, sample);
-        } else if (!isLineUid(uid)) {
+        } else if (!isLineUid(uid) && !isAccountDeletionAnonUid(uid)) {
           addUidHealthIssue(section, isCompanionPseudoUid(uid) ? "warning" : "error", "projection_invalid_uid", `${field}.uid 不是 LINE UID`, sample);
         }
       });
@@ -19922,6 +20016,22 @@ exports.cleanupPmAuditRetention = onSchedule(
 // 操作／錯誤／經驗值紀錄滿 180 天刪除（顧問 §3.1732 做法丙）：只統計／真刪寫死在 log-retention.js 的常數，這裡不傳 mode。
 const { LOG_RETENTION_OPTIONS, createCleanupLogRetentionHandler } = require("./log-retention");
 exports.cleanupLogRetention = onSchedule({ ...LOG_RETENTION_OPTIONS }, createCleanupLogRetentionHandler({ db, FieldPath, logger }));
+
+// 刪除帳號站長後台（3a W2 dryRun、W4b confirm、卡 A cancel：執行中游標未到 step3_ready 可取消並照快照還原，顧問 §3.1761）：核心在 account-deletion-admin.js，這裡只接線；總開關 accountDeletionConfig/runtime 讀不到即關。
+const { ACCOUNT_DELETION_ADMIN_OPTIONS, createAccountDeletionAdminHandler } = require("./account-deletion-admin");
+// 刪除帳號本人 Callable 與每 15 分鐘排程推進（3a W3）：核心在 account-deletion-self.js／account-deletion-tick.js，這裡只接線。
+const { ACCOUNT_DELETION_SELF_OPTIONS, createAccountDeletionSelfHandler } = require("./account-deletion-self");
+// 送出申請 LINE 通知（§3.1886 第一點）：Callable 帶 LINE secret，直接推播給本人；開關 submitLineNoticeEnabled 預設開。
+exports.accountDeletionSelf = onCall({ ...ACCOUNT_DELETION_SELF_OPTIONS, secrets: [LINE_CHANNEL_ACCESS_TOKEN] }, createAccountDeletionSelfHandler({ db, FieldValue, FieldPath, HttpsError, logger, now: () => Date.now(), randomBytes: crypto.randomBytes, randomInt: crypto.randomInt, getMessagingApi, getChannelAccessToken: () => LINE_CHANNEL_ACCESS_TOKEN.value() }));
+const { ACCOUNT_DELETION_TICK_OPTIONS, createAccountDeletionTickHandler } = require("./account-deletion-tick");
+// 接線第 ① 批（§3.1805）：注入 getFirestore，站長提醒信（白名單在 asia-main）才會啟動。
+// 組裝批（§3.1805、§3.1818、§3.1822）：步驟 ③ 以後的處理函式一次組裝（_residual_scan、_auth 各自單獨掛），完成終結器一定注入 LINE 完成通知（是否推播由開關決定，預設關），tick 帶 LINE secret。
+// 取消未來報名走共用取消核心 cancelEventRegistrationsForAccountDeletion（遞補照常）。處理函式第一次執行步驟 ③ 才載入（account-deletion-wiring.js）。
+const { createAccountDeletionPhaseHandlers, createAccountDeletionCompletionFinalizer } = require("./account-deletion-wiring");
+const accountDeletionPhaseHandlers = createAccountDeletionPhaseHandlers({ db, FieldValue, FieldPath, Timestamp, now: () => Date.now(), logger, getFirestore, getStorage: getStorageAdmin, authAdmin, cancelRegistrationsForEvent: cancelEventRegistrationsForAccountDeletion, writeAudit: writeAuditEntryInternal, formatTime: (ms) => formatOperationLogTime(new Date(ms)) });
+const accountDeletionCompletionFinalizer = createAccountDeletionCompletionFinalizer({ db, FieldValue, Timestamp, now: () => Date.now(), logger, getFirestore, getMessagingApi, getChannelAccessToken: () => LINE_CHANNEL_ACCESS_TOKEN.value() });
+exports.accountDeletionTick = onSchedule({ ...ACCOUNT_DELETION_TICK_OPTIONS, secrets: [LINE_CHANNEL_ACCESS_TOKEN] }, createAccountDeletionTickHandler({ db, FieldPath, FieldValue, authAdmin, logger, now: () => Date.now(), getFirestore, phaseHandlers: accountDeletionPhaseHandlers, completionFinalizer: accountDeletionCompletionFinalizer }));
+exports.accountDeletionAdmin = onCall({ ...ACCOUNT_DELETION_ADMIN_OPTIONS }, createAccountDeletionAdminHandler({ db, FieldPath, FieldValue, HttpsError, logger, getStorage: getStorageAdmin, getAuth: () => authAdmin, getCallerRole: getCallerRoleWithFallback, getUserRole: getUserRoleFromFirestore, getFirestore, writeAudit: writeAuditEntryInternal }));
 
 Object.assign(exports, createSportsApiProScoreboardExports({
   db,

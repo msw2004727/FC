@@ -402,8 +402,11 @@ function loadFunctionsIndex(options = {}) {
     error: (...args) => harness.logs.push(["error", ...args]),
     debug: () => {},
   };
+  const exposeInternals = Array.isArray(options.exposeInternals) && options.exposeInternals.length > 0
+    ? `\nmodule.exports.__internals = { ${options.exposeInternals.join(", ")} };`
+    : "";
   const wrapper = vm.runInThisContext(
-    `(function (exports, require, module, __filename, __dirname, console) {${source}\n})`,
+    `(function (exports, require, module, __filename, __dirname, console) {${source}${exposeInternals}\n})`,
     { filename: file }
   );
   const mod = { exports: {} };

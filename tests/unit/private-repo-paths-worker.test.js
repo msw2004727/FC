@@ -28,6 +28,7 @@ const PRIVATE_FILES = [
   '/firestore.rules',
   '/firestore.asia-main.rules',
   '/firestore.indexes.json',
+  '/firestore.asia-main.indexes.json',
   '/storage.rules',
   '/firebase.json',
   '/.firebaserc',

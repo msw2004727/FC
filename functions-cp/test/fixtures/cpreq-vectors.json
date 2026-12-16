@@ -1,0 +1,29 @@
+{
+  "_comment": "刪帳號自動排入文件 cpRemovalRequests 的案號雜湊共用向量（設計頁 auto-trigger-design.md 第 1、7 節；顧問 §3.1840）。caseHash = sha256(\"cpreq:v1:\" + caseId + \":\" + uid)，reqId = \"ad_\" + caseHash 前 32 碼。前三組與主庫 account-deletion-cp-auto-trigger.test.js 相同；functions-cp removal-request.ts 與主 codebase 都要驗這一份；改一邊同步另一邊。",
+  "vectors": [
+    {
+      "caseId": "DR-1215-ABCD",
+      "uid": "U0123456789abcdef0123456789abcdef",
+      "caseHash": "f4bc3a8c7115207929676935364c48ee98f1b28226b2882c9e9919c4500dc604",
+      "reqId": "ad_f4bc3a8c7115207929676935364c48ee"
+    },
+    {
+      "caseId": "DR-0101-2345",
+      "uid": "test-uid-001",
+      "caseHash": "d69d87360c546cae906a48aa3a64a7b44aee127a317e16a59abb604b3aff9667",
+      "reqId": "ad_d69d87360c546cae906a48aa3a64a7b4"
+    },
+    {
+      "caseId": "DR-1231-ZZZZ",
+      "uid": "Ufedcba9876543210fedcba9876543210",
+      "caseHash": "169f25f0c569ed23a6c3dd0e392eca1d21e7d3936ff5e09de64d5d3b0faf9fef",
+      "reqId": "ad_169f25f0c569ed23a6c3dd0e392eca1d"
+    },
+    {
+      "caseId": "DR-0101-TEST",
+      "uid": "uid-vector-1",
+      "caseHash": "66efea14509d64ddc4effddda8318fbe110a03d8509f8206725969f149762171",
+      "reqId": "ad_66efea14509d64ddc4effddda8318fbe"
+    }
+  ]
+}

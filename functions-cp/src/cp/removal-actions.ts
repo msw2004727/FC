@@ -12,7 +12,7 @@
  * - log、錯誤、回傳值不含 uid 原文；jobId、cid 可用。
  * - 任一場丟錯都收斂成 failed.{cid}，繼續下一場；全部結束才依 failed 是否為空判斷 done／error。
  */
-import { FieldPath } from 'firebase-admin/firestore';
+import { FieldPath, type DocumentReference, type DocumentSnapshot, type Transaction } from 'firebase-admin/firestore';
 import {
   CID_RE,
   FieldValue,
@@ -24,6 +24,7 @@ import {
   isClubRep,
   isHostOrCo,
   loadComp,
+  readCount,
   readDoc,
   readQuery,
   requireId,
@@ -41,6 +42,7 @@ import {
   type CompCounts,
   type CompResult
 } from './removal.js';
+import { GLOBAL_KEY, purgeGlobals } from './removal-globals.js';
 import {
   ANON_PLAYER,
   CALLABLE_BUDGET_MS,
@@ -60,8 +62,10 @@ import {
 } from './removal-plan.js';
 
 // ── 共用小工具 ───────────────────────────────────────────────────────
-const UID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+export const UID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const FAILED_MAX_ATTEMPTS = 3;
+/** 完成的工作保留 30 天後由 asia-main TTL（cpRemovalJobs.expireAt）刪除（W9，顧問 §3.1832 第 3 項）。 */
+const REMOVAL_JOB_KEEP_MS = 30 * 86400_000;
 const SUMMARY_BUDGET_MS = 40_000;
 
 function emptyCompCounts(): CompCounts {
@@ -196,9 +200,11 @@ export async function acquireLease(deps: CpDeps, jobId: string, nowMs: number): 
   return deps.db.runTransaction(async tx => {
     const ref = deps.db.doc(`cpRemovalJobs/${jobId}`);
     const snap = await readDoc(deps, tx, ref);
+    // 工作文件不存在：同樣回 null，呼叫端會當成 busy 重試；平台重試有事件年齡上限。目前沒有任何路徑會刪掉工作文件（§3.1862）。
     if (!snap.exists) return null;
     const lease = snap.get('leaseUntil');
     if (lease && typeof (lease as { toMillis?: unknown }).toMillis === 'function') {
+      // 租約被佔：回 null，呼叫端當成 busy 重試；平台重試有事件年齡上限（§3.1862）。
       if ((lease as { toMillis: () => number }).toMillis() > nowMs) return null;
     }
     tx.update(ref, {
@@ -368,6 +374,7 @@ async function finalizeJob(
         if (failedKeys.length === 0) {
           tx.update(ref, {
             status: 'done',
+            expireAt: Timestamp.fromMillis(deps.now().getTime() + REMOVAL_JOB_KEEP_MS),
             uid: FieldValue.delete(),
             pseudo: FieldValue.delete(),
             ccKey: FieldValue.delete(),
@@ -424,17 +431,19 @@ async function finalizeJob(
  */
 export async function runRemovalJob(
   deps: CpDeps, jobId: string, opts: { maxComps: number; budgetMs: number }
-): Promise<{ status: 'done' | 'partial' | 'waiting'; processed: number; waiting: Array<{ cid: string; reason: WaitReason }> }> {
+): Promise<{ status: 'done' | 'partial' | 'waiting'; processed: number; waiting: Array<{ cid: string; reason: WaitReason }>; busy?: true }> {
   const jobRef = deps.db.doc(`cpRemovalJobs/${jobId}`);
   const startMs = deps.now().getTime();
 
+  // busy：只在取不到租約（別人正在跑，或取租約失敗）時設，讓自動續跑分辨「沒跑」和「跑了沒完」（顧問 §3.1854 P1）。
+  // Callable 回傳前會拿掉這個欄位，對外形狀不變；cpDaily 只用 processed。
   let holder: string | null;
   try {
     holder = await acquireLease(deps, jobId, deps.now().getTime());
   } catch {
-    return { status: 'partial', processed: 0, waiting: [] };
+    return { status: 'partial', processed: 0, waiting: [], busy: true };
   }
-  if (!holder) return { status: 'partial', processed: 0, waiting: [] };
+  if (!holder) return { status: 'partial', processed: 0, waiting: [], busy: true };
 
   let processed = 0;
 
@@ -478,6 +487,15 @@ export async function runRemovalJob(
       if (!renewed) break;
 
       try {
+        if (cid === GLOBAL_KEY) {
+          // 刪除帳號的全站收尾（W9）：不是賽事，不寫 pseudo／ccKey；結果照單場套用（more → 尾端續跑）
+          const g = await purgeGlobals(deps, jobId, uid, { deadlineMs: startMs + opts.budgetMs });
+          await applyCompResult(deps, jobId, cid, {
+            cid, skipped: false, roles: [], phase: 'ended', counts: emptyCompCounts(), waiting: [], more: g.more
+          });
+          processed += 1;
+          continue;
+        }
         const ctx = await ensurePseudoAndCcKey(deps, jobId, cid);
         if (!ctx) throw pre('JOB_GONE');
         const res: CompResult = await processCompetition(deps, uid, cid, {
@@ -541,6 +559,8 @@ export async function requestMyDataRemoval(
       kind: 'self',
       uid,
       status: 'queued',
+      // 轉回 queued 要清掉到期時間，避免 TTL 刪掉進行中的工作（W9）
+      expireAt: FieldValue.delete(),
       requestedAt: FieldValue.serverTimestamp()
     };
     if (targets.cids.length > 0) {
@@ -548,6 +568,7 @@ export async function requestMyDataRemoval(
     }
     await jobRef.update(updates);
   } else {
+    // 整份覆寫（不 merge）：就算並行間有人寫了 expireAt 也會一併清掉（W9）
     await jobRef.set({
       kind: 'self',
       uid,
@@ -565,7 +586,13 @@ export async function requestMyDataRemoval(
     });
   }
 
-  return runRemovalJob(deps, jobId, { maxComps: CALLABLE_MAX_COMPS, budgetMs: CALLABLE_BUDGET_MS });
+  return withoutBusy(await runRemovalJob(deps, jobId, { maxComps: CALLABLE_MAX_COMPS, budgetMs: CALLABLE_BUDGET_MS }));
+}
+
+/** Callable 對外回傳不帶 busy（內部欄位，給自動續跑用），形狀與改前相同。 */
+function withoutBusy<T extends { busy?: true }>(r: T): Omit<T, 'busy'> {
+  const { busy: _busy, ...rest } = r;
+  return rest;
 }
 
 // ── 5. removeProxyPlayerData ────────────────────────────────────────
@@ -799,11 +826,32 @@ export async function buildDryRunSummary(
   // （Opus 審 P2-6）account_deleted 另刪 cpHostQuota/{uid}——不綁迴圈，全域一筆
   if (reasonCode === 'account_deleted') addColl('cpHostQuota/{uid}', 'delete', 1);
 
+  // 刪除帳號的全站收尾（W9）：只在 account_deleted 列；cpWithdrawJobs 是全掃，只列「掃描處理」不列筆數
+  if (reasonCode === 'account_deleted') {
+    try {
+      if ((await readDoc(deps, null, deps.db.doc(`cpConfig/launch/testers/${uid}`))).exists) {
+        addColl('cpConfig/launch/testers/{uid}', 'delete', 1);
+      }
+      if ((await readDoc(deps, null, deps.db.doc(`cpLineThrottle/u_${actorHash('line', uid)}`))).exists) {
+        addColl('cpLineThrottle/u_{hash}', 'delete', 1);
+      }
+      addColl('cpDeleteCleanup', 'update', await readCount(deps, null,
+        deps.db.collection('cpDeleteCleanup').where('uids', 'array-contains', uid).count()));
+    } catch { warnings.push('GLOBAL_COUNT_FAILED'); }
+    try {
+      addColl('competitions/*/reports', 'update', await readCount(deps, null,
+        deps.db.collectionGroup('reports').where('reporterUid', '==', uid).count()));
+    } catch (e) {
+      warnings.push(isFailedPreconditionError(e) ? 'INDEX_MISSING:reports' : 'QUERY_FAILED:reports');
+    }
+  }
+
   const collections: SummaryCollection[] = [];
   for (const [k, count] of collMap) {
     const sep = k.lastIndexOf('|');
     collections.push({ path: k.slice(0, sep), op: k.slice(sep + 1), count });
   }
+  if (reasonCode === 'account_deleted') collections.push({ path: 'cpWithdrawJobs', op: 'scan', count: 0 });
 
   let writesNow = 0;
   for (const c of competitions) {
@@ -823,6 +871,63 @@ export async function buildDryRunSummary(
     warnings,
     reasonCode
   };
+}
+
+/**
+ * 管理員排入（人工執行與刪帳號自動觸發共用，顧問 §3.1840）：交易內寫入，不在這裡讀。
+ * - 作廢手上的確認碼（dryRun 刪除）、kind admin、寫 uid／reasonCode／adminActor、status queued、清 expireAt、requestedAt 伺服器時間。
+ * - reasonCode 只升不降（第 2 題 (a)）：工作已是 account_deleted 且還沒 done 時，人工選 subject_request 仍維持 account_deleted
+ *   （範圍涵蓋本人申請；否則主庫會判成不是本件、一路等到逾時）。done 之後是新的請求，照選的原因寫。
+ * - account_deleted 在 pending 尾端加全站收尾鍵、作廢 globalCursor（W9，顧問 §3.1832）；self／subject_request 照舊只加賽事。
+ * - 工作文件不存在就整份建立（比照 requestMyDataRemoval；自動路徑可能沒有試算過）。
+ * 回傳實際寫入的 reasonCode。
+ */
+export function queueAccountDeletion(
+  tx: Transaction, jobRef: DocumentReference, snap: DocumentSnapshot,
+  p: { uid: string; reasonCode: 'account_deleted' | 'subject_request'; adminActor: string; cids: string[] }
+): 'account_deleted' | 'subject_request' {
+  const reasonCode = p.reasonCode === 'subject_request' && snap.exists
+    && snap.get('reasonCode') === 'account_deleted' && snap.get('status') !== 'done'
+    ? 'account_deleted' : p.reasonCode;
+  const toQueue = reasonCode === 'account_deleted' ? [...p.cids, GLOBAL_KEY] : p.cids;
+  if (!snap.exists) {
+    tx.set(jobRef, {
+      kind: 'admin',
+      uid: p.uid,
+      reasonCode,
+      adminActor: p.adminActor,
+      status: 'queued',
+      pending: [...new Set(toQueue)],
+      waiting: {},
+      pseudo: {},
+      ccKey: {},
+      failed: {},
+      leaseUntil: null,
+      attempts: 0,
+      lastError: null,
+      requestedAt: FieldValue.serverTimestamp(),
+      counts: emptyCompCounts()
+    });
+    return reasonCode;
+  }
+  const updates: Record<string, unknown> = {
+    dryRun: FieldValue.delete(),
+    kind: 'admin',
+    uid: p.uid,
+    reasonCode,
+    adminActor: p.adminActor,
+    status: 'queued',
+    // 轉回 queued 要清掉到期時間，避免 TTL 刪掉進行中的工作（W9）
+    expireAt: FieldValue.delete(),
+    requestedAt: FieldValue.serverTimestamp()
+  };
+  if (toQueue.length > 0) {
+    updates.pending = FieldValue.arrayUnion(...toQueue);
+  }
+  // 重新執行時全站收尾從頭掃（上次失敗留下的游標作廢）
+  if (reasonCode === 'account_deleted') updates.globalCursor = FieldValue.delete();
+  tx.update(jobRef, updates);
+  return reasonCode;
 }
 
 /**
@@ -864,22 +969,28 @@ export async function adminRemoveUserData(
     const digest = dryRunDigest(summary);
     const token = newConfirmToken();
 
-    const snap = await readDoc(deps, null, jobRef);
-    if (snap.exists) {
-      // 既有工作：只更新 dryRun 與 kind（不寫 uid）
-      await jobRef.update({
-        kind: 'admin',
-        dryRun: { token, issuedAtMs: nowMs, digest, reasonCode }
-      });
-    } else {
-      // 工作不存在：建立只含 dryRun 相關欄位與 status done、pending [] 的文件
-      await jobRef.set({
-        kind: 'admin',
-        dryRun: { token, issuedAtMs: nowMs, digest, reasonCode },
-        status: 'done',
-        pending: []
-      });
-    }
+    // 試算建檔／更新也寫到期時間（W9）：只有 status done 的工作才寫，進行中的不碰；交易內判斷，避免和轉回 queued 交錯
+    const expireAt = Timestamp.fromMillis(nowMs + REMOVAL_JOB_KEEP_MS);
+    await deps.db.runTransaction(async tx => {
+      const snap = await readDoc(deps, tx, jobRef);
+      if (snap.exists) {
+        // 既有工作：只更新 dryRun 與 kind（不寫 uid）
+        tx.update(jobRef, {
+          kind: 'admin',
+          dryRun: { token, issuedAtMs: nowMs, digest, reasonCode },
+          ...(snap.get('status') === 'done' ? { expireAt } : {})
+        });
+      } else {
+        // 工作不存在：建立只含 dryRun 相關欄位與 status done、pending [] 的文件
+        tx.set(jobRef, {
+          kind: 'admin',
+          dryRun: { token, issuedAtMs: nowMs, digest, reasonCode },
+          status: 'done',
+          pending: [],
+          expireAt
+        });
+      }
+    });
 
     return {
       dryRun: true,
@@ -910,7 +1021,7 @@ export async function adminRemoveUserData(
   const adminActor = actorHash('cpAdmin', caller.uid);
 
   // （Opus 審 P2-6）確認碼在交易內消耗；reasonCode／token／digest 都比對
-  await deps.db.runTransaction(async tx => {
+  const effectiveReason = await deps.db.runTransaction(async tx => {
     const snap = await readDoc(deps, tx, jobRef);
     if (!snap.exists) throw pre('DRY_RUN_REQUIRED');
     const saved = snap.get('dryRun') as
@@ -922,22 +1033,10 @@ export async function adminRemoveUserData(
     if (check === 'required') throw pre('DRY_RUN_REQUIRED');
     if (check === 'stale') throw pre('DRY_RUN_STALE');
 
-    const updates: Record<string, unknown> = {
-      dryRun: FieldValue.delete(),
-      kind: 'admin',
-      uid,
-      reasonCode,
-      adminActor,
-      status: 'queued',
-      requestedAt: FieldValue.serverTimestamp()
-    };
-    if (targets.cids.length > 0) {
-      updates.pending = FieldValue.arrayUnion(...targets.cids);
-    }
-    tx.update(jobRef, updates);
+    return queueAccountDeletion(tx, jobRef, snap, { uid, reasonCode, adminActor, cids: targets.cids });
   });
 
-  if (reasonCode === 'account_deleted') {
+  if (effectiveReason === 'account_deleted') {
     try {
       await deps.db.doc(`cpHostQuota/${uid}`).delete();
     } catch { /* 盡力而為；不影響賽事資料移除 */ }
@@ -946,5 +1045,5 @@ export async function adminRemoveUserData(
   // 摘要重算已用掉一部分 Callable 時間（上限 60 秒），處理預算要扣掉（至少給 5 秒，做不完的交排程續跑；Opus 複審 P3-a）
   const usedMs = deps.now().getTime() - nowMs;
   const budgetMs = Math.max(5_000, CALLABLE_BUDGET_MS - usedMs);
-  return runRemovalJob(deps, jobId, { maxComps: CALLABLE_MAX_COMPS, budgetMs });
+  return withoutBusy(await runRemovalJob(deps, jobId, { maxComps: CALLABLE_MAX_COMPS, budgetMs }));
 }

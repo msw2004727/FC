@@ -1,0 +1,252 @@
+{
+  "after_missing": {
+    "returned": "undefined",
+    "summaries": {},
+    "queue": {},
+    "calls": {
+      "queueReads": 0,
+      "collectionGroup": 0,
+      "txSets": [],
+      "txDeletes": [],
+      "batches": []
+    },
+    "warnCount": 0
+  },
+  "stale_event": {
+    "returned": "undefined",
+    "summaries": {},
+    "queue": {
+      "U1234567890abcdef": {
+        "generation": 1
+      }
+    },
+    "calls": {
+      "queueReads": 0,
+      "collectionGroup": 0,
+      "txSets": [],
+      "txDeletes": [],
+      "batches": []
+    },
+    "warnCount": 1
+  },
+  "no_generation": {
+    "returned": "undefined",
+    "summaries": {},
+    "queue": {},
+    "calls": {
+      "queueReads": 0,
+      "collectionGroup": 0,
+      "txSets": [],
+      "txDeletes": [],
+      "batches": []
+    },
+    "warnCount": 0
+  },
+  "current_generation": {
+    "returned": "undefined",
+    "summaries": {
+      "U1234567890abcdef": {
+        "uid": "U1234567890abcdef",
+        "sourceVersion": 3,
+        "expectedCount": 3,
+        "attendedCount": 2,
+        "completedCount": 0,
+        "attendRate": 67,
+        "participatedCount": 3,
+        "countedCount": 0,
+        "countedCompletedCount": 0,
+        "countedIncompleteCount": 0,
+        "countedNoShowCount": 0,
+        "countedSince": "2026-11-07",
+        "coEvents": "i1zE33rA8JwPzvf8E6",
+        "coEventsCapped": false,
+        "updatedAt": "now-ts"
+      }
+    },
+    "queue": {},
+    "calls": {
+      "queueReads": 2,
+      "collectionGroup": 3,
+      "txSets": [
+        {
+          "collection": "userAttendanceStats",
+          "id": "U1234567890abcdef",
+          "data": {
+            "uid": "U1234567890abcdef",
+            "sourceVersion": 3,
+            "expectedCount": 3,
+            "attendedCount": 2,
+            "completedCount": 0,
+            "attendRate": 67,
+            "participatedCount": 3,
+            "countedCount": 0,
+            "countedCompletedCount": 0,
+            "countedIncompleteCount": 0,
+            "countedNoShowCount": 0,
+            "countedSince": "2026-11-07",
+            "coEvents": "i1zE33rA8JwPzvf8E6",
+            "coEventsCapped": false,
+            "updatedAt": "now-ts"
+          }
+        }
+      ],
+      "txDeletes": [
+        {
+          "collection": "userAttendanceStatsQueue",
+          "id": "U1234567890abcdef"
+        }
+      ],
+      "batches": []
+    },
+    "warnCount": 0
+  },
+  "superseded_generation": {
+    "returned": "undefined",
+    "summaries": {},
+    "queue": {
+      "U1234567890abcdef": {
+        "generation": 3
+      }
+    },
+    "calls": {
+      "queueReads": 1,
+      "collectionGroup": 0,
+      "txSets": [],
+      "txDeletes": [],
+      "batches": []
+    },
+    "warnCount": 0
+  },
+  "already_processed": {
+    "returned": "undefined",
+    "summaries": {},
+    "queue": {},
+    "calls": {
+      "queueReads": 1,
+      "collectionGroup": 0,
+      "txSets": [],
+      "txDeletes": [],
+      "batches": []
+    },
+    "warnCount": 0
+  },
+  "tx_race_newer_generation": {
+    "returned": "undefined",
+    "summaries": {},
+    "queue": {
+      "U1234567890abcdef": {
+        "generation": 2
+      }
+    },
+    "calls": {
+      "queueReads": 2,
+      "collectionGroup": 3,
+      "txSets": [],
+      "txDeletes": [],
+      "batches": []
+    },
+    "warnCount": 0
+  },
+  "queue_doc_with_extra_fields": {
+    "returned": "undefined",
+    "summaries": {
+      "U1234567890abcdef": {
+        "uid": "U1234567890abcdef",
+        "sourceVersion": 3,
+        "expectedCount": 3,
+        "attendedCount": 2,
+        "completedCount": 0,
+        "attendRate": 67,
+        "participatedCount": 3,
+        "countedCount": 0,
+        "countedCompletedCount": 0,
+        "countedIncompleteCount": 0,
+        "countedNoShowCount": 0,
+        "countedSince": "2026-11-07",
+        "coEvents": "i1zE33rA8JwPzvf8E6",
+        "coEventsCapped": false,
+        "updatedAt": "now-ts"
+      }
+    },
+    "queue": {},
+    "calls": {
+      "queueReads": 2,
+      "collectionGroup": 3,
+      "txSets": [
+        {
+          "collection": "userAttendanceStats",
+          "id": "U1234567890abcdef",
+          "data": {
+            "uid": "U1234567890abcdef",
+            "sourceVersion": 3,
+            "expectedCount": 3,
+            "attendedCount": 2,
+            "completedCount": 0,
+            "attendRate": 67,
+            "participatedCount": 3,
+            "countedCount": 0,
+            "countedCompletedCount": 0,
+            "countedIncompleteCount": 0,
+            "countedNoShowCount": 0,
+            "countedSince": "2026-11-07",
+            "coEvents": "i1zE33rA8JwPzvf8E6",
+            "coEventsCapped": false,
+            "updatedAt": "now-ts"
+          }
+        }
+      ],
+      "txDeletes": [
+        {
+          "collection": "userAttendanceStatsQueue",
+          "id": "U1234567890abcdef"
+        }
+      ],
+      "batches": []
+    },
+    "warnCount": 0
+  },
+  "enqueue_shape": {
+    "returned": 2,
+    "summaries": {},
+    "queue": {},
+    "calls": {
+      "queueReads": 0,
+      "collectionGroup": 0,
+      "txSets": [],
+      "txDeletes": [],
+      "batches": [
+        [
+          {
+            "collection": "userAttendanceStatsQueue",
+            "id": "U1234567890abcdef",
+            "data": {
+              "generation": {
+                "inc": 1
+              },
+              "lastReason": "registration_write",
+              "requestedAt": "ts"
+            },
+            "options": {
+              "merge": true
+            }
+          },
+          {
+            "collection": "userAttendanceStatsQueue",
+            "id": "U2abcdef",
+            "data": {
+              "generation": {
+                "inc": 1
+              },
+              "lastReason": "registration_write",
+              "requestedAt": "ts"
+            },
+            "options": {
+              "merge": true
+            }
+          }
+        ]
+      ]
+    },
+    "warnCount": 0
+  }
+}

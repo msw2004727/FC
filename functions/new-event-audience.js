@@ -8,12 +8,16 @@ const core = require("./new-event-notify-core");
 /**
  * 喜好含 sportTag 的使用者；只取 favSports、newEventNotify、region 三個欄位。
  * limit 為正整數時多讀 1 筆判斷是否截斷（依文件 id 順序），回傳前 limit 筆；不給 limit 就不加上限（推播現況）。
- * @returns {Promise<{ users: Array<{ uid: string, region: any, notify: boolean }>, truncated: boolean }>}
+ * withDeletionFlag 為 true 時多取 accountDeletionExecuting，回傳 deleting（欄位不存在視為 false）；
+ * 只有站內信摘要用，推播查詢不變（§3.1850 修法 A）。
+ * @returns {Promise<{ users: Array<{ uid: string, region: any, notify: boolean, deleting?: boolean }>, truncated: boolean }>}
  */
-async function fetchFavSportUsers(db, sportTag, { limit } = {}) {
+async function fetchFavSportUsers(db, sportTag, { limit, withDeletionFlag = false } = {}) {
+  const fields = ["favSports", "newEventNotify", "region"];
+  if (withDeletionFlag) fields.push("accountDeletionExecuting");
   let query = db.collection("users")
     .where("favSports", "array-contains", sportTag)
-    .select("favSports", "newEventNotify", "region");
+    .select(...fields);
   const capped = Number.isInteger(limit) && limit > 0;
   if (capped) query = query.limit(limit + 1);
   const snap = await query.get();
@@ -22,7 +26,9 @@ async function fetchFavSportUsers(db, sportTag, { limit } = {}) {
   const kept = truncated ? docs.slice(0, limit) : docs;
   const users = kept.map((doc) => {
     const data = doc.data() || {};
-    return { uid: doc.id, region: data.region, notify: data.newEventNotify !== false };
+    const row = { uid: doc.id, region: data.region, notify: data.newEventNotify !== false };
+    if (withDeletionFlag) row.deleting = data.accountDeletionExecuting === true;
+    return row;
   });
   return { users, truncated };
 }

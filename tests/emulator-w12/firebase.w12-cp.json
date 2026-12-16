@@ -1,0 +1,20 @@
+{
+  "functions": [
+    { "source": "../../functions-cp", "codebase": "cp", "runtime": "nodejs22" }
+  ],
+  "storage": {
+    "rules": "storage.w12.rules"
+  },
+  "emulators": {
+    "firestore": { "host": "127.0.0.1", "port": 8297 },
+    "storage": { "host": "127.0.0.1", "port": 9297 },
+    "auth": { "host": "127.0.0.1", "port": 9497 },
+    "functions": { "host": "127.0.0.1", "port": 5297 },
+    "eventarc": { "host": "127.0.0.1", "port": 4697 },
+    "tasks": { "host": "127.0.0.1", "port": 4797 },
+    "hub": { "host": "127.0.0.1", "port": 4497 },
+    "logging": { "host": "127.0.0.1", "port": 4597 },
+    "ui": { "enabled": false },
+    "singleProjectMode": true
+  }
+}

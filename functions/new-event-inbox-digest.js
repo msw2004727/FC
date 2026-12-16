@@ -107,7 +107,7 @@ function createNewEventInboxDigestHandler({
       eventsRead: 0, eligibleEvents: 0, ineligible: {},
       creatorLimit: 0, sports: 0, usersRead: 0, registrationsReads: 0,
       candidates: 0, recipients: 0,
-      skippedReserved: 0, skippedBlocked: 0,
+      skippedReserved: 0, skippedBlocked: 0, skippedDeleting: 0,
       written: 0, deduped: 0, failed: 0,
       skippedByCap: 0, skippedByTime: 0,
       truncated: [], late: nowMs - baseMs > LATE_AFTER_MS,
@@ -127,6 +127,9 @@ function createNewEventInboxDigestHandler({
     }
 
     const itemsByUid = new Map();
+    // 刪除帳號執行中（accountDeletionExecuting === true）的人不寄，避免刪完信箱後又寫進一封（§3.1850 修法 A）。
+    // 只看 Executing、不看 Pending：冷靜期內照常收信。
+    const deletingUids = new Set();
     let readStage = "events_read";
     try {
       const evSnap = await db.collection("events")
@@ -174,9 +177,12 @@ function createNewEventInboxDigestHandler({
       readStage = "users_query";
       const usersBySport = new Map();
       for (const tag of sportList) {
-        const result = await audience.fetchFavSportUsers(db, tag, { limit: maxUsersPerSport });
+        const result = await audience.fetchFavSportUsers(db, tag, {
+          limit: maxUsersPerSport, withDeletionFlag: true,
+        });
         stats.usersRead += result.users.length;
         if (result.truncated) markTruncated("users_cap");
+        for (const u of result.users) if (u.deleting === true) deletingUids.add(u.uid);
         usersBySport.set(tag, result.users);
       }
 
@@ -211,6 +217,9 @@ function createNewEventInboxDigestHandler({
       if (isReservedUid(uid)) {
         itemsByUid.delete(uid);
         stats.skippedReserved += 1;
+      } else if (deletingUids.has(uid)) {
+        itemsByUid.delete(uid);
+        stats.skippedDeleting += 1;
       }
     }
     const uids = [...itemsByUid.keys()].sort();
