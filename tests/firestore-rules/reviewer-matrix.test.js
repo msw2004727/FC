@@ -192,6 +192,8 @@ const EXPECTED = [
   ["/permissions/{permId}", "read", "gated"],
   ["/permissions/{permId}", "write", "gated"],
   ["/adminMessages/{msgId}", "read", "open"],
+  // main 讀取收斂新增：只有 super_admin 或 admin.repair.data_sync 可讀，審查帳號兩者皆非；寫入恆 false
+  ["/adminReports/{docId}", "get", "open"],
   ["/adminMessages/{msgId}", "create", "gated"],
   ["/adminMessages/{msgId}", "update", "gated"],
   ["/adminMessages/{msgId}", "delete", "gated"],
@@ -528,7 +530,9 @@ describe('讀取 R1：只縮別人的資料', () => {
     ['庫存公告', 'inv_announcements/n1'],
   ])('設定類：審查帳號（未過期、過期）拒、一般會員可：%s', async (_l, p) => {
     // 只補 seedWorld 沒建的文件，不覆寫既有的角色能力等種子。
-    if (/^(notifTemplates|inv_)/.test(p)) await seed(p, { v: 1 });
+    // inv_settings get 已由 main 收斂為庫存管理員可讀：種子把一般會員與審查帳號都列為庫存管理員，審查帳號仍只被 reviewOk() 擋。
+    if (p === 'inv_settings/config') await seed(p, { v: 1, adminUids: ['owner', RV] });
+    else if (/^(notifTemplates|inv_)/.test(p)) await seed(p, { v: 1 });
     await assertFails(getDoc(doc(db(RV, live()), ...p.split('/'))));
     await assertFails(getDoc(doc(db(RV, expired()), ...p.split('/'))));
     await assertSucceeds(getDoc(doc(db('owner'), ...p.split('/'))));
