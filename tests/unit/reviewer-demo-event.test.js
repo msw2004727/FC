@@ -9,6 +9,7 @@
 const {
   REVIEWER_DEMO_EVENT_ID,
   REVIEWER_DEMO_EVENT_PATH,
+  REVIEWER_DEMO_HOST_UID,
   REVIEWER_DEMO_MAX_REGISTRATIONS,
   REVIEWER_DEMO_MIN_LEAD_MS,
   REVIEWER_DEMO_RESET_NEEDED,
@@ -71,6 +72,10 @@ describe('常數釘住', () => {
     expect(REVIEWER_DEMO_MIN_LEAD_MS).toBe(30 * 24 * 60 * 60 * 1000);
     expect(REVIEWER_DEMO_RESET_NEEDED).toBe('REVIEWER_DEMO_RESET_NEEDED');
     expect(REVIEWER_DEMO_ALERT_MARK).toBe('[reviewerDemo] alert');
+  });
+
+  test('正向案例的主辦就是示範主辦 uid（§3.1926 A3）', () => {
+    expect(REVIEWER_DEMO_HOST_UID).toBe(RESERVED_CREATOR_UID);
   });
 });
 
@@ -143,6 +148,12 @@ describe('evaluateReviewerDemoEvent', () => {
     ['reviewerDemo 為字串 true', { reviewerDemo: 'true' }, 'flag_missing'],
     ['privateEvent false', { privateEvent: false }, 'not_private'],
     ['主辦非保留區', { creatorUid: NON_RESERVED_UID }, 'creator_not_reserved'],
+    // §3.1926 A3：其他保留 uid（符合保留格式但不是示範主辦）也拒絕
+    ['主辦為審查帳號保留 uid 0091', { creatorUid: `U${'0'.repeat(28)}0091` }, 'creator_not_reserved'],
+    ['主辦為審查保留區另一 uid 0099', { creatorUid: `U${'0'.repeat(28)}0099` }, 'creator_not_reserved'],
+    ['主辦為 QA 保留 uid 0001', { creatorUid: `U${'0'.repeat(28)}0001` }, 'creator_not_reserved'],
+    ['主辦為示範主辦 uid 加尾端空白', { creatorUid: `${RESERVED_CREATOR_UID} ` }, 'creator_not_reserved'],
+    ['主辦缺欄位', { creatorUid: undefined }, 'creator_not_reserved'],
     ['delegateUids 有值', { delegateUids: ['x'] }, 'has_delegates'],
     ['delegates 有值', { delegates: [{}] }, 'has_delegates'],
   ])('%s → %s', (_label, overrides, reason) => {

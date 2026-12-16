@@ -11,7 +11,7 @@
  * 判斷以**文件路徑**為準（活動讀取有「where id ==」退路，別的文件 `id` 欄位寫成同字串也過不了路徑比對）。
  */
 
-const { QA_UID_RE, REVIEWER_DEMO_HOST_UID } = require("./qa-test-mode-core");
+const { REVIEWER_DEMO_HOST_UID } = require("./qa-test-mode-core");
 const { REVIEWER_DENIED_MESSAGE } = require("./reviewer-call-guard");
 
 const REVIEWER_DEMO_EVENT_ID = "rv-demo-event-0001";
@@ -54,7 +54,8 @@ function evaluateReviewerDemoEvent(input) {
   if (data.privateEvent !== true) {
     return { ok: false, code: REVIEWER_DENIED_MESSAGE, reason: "not_private" };
   }
-  if (typeof data.creatorUid !== "string" || !QA_UID_RE.test(data.creatorUid)) {
+  // §3.1926 A3：主辦須嚴格等於示範主辦 uid（取代原「符合保留 uid 格式即可」）
+  if (data.creatorUid !== REVIEWER_DEMO_HOST_UID) {
     return { ok: false, code: REVIEWER_DENIED_MESSAGE, reason: "creator_not_reserved" };
   }
   if (!isEmptyDelegatesField(data.delegateUids) || !isEmptyDelegatesField(data.delegates)) {
