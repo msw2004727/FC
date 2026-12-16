@@ -38,7 +38,7 @@ const PM_CLIENT_MSG_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 const { createRecordProfileViewCallable } = require("./profile-view-count");
 const { createIssueQaTestTokenCallable } = require("./qa-test-mode");
 const { createIssueReviewerTokenCallable } = require("./reviewer-login");
-// 3b 乙 D1：示範活動常數（§3.2002 起審查帳號比照一般會員報名，示範活動對所有人都不開放報名）
+// 3b 乙 D1：示範活動常數（§3.2002 起審查帳號比照一般會員報名，§3.2003 起示範活動只開放審查帳號報名）
 const reviewerDemo = require("./reviewer-demo-event");
 const { createAutoPromoteTeamRoleCallable } = require("./team-role-promotion");
 const { createRoleGraphLoader } = require("./role-hierarchy");
@@ -13358,8 +13358,8 @@ exports.registerForEvent = onCall.named("registerForEvent",
       const regLockIds = sanitizedParticipants.map((p) => registrationLockId(p));
       const regLockRefs = regLockIds.map((lockId) => eventDoc.ref.collection("registrationLocks").doc(lockId));
       const ed = eventDoc.data();
-      if (eventRef.path === reviewerDemo.REVIEWER_DEMO_EVENT_PATH) {
-        // 示範活動報名一律拒絕（只對這一個文件路徑生效；沿用 R-EVT-013 文案）
+      if (eventRef.path === reviewerDemo.REVIEWER_DEMO_EVENT_PATH && request.auth?.token?.reviewer !== true) {
+        // 示範活動只開放審查帳號（token.reviewer === true）報名，其他人一律拒絕（只對這一個文件路徑生效；沿用 R-EVT-013 文案）
         throw new HttpsError(
           "failed-precondition",
           registrationGuards.REGISTRATION_GUARD_MESSAGES.EVENT_UNAVAILABLE,

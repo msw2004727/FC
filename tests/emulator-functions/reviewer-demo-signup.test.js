@@ -2,7 +2,7 @@
 
 // 審查帳號報名／取消：Functions＋Firestore＋Auth 模擬器整合測試（3b3c 修正批第 1 項；§3.2001／§3.2002 改寫）。
 // §3.2002 Q1 起：未過期審查帳號在立即開關（reviewerLogin/config.enabled === true）開著時報名真實活動比照一般會員；
-// 開關關閉 → REVIEWER_DENIED；示範活動對所有人都不開放報名；刪除帳號仍只回示範值（護欄 a）。
+// 開關關閉 → REVIEWER_DENIED；示範活動只開放審查帳號報名／取消（一般使用者照舊 EVENT_UNAVAILABLE，見單元測試）；刪除帳號仍只回示範值（護欄 a）。
 // 執行方式（隔離：demo- 專案、自訂埠、空的 CLOUDSDK_CONFIG、不存在的 GOOGLE_APPLICATION_CREDENTIALS）：
 //   node scripts/emu-isolated.js --only functions,firestore,auth --project demo-reviewer-signup \
 //     --tag reviewer-signup --port-base 18590 --secret \
@@ -127,10 +127,21 @@ describe("審查帳號：開關開著比照一般會員（模擬器）", () => {
     expect(await liveRegistrations(REAL_EVENT_ID)).toHaveLength(0);
   });
 
-  test("示範活動：回 EVENT_UNAVAILABLE，不寫入", async () => {
+  test("示範活動：審查帳號報名成功，再取消成功", async () => {
     const reg = await call("registerForEvent", token, registerPayload(REVIEWER_DEMO_EVENT_ID, "demo"));
-    expect(reg).toMatchObject({ ok: false, status: "FAILED_PRECONDITION", details: "EVENT_UNAVAILABLE" });
-    expect(await liveRegistrations(REVIEWER_DEMO_EVENT_ID)).toEqual([]);
+    expect(reg).toMatchObject({ ok: true });
+
+    const live = await liveRegistrations(REVIEWER_DEMO_EVENT_ID);
+    expect(live).toHaveLength(1);
+
+    const cancel = await call("cancelRegistration", token, {
+      eventId: REVIEWER_DEMO_EVENT_ID,
+      registrationIds: [live[0].id],
+      reason: "user_cancel",
+      requestId: "rv_demo_cancel_" + Date.now(),
+    });
+    expect(cancel).toMatchObject({ ok: true });
+    expect(await liveRegistrations(REVIEWER_DEMO_EVENT_ID)).toHaveLength(0);
   });
 
   test("刪除帳號本人：只回示範值（護欄 a）", async () => {

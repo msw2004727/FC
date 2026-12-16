@@ -4,7 +4,7 @@
  *
  * §3.2001／§3.2002 Q1 起：未過期審查帳號在立即開關（reviewerLogin/config.enabled === true）開著時，
  * 報名真實活動比照一般會員（候補、遞補、站內信、EXP、臨時取消記點都照一般流程）；
- * 開關關閉或過期 → REVIEWER_DENIED、零寫入；示範活動對所有人都不開放報名（EVENT_UNAVAILABLE）。
+ * 開關關閉或過期 → REVIEWER_DENIED、零寫入；示範活動只開放審查帳號報名／取消，一般使用者照舊 EVENT_UNAVAILABLE。
  * 取代原「審查帳號只能報示範活動、遞補 fail-closed、後置只留稽核」的 3b 乙 D1／D2 案例。
  */
 
@@ -343,18 +343,28 @@ describe('審查帳號報名真實活動：比照一般會員（§3.2002 Q1）',
   });
 });
 
-describe('示範活動：所有人都不開放報名', () => {
+describe('示範活動：只開放審查帳號', () => {
   function demoEvent() {
     return { ...event({ max: 20 }), id: DEMO_ID, reviewerDemo: true, privateEvent: true };
   }
 
-  test.each([
-    ['審查帳號', () => reviewerCall('registerForEvent', registerData(REVIEWER_UID, { eventId: DEMO_ID }))],
-    ['一般使用者', () => normalRegister(U_SELF, registerData(U_SELF, { eventId: DEMO_ID }))],
-  ])('%s → EVENT_UNAVAILABLE、零寫入', async (_label, call) => {
+  test('審查帳號報名示範活動成功，再取消成功', async () => {
+    setup({ [DEMO_PATH]: demoEvent() });
+    const reg = await reviewerCall('registerForEvent', registerData(REVIEWER_UID, { eventId: DEMO_ID }));
+    expect(reg.success).toBe(true);
+    const regs = regsOf(DEMO_ID);
+    expect(regs).toHaveLength(1);
+    const regId = regs[0]._docId;
+    expect(fake.get(`${DEMO_PATH}/registrations/${regId}`).status).toBe('confirmed');
+    const cancel = await reviewerCall('cancelRegistration', cancelData(regId, 'user_cancel', DEMO_ID));
+    expect(cancel.success).toBe(true);
+    expect(fake.get(`${DEMO_PATH}/registrations/${regId}`).status).toBe('cancelled');
+  });
+
+  test('一般使用者報名示範活動 → EVENT_UNAVAILABLE、零寫入', async () => {
     setup({ [DEMO_PATH]: demoEvent() });
     const before = fake.get(DEMO_PATH);
-    await expectHttpsError(call(), { code: 'failed-precondition', details: 'EVENT_UNAVAILABLE' });
+    await expectHttpsError(normalRegister(U_SELF, registerData(U_SELF, { eventId: DEMO_ID })), { code: 'failed-precondition', details: 'EVENT_UNAVAILABLE' });
     expect(fake.state.writes).toEqual([]);
     expect(fake.get(DEMO_PATH)).toEqual(before);
   });
