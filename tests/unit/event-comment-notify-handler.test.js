@@ -473,3 +473,26 @@ describe("onEventCommentCreated handler：整條流程", () => {
     expect(() => createOnEventCommentCreatedHandler({ db: {} })).toThrow(TypeError);
   });
 });
+
+describe("onEventCommentCreated handler：審查帳號留言（§3.2002）", () => {
+  const REVIEWER = "U" + "0".repeat(28) + "0091";
+
+  test("站內信照寫給同樣的收件人、LINE 不入列、不扣 LINE 每日額度", async () => {
+    const t = setup();
+    await t.handler(comment({ id: "cm1", authorUid: REVIEWER }));
+
+    expect(t.inboxPaths()).toEqual(RECIPIENTS.map((uid) => `users/${uid}/inbox/ecn_${EVENT_DOC_ID}_cm1`).sort());
+    expect(t.enqueueLineFromServer).not.toHaveBeenCalled();
+    const daily = t.store.get("eventCommentNotify/_daily_20261109") || {};
+    expect(daily.global || 0).toBe(0);
+    expect(daily.byRecipient || {}).toEqual({});
+    expect(t.lastLog()).toMatchObject({ outcome: "sent", lineReviewerActor: true, line: { queued: 0, skipped: {}, failed: {} } });
+  });
+
+  test("對照：保留範圍外的 UID 照常發 LINE", async () => {
+    const t = setup();
+    await t.handler(comment({ id: "cm1", authorUid: "U" + "0".repeat(28) + "0100" }));
+    expect(t.enqueueLineFromServer).toHaveBeenCalledTimes(4);
+    expect(t.lastLog().lineReviewerActor).toBeUndefined();
+  });
+});

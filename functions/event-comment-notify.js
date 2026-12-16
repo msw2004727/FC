@@ -10,6 +10,7 @@
 
 const { stripControlChars, taipeiDayKey, formatTaipeiDateTime } = require("./notification-fields");
 const { buildInboxMessageDoc } = require("./inbox-message-doc");
+const { REVIEWER_RESERVED_UID_RE } = require("./qa-test-mode-core");
 
 const COMMENT_NOTIFY_COLLECTION = "eventCommentNotify";
 const COMMENT_NOTIFY_CONFIG_DOC_ID = "_config";
@@ -772,6 +773,10 @@ function createOnEventCommentCreatedHandler(deps) {
         }));
       }
 
+      // 審查帳號留言：站內信照發，LINE 一律不發（候選清空，不扣 LINE 每日額度）。
+      const reviewerAuthor = typeof comment.authorUid === "string" && REVIEWER_RESERVED_UID_RE.test(comment.authorUid);
+      if (reviewerAuthor) log.lineReviewerActor = true;
+
       const dailyRef = collection().doc(keys.dailyDocId);
       let caps;
       try {
@@ -780,7 +785,7 @@ function createOnEventCommentCreatedHandler(deps) {
           const result = decideCommentLineCaps({
             daily: dailySnap.exists ? dailySnap.data() : null,
             authorUid: comment.authorUid,
-            lineCandidates: eligibility.lineCandidates,
+            lineCandidates: reviewerAuthor ? [] : eligibility.lineCandidates,
             caps: config.caps,
           });
           // 整份 set（uid 是 map 鍵，不用 update 的點號路徑）；shouldWrite=false 時完全不寫。

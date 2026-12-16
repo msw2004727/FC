@@ -14,6 +14,7 @@ const {
 } = require("./notification-guard-limits");
 const { selectEnqueuePool, resolveSendPool } = require("./notification-pool");
 const { createRelationLogger } = require("./notification-relation-log");
+const { REVIEWER_RESERVED_UID_RE } = require("./qa-test-mode-core");
 
 const LOG = "[notificationGuards]";
 const hashId = (value) => crypto.createHash("sha256").update(String(value)).digest("hex").slice(0, 32);
@@ -214,8 +215,12 @@ function createNotificationGuards({
    * processLinePushQueue 發送前檢查：回傳 { skip, reason }。
    * 入列端已先把關，這裡計數或去重的基礎設施失敗時一律放行並結構化記錄，不因故障漏發通知。
    * 全域池依 queue 文件的 pool 欄位（resolveSendPool）：沒有 pool 時 system 用 staff 池，其餘一般層；不看 requestedByRole。
+   * 審查帳號觸發（requestedByUid 在審查保留 UID 範圍）的推播一律跳過，不扣去重與全域池；站內信由各入口照發。
    */
   async function checkBeforePush({ queueId, uid, dedupeKey, requestedByUid, pool: queuePool, source }) {
+    if (typeof requestedByUid === "string" && REVIEWER_RESERVED_UID_RE.test(requestedByUid)) {
+      return { skip: true, reason: "reviewer_actor" };
+    }
     const key = typeof dedupeKey === "string" ? dedupeKey : "";
     const pool = resolveSendPool({ pool: queuePool, requestedByUid, limits: LIMITS });
     const ctx = { kind: "send", callerUid: requestedByUid, source, staff: pool === "staff", failOpen: true };
