@@ -403,7 +403,8 @@ describe("檔案格式與純模組", () => {
   test("W7-5 補列（§3.1792 漏列 14 處＋私訊每日額度 perPeer）：位置與處理方式釘住", () => {
     const table = loadLocationTable();
     // W9（§3.1836 C）：本卡改了多列處理方式，版號升 v6；自動觸發（§3.1840）改 cp.removal-job 備註，升 v7
-    expect(table.version).toBe("3a-loc-v7-20261215");
+    // §3.1930：新增 main.admin-reports（action none），升 v8
+    expect(table.version).toBe("3a-loc-v8-20261216");
     const get = (id) => table.entries.find((item) => item.id === id);
     const expected = [
       ["main.comments.recent-likers", "remove_reference", { kind: "derived", from: "main.likes" }],
@@ -446,5 +447,20 @@ describe("檔案格式與純模組", () => {
     for (const bad of ["regexp_{uid}", "{uid}", "x{uid}_", "Regexp_{uid}_", "regexp_{uid}___", "a/b_{uid}_"]) {
       expect(reasonFor(bad)).toBe("query_invalid");
     }
+  });
+});
+
+describe("§3.1930：adminReports 列", () => {
+  test("main.admin-reports 為 action none、對應 adminReports/{docId}，且是唯一引用該 match 的列", () => {
+    const table = loadLocationTable();
+    const row = table.entries.find((item) => item.id === "main.admin-reports");
+    expect(row).toBeDefined();
+    expect(row.db).toBe("main");
+    expect(row.action).toBe("none");
+    expect(row.basis).toBe("design_section5");
+    expect(row.query).toEqual({ kind: "none" });
+    expect(row.rules).toEqual([{ file: "main", match: "adminReports/{docId}" }]);
+    const users = table.entries.filter((item) => item.rules.some((r) => r.file === "main" && r.match === "adminReports/{docId}"));
+    expect(users.map((item) => item.id)).toEqual(["main.admin-reports"]);
   });
 });

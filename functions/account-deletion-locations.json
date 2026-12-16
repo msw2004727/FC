@@ -1,5 +1,5 @@
 {
-  "version": "3a-loc-v7-20261215",
+  "version": "3a-loc-v8-20261216",
   "schemaVersion": 1,
   "notes": [
     "刪除帳號資料位置表單一出處（3a 接線 W1）。每一列對應 buildDeletionPlan 的一個位置；rules 為對應的 Rules match（相對路徑，去掉根），Rules 外的伺服器集合為空陣列。",
@@ -4355,6 +4355,24 @@
         "kind": "none"
       },
       "note": "未見 uid（各設定文件未逐份核）"
+    },
+    {
+      "id": "main.admin-reports",
+      "db": "main",
+      "path": "adminReports/{docId}（uidHealth、realtimeConfigAudit）",
+      "action": "none",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "adminReports/{docId}"
+        }
+      ],
+      "query": {
+        "kind": "none"
+      },
+      "note": "§3.1924、§3.1930：uidHealth 存檔樣本上限 0，不存使用者 uid、只留計數；realtimeConfigAudit 不含一般使用者資料。兩份都留執行檢查或存檔的管理員 uid（checkedByUid、updatedBy 等），屬管理操作紀錄，下次執行覆寫"
     },
     {
       "id": "main.game-configs",

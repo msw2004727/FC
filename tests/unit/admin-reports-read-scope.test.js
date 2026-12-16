@@ -136,10 +136,31 @@ function countSamples(report) {
 }
 
 describe("讀取權限收斂：capUidHealthReportSamples", () => {
-  test("整份報告樣本總數上限 20，依序保留且 count 不變", () => {
+  test("§3.1930：存檔上限常數為 0", () => {
+    expect(extractConstLine(SOURCE, "UID_HEALTH_STORED_SAMPLE_LIMIT")).toBe("const UID_HEALTH_STORED_SAMPLE_LIMIT = 0;");
+  });
+
+  test("預設上限 0：每一項 samples 都是空陣列，count 與其他欄位不變，原物件不改", () => {
+    const { capUidHealthReportSamples } = loadSandbox(createFakeDb().db);
+    const report = makeReport([[8, 8], [3, 0]]);
+    const capped = capUidHealthReportSamples(report);
+    expect(countSamples(capped)).toBe(0);
+    capped.sections.forEach((section, si) => {
+      section.issues.forEach((issue, ii) => {
+        expect(issue.samples).toEqual([]);
+        expect(issue.count).toBe(report.sections[si].issues[ii].count);
+        expect(issue.type).toBe(report.sections[si].issues[ii].type);
+      });
+    });
+    expect(capped.errors).toBe(report.errors);
+    expect(capped.scannedDocs).toBe(report.scannedDocs);
+    expect(countSamples(report)).toBe(19);
+  });
+
+  test("明確給上限 20 時，整份依序保留且 count 不變", () => {
     const { capUidHealthReportSamples } = loadSandbox(createFakeDb().db);
     const report = makeReport([[8, 8], [8, 8]]);
-    const capped = capUidHealthReportSamples(report);
+    const capped = capUidHealthReportSamples(report, 20);
     expect(countSamples(capped)).toBe(20);
     expect(capped.sections[0].issues[0].samples).toHaveLength(8);
     expect(capped.sections[0].issues[1].samples).toHaveLength(8);
@@ -177,9 +198,18 @@ describe("讀取權限收斂：appendUidHealthCheckLog", () => {
     expect(saved.checkedByUid).toBe("U_CALLER_MASKED");
 
     const reportWrite = writes.find((w) => w.path === "adminReports/uidHealth");
-    expect(reportWrite.opts).toBeNull(); // 整份覆寫，不留舊樣本
-    expect(countSamples(reportWrite.data.report)).toBe(20);
+    expect(reportWrite.opts).toBeNull(); // 整份 set 覆寫（不是 merge），舊樣本不會殘留
+    expect(Object.keys(reportWrite.data).sort()).toEqual(["report", "updatedAt"]);
+    // §3.1930：存檔不留樣本，只留計數
+    expect(countSamples(reportWrite.data.report)).toBe(0);
+    reportWrite.data.report.sections[0].issues.forEach((issue, ii) => {
+      expect(issue.samples).toEqual([]);
+      expect(issue.count).toBe(report.sections[0].issues[ii].count);
+    });
+    expect(reportWrite.data.report.errors).toBe(3);
     expect(reportWrite.data.report.checkedByUid).toBe("U_CALLER_MASKED");
+    // 當次回應仍帶完整樣本
+    saved.sections[0].issues.forEach((issue) => expect(issue.samples).toHaveLength(8));
 
     const cfgWrite = writes.find((w) => w.path === "siteConfig/realtimeConfig");
     expect(cfgWrite.opts).toEqual({ merge: true });

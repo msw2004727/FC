@@ -17425,7 +17425,8 @@ const NO_SHOW_FEATURE_ENABLED = true;
 const UID_HEALTH_CHECK_LOG_LIMIT = 30;
 const UID_HEALTH_SAMPLE_LIMIT = 8;
 // 存進 adminReports/uidHealth 的報告整份最多保留的樣本筆數（當次回應不受此限）
-const UID_HEALTH_STORED_SAMPLE_LIMIT = 20;
+// §3.1930：存檔不留樣本 uid，只留計數；當次回應仍帶樣本（取代原上限 20）
+const UID_HEALTH_STORED_SAMPLE_LIMIT = 0;
 const UID_HEALTH_ISSUE_LIMIT = 40;
 const COMPANION_ATTENDANCE_REPAIR_SAMPLE_LIMIT = 12;
 const LINE_UID_RE = /^U[a-f0-9]{32}$/i;
