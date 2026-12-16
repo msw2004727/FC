@@ -4,6 +4,8 @@
  * - 寫入：除兩條白名單（自己的站內信標已讀、errorLogs 建立）外，審查帳號全拒；活動主文件與使用者主文件靠角色擋（另測）。
  * - 讀取 R1：別人的資料拒、本人文件可讀、設定類可讀；過期後本人文件也拒。
  * - 旗標型別、保留名硬擋四處、一般使用者（token 沒有 reviewer key）照舊。
+ * - §3.2001／§3.2002 起：上面這些「審查帳號拒」的案例都在 reviewerLogin/config 不存在時跑（fail-closed）；
+ *   檔尾另測開關 enabled:false／非布林時維持拒、enabled:true 時未過期審查帳號比照一般會員。
  * 只用本機模擬器（demo- 專案），不連正式。
  */
 const fs = require('fs');
@@ -632,5 +634,105 @@ describe('保留名硬擋四處（super_admin 也不行）', () => {
   test('users：super_admin 不能改審查保留 uid 的文件、改一般使用者照舊', async () => {
     await assertFails(updateDoc(doc(su(), 'users', RV), { role: 'admin' }));
     await assertSucceeds(updateDoc(doc(su(), 'users', 'other'), { role: 'coach' }));
+  });
+});
+
+// ── §3.2001／§3.2002：審查帳號比照一般會員，靠 reviewerLogin/config.enabled 立即開關 ──
+const CONFIG = 'reviewerLogin/config';
+const OTHER_READS = [
+  ['別人的使用者文件', 'users/other'],
+  ['活動報名', 'events/ev_pub/registrations/r_other'],
+  ['活動出席', 'events/ev_pub/attendanceRecords/a_other'],
+  ['活動留言', 'events/ev_pub/comments/c_other'],
+  ['舊出席紀錄', 'attendanceRecords/a_other'],
+  ['舊報名', 'registrations/r_other'],
+  ['別人的出席統計', 'userAttendanceStats/other'],
+];
+const rvComment = () => ({
+  eventId: 'ev_pub', authorUid: RV, authorName: 'Demo Reviewer', authorPhoto: '', body: 'hi',
+  visibility: 'public', replyLocked: false, deleted: false, createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+});
+
+describe('開關未開：config 為 enabled:false 或不是布林 true 時審查帳號維持拒', () => {
+  test.each([['enabled:false', { enabled: false }], ['enabled 為字串', { enabled: 'true' }], ['沒有 enabled 欄位', { sessionCapHours: 12 }]])('%s', async (_l, cfg) => {
+    await seedWorld();
+    await seed(CONFIG, cfg);
+    const rv = db(RV, live());
+    for (const [, p] of OTHER_READS) await assertFails(getDoc(doc(rv, ...p.split('/'))));
+    await assertFails(updateDoc(doc(rv, 'users', RV), { displayName: 'Edited' }));
+    await assertFails(setDoc(doc(rv, 'events', 'ev_pub', 'comments', 'c_rv'), rvComment()));
+    await assertFails(setDoc(doc(rv, 'users', RV, 'gamePublic', 'g1'), { v: 1 }));
+    // 白名單照舊（本人站內信已讀、errorLogs 固定形狀）
+    await assertSucceeds(updateDoc(doc(rv, 'users', RV, 'inbox', 'm1'), { read: true, readAt: serverTimestamp() }));
+    await assertSucceeds(setDoc(doc(rv, 'errorLogs', 'off1'), errorLog()));
+  });
+});
+
+describe('開關開著（enabled:true）：未過期審查帳號比照一般會員', () => {
+  beforeEach(async () => {
+    await seedWorld();
+    await seed(CONFIG, { enabled: true });
+  });
+  test.each(OTHER_READS)('讀%s：未過期可、過期拒、一般會員可', async (_l, p) => {
+    await assertSucceeds(getDoc(doc(db(RV, live()), ...p.split('/'))));
+    await assertFails(getDoc(doc(db(RV, expired()), ...p.split('/'))));
+    await assertSucceeds(getDoc(doc(db('owner'), ...p.split('/'))));
+  });
+  test('查詢別人的使用者文件（uid／lineUserId 條件）：可', async () => {
+    const { query, where } = require('firebase/firestore');
+    await assertSucceeds(getDocs(query(collection(db(RV, live()), 'users'), where('uid', '==', 'other'))));
+    await assertSucceeds(getDocs(query(collection(db(RV, live()), 'users'), where('lineUserId', '==', 'other'))));
+  });
+  test('留言：未過期可建立、過期拒', async () => {
+    await assertSucceeds(setDoc(doc(db(RV, live()), 'events', 'ev_pub', 'comments', 'c_rv'), rvComment()));
+    await assertFails(setDoc(doc(db(RV, expired()), 'events', 'ev_pub', 'comments', 'c_rv2'), rvComment()));
+  });
+  test('改自己的顯示名稱：可；role／uid／lineUserId 仍改不了', async () => {
+    const rv = db(RV, live());
+    await assertSucceeds(updateDoc(doc(rv, 'users', RV), { displayName: 'Edited' }));
+    await assertFails(updateDoc(doc(rv, 'users', RV), { role: 'user' }));
+    await assertFails(updateDoc(doc(rv, 'users', RV), { role: 'admin' }));
+    await assertFails(updateDoc(doc(rv, 'users', RV), { uid: 'other' }));
+    await assertFails(updateDoc(doc(rv, 'users', RV), { lineUserId: 'Uxxxx' }));
+    await assertFails(deleteDoc(doc(rv, 'users', RV)));
+  });
+  test('LINE 通知綁定（lineNotify）：審查帳號不能改、一般會員照舊可改', async () => {
+    const lineNotify = { bound: true, boundAt: '2026/12/17', settings: { activity: true, system: true, tournament: false } };
+    await assertFails(updateDoc(doc(db(RV, live()), 'users', RV), { lineNotify }));
+    await assertFails(updateDoc(doc(db(RV, live()), 'users', RV), { lineNotify: null }));
+    await assertFails(updateDoc(doc(db(RV, live()), 'users', RV), { displayName: 'Edited2', lineNotify }));
+    await assertSucceeds(updateDoc(doc(db('owner'), 'users', 'owner'), { lineNotify }));
+  });
+  test('不能自建權限文件（rolePermissions／customRoles／userPermissionGrants）', async () => {
+    const rv = db(RV, live());
+    await assertFails(setDoc(doc(rv, 'rolePermissions', 'reviewer'), { permissions: ['event.edit_all'] }));
+    await assertFails(setDoc(doc(rv, 'customRoles', 'reviewer'), { permissions: [] }));
+    await assertFails(setDoc(doc(rv, 'userPermissionGrants', RV), { uid: RV, permissions: ['event.edit_all'] }));
+  });
+  test('本人子文件寫入（gamePublic）：未過期可、過期拒', async () => {
+    await assertSucceeds(setDoc(doc(db(RV, live()), 'users', RV, 'gamePublic', 'g1'), { v: 1 }));
+    await assertFails(setDoc(doc(db(RV, expired()), 'users', RV, 'gamePublic', 'g2'), { v: 1 }));
+  });
+  test('errorLogs 欄位白名單（R3）開關開著仍只收固定形狀', async () => {
+    const rv = db(RV, live());
+    await assertSucceeds(setDoc(doc(rv, 'errorLogs', 'on1'), errorLog()));
+    await assertFails(setDoc(doc(rv, 'errorLogs', 'on2'), { msg: 'x' }));
+    await assertFails(setDoc(doc(rv, 'errorLogs', 'on3'), errorLog({ extra: 'x' })));
+    await assertFails(setDoc(doc(rv, 'errorLogs', 'on4'), errorLog({ uid: 'other' })));
+    await assertFails(setDoc(doc(rv, 'errorLogs', 'on5'), errorLog({ errorMessage: 'x'.repeat(1501) })));
+    await assertFails(setDoc(doc(rv, 'errorLogs', 'on6'), errorLog({ noise: true })));
+    await assertSucceeds(setDoc(doc(db('owner'), 'errorLogs', 'on7'), { msg: 'x' }));
+  });
+  test('旗標不是布林 true 的帳號不因開關放行', async () => {
+    await assertFails(getDoc(doc(db('owner', { reviewer: 'true', reviewerExpiresAt: Date.now() + 3600e3 }), 'users', 'other')));
+    await assertFails(getDoc(doc(db(RV, { ...live(), reviewerExpiresAt: String(Date.now() + 3600e3) }), 'users', 'other')));
+  });
+  test('開關關閉後下一個請求立即拒（同一 token）', async () => {
+    const rv = db(RV, live());
+    await assertSucceeds(getDoc(doc(rv, 'users', 'other')));
+    await seed(CONFIG, { enabled: false });
+    await assertFails(getDoc(doc(rv, 'users', 'other')));
+    await unseed(CONFIG);
+    await assertFails(getDoc(doc(rv, 'users', 'other')));
   });
 });

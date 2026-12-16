@@ -1,6 +1,7 @@
 /**
- * 3b 審查專用登入：storage.rules 三條寫入對審查帳號必拒（站長 12-14；顧問 §3.1740）。
- * token 帶 reviewer 附加標記（false 以外的值）就拒；沒有 reviewer key 的一般使用者照舊；公開讀取不變。
+ * 3b 審查專用登入：storage.rules 三條寫入的審查帳號判斷（站長 12-14；顧問 §3.1740）。
+ * §3.2001／§3.2002 起：未過期審查帳號比照一般會員可以上傳；過期、或 reviewer 不是布林 true 時拒；
+ * Storage 不讀主庫開關（只看到期時間）。沒有 reviewer key 的一般使用者照舊；公開讀取不變。
  * 只用本機模擬器（demo- 專案）。
  */
 const fs = require("fs");
@@ -27,6 +28,7 @@ beforeAll(async () => {
 afterAll(async () => { if (env) await env.cleanup(); });
 
 const live = () => ({ reviewer: true, reviewerExpiresAt: Date.now() + 3600e3, role: "reviewer" });
+const expired = () => ({ reviewer: true, reviewerExpiresAt: Date.now() - 60e3, role: "reviewer" });
 const st = (uid, claims) => env.authenticatedContext(uid, claims).storage();
 const pdfName = () => ("A".repeat(14) + String(100000 + (++seq))).slice(-20) + ".pdf";
 
@@ -43,8 +45,14 @@ describe.each(UPLOADS)("%s", (_label, name, bytes, contentType) => {
   test("reviewer 為 false 時當一般使用者", async () => {
     await assertSucceeds(uploadBytes(ref(st("u_false", { reviewer: false }), name("u_false")), bytes, { contentType }));
   });
-  test("未過期的審查帳號不能上傳", async () => {
-    await assertFails(uploadBytes(ref(st("u_rv", live()), name("u_rv")), bytes, { contentType }));
+  test("未過期的審查帳號可以上傳（比照一般會員）", async () => {
+    await assertSucceeds(uploadBytes(ref(st("u_rv", live()), name("u_rv")), bytes, { contentType }));
+  });
+  test("過期的審查帳號不能上傳", async () => {
+    await assertFails(uploadBytes(ref(st("u_rv_exp", expired()), name("u_rv_exp")), bytes, { contentType }));
+  });
+  test("reviewerExpiresAt 不是數字時不能上傳", async () => {
+    await assertFails(uploadBytes(ref(st("u_rv_str", { ...live(), reviewerExpiresAt: String(Date.now() + 3600e3) }), name("u_rv_str")), bytes, { contentType }));
   });
   test("reviewer 為字串 \"true\" 也當審查帳號", async () => {
     await assertFails(uploadBytes(ref(st("u_rv2", { reviewer: "true" }), name("u_rv2")), bytes, { contentType }));

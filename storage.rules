@@ -3,8 +3,14 @@ service firebase.storage {
   match /b/{bucket}/o {
     // 3b 審查專用登入（站長 12-14；顧問 §3.1740）：審查帳號的登入憑證帶 reviewer 附加標記。
     // 未登入、或 token 沒有 reviewer key（一般使用者）時恆為真；reviewer 為 false 以外的任何值（含字串、數字、null）都當審查帳號。
+    // 審查帳號比照一般會員（§3.2001／§3.2002）：未過期（reviewer 為布林 true、reviewerExpiresAt 晚於現在）也為真。
+    // Storage 不跨服務讀主庫開關，只看到期時間；停用靠撤銷登入（ID token 最多 1 小時）與 12 小時到期。
     function reviewOk() {
-      return request.auth == null || request.auth.token.get('reviewer', false) == false;
+      return request.auth == null
+        || request.auth.token.get('reviewer', false) == false
+        || (request.auth.token.get('reviewer', false) == true
+          && request.auth.token.get('reviewerExpiresAt', 0) is number
+          && request.auth.token.get('reviewerExpiresAt', 0) > request.time.toMillis());
     }
     function isImageUpload() {
       return request.resource.size < 2 * 1024 * 1024

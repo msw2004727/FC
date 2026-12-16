@@ -1,6 +1,7 @@
 /**
- * 3b 審查專用登入：asia-main 加油兩條（cheer／cheerers）對審查帳號必拒（站長 12-14；顧問 §3.1740）。
- * token 帶 reviewer 附加標記（false 以外的值）就拒；沒有 reviewer key 的一般使用者照舊；公開讀取不變。
+ * 3b 審查專用登入：asia-main 加油兩條（cheer／cheerers）的審查帳號判斷（站長 12-14；顧問 §3.1740）。
+ * §3.2001／§3.2002 起：未過期審查帳號比照一般會員可以加油；過期、或 reviewer 不是布林 true 時拒；
+ * 賽事庫不讀主庫開關（只看到期時間）。沒有 reviewer key 的一般使用者照舊；公開讀取不變。
  * 全部代號；只用本機模擬器。
  */
 import { afterAll, beforeAll, beforeEach, describe, it } from 'vitest';
@@ -69,20 +70,20 @@ afterAll(async () => {
 
 const live = () => ({ reviewer: true, reviewerExpiresAt: Date.now() + 3600e3, role: 'reviewer' });
 
-describe('加油：審查帳號必拒、一般使用者照舊', () => {
+describe('加油：未過期審查帳號比照一般會員、其餘照舊', () => {
   it('沒有 reviewer key 的一般使用者可以加油', async () => {
     await assertSucceeds(vote(tokenDb('u_plain', {}), 'u_plain'));
   });
   it('reviewer 為 false 時當一般使用者', async () => {
     await assertSucceeds(vote(tokenDb('u_false', { reviewer: false }), 'u_false'));
   });
-  it('未過期的審查帳號不能加油', async () => {
-    await assertFails(vote(tokenDb('u_rv', live()), 'u_rv'));
+  it('未過期的審查帳號可以加油（比照一般會員）', async () => {
+    await assertSucceeds(vote(tokenDb('u_rv', live()), 'u_rv'));
   });
   it('已過期的審查帳號不能加油', async () => {
     await assertFails(vote(tokenDb('u_rv2', { ...live(), reviewerExpiresAt: Date.now() - 60e3 }), 'u_rv2'));
   });
-  it('reviewer 為字串 "true" 或數字 1 也當審查帳號', async () => {
+  it('reviewer 為字串 "true" 或數字 1 也當審查帳號（不是布林 true，拒）', async () => {
     await assertFails(vote(tokenDb('u_rv3', { reviewer: 'true' }), 'u_rv3'));
     await assertFails(vote(tokenDb('u_rv4', { reviewer: 1 }), 'u_rv4'));
   });
