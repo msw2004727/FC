@@ -27,6 +27,8 @@ const FUNCTIONS_DIR = path.join(__dirname, '..', '..', 'functions');
 // ── 期望表：預設全拒（第一階段沒有任何讀取類白名單，顧問必修 1）──
 // 新增 Callable 時必須加進這裡（或其他表），否則本測試紅。
 const EXPECTED_DENY = [
+  // 3a 刪除帳號兩支落地後用預設全拒的 onCall（§3.1740 第 8 點，見下方 PENDING_ALLOWLIST.requestAccountDeletion）
+  'accountDeletionAdmin', 'accountDeletionSelf',
   'adjustEventCapacity', 'adjustExp', 'adjustTeamReservation', 'adminManageUser',
   'applyFriendlyTournament', 'approveCourseEnrollment', 'autoPromoteTeamRole', 'backfillAuditActorNames',
   'backfillRoleClaims', 'calcNoShowCountsManual', 'cancelCourseEnrollment',
@@ -39,7 +41,8 @@ const EXPECTED_DENY = [
   'incrementEventViewCount', 'joinFriendlyTournamentRoster', 'leaveFriendlyTournamentRoster',
   'listEduCourseEnrollmentSummaries', 'listEduCourseEnrollments', 'listEduCoursePublicRoster', 'listPmAuditThreads', 'listReports',
   'listUserDirectory', 'manageCourseLinkedRegistrationStatus', 'markPrivateConversationRead',
-  'migrateEduCourseAutoEnrollments', 'migrateToSubcollections', 'migrateUidFields', 'pmGroupAction',
+  // migrateToSubcollections 已由 3a 5e5a241c3 下架，自期望表移除
+  'migrateEduCourseAutoEnrollments', 'migrateUidFields', 'pmGroupAction',
   'reactPrivateMessage', 'recallPrivateMessage', 'recordProfileView', 'recordUserLoginIp',
   'recountTeamMembers', 'refreshMyActivityRecords', 'refreshSportsApiProScoreboard', 'registerForEduCoursePlan',
   'registerWebPushSubscription', 'removeFriendlyTournamentEntry', 'removeTeamMember',
