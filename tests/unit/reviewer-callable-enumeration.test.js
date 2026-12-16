@@ -27,8 +27,8 @@ const FUNCTIONS_DIR = path.join(__dirname, '..', '..', 'functions');
 // ── 期望表：預設全拒（第一階段沒有任何讀取類白名單，顧問必修 1）──
 // 新增 Callable 時必須加進這裡（或其他表），否則本測試紅。
 const EXPECTED_DENY = [
-  // 3a 刪除帳號兩支落地後用預設全拒的 onCall（§3.1740 第 8 點，見下方 PENDING_ALLOWLIST.requestAccountDeletion）
-  'accountDeletionAdmin', 'accountDeletionSelf',
+  // 3a 刪除帳號後台用預設全拒的 onCall；本人那支 accountDeletionSelf 改 named 回示範值（§3.1740 第 8 點、§3.1924，見 EXPECTED_NAMED）
+  'accountDeletionAdmin',
   'adjustEventCapacity', 'adjustExp', 'adjustTeamReservation', 'adminManageUser',
   'applyFriendlyTournament', 'approveCourseEnrollment', 'autoPromoteTeamRole', 'backfillAuditActorNames',
   'backfillRoleClaims', 'calcNoShowCountsManual', 'cancelCourseEnrollment',
@@ -61,17 +61,20 @@ const EXPECTED_DENY = [
 const EXPECTED_AUTH_INDEPENDENT = [
   'createCustomToken', 'issueQaTestToken', 'issueReviewerToken', 'lineLoginHandoff',
 ];
-// ── named 包裝：報名兩支，白名單條件為 demo_target（3b 乙 D1）──
-const EXPECTED_NAMED = { registerForEvent: 'demo_target', cancelRegistration: 'demo_target' };
+// ── named 包裝：報名兩支，白名單條件為 demo_target（3b 乙 D1）；刪除帳號本人那支為 demo_response_only（§3.1924）──
+const EXPECTED_NAMED = {
+  registerForEvent: 'demo_target',
+  cancelRegistration: 'demo_target',
+  accountDeletionSelf: 'demo_response_only',
+};
 // 尚未落地的匯出：B1 的 issueReviewerToken 已接線，清單為空（之後新增尚未落地的登入類 Callable 才放這裡）
 const PENDING_EXPORTS = [];
 
-// ── 白名單明列例外（卡 ③A 附件第三節）：純函式白名單裡除 EXPECTED_NAMED 兩支外，其餘都還沒用 onCall.named 接線 ──
+// ── 白名單明列例外（卡 ③A 附件第三節）：純函式白名單裡除 EXPECTED_NAMED 三支外，其餘都還沒用 onCall.named 接線 ──
 // 白名單多一個動作名而這裡沒更新即紅；接線時把該項移出、改在期望表標 named。
 const PENDING_ALLOWLIST = {
   markInboxRead: '站內信標已讀走前端直寫 Firestore，由 Rules 白名單管，不經 Callable',
   writeErrorLog: '錯誤紀錄走前端直寫 Firestore（errorLogs），由 Rules 管，不經 Callable',
-  requestAccountDeletion: '3a 的 Callable 尚未落地；落地時用預設全拒的 onCall，前端給示範回應（§3.1740 第 8 點）',
   'socialAction.block': '3c C1 已落地於 socialAction；整支用預設全拒的 onCall，前端給示範回應',
   'socialAction.unblock': '同上',
   submitReport: '3c C3 已落地；用預設全拒的 onCall，前端給示範回應',
@@ -140,7 +143,7 @@ describe('全 Callable 列舉：每一支都經守門包裝', () => {
     expect(unknown.map(([k]) => k)).toEqual([]);
   });
 
-  test('Callable 集合恰好等於期望表（預設全拒＋登入類四支＋named 兩支，扣掉尚未落地的）', () => {
+  test('Callable 集合恰好等於期望表（預設全拒＋登入類四支＋named 三支，扣掉尚未落地的）', () => {
     const namedKeys = Object.keys(EXPECTED_NAMED);
     const expected = [...EXPECTED_DENY, ...EXPECTED_AUTH_INDEPENDENT, ...namedKeys]
       .filter((name) => !PENDING_EXPORTS.includes(name) || callables[name])
@@ -157,7 +160,7 @@ describe('全 Callable 列舉：每一支都經守門包裝', () => {
     expect(modeOf(name)).toEqual({ mode: MODES.DENY, name: null });
   });
 
-  test('named 包裝恰好是報名、取消兩支，且白名單條件為 demo_target', () => {
+  test('named 包裝恰好是報名、取消、刪除帳號本人三支，且白名單條件與期望表一致', () => {
     const named = Object.keys(callables).filter((n) => modeOf(n) && modeOf(n).mode === MODES.NAMED);
     expect(named.sort()).toEqual(Object.keys(EXPECTED_NAMED).sort());
     for (const name of named) {
@@ -361,6 +364,72 @@ describe('報名兩支 named：審查帳號只放行示範活動 id', () => {
       }
       expect({ name, code: error && error.code }).toEqual({ name, code: 'invalid-argument' });
     }
+  });
+});
+
+describe('刪除帳號本人 named：審查帳號一律回示範值、handler 不執行（§3.1740 第 8 點、§3.1924）', () => {
+  // 計數用假 DB：任何屬性存取（collection、doc、runTransaction、batch…）都記一次
+  function countingDb() {
+    const fake = createFakeFirestore({});
+    const touched = [];
+    const db = new Proxy(fake.db, {
+      get(target, key) {
+        touched.push(String(key));
+        const value = target[key];
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    return { touched, current: { db } };
+  }
+
+  test.each(['submit', 'status', 'withdraw', 'listMyComments', 'noSuchAction', undefined])(
+    '有效審查帳號＋action=%s → { reviewerDemo: true }，零 Firestore 存取',
+    async (action) => {
+      const counting = countingDb();
+      harness.current = counting.current;
+      const logsBefore = harness.logs.length;
+      const data = action === undefined ? {} : { action };
+      const result = await callables.accountDeletionSelf.handler(reviewerRequest({}, { data }));
+      expect(result).toEqual({ reviewerDemo: true });
+      expect(counting.touched).toEqual([]);
+      // handler 未執行：沒有留下任何 [accountDeletionSelf] 記錄
+      const selfLogs = harness.logs.slice(logsBefore)
+        .filter((entry) => entry.some((part) => typeof part === 'string' && part.includes('[accountDeletionSelf]')));
+      expect(selfLogs).toEqual([]);
+    },
+  );
+
+  test('已過期審查帳號 → REVIEWER_DENIED、零 Firestore 存取', async () => {
+    const counting = countingDb();
+    harness.current = counting.current;
+    const request = reviewerRequest({ reviewerExpiresAt: NOW - 1 }, { data: { action: 'submit' } });
+    await expect(callables.accountDeletionSelf.handler(request))
+      .rejects.toMatchObject({ code: 'permission-denied', message: REVIEWER_DENIED_MESSAGE });
+    expect(counting.touched).toEqual([]);
+  });
+
+  test('一般使用者照常進 handler（status 會讀 Firestore，不回示範值）', async () => {
+    for (const token of [{}, { reviewer: false }]) {
+      const counting = countingDb();
+      harness.current = counting.current;
+      let result = null;
+      try {
+        result = await callables.accountDeletionSelf.handler({ auth: { uid: 'U-normal', token }, data: { action: 'status' } });
+      } catch (_) {
+        // 只看 handler 有沒有執行
+      }
+      expect(result).not.toEqual({ reviewerDemo: true });
+      expect(counting.touched.length).toBeGreaterThan(0);
+    }
+  });
+
+  test('accountDeletionAdmin 維持預設全拒（審查帳號 permission-denied、零 Firestore 存取）', async () => {
+    const counting = countingDb();
+    harness.current = counting.current;
+    await expect(callables.accountDeletionAdmin.handler(reviewerRequest({}, { data: { action: 'list' } })))
+      .rejects.toMatchObject({ code: 'permission-denied', message: REVIEWER_DENIED_MESSAGE });
+    expect(counting.touched).toEqual([]);
+    expect(modeOf('accountDeletionAdmin')).toEqual({ mode: MODES.DENY, name: null });
   });
 });
 

@@ -33,10 +33,10 @@ describe("常數形狀", () => {
     expect(REVIEWER_FLAG_CLAIM).toBe("reviewer");
     expect(REVIEWER_EXPIRES_CLAIM).toBe("reviewerExpiresAt");
     expect(Object.keys(REVIEWER_ALLOWLIST).sort()).toEqual([
+      "accountDeletionSelf",
       "cancelRegistration",
       "markInboxRead",
       "registerForEvent",
-      "requestAccountDeletion",
       "socialAction.block",
       "socialAction.unblock",
       "submitReport",
@@ -104,7 +104,7 @@ describe("旗標 key 存在但不是布林 → 拒絕（簽發寫錯不得變成
     ["空字串", ""],
   ])("旗標為 %s", (_label, flag) => {
     const claims = { reviewer: flag, [REVIEWER_EXPIRES_CLAIM]: LATER };
-    for (const operation of ["registerForEvent", "deleteEvent", "requestAccountDeletion", "socialAction.block"]) {
+    for (const operation of ["registerForEvent", "deleteEvent", "accountDeletionSelf", "socialAction.block"]) {
       expect(evaluateReviewerGuard({ claims, nowMs: NOW, operation, targetIsDemo: true, targetIsSelf: true }))
         .toEqual(deny(REASONS.DENY_FLAG_INVALID));
     }
@@ -112,7 +112,7 @@ describe("旗標 key 存在但不是布林 → 拒絕（簽發寫錯不得變成
 
   test("示範回應用獨立的 decision 值，永遠不是 allow", () => {
     expect(DECISIONS.DEMO).toBe("demo");
-    for (const operation of ["requestAccountDeletion", "socialAction.block", "socialAction.unblock", "submitReport"]) {
+    for (const operation of ["accountDeletionSelf", "socialAction.block", "socialAction.unblock", "submitReport"]) {
       const out = guard({ operation, targetIsDemo: true, targetIsSelf: true });
       expect(out.decision).toBe(DECISIONS.DEMO);
       expect(out.decision).not.toBe(DECISIONS.ALLOW);
@@ -164,6 +164,8 @@ describe("審查帳號：動作名嚴格比對、預設拒絕", () => {
     ["非字串", 123, REASONS.DENY_OPERATION_INVALID],
     ["String 物件", new String("registerForEvent"), REASONS.DENY_OPERATION_INVALID], // eslint-disable-line no-new-wrappers
     ["未知名稱", "noSuchFunction", REASONS.DENY_NOT_ALLOWLISTED],
+    ["刪除帳號舊暫定名（§3.1924 已改實際匯出名）", "requestAccountDeletion", REASONS.DENY_NOT_ALLOWLISTED],
+    ["刪除帳號後台", "accountDeletionAdmin", REASONS.DENY_NOT_ALLOWLISTED],
     ["全小寫", "registerforevent", REASONS.DENY_NOT_ALLOWLISTED],
     ["首字大寫", "RegisterForEvent", REASONS.DENY_NOT_ALLOWLISTED],
     ["前置空白", " registerForEvent", REASONS.DENY_NOT_ALLOWLISTED],
@@ -230,7 +232,7 @@ describe("審查帳號：白名單內的附帶條件", () => {
     ["別人的站內信標已讀", "markInboxRead", { targetIsSelf: false }, deny(REASONS.DENY_TARGET_NOT_SELF)],
     ["站內信缺本人標記", "markInboxRead", {}, deny(REASONS.DENY_TARGET_NOT_SELF)],
     ["站內信只給示範標記不算", "markInboxRead", { targetIsDemo: true }, deny(REASONS.DENY_TARGET_NOT_SELF)],
-    ["刪除帳號申請 → 只給示範回應", "requestAccountDeletion", {}, demo(REASONS.DEMO_RESPONSE_ONLY)],
+    ["刪除帳號申請 → 只給示範回應", "accountDeletionSelf", {}, demo(REASONS.DEMO_RESPONSE_ONLY)],
   ])("%s", (_label, operation, extra, expected) => {
     expect(guard({ operation, ...extra })).toEqual(expected);
   });
@@ -241,7 +243,7 @@ describe("審查帳號：白名單內的附帶條件", () => {
       ["registerForEvent", { targetIsDemo: true }],
       ["markInboxRead", { targetIsSelf: true }],
       ["writeErrorLog", { errorLogCountLastHour: 0, errorLogCountToday: 0 }],
-      ["requestAccountDeletion", {}],
+      ["accountDeletionSelf", {}],
       ["socialAction.block", {}],
       ["submitReport", {}],
     ]) {

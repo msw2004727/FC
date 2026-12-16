@@ -26,7 +26,8 @@
  *   A2（顧問 §3.1711 定）旗標 key 不存在或嚴格 false → 不適用；嚴格 true → 審查帳號；key 存在且為其他任何值 → 拒絕
  *      （deny_flag_invalid）。Rules 端同步寫成「!= false」而不是「!= true」。
  *   A3 到期判斷：nowMs >= reviewerExpiresAt 即過期（等於現在也算過期）；到期值與 nowMs 須為有限數字，否則拒絕。
- *   A4 白名單內尚無對應 Callable 的三個動作名是暫定名：markInboxRead、writeErrorLog、requestAccountDeletion。
+ *   A4 白名單內尚無對應 Callable 的兩個動作名是暫定名：markInboxRead、writeErrorLog。
+ *      （§3.1924：原暫定名 requestAccountDeletion 改為實際匯出名 accountDeletionSelf，已以 onCall.named 接線。）
  *      站內信標已讀與錯誤紀錄（errorLogs）維持前端直寫 Firestore、由 Rules 管，**現況不經本函式**；這兩個動作名
  *      只留作規格參考。錯誤紀錄上限不設在 Rules，改靠 errorLogs 本身的欄位限制，數值留到接線卡再定（§3.1711）。
  *   A5 刪除帳號申請回 decision=demo（不是 allow）：呼叫端只能回示範訊息，**不得寫入任何資料**（11.4；§3.1711）。
@@ -88,7 +89,7 @@ const REVIEWER_ALLOWLIST = Object.freeze({
   cancelRegistration: REQUIRE.DEMO_TARGET,
   markInboxRead: REQUIRE.SELF_TARGET,
   writeErrorLog: REQUIRE.ERROR_LOG_QUOTA,
-  requestAccountDeletion: REQUIRE.DEMO_RESPONSE_ONLY,
+  accountDeletionSelf: REQUIRE.DEMO_RESPONSE_ONLY,
   // 3c 封鎖／解除封鎖／送出檢舉：只回示範訊息、伺服器不寫任何資料（3c 細部設計第六節）
   "socialAction.block": REQUIRE.DEMO_RESPONSE_ONLY,
   "socialAction.unblock": REQUIRE.DEMO_RESPONSE_ONLY,

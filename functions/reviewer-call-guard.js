@@ -7,7 +7,8 @@
  *   1. 預設 onCall(opts, handler)：審查帳號一律拒絕（permission-denied），handler 不執行、零讀寫；
  *      一般使用者（token 沒有 reviewer 這個 key，或為嚴格 false）照常執行，只多一次純函式判斷。
  *   2. onCall.named(name, opts, handler, namedOptions)：以匯出名評估白名單；allow 才執行、demo 回 { reviewerDemo: true }、其餘拒絕。
- *      目前 registerForEvent、cancelRegistration 以 onCall.named 搭配 targetOf（只判斷 eventId 是否為示範活動）使用。
+ *      目前 registerForEvent、cancelRegistration 以 onCall.named 搭配 targetOf（只判斷 eventId 是否為示範活動）使用；
+ *      accountDeletionSelf 以 onCall.named 不帶 targetOf 使用（白名單 demo_response_only，審查帳號一律回示範值，§3.1924）。
  *   3. onCall.authIndependent(name, opts, handler)：只給登入類（AUTH_INDEPENDENT_CALLABLES 恰好四支）。
  *      不評估、不讀 request.auth，handler 原樣交給 firebase。理由：用戶端 SDK 會自動附上目前登入者的憑證，
  *      審查帳號 12 小時到期後重新登入時帶的是過期憑證，走預設版本會永遠登不回來。

@@ -20022,7 +20022,8 @@ const { ACCOUNT_DELETION_ADMIN_OPTIONS, createAccountDeletionAdminHandler } = re
 // 刪除帳號本人 Callable 與每 15 分鐘排程推進（3a W3）：核心在 account-deletion-self.js／account-deletion-tick.js，這裡只接線。
 const { ACCOUNT_DELETION_SELF_OPTIONS, createAccountDeletionSelfHandler } = require("./account-deletion-self");
 // 送出申請 LINE 通知（§3.1886 第一點）：Callable 帶 LINE secret，直接推播給本人；開關 submitLineNoticeEnabled 預設開。
-exports.accountDeletionSelf = onCall({ ...ACCOUNT_DELETION_SELF_OPTIONS, secrets: [LINE_CHANNEL_ACCESS_TOKEN] }, createAccountDeletionSelfHandler({ db, FieldValue, FieldPath, HttpsError, logger, now: () => Date.now(), randomBytes: crypto.randomBytes, randomInt: crypto.randomInt, getMessagingApi, getChannelAccessToken: () => LINE_CHANNEL_ACCESS_TOKEN.value() }));
+// 審查帳號示範回應（§3.1740 第 8 點、§3.1924）：以匯出名評估白名單，審查帳號所有 action 一律回 { reviewerDemo: true }，handler 不執行。
+exports.accountDeletionSelf = onCall.named("accountDeletionSelf", { ...ACCOUNT_DELETION_SELF_OPTIONS, secrets: [LINE_CHANNEL_ACCESS_TOKEN] }, createAccountDeletionSelfHandler({ db, FieldValue, FieldPath, HttpsError, logger, now: () => Date.now(), randomBytes: crypto.randomBytes, randomInt: crypto.randomInt, getMessagingApi, getChannelAccessToken: () => LINE_CHANNEL_ACCESS_TOKEN.value() }));
 const { ACCOUNT_DELETION_TICK_OPTIONS, createAccountDeletionTickHandler } = require("./account-deletion-tick");
 // 接線第 ① 批（§3.1805）：注入 getFirestore，站長提醒信（白名單在 asia-main）才會啟動。
 // 組裝批（§3.1805、§3.1818、§3.1822）：步驟 ③ 以後的處理函式一次組裝（_residual_scan、_auth 各自單獨掛），完成終結器一定注入 LINE 完成通知（是否推播由開關決定，預設關），tick 帶 LINE secret。
