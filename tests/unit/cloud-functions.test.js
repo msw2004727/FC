@@ -61,6 +61,7 @@ const DEFAULT_ROLE_ENTRY_PERMISSION_RULES = Object.freeze([
   { code: "admin.seo.entry", minRole: "admin" },
   { code: "admin.repair.entry", minRole: "admin" },
   { code: "admin.dashboard.entry", minRole: "super_admin" },
+  { code: "admin.usage.entry", minRole: "super_admin" },
   { code: "admin.themes.entry", minRole: "super_admin" },
   { code: "admin.exp.entry", minRole: "super_admin" },
   { code: "admin.auto_exp.entry", minRole: "super_admin" },

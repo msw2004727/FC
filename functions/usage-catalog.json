@@ -1,0 +1,4648 @@
+{
+ "v": 1,
+ "events": {
+  "pv_account_delete": {
+   "n": "刪除帳號：瀏覽",
+   "c": "page",
+   "s": true
+  },
+  "pv_admin_announcements": {
+   "n": "後台公告：瀏覽",
+   "c": "page",
+   "s": true
+  },
+  "pv_admin_banners": {
+   "n": "後台橫幅：瀏覽",
+   "c": "page",
+   "s": true
+  },
+  "pv_admin_inactive": {
+   "n": "後台未活躍用戶：瀏覽",
+   "c": "page",
+   "s": true
+  },
+  "pv_admin_notif": {
+   "n": "後台通知設定：瀏覽",
+   "c": "page",
+   "s": true
+  },
+  "pv_admin_reports_id": {
+   "n": "後台檢舉：瀏覽",
+   "c": "page",
+   "s": true
+  },
+  "pv_admin_users": {
+   "n": "後台用戶管理：瀏覽",
+   "c": "page",
+   "s": true
+  },
+  "pv_checkin": {
+   "n": "簽到掃描：瀏覽",
+   "c": "page",
+   "s": true
+  },
+  "pv_teams": {
+   "n": "俱樂部列表：瀏覽",
+   "c": "page",
+   "s": true
+  },
+  "pv_teams_id": {
+   "n": "俱樂部詳情：瀏覽",
+   "c": "page",
+   "s": true
+  },
+  "pv_team_manage": {
+   "n": "俱樂部管理：瀏覽",
+   "c": "page",
+   "s": true
+  },
+  "pv_competitions_manage": {
+   "n": "賽事管理清單：瀏覽",
+   "c": "page",
+   "s": true
+  },
+  "pv_competitions_new": {
+   "n": "建立賽事：瀏覽",
+   "c": "page",
+   "s": true
+  },
+  "pv_competitions_cid_manage": {
+   "n": "賽事後台：瀏覽",
+   "c": "page",
+   "s": true
+  },
+  "pv_competitions_cid_schedule": {
+   "n": "賽程編排：瀏覽",
+   "c": "page",
+   "s": true
+  },
+  "pv_competitions_cid_matches": {
+   "n": "場次管理：瀏覽",
+   "c": "page",
+   "s": true
+  },
+  "pv_competitions_cid_matches_mt_id_score": {
+   "n": "記分：瀏覽",
+   "c": "page",
+   "s": true
+  },
+  "pv_competitions_cid_matches_mt_id_live": {
+   "n": "場次直播頁：瀏覽",
+   "c": "page",
+   "s": true
+  },
+  "pv_competitions_cid_entries_en_id_join": {
+   "n": "加入名單：瀏覽",
+   "c": "page",
+   "s": true
+  },
+  "pv_competitions_cid_entries_en_id_add": {
+   "n": "代加名單：瀏覽",
+   "c": "page",
+   "s": true
+  },
+  "pv_competitions_cid_entries_en_id": {
+   "n": "隊伍名單：瀏覽",
+   "c": "page",
+   "s": true
+  },
+  "pv_competitions_cid_staff_assign": {
+   "n": "指派記分員：瀏覽",
+   "c": "page",
+   "s": true
+  },
+  "pv_competitions_cid_staff_invite": {
+   "n": "邀請工作人員：瀏覽",
+   "c": "page",
+   "s": true
+  },
+  "pv_competitions_cid_staff": {
+   "n": "賽事人員：瀏覽",
+   "c": "page",
+   "s": true
+  },
+  "pv_competitions_cid_my_matches": {
+   "n": "我的記分場次：瀏覽",
+   "c": "page",
+   "s": true
+  },
+  "pv_competitions_cid_invite": {
+   "n": "接受邀請：瀏覽",
+   "c": "page",
+   "s": true
+  },
+  "pv_competitions_cid_rules": {
+   "n": "賽事規則：瀏覽",
+   "c": "page",
+   "s": true
+  },
+  "pv_competitions_cid": {
+   "n": "賽事詳情：瀏覽",
+   "c": "page",
+   "s": true
+  },
+  "pv_admin_repair": {
+   "n": "後台資料修復：瀏覽",
+   "c": "page",
+   "s": true
+  },
+  "pv_activities": {
+   "n": "活動列表：瀏覽",
+   "c": "page",
+   "s": true
+  },
+  "pv_events_id": {
+   "n": "活動詳情：瀏覽",
+   "c": "page",
+   "s": true
+  },
+  "pv_my_activities": {
+   "n": "我的活動：瀏覽",
+   "c": "page",
+   "s": true
+  },
+  "pv_home": {
+   "n": "首頁：瀏覽",
+   "c": "page",
+   "s": true
+  },
+  "pv_inbox": {
+   "n": "收件匣：瀏覽",
+   "c": "page",
+   "s": true
+  },
+  "pv_admin_messages": {
+   "n": "後台站內信：瀏覽",
+   "c": "page",
+   "s": true
+  },
+  "pv_admin_logs": {
+   "n": "後台日誌中心：瀏覽",
+   "c": "page",
+   "s": true
+  },
+  "pv_admin_ops_view": {
+   "n": "後台營運儀表：瀏覽",
+   "c": "page",
+   "s": true
+  },
+  "pv_me_dashboard": {
+   "n": "個人數據：瀏覽",
+   "c": "page",
+   "s": true
+  },
+  "pv_profile": {
+   "n": "個人頁：瀏覽",
+   "c": "page",
+   "s": true
+  },
+  "pv_profile_qr": {
+   "n": "我的 QR：瀏覽",
+   "c": "page",
+   "s": true
+  },
+  "pv_profile_uid": {
+   "n": "他人公開頁：瀏覽",
+   "c": "page",
+   "s": true
+  },
+  "pv_admin_roles": {
+   "n": "後台權限管理：瀏覽",
+   "c": "page",
+   "s": true
+  },
+  "pv_admin_seo": {
+   "n": "後台 SEO：瀏覽",
+   "c": "page",
+   "s": true
+  },
+  "pv_admin_theme": {
+   "n": "後台主題：瀏覽",
+   "c": "page",
+   "s": true
+  },
+  "pv_tournaments": {
+   "n": "賽事分頁（列表）：瀏覽",
+   "c": "page",
+   "s": true
+  },
+  "pv_other": {
+   "n": "其他或找不到的頁面：瀏覽",
+   "c": "page",
+   "s": true
+  },
+  "st_account_delete_a": {
+   "n": "刪除帳號：停留未滿 10 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_account_delete_b": {
+   "n": "刪除帳號：停留 10 秒以上、未滿 60 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_account_delete_c": {
+   "n": "刪除帳號：停留 60 秒以上",
+   "c": "stay",
+   "s": false
+  },
+  "st_admin_announcements_a": {
+   "n": "後台公告：停留未滿 10 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_admin_announcements_b": {
+   "n": "後台公告：停留 10 秒以上、未滿 60 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_admin_announcements_c": {
+   "n": "後台公告：停留 60 秒以上",
+   "c": "stay",
+   "s": false
+  },
+  "st_admin_banners_a": {
+   "n": "後台橫幅：停留未滿 10 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_admin_banners_b": {
+   "n": "後台橫幅：停留 10 秒以上、未滿 60 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_admin_banners_c": {
+   "n": "後台橫幅：停留 60 秒以上",
+   "c": "stay",
+   "s": false
+  },
+  "st_admin_inactive_a": {
+   "n": "後台未活躍用戶：停留未滿 10 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_admin_inactive_b": {
+   "n": "後台未活躍用戶：停留 10 秒以上、未滿 60 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_admin_inactive_c": {
+   "n": "後台未活躍用戶：停留 60 秒以上",
+   "c": "stay",
+   "s": false
+  },
+  "st_admin_notif_a": {
+   "n": "後台通知設定：停留未滿 10 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_admin_notif_b": {
+   "n": "後台通知設定：停留 10 秒以上、未滿 60 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_admin_notif_c": {
+   "n": "後台通知設定：停留 60 秒以上",
+   "c": "stay",
+   "s": false
+  },
+  "st_admin_reports_id_a": {
+   "n": "後台檢舉：停留未滿 10 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_admin_reports_id_b": {
+   "n": "後台檢舉：停留 10 秒以上、未滿 60 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_admin_reports_id_c": {
+   "n": "後台檢舉：停留 60 秒以上",
+   "c": "stay",
+   "s": false
+  },
+  "st_admin_users_a": {
+   "n": "後台用戶管理：停留未滿 10 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_admin_users_b": {
+   "n": "後台用戶管理：停留 10 秒以上、未滿 60 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_admin_users_c": {
+   "n": "後台用戶管理：停留 60 秒以上",
+   "c": "stay",
+   "s": false
+  },
+  "st_checkin_a": {
+   "n": "簽到掃描：停留未滿 10 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_checkin_b": {
+   "n": "簽到掃描：停留 10 秒以上、未滿 60 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_checkin_c": {
+   "n": "簽到掃描：停留 60 秒以上",
+   "c": "stay",
+   "s": false
+  },
+  "st_teams_a": {
+   "n": "俱樂部列表：停留未滿 10 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_teams_b": {
+   "n": "俱樂部列表：停留 10 秒以上、未滿 60 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_teams_c": {
+   "n": "俱樂部列表：停留 60 秒以上",
+   "c": "stay",
+   "s": false
+  },
+  "st_teams_id_a": {
+   "n": "俱樂部詳情：停留未滿 10 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_teams_id_b": {
+   "n": "俱樂部詳情：停留 10 秒以上、未滿 60 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_teams_id_c": {
+   "n": "俱樂部詳情：停留 60 秒以上",
+   "c": "stay",
+   "s": false
+  },
+  "st_team_manage_a": {
+   "n": "俱樂部管理：停留未滿 10 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_team_manage_b": {
+   "n": "俱樂部管理：停留 10 秒以上、未滿 60 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_team_manage_c": {
+   "n": "俱樂部管理：停留 60 秒以上",
+   "c": "stay",
+   "s": false
+  },
+  "st_competitions_manage_a": {
+   "n": "賽事管理清單：停留未滿 10 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_competitions_manage_b": {
+   "n": "賽事管理清單：停留 10 秒以上、未滿 60 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_competitions_manage_c": {
+   "n": "賽事管理清單：停留 60 秒以上",
+   "c": "stay",
+   "s": false
+  },
+  "st_competitions_new_a": {
+   "n": "建立賽事：停留未滿 10 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_competitions_new_b": {
+   "n": "建立賽事：停留 10 秒以上、未滿 60 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_competitions_new_c": {
+   "n": "建立賽事：停留 60 秒以上",
+   "c": "stay",
+   "s": false
+  },
+  "st_competitions_cid_manage_a": {
+   "n": "賽事後台：停留未滿 10 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_competitions_cid_manage_b": {
+   "n": "賽事後台：停留 10 秒以上、未滿 60 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_competitions_cid_manage_c": {
+   "n": "賽事後台：停留 60 秒以上",
+   "c": "stay",
+   "s": false
+  },
+  "st_competitions_cid_schedule_a": {
+   "n": "賽程編排：停留未滿 10 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_competitions_cid_schedule_b": {
+   "n": "賽程編排：停留 10 秒以上、未滿 60 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_competitions_cid_schedule_c": {
+   "n": "賽程編排：停留 60 秒以上",
+   "c": "stay",
+   "s": false
+  },
+  "st_competitions_cid_matches_a": {
+   "n": "場次管理：停留未滿 10 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_competitions_cid_matches_b": {
+   "n": "場次管理：停留 10 秒以上、未滿 60 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_competitions_cid_matches_c": {
+   "n": "場次管理：停留 60 秒以上",
+   "c": "stay",
+   "s": false
+  },
+  "st_competitions_cid_matches_mt_id_scor_a": {
+   "n": "記分：停留未滿 10 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_competitions_cid_matches_mt_id_scor_b": {
+   "n": "記分：停留 10 秒以上、未滿 60 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_competitions_cid_matches_mt_id_scor_c": {
+   "n": "記分：停留 60 秒以上",
+   "c": "stay",
+   "s": false
+  },
+  "st_competitions_cid_matches_mt_id_live_a": {
+   "n": "場次直播頁：停留未滿 10 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_competitions_cid_matches_mt_id_live_b": {
+   "n": "場次直播頁：停留 10 秒以上、未滿 60 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_competitions_cid_matches_mt_id_live_c": {
+   "n": "場次直播頁：停留 60 秒以上",
+   "c": "stay",
+   "s": false
+  },
+  "st_competitions_cid_entries_en_id_join_a": {
+   "n": "加入名單：停留未滿 10 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_competitions_cid_entries_en_id_join_b": {
+   "n": "加入名單：停留 10 秒以上、未滿 60 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_competitions_cid_entries_en_id_join_c": {
+   "n": "加入名單：停留 60 秒以上",
+   "c": "stay",
+   "s": false
+  },
+  "st_competitions_cid_entries_en_id_add_a": {
+   "n": "代加名單：停留未滿 10 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_competitions_cid_entries_en_id_add_b": {
+   "n": "代加名單：停留 10 秒以上、未滿 60 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_competitions_cid_entries_en_id_add_c": {
+   "n": "代加名單：停留 60 秒以上",
+   "c": "stay",
+   "s": false
+  },
+  "st_competitions_cid_entries_en_id_a": {
+   "n": "隊伍名單：停留未滿 10 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_competitions_cid_entries_en_id_b": {
+   "n": "隊伍名單：停留 10 秒以上、未滿 60 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_competitions_cid_entries_en_id_c": {
+   "n": "隊伍名單：停留 60 秒以上",
+   "c": "stay",
+   "s": false
+  },
+  "st_competitions_cid_staff_assign_a": {
+   "n": "指派記分員：停留未滿 10 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_competitions_cid_staff_assign_b": {
+   "n": "指派記分員：停留 10 秒以上、未滿 60 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_competitions_cid_staff_assign_c": {
+   "n": "指派記分員：停留 60 秒以上",
+   "c": "stay",
+   "s": false
+  },
+  "st_competitions_cid_staff_invite_a": {
+   "n": "邀請工作人員：停留未滿 10 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_competitions_cid_staff_invite_b": {
+   "n": "邀請工作人員：停留 10 秒以上、未滿 60 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_competitions_cid_staff_invite_c": {
+   "n": "邀請工作人員：停留 60 秒以上",
+   "c": "stay",
+   "s": false
+  },
+  "st_competitions_cid_staff_a": {
+   "n": "賽事人員：停留未滿 10 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_competitions_cid_staff_b": {
+   "n": "賽事人員：停留 10 秒以上、未滿 60 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_competitions_cid_staff_c": {
+   "n": "賽事人員：停留 60 秒以上",
+   "c": "stay",
+   "s": false
+  },
+  "st_competitions_cid_my_matches_a": {
+   "n": "我的記分場次：停留未滿 10 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_competitions_cid_my_matches_b": {
+   "n": "我的記分場次：停留 10 秒以上、未滿 60 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_competitions_cid_my_matches_c": {
+   "n": "我的記分場次：停留 60 秒以上",
+   "c": "stay",
+   "s": false
+  },
+  "st_competitions_cid_invite_a": {
+   "n": "接受邀請：停留未滿 10 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_competitions_cid_invite_b": {
+   "n": "接受邀請：停留 10 秒以上、未滿 60 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_competitions_cid_invite_c": {
+   "n": "接受邀請：停留 60 秒以上",
+   "c": "stay",
+   "s": false
+  },
+  "st_competitions_cid_rules_a": {
+   "n": "賽事規則：停留未滿 10 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_competitions_cid_rules_b": {
+   "n": "賽事規則：停留 10 秒以上、未滿 60 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_competitions_cid_rules_c": {
+   "n": "賽事規則：停留 60 秒以上",
+   "c": "stay",
+   "s": false
+  },
+  "st_competitions_cid_a": {
+   "n": "賽事詳情：停留未滿 10 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_competitions_cid_b": {
+   "n": "賽事詳情：停留 10 秒以上、未滿 60 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_competitions_cid_c": {
+   "n": "賽事詳情：停留 60 秒以上",
+   "c": "stay",
+   "s": false
+  },
+  "st_admin_repair_a": {
+   "n": "後台資料修復：停留未滿 10 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_admin_repair_b": {
+   "n": "後台資料修復：停留 10 秒以上、未滿 60 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_admin_repair_c": {
+   "n": "後台資料修復：停留 60 秒以上",
+   "c": "stay",
+   "s": false
+  },
+  "st_activities_a": {
+   "n": "活動列表：停留未滿 10 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_activities_b": {
+   "n": "活動列表：停留 10 秒以上、未滿 60 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_activities_c": {
+   "n": "活動列表：停留 60 秒以上",
+   "c": "stay",
+   "s": false
+  },
+  "st_events_id_a": {
+   "n": "活動詳情：停留未滿 10 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_events_id_b": {
+   "n": "活動詳情：停留 10 秒以上、未滿 60 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_events_id_c": {
+   "n": "活動詳情：停留 60 秒以上",
+   "c": "stay",
+   "s": false
+  },
+  "st_my_activities_a": {
+   "n": "我的活動：停留未滿 10 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_my_activities_b": {
+   "n": "我的活動：停留 10 秒以上、未滿 60 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_my_activities_c": {
+   "n": "我的活動：停留 60 秒以上",
+   "c": "stay",
+   "s": false
+  },
+  "st_home_a": {
+   "n": "首頁：停留未滿 10 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_home_b": {
+   "n": "首頁：停留 10 秒以上、未滿 60 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_home_c": {
+   "n": "首頁：停留 60 秒以上",
+   "c": "stay",
+   "s": false
+  },
+  "st_inbox_a": {
+   "n": "收件匣：停留未滿 10 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_inbox_b": {
+   "n": "收件匣：停留 10 秒以上、未滿 60 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_inbox_c": {
+   "n": "收件匣：停留 60 秒以上",
+   "c": "stay",
+   "s": false
+  },
+  "st_admin_messages_a": {
+   "n": "後台站內信：停留未滿 10 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_admin_messages_b": {
+   "n": "後台站內信：停留 10 秒以上、未滿 60 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_admin_messages_c": {
+   "n": "後台站內信：停留 60 秒以上",
+   "c": "stay",
+   "s": false
+  },
+  "st_admin_logs_a": {
+   "n": "後台日誌中心：停留未滿 10 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_admin_logs_b": {
+   "n": "後台日誌中心：停留 10 秒以上、未滿 60 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_admin_logs_c": {
+   "n": "後台日誌中心：停留 60 秒以上",
+   "c": "stay",
+   "s": false
+  },
+  "st_admin_ops_view_a": {
+   "n": "後台營運儀表：停留未滿 10 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_admin_ops_view_b": {
+   "n": "後台營運儀表：停留 10 秒以上、未滿 60 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_admin_ops_view_c": {
+   "n": "後台營運儀表：停留 60 秒以上",
+   "c": "stay",
+   "s": false
+  },
+  "st_me_dashboard_a": {
+   "n": "個人數據：停留未滿 10 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_me_dashboard_b": {
+   "n": "個人數據：停留 10 秒以上、未滿 60 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_me_dashboard_c": {
+   "n": "個人數據：停留 60 秒以上",
+   "c": "stay",
+   "s": false
+  },
+  "st_profile_a": {
+   "n": "個人頁：停留未滿 10 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_profile_b": {
+   "n": "個人頁：停留 10 秒以上、未滿 60 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_profile_c": {
+   "n": "個人頁：停留 60 秒以上",
+   "c": "stay",
+   "s": false
+  },
+  "st_profile_qr_a": {
+   "n": "我的 QR：停留未滿 10 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_profile_qr_b": {
+   "n": "我的 QR：停留 10 秒以上、未滿 60 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_profile_qr_c": {
+   "n": "我的 QR：停留 60 秒以上",
+   "c": "stay",
+   "s": false
+  },
+  "st_profile_uid_a": {
+   "n": "他人公開頁：停留未滿 10 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_profile_uid_b": {
+   "n": "他人公開頁：停留 10 秒以上、未滿 60 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_profile_uid_c": {
+   "n": "他人公開頁：停留 60 秒以上",
+   "c": "stay",
+   "s": false
+  },
+  "st_admin_roles_a": {
+   "n": "後台權限管理：停留未滿 10 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_admin_roles_b": {
+   "n": "後台權限管理：停留 10 秒以上、未滿 60 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_admin_roles_c": {
+   "n": "後台權限管理：停留 60 秒以上",
+   "c": "stay",
+   "s": false
+  },
+  "st_admin_seo_a": {
+   "n": "後台 SEO：停留未滿 10 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_admin_seo_b": {
+   "n": "後台 SEO：停留 10 秒以上、未滿 60 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_admin_seo_c": {
+   "n": "後台 SEO：停留 60 秒以上",
+   "c": "stay",
+   "s": false
+  },
+  "st_admin_theme_a": {
+   "n": "後台主題：停留未滿 10 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_admin_theme_b": {
+   "n": "後台主題：停留 10 秒以上、未滿 60 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_admin_theme_c": {
+   "n": "後台主題：停留 60 秒以上",
+   "c": "stay",
+   "s": false
+  },
+  "st_tournaments_a": {
+   "n": "賽事分頁（列表）：停留未滿 10 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_tournaments_b": {
+   "n": "賽事分頁（列表）：停留 10 秒以上、未滿 60 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_tournaments_c": {
+   "n": "賽事分頁（列表）：停留 60 秒以上",
+   "c": "stay",
+   "s": false
+  },
+  "sp_blog": {
+   "n": "部落格：瀏覽",
+   "c": "static",
+   "s": false
+  },
+  "sp_seo": {
+   "n": "運動介紹頁：瀏覽",
+   "c": "static",
+   "s": false
+  },
+  "sp_manual": {
+   "n": "使用手冊：瀏覽",
+   "c": "static",
+   "s": false
+  },
+  "sp_inventory": {
+   "n": "庫存工具頁：瀏覽",
+   "c": "static",
+   "s": false
+  },
+  "sp_roles": {
+   "n": "身分說明頁：瀏覽",
+   "c": "static",
+   "s": false
+  },
+  "sp_policy": {
+   "n": "條款與隱私權頁：瀏覽",
+   "c": "static",
+   "s": false
+  },
+  "sp_account_delete": {
+   "n": "刪除帳號說明頁：瀏覽",
+   "c": "static",
+   "s": false
+  },
+  "sp_other": {
+   "n": "其他靜態頁：瀏覽",
+   "c": "static",
+   "s": false
+  },
+  "ac_deladmin_cancel_ok": {
+   "n": "刪帳號後台取消案件：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_deladmin_cancel_rej": {
+   "n": "刪帳號後台取消案件：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_deladmin_cancel_err": {
+   "n": "刪帳號後台取消案件：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_deladmin_confirm_ok": {
+   "n": "刪帳號後台確認執行：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_deladmin_confirm_rej": {
+   "n": "刪帳號後台確認執行：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_deladmin_confirm_err": {
+   "n": "刪帳號後台確認執行：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_deladmin_dry_run_ok": {
+   "n": "刪帳號後台試算：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_deladmin_dry_run_rej": {
+   "n": "刪帳號後台試算：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_deladmin_dry_run_err": {
+   "n": "刪帳號後台試算：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_deladmin_list_ok": {
+   "n": "刪帳號後台讀清單：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_deladmin_list_rej": {
+   "n": "刪帳號後台讀清單：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_deladmin_list_err": {
+   "n": "刪帳號後台讀清單：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_deladmin_resume_ok": {
+   "n": "刪帳號後台續跑：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_deladmin_resume_rej": {
+   "n": "刪帳號後台續跑：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_deladmin_resume_err": {
+   "n": "刪帳號後台續跑：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_delself_status_ok": {
+   "n": "［系統自動］查詢自己的刪帳號進度：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_delself_status_rej": {
+   "n": "［系統自動］查詢自己的刪帳號進度：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_delself_status_err": {
+   "n": "［系統自動］查詢自己的刪帳號進度：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_delself_submit_ok": {
+   "n": "送出刪除帳號申請：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_delself_submit_rej": {
+   "n": "送出刪除帳號申請：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_delself_submit_err": {
+   "n": "送出刪除帳號申請：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_delself_withdraw_ok": {
+   "n": "撤回刪除帳號申請：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_delself_withdraw_rej": {
+   "n": "撤回刪除帳號申請：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_delself_withdraw_err": {
+   "n": "撤回刪除帳號申請：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_adjust_event_capacity_ok": {
+   "n": "調整活動名額：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_adjust_event_capacity_rej": {
+   "n": "調整活動名額：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_adjust_event_capacity_err": {
+   "n": "調整活動名額：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_adjust_exp_ok": {
+   "n": "［系統自動］調整經驗值：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_adjust_exp_rej": {
+   "n": "［系統自動］調整經驗值：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_adjust_exp_err": {
+   "n": "［系統自動］調整經驗值：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_adjust_team_reservation_ok": {
+   "n": "調整俱樂部保留名額：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_adjust_team_reservation_rej": {
+   "n": "調整俱樂部保留名額：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_adjust_team_reservation_err": {
+   "n": "調整俱樂部保留名額：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_admin_user_profile_ok": {
+   "n": "後台修改用戶資料：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_admin_user_profile_rej": {
+   "n": "後台修改用戶資料：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_admin_user_profile_err": {
+   "n": "後台修改用戶資料：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_admin_user_restriction_ok": {
+   "n": "後台限制用戶：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_admin_user_restriction_rej": {
+   "n": "後台限制用戶：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_admin_user_restriction_err": {
+   "n": "後台限制用戶：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_admin_user_role_ok": {
+   "n": "後台變更用戶身分：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_admin_user_role_rej": {
+   "n": "後台變更用戶身分：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_admin_user_role_err": {
+   "n": "後台變更用戶身分：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_auto_promote_team_role_ok": {
+   "n": "［系統自動］依俱樂部職務更新身分：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_auto_promote_team_role_rej": {
+   "n": "［系統自動］依俱樂部職務更新身分：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_auto_promote_team_role_err": {
+   "n": "［系統自動］依俱樂部職務更新身分：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cancel_registration_ok": {
+   "n": "取消活動報名：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cancel_registration_rej": {
+   "n": "取消活動報名：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cancel_registration_err": {
+   "n": "取消活動報名：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_clear_late_cancel_red_ok": {
+   "n": "清除臨時取消記點：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_clear_late_cancel_red_rej": {
+   "n": "清除臨時取消記點：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_clear_late_cancel_red_err": {
+   "n": "清除臨時取消記點：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_commit_identity_settings_ok": {
+   "n": "儲存身分設定：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_commit_identity_settings_rej": {
+   "n": "儲存身分設定：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_commit_identity_settings_err": {
+   "n": "儲存身分設定：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_save_second_avatar_ok": {
+   "n": "儲存第二身分頭像：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_save_second_avatar_rej": {
+   "n": "儲存第二身分頭像：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_save_second_avatar_err": {
+   "n": "儲存第二身分頭像：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_confirm_event_attendance_ok": {
+   "n": "確認活動出席：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_confirm_event_attendance_rej": {
+   "n": "確認活動出席：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_confirm_event_attendance_err": {
+   "n": "確認活動出席：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_add_roster_by_rep_ok": {
+   "n": "賽事代加球員：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_add_roster_by_rep_rej": {
+   "n": "賽事代加球員：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_add_roster_by_rep_err": {
+   "n": "賽事代加球員：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_assign_slot_ok": {
+   "n": "賽事指派籤位：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_assign_slot_rej": {
+   "n": "賽事指派籤位：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_assign_slot_err": {
+   "n": "賽事指派籤位：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_bulk_add_roster_ok": {
+   "n": "賽事批次加球員：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_bulk_add_roster_rej": {
+   "n": "賽事批次加球員：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_bulk_add_roster_err": {
+   "n": "賽事批次加球員：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_confirm_roster_ok": {
+   "n": "賽事確認名單：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_confirm_roster_rej": {
+   "n": "賽事確認名單：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_confirm_roster_err": {
+   "n": "賽事確認名單：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_join_roster_ok": {
+   "n": "賽事加入名單：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_join_roster_rej": {
+   "n": "賽事加入名單：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_join_roster_err": {
+   "n": "賽事加入名單：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_leave_roster_ok": {
+   "n": "賽事退出名單：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_leave_roster_rej": {
+   "n": "賽事退出名單：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_leave_roster_err": {
+   "n": "賽事退出名單：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_lock_rosters_ok": {
+   "n": "賽事鎖定名單：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_lock_rosters_rej": {
+   "n": "賽事鎖定名單：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_lock_rosters_err": {
+   "n": "賽事鎖定名單：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_recheck_roster_age_ok": {
+   "n": "賽事重新檢查年齡：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_recheck_roster_age_rej": {
+   "n": "賽事重新檢查年齡：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_recheck_roster_age_err": {
+   "n": "賽事重新檢查年齡：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_register_entry_ok": {
+   "n": "賽事報名：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_register_entry_rej": {
+   "n": "賽事報名：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_register_entry_err": {
+   "n": "賽事報名：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_revert_review_ok": {
+   "n": "賽事取消審核結果：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_revert_review_rej": {
+   "n": "賽事取消審核結果：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_revert_review_err": {
+   "n": "賽事取消審核結果：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_review_entry_ok": {
+   "n": "賽事審核報名：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_review_entry_rej": {
+   "n": "賽事審核報名：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_review_entry_err": {
+   "n": "賽事審核報名：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_set_payment_status_ok": {
+   "n": "賽事標記繳費：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_set_payment_status_rej": {
+   "n": "賽事標記繳費：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_set_payment_status_err": {
+   "n": "賽事標記繳費：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_sync_roster_name_ok": {
+   "n": "［系統自動］賽事同步球員名稱：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_sync_roster_name_rej": {
+   "n": "［系統自動］賽事同步球員名稱：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_sync_roster_name_err": {
+   "n": "［系統自動］賽事同步球員名稱：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_unconfirm_roster_ok": {
+   "n": "賽事取消確認名單：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_unconfirm_roster_rej": {
+   "n": "賽事取消確認名單：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_unconfirm_roster_err": {
+   "n": "賽事取消確認名單：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_unlock_rosters_ok": {
+   "n": "賽事解除鎖定名單：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_unlock_rosters_rej": {
+   "n": "賽事解除鎖定名單：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_unlock_rosters_err": {
+   "n": "賽事解除鎖定名單：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_update_roster_nickname_ok": {
+   "n": "賽事修改暱稱：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_update_roster_nickname_rej": {
+   "n": "賽事修改暱稱：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_update_roster_nickname_err": {
+   "n": "賽事修改暱稱：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_update_roster_player_ok": {
+   "n": "賽事修改球員資料：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_update_roster_player_rej": {
+   "n": "賽事修改球員資料：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_update_roster_player_err": {
+   "n": "賽事修改球員資料：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_withdraw_entry_ok": {
+   "n": "賽事撤回報名：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_withdraw_entry_rej": {
+   "n": "賽事撤回報名：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_withdraw_entry_err": {
+   "n": "賽事撤回報名：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_add_co_hosts_ok": {
+   "n": "賽事新增共同主辦：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_add_co_hosts_rej": {
+   "n": "賽事新增共同主辦：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_add_co_hosts_err": {
+   "n": "賽事新增共同主辦：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_add_rules_file_ok": {
+   "n": "賽事新增規則檔：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_add_rules_file_rej": {
+   "n": "賽事新增規則檔：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_add_rules_file_err": {
+   "n": "賽事新增規則檔：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_admin_remove_user_data_ok": {
+   "n": "後台移除用戶賽事資料：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_admin_remove_user_data_rej": {
+   "n": "後台移除用戶賽事資料：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_admin_remove_user_data_err": {
+   "n": "後台移除用戶賽事資料：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_assign_staff_ok": {
+   "n": "賽事指派工作人員：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_assign_staff_rej": {
+   "n": "賽事指派工作人員：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_assign_staff_err": {
+   "n": "賽事指派工作人員：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_cancel_match_ok": {
+   "n": "賽事取消場次：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_cancel_match_rej": {
+   "n": "賽事取消場次：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_cancel_match_err": {
+   "n": "賽事取消場次：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_clear_schedule_ok": {
+   "n": "賽事清除賽程：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_clear_schedule_rej": {
+   "n": "賽事清除賽程：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_clear_schedule_err": {
+   "n": "賽事清除賽程：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_clear_tie_decision_ok": {
+   "n": "賽事清除同分裁定：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_clear_tie_decision_rej": {
+   "n": "賽事清除同分裁定：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_clear_tie_decision_err": {
+   "n": "賽事清除同分裁定：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_confirm_match_result_ok": {
+   "n": "賽事確認比分：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_confirm_match_result_rej": {
+   "n": "賽事確認比分：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_confirm_match_result_err": {
+   "n": "賽事確認比分：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_continue_withdraw_job_ok": {
+   "n": "賽事續跑撤隊處理：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_continue_withdraw_job_rej": {
+   "n": "賽事續跑撤隊處理：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_continue_withdraw_job_err": {
+   "n": "賽事續跑撤隊處理：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_create_ok": {
+   "n": "建立賽事：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_create_rej": {
+   "n": "建立賽事：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_create_err": {
+   "n": "建立賽事：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_create_invite_ok": {
+   "n": "賽事建立邀請：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_create_invite_rej": {
+   "n": "賽事建立邀請：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_create_invite_err": {
+   "n": "賽事建立邀請：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_delete_ok": {
+   "n": "刪除賽事：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_delete_rej": {
+   "n": "刪除賽事：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_delete_err": {
+   "n": "刪除賽事：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_delete_notice_ok": {
+   "n": "賽事刪除公告：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_delete_notice_rej": {
+   "n": "賽事刪除公告：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_delete_notice_err": {
+   "n": "賽事刪除公告：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_end_competition_ok": {
+   "n": "結束賽事：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_end_competition_rej": {
+   "n": "結束賽事：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_end_competition_err": {
+   "n": "結束賽事：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_explain_tie_ok": {
+   "n": "賽事查詢同分原因：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_explain_tie_rej": {
+   "n": "賽事查詢同分原因：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_explain_tie_err": {
+   "n": "賽事查詢同分原因：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_generate_schedule_ok": {
+   "n": "賽事產生賽程：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_generate_schedule_rej": {
+   "n": "賽事產生賽程：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_generate_schedule_err": {
+   "n": "賽事產生賽程：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_leave_co_host_ok": {
+   "n": "退出共同主辦：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_leave_co_host_rej": {
+   "n": "退出共同主辦：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_leave_co_host_err": {
+   "n": "退出共同主辦：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_moderate_ok": {
+   "n": "後台下架或恢復賽事：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_moderate_rej": {
+   "n": "後台下架或恢復賽事：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_moderate_err": {
+   "n": "後台下架或恢復賽事：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_post_notice_ok": {
+   "n": "賽事發布公告：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_post_notice_rej": {
+   "n": "賽事發布公告：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_post_notice_err": {
+   "n": "賽事發布公告：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_publish_ok": {
+   "n": "發布賽事：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_publish_rej": {
+   "n": "發布賽事：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_publish_err": {
+   "n": "發布賽事：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_record_result_ok": {
+   "n": "賽事登錄比分：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_record_result_rej": {
+   "n": "賽事登錄比分：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_record_result_err": {
+   "n": "賽事登錄比分：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_remove_division_ok": {
+   "n": "賽事刪除組別：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_remove_division_rej": {
+   "n": "賽事刪除組別：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_remove_division_err": {
+   "n": "賽事刪除組別：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_remove_rules_file_ok": {
+   "n": "賽事移除規則檔：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_remove_rules_file_rej": {
+   "n": "賽事移除規則檔：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_remove_rules_file_err": {
+   "n": "賽事移除規則檔：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_remove_staff_ok": {
+   "n": "賽事移除工作人員：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_remove_staff_rej": {
+   "n": "賽事移除工作人員：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_remove_staff_err": {
+   "n": "賽事移除工作人員：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_reschedule_match_ok": {
+   "n": "賽事改場次時間：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_reschedule_match_rej": {
+   "n": "賽事改場次時間：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_reschedule_match_err": {
+   "n": "賽事改場次時間：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_reset_match_ok": {
+   "n": "賽事重設場次：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_reset_match_rej": {
+   "n": "賽事重設場次：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_reset_match_err": {
+   "n": "賽事重設場次：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_resize_division_ok": {
+   "n": "賽事調整組別隊數：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_resize_division_rej": {
+   "n": "賽事調整組別隊數：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_resize_division_err": {
+   "n": "賽事調整組別隊數：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_resolve_tie_ok": {
+   "n": "賽事裁定同分：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_resolve_tie_rej": {
+   "n": "賽事裁定同分：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_resolve_tie_err": {
+   "n": "賽事裁定同分：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_restore_competition_ok": {
+   "n": "恢復賽事：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_restore_competition_rej": {
+   "n": "恢復賽事：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_restore_competition_err": {
+   "n": "恢復賽事：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_review_report_ok": {
+   "n": "後台處理賽事檢舉：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_review_report_rej": {
+   "n": "後台處理賽事檢舉：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_review_report_err": {
+   "n": "後台處理賽事檢舉：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_revoke_invite_ok": {
+   "n": "賽事撤銷邀請：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_revoke_invite_rej": {
+   "n": "賽事撤銷邀請：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_revoke_invite_err": {
+   "n": "賽事撤銷邀請：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_rotate_invite_ok": {
+   "n": "賽事更換邀請連結：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_rotate_invite_rej": {
+   "n": "賽事更換邀請連結：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_rotate_invite_err": {
+   "n": "賽事更換邀請連結：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_set_division_rules_ok": {
+   "n": "賽事設定組別規則：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_set_division_rules_rej": {
+   "n": "賽事設定組別規則：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_set_division_rules_err": {
+   "n": "賽事設定組別規則：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_set_match_live_ok": {
+   "n": "賽事設定直播連結：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_set_match_live_rej": {
+   "n": "賽事設定直播連結：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_set_match_live_err": {
+   "n": "賽事設定直播連結：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_set_rules_text_ok": {
+   "n": "賽事儲存規則文字：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_set_rules_text_rej": {
+   "n": "賽事儲存規則文字：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_set_rules_text_err": {
+   "n": "賽事儲存規則文字：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_set_status_ok": {
+   "n": "賽事變更狀態：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_set_status_rej": {
+   "n": "賽事變更狀態：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_set_status_err": {
+   "n": "賽事變更狀態：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_set_walkover_ok": {
+   "n": "賽事登錄棄權：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_set_walkover_rej": {
+   "n": "賽事登錄棄權：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_set_walkover_err": {
+   "n": "賽事登錄棄權：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_shift_match_day_ok": {
+   "n": "賽事整天改期：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_shift_match_day_rej": {
+   "n": "賽事整天改期：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_shift_match_day_err": {
+   "n": "賽事整天改期：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_shuffle_slots_ok": {
+   "n": "賽事重新抽籤：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_shuffle_slots_rej": {
+   "n": "賽事重新抽籤：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_shuffle_slots_err": {
+   "n": "賽事重新抽籤：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_swap_matches_ok": {
+   "n": "賽事對調場次：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_swap_matches_rej": {
+   "n": "賽事對調場次：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_swap_matches_err": {
+   "n": "賽事對調場次：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_swap_slots_ok": {
+   "n": "賽事對調籤位：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_swap_slots_rej": {
+   "n": "賽事對調籤位：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_swap_slots_err": {
+   "n": "賽事對調籤位：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_switch_host_to_club_ok": {
+   "n": "賽事改由俱樂部主辦：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_switch_host_to_club_rej": {
+   "n": "賽事改由俱樂部主辦：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_switch_host_to_club_err": {
+   "n": "賽事改由俱樂部主辦：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_unpublish_ok": {
+   "n": "取消發布賽事：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_unpublish_rej": {
+   "n": "取消發布賽事：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_unpublish_err": {
+   "n": "取消發布賽事：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_update_ok": {
+   "n": "編輯賽事：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_update_rej": {
+   "n": "編輯賽事：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_update_err": {
+   "n": "編輯賽事：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_accept_invite_ok": {
+   "n": "接受賽事邀請：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_accept_invite_rej": {
+   "n": "接受賽事邀請：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_accept_invite_err": {
+   "n": "接受賽事邀請：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_record_view_ok": {
+   "n": "［系統自動］記錄賽事瀏覽：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_record_view_rej": {
+   "n": "［系統自動］記錄賽事瀏覽：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_record_view_err": {
+   "n": "［系統自動］記錄賽事瀏覽：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_report_competition_ok": {
+   "n": "檢舉賽事：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_report_competition_rej": {
+   "n": "檢舉賽事：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_report_competition_err": {
+   "n": "檢舉賽事：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_remove_my_data_ok": {
+   "n": "移除自己的賽事資料：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_remove_my_data_rej": {
+   "n": "移除自己的賽事資料：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_remove_my_data_err": {
+   "n": "移除自己的賽事資料：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_create_custom_token_ok": {
+   "n": "［系統自動］登入換取憑證：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_create_custom_token_rej": {
+   "n": "［系統自動］登入換取憑證：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_create_custom_token_err": {
+   "n": "［系統自動］登入換取憑證：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_create_user_team_ok": {
+   "n": "建立俱樂部：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_create_user_team_rej": {
+   "n": "建立俱樂部：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_create_user_team_err": {
+   "n": "建立俱樂部：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_delete_event_ok": {
+   "n": "刪除活動：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_delete_event_rej": {
+   "n": "刪除活動：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_delete_event_err": {
+   "n": "刪除活動：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_delete_team_ok": {
+   "n": "刪除俱樂部：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_delete_team_rej": {
+   "n": "刪除俱樂部：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_delete_team_err": {
+   "n": "刪除俱樂部：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_deliver_to_inbox_ok": {
+   "n": "［系統自動］投遞站內信：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_deliver_to_inbox_rej": {
+   "n": "［系統自動］投遞站內信：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_deliver_to_inbox_err": {
+   "n": "［系統自動］投遞站內信：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_edit_private_message_ok": {
+   "n": "編輯私訊：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_edit_private_message_rej": {
+   "n": "編輯私訊：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_edit_private_message_err": {
+   "n": "編輯私訊：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_enqueue_line_ok": {
+   "n": "［系統自動］處理 LINE 通知（對方未綁定也算完成）：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_enqueue_line_rej": {
+   "n": "［系統自動］處理 LINE 通知（對方未綁定也算完成）：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_enqueue_line_err": {
+   "n": "［系統自動］處理 LINE 通知（對方未綁定也算完成）：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_force_demote_to_waitlist_ok": {
+   "n": "正取改候補：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_force_demote_to_waitlist_rej": {
+   "n": "正取改候補：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_force_demote_to_waitlist_err": {
+   "n": "正取改候補：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_force_promote_waitlist_ok": {
+   "n": "候補改正取：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_force_promote_waitlist_rej": {
+   "n": "候補改正取：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_force_promote_waitlist_err": {
+   "n": "候補改正取：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_get_pm_audit_conversation_ok": {
+   "n": "後台讀取私訊對話：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_get_pm_audit_conversation_rej": {
+   "n": "後台讀取私訊對話：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_get_pm_audit_conversation_err": {
+   "n": "後台讀取私訊對話：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_get_pm_audit_logs_ok": {
+   "n": "後台讀取私訊稽核紀錄：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_get_pm_audit_logs_rej": {
+   "n": "後台讀取私訊稽核紀錄：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_get_pm_audit_logs_err": {
+   "n": "後台讀取私訊稽核紀錄：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_get_private_message_settings_ok": {
+   "n": "［系統自動］讀取私訊設定：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_get_private_message_settings_rej": {
+   "n": "［系統自動］讀取私訊設定：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_get_private_message_settings_err": {
+   "n": "［系統自動］讀取私訊設定：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_increment_event_view_count_ok": {
+   "n": "［系統自動］記錄活動瀏覽：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_increment_event_view_count_rej": {
+   "n": "［系統自動］記錄活動瀏覽：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_increment_event_view_count_err": {
+   "n": "［系統自動］記錄活動瀏覽：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_handoff_claim_ok": {
+   "n": "［系統自動］桌面捷徑登入領取：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_handoff_claim_rej": {
+   "n": "［系統自動］桌面捷徑登入領取：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_handoff_claim_err": {
+   "n": "［系統自動］桌面捷徑登入領取：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_handoff_relay_ok": {
+   "n": "［系統自動］桌面捷徑登入轉交：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_handoff_relay_rej": {
+   "n": "［系統自動］桌面捷徑登入轉交：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_handoff_relay_err": {
+   "n": "［系統自動］桌面捷徑登入轉交：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_list_pm_audit_threads_ok": {
+   "n": "後台讀取私訊清單：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_list_pm_audit_threads_rej": {
+   "n": "後台讀取私訊清單：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_list_pm_audit_threads_err": {
+   "n": "後台讀取私訊清單：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_list_reports_ok": {
+   "n": "後台讀取檢舉清單：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_list_reports_rej": {
+   "n": "後台讀取檢舉清單：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_list_reports_err": {
+   "n": "後台讀取檢舉清單：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_list_user_directory_ok": {
+   "n": "［系統自動］讀取用戶名錄：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_list_user_directory_rej": {
+   "n": "［系統自動］讀取用戶名錄：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_list_user_directory_err": {
+   "n": "［系統自動］讀取用戶名錄：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_mark_private_conversation_read_ok": {
+   "n": "［系統自動］私訊標為已讀：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_mark_private_conversation_read_rej": {
+   "n": "［系統自動］私訊標為已讀：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_mark_private_conversation_read_err": {
+   "n": "［系統自動］私訊標為已讀：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_group_add_members_ok": {
+   "n": "群組加成員：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_group_add_members_rej": {
+   "n": "群組加成員：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_group_add_members_err": {
+   "n": "群組加成員：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_group_create_ok": {
+   "n": "建立群組：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_group_create_rej": {
+   "n": "建立群組：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_group_create_err": {
+   "n": "建立群組：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_group_delete_ok": {
+   "n": "刪除群組：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_group_delete_rej": {
+   "n": "刪除群組：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_group_delete_err": {
+   "n": "刪除群組：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_group_edit_ok": {
+   "n": "群組編輯訊息：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_group_edit_rej": {
+   "n": "群組編輯訊息：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_group_edit_err": {
+   "n": "群組編輯訊息：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_group_leave_ok": {
+   "n": "離開群組：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_group_leave_rej": {
+   "n": "離開群組：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_group_leave_err": {
+   "n": "離開群組：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_group_mark_read_ok": {
+   "n": "［系統自動］群組標為已讀：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_group_mark_read_rej": {
+   "n": "［系統自動］群組標為已讀：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_group_mark_read_err": {
+   "n": "［系統自動］群組標為已讀：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_group_recall_ok": {
+   "n": "群組收回訊息：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_group_recall_rej": {
+   "n": "群組收回訊息：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_group_recall_err": {
+   "n": "群組收回訊息：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_group_rename_ok": {
+   "n": "群組改名：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_group_rename_rej": {
+   "n": "群組改名：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_group_rename_err": {
+   "n": "群組改名：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_group_send_ok": {
+   "n": "群組傳訊息：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_group_send_rej": {
+   "n": "群組傳訊息：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_group_send_err": {
+   "n": "群組傳訊息：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_react_private_message_ok": {
+   "n": "私訊表情回應：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_react_private_message_rej": {
+   "n": "私訊表情回應：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_react_private_message_err": {
+   "n": "私訊表情回應：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_recall_private_message_ok": {
+   "n": "收回私訊：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_recall_private_message_rej": {
+   "n": "收回私訊：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_recall_private_message_err": {
+   "n": "收回私訊：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_record_profile_view_ok": {
+   "n": "［系統自動］記錄公開頁瀏覽：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_record_profile_view_rej": {
+   "n": "［系統自動］記錄公開頁瀏覽：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_record_profile_view_err": {
+   "n": "［系統自動］記錄公開頁瀏覽：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_recount_team_members_ok": {
+   "n": "［系統自動］重算俱樂部人數：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_recount_team_members_rej": {
+   "n": "［系統自動］重算俱樂部人數：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_recount_team_members_err": {
+   "n": "［系統自動］重算俱樂部人數：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_refresh_my_activity_records_ok": {
+   "n": "重整我的活動紀錄：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_refresh_my_activity_records_rej": {
+   "n": "重整我的活動紀錄：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_refresh_my_activity_records_err": {
+   "n": "重整我的活動紀錄：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_register_for_event_ok": {
+   "n": "活動報名：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_register_for_event_rej": {
+   "n": "活動報名：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_register_for_event_err": {
+   "n": "活動報名：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_web_push_on_ok": {
+   "n": "開啟推播：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_web_push_on_rej": {
+   "n": "開啟推播：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_web_push_on_err": {
+   "n": "開啟推播：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_remove_team_member_ok": {
+   "n": "移除俱樂部成員：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_remove_team_member_rej": {
+   "n": "移除俱樂部成員：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_remove_team_member_err": {
+   "n": "移除俱樂部成員：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_resolve_report_ok": {
+   "n": "後台處理檢舉：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_resolve_report_rej": {
+   "n": "後台處理檢舉：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_resolve_report_err": {
+   "n": "後台處理檢舉：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_review_team_join_ok": {
+   "n": "審核入隊申請：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_review_team_join_rej": {
+   "n": "審核入隊申請：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_review_team_join_err": {
+   "n": "審核入隊申請：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_save_sport_prefs_ok": {
+   "n": "儲存運動偏好：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_save_sport_prefs_rej": {
+   "n": "儲存運動偏好：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_save_sport_prefs_err": {
+   "n": "儲存運動偏好：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_search_pm_audit_users_ok": {
+   "n": "後台搜尋私訊用戶：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_search_pm_audit_users_rej": {
+   "n": "後台搜尋私訊用戶：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_search_pm_audit_users_err": {
+   "n": "後台搜尋私訊用戶：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_send_private_message_ok": {
+   "n": "傳送私訊：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_send_private_message_rej": {
+   "n": "傳送私訊：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_send_private_message_err": {
+   "n": "傳送私訊：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_social_accept_ok": {
+   "n": "接受好友邀請：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_social_accept_rej": {
+   "n": "接受好友邀請：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_social_accept_err": {
+   "n": "接受好友邀請：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_social_block_ok": {
+   "n": "封鎖用戶：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_social_block_rej": {
+   "n": "封鎖用戶：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_social_block_err": {
+   "n": "封鎖用戶：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_social_cancel_ok": {
+   "n": "取消好友邀請：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_social_cancel_rej": {
+   "n": "取消好友邀請：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_social_cancel_err": {
+   "n": "取消好友邀請：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_social_follow_ok": {
+   "n": "關注用戶：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_social_follow_rej": {
+   "n": "關注用戶：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_social_follow_err": {
+   "n": "關注用戶：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_social_reject_ok": {
+   "n": "拒絕好友邀請：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_social_reject_rej": {
+   "n": "拒絕好友邀請：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_social_reject_err": {
+   "n": "拒絕好友邀請：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_social_request_ok": {
+   "n": "送出好友邀請：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_social_request_rej": {
+   "n": "送出好友邀請：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_social_request_err": {
+   "n": "送出好友邀請：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_social_set_prefs_ok": {
+   "n": "儲存好友提示設定：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_social_set_prefs_rej": {
+   "n": "儲存好友提示設定：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_social_set_prefs_err": {
+   "n": "儲存好友提示設定：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_social_unblock_ok": {
+   "n": "解除封鎖：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_social_unblock_rej": {
+   "n": "解除封鎖：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_social_unblock_err": {
+   "n": "解除封鎖：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_social_unfollow_ok": {
+   "n": "取消關注：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_social_unfollow_rej": {
+   "n": "取消關注：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_social_unfollow_err": {
+   "n": "取消關注：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_social_unfriend_ok": {
+   "n": "移除好友：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_social_unfriend_rej": {
+   "n": "移除好友：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_social_unfriend_err": {
+   "n": "移除好友：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_subinvite_accept_ok": {
+   "n": "接受小組邀請：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_subinvite_accept_rej": {
+   "n": "接受小組邀請：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_subinvite_accept_err": {
+   "n": "接受小組邀請：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_subinvite_create_ok": {
+   "n": "建立小組邀請：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_subinvite_create_rej": {
+   "n": "建立小組邀請：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_subinvite_create_err": {
+   "n": "建立小組邀請：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_subinvite_list_ok": {
+   "n": "讀取小組邀請：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_subinvite_list_rej": {
+   "n": "讀取小組邀請：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_subinvite_list_err": {
+   "n": "讀取小組邀請：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_subinvite_peek_ok": {
+   "n": "查看小組邀請內容：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_subinvite_peek_rej": {
+   "n": "查看小組邀請內容：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_subinvite_peek_err": {
+   "n": "查看小組邀請內容：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_subinvite_revoke_ok": {
+   "n": "撤銷小組邀請：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_subinvite_revoke_rej": {
+   "n": "撤銷小組邀請：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_subinvite_revoke_err": {
+   "n": "撤銷小組邀請：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_submit_contact_message_ok": {
+   "n": "聯絡站長：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_submit_contact_message_rej": {
+   "n": "聯絡站長：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_submit_contact_message_err": {
+   "n": "聯絡站長：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_submit_report_ok": {
+   "n": "送出檢舉：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_submit_report_rej": {
+   "n": "送出檢舉：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_submit_report_err": {
+   "n": "送出檢舉：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_transfer_user_team_ok": {
+   "n": "轉移俱樂部主席：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_transfer_user_team_rej": {
+   "n": "轉移俱樂部主席：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_transfer_user_team_err": {
+   "n": "轉移俱樂部主席：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_web_push_off_ok": {
+   "n": "關閉推播：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_web_push_off_rej": {
+   "n": "關閉推播：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_web_push_off_err": {
+   "n": "關閉推播：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_update_my_team_match_data_ok": {
+   "n": "修改自己的背號位置：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_update_my_team_match_data_rej": {
+   "n": "修改自己的背號位置：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_update_my_team_match_data_err": {
+   "n": "修改自己的背號位置：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_update_private_message_settings_ok": {
+   "n": "儲存私訊設定：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_update_private_message_settings_rej": {
+   "n": "儲存私訊設定：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_update_private_message_settings_err": {
+   "n": "儲存私訊設定：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_write_audit_log_ok": {
+   "n": "［系統自動］寫入操作紀錄：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_write_audit_log_rej": {
+   "n": "［系統自動］寫入操作紀錄：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_write_audit_log_err": {
+   "n": "［系統自動］寫入操作紀錄：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "fl_signup_1": {
+   "n": "活動報名流程 1：看活動",
+   "c": "flow",
+   "s": true
+  },
+  "fl_signup_2": {
+   "n": "活動報名流程 2：按報名",
+   "c": "flow",
+   "s": true
+  },
+  "fl_signup_3": {
+   "n": "活動報名流程 3：送出",
+   "c": "flow",
+   "s": true
+  },
+  "fl_signup_4": {
+   "n": "活動報名流程 4：成功（正取或候補）",
+   "c": "flow",
+   "s": true
+  },
+  "fl_login_1": {
+   "n": "手動登入與首次資料流程 1：開始登入（手動）",
+   "c": "flow",
+   "s": true
+  },
+  "fl_login_2": {
+   "n": "手動登入與首次資料流程 2：登入成功",
+   "c": "flow",
+   "s": true
+  },
+  "fl_login_3": {
+   "n": "手動登入與首次資料流程 3：看到資料視窗",
+   "c": "flow",
+   "s": true
+  },
+  "fl_login_4": {
+   "n": "手動登入與首次資料流程 4：完成資料",
+   "c": "flow",
+   "s": true
+  },
+  "fl_create_event_1": {
+   "n": "開團流程 1：按新增",
+   "c": "flow",
+   "s": true
+  },
+  "fl_create_event_2": {
+   "n": "開團流程 2：選類型",
+   "c": "flow",
+   "s": true
+  },
+  "fl_create_event_3": {
+   "n": "開團流程 3：填表",
+   "c": "flow",
+   "s": true
+  },
+  "fl_create_event_4": {
+   "n": "開團流程 4：送出",
+   "c": "flow",
+   "s": true
+  },
+  "fl_create_event_5": {
+   "n": "開團流程 5：成功",
+   "c": "flow",
+   "s": true
+  },
+  "fl_cancel_1": {
+   "n": "取消報名流程 1：按取消",
+   "c": "flow",
+   "s": true
+  },
+  "fl_cancel_2": {
+   "n": "取消報名流程 2：確認",
+   "c": "flow",
+   "s": true
+  },
+  "fl_cancel_3": {
+   "n": "取消報名流程 3：成功",
+   "c": "flow",
+   "s": true
+  },
+  "fl_join_club_1": {
+   "n": "加入俱樂部流程 1：看俱樂部",
+   "c": "flow",
+   "s": true
+  },
+  "fl_join_club_2": {
+   "n": "加入俱樂部流程 2：按加入",
+   "c": "flow",
+   "s": true
+  },
+  "fl_join_club_3": {
+   "n": "加入俱樂部流程 3：送出申請",
+   "c": "flow",
+   "s": true
+  },
+  "fl_cp_entry_1": {
+   "n": "賽事報名流程 1：看賽事",
+   "c": "flow",
+   "s": true
+  },
+  "fl_cp_entry_2": {
+   "n": "賽事報名流程 2：按報名",
+   "c": "flow",
+   "s": true
+  },
+  "fl_cp_entry_3": {
+   "n": "賽事報名流程 3：選隊伍或名單",
+   "c": "flow",
+   "s": true
+  },
+  "fl_cp_entry_4": {
+   "n": "賽事報名流程 4：送出",
+   "c": "flow",
+   "s": true
+  },
+  "fl_cp_entry_5": {
+   "n": "賽事報名流程 5：成功",
+   "c": "flow",
+   "s": true
+  },
+  "fl_cp_create_1": {
+   "n": "建立賽事流程 1：進管理",
+   "c": "flow",
+   "s": true
+  },
+  "fl_cp_create_2": {
+   "n": "建立賽事流程 2：新增",
+   "c": "flow",
+   "s": true
+  },
+  "fl_cp_create_3": {
+   "n": "建立賽事流程 3：完成設定",
+   "c": "flow",
+   "s": true
+  },
+  "fl_cp_create_4": {
+   "n": "建立賽事流程 4：發布",
+   "c": "flow",
+   "s": true
+  },
+  "fl_checkin_1": {
+   "n": "簽到流程 1：開掃描",
+   "c": "flow",
+   "s": true
+  },
+  "fl_checkin_2": {
+   "n": "簽到流程 2：取得鏡頭",
+   "c": "flow",
+   "s": true
+  },
+  "fl_checkin_3": {
+   "n": "簽到流程 3：掃到",
+   "c": "flow",
+   "s": true
+  },
+  "fl_checkin_4": {
+   "n": "簽到流程 4：成功",
+   "c": "flow",
+   "s": true
+  },
+  "fl_autologin_1": {
+   "n": "自動登入：開始",
+   "c": "flow",
+   "s": true
+  },
+  "fl_autologin_2": {
+   "n": "自動登入：成功",
+   "c": "flow",
+   "s": true
+  },
+  "fx_signup_blocked": {
+   "n": "活動報名：送出前被擋下",
+   "c": "flow",
+   "s": true
+  },
+  "fx_signup_timeout": {
+   "n": "活動報名：畫面顯示逾時",
+   "c": "flow",
+   "s": true
+  },
+  "fx_signup_waitlist": {
+   "n": "活動報名：成功但為候補",
+   "c": "flow",
+   "s": true
+  },
+  "fx_cancel_timeout": {
+   "n": "取消報名：畫面顯示逾時",
+   "c": "flow",
+   "s": true
+  },
+  "fx_cancel_by_manager": {
+   "n": "取消報名：管理者代為移除",
+   "c": "flow",
+   "s": true
+  },
+  "fx_checkin_no_camera": {
+   "n": "簽到：無法取得鏡頭",
+   "c": "flow",
+   "s": true
+  },
+  "fx_login_failed": {
+   "n": "登入：失敗或中斷",
+   "c": "flow",
+   "s": true
+  },
+  "dev_day": {
+   "n": "每日使用裝置數（每台每天計一次）",
+   "c": "device",
+   "s": true
+  },
+  "dev_new": {
+   "n": "新裝置首次使用",
+   "c": "device",
+   "s": true
+  },
+  "dev_existing": {
+   "n": "既有裝置首次納入統計（之前就用過本站）",
+   "c": "device",
+   "s": true
+  },
+  "visit": {
+   "n": "造訪次數（含當天第一次；超過 30 分鐘沒動作再回來另計）",
+   "c": "device",
+   "s": true
+  },
+  "ret_1": {
+   "n": "新裝置剛好隔 1 天回來",
+   "c": "device",
+   "s": true
+  },
+  "ret_7": {
+   "n": "新裝置剛好隔 7 天回來",
+   "c": "device",
+   "s": true
+  },
+  "wr_comment_add_ok": {
+   "n": "活動留言：成功",
+   "c": "write",
+   "s": false
+  },
+  "wr_comment_add_err": {
+   "n": "活動留言：失敗",
+   "c": "write",
+   "s": false
+  },
+  "wr_comment_reply_ok": {
+   "n": "回覆活動留言：成功",
+   "c": "write",
+   "s": false
+  },
+  "wr_comment_reply_err": {
+   "n": "回覆活動留言：失敗",
+   "c": "write",
+   "s": false
+  },
+  "wr_comment_like_ok": {
+   "n": "活動留言按讚：成功",
+   "c": "write",
+   "s": false
+  },
+  "wr_comment_like_err": {
+   "n": "活動留言按讚：失敗",
+   "c": "write",
+   "s": false
+  },
+  "wr_comment_lock_ok": {
+   "n": "鎖定留言回覆：成功",
+   "c": "write",
+   "s": false
+  },
+  "wr_comment_lock_err": {
+   "n": "鎖定留言回覆：失敗",
+   "c": "write",
+   "s": false
+  },
+  "wr_comment_delete_ok": {
+   "n": "刪除活動留言：成功",
+   "c": "write",
+   "s": false
+  },
+  "wr_comment_delete_err": {
+   "n": "刪除活動留言：失敗",
+   "c": "write",
+   "s": false
+  },
+  "wr_event_create_ok": {
+   "n": "建立活動：成功",
+   "c": "write",
+   "s": false
+  },
+  "wr_event_create_err": {
+   "n": "建立活動：失敗",
+   "c": "write",
+   "s": false
+  },
+  "wr_event_create_batch_ok": {
+   "n": "批次建立活動：成功",
+   "c": "write",
+   "s": false
+  },
+  "wr_event_create_batch_err": {
+   "n": "批次建立活動：失敗",
+   "c": "write",
+   "s": false
+  },
+  "wr_event_edit_ok": {
+   "n": "編輯活動：成功",
+   "c": "write",
+   "s": false
+  },
+  "wr_event_edit_err": {
+   "n": "編輯活動：失敗",
+   "c": "write",
+   "s": false
+  },
+  "wr_event_status_ok": {
+   "n": "取消、重開或重新上架活動：成功",
+   "c": "write",
+   "s": false
+  },
+  "wr_event_status_err": {
+   "n": "取消、重開或重新上架活動：失敗",
+   "c": "write",
+   "s": false
+  },
+  "wr_event_public_ok": {
+   "n": "切換活動公開：成功",
+   "c": "write",
+   "s": false
+  },
+  "wr_event_public_err": {
+   "n": "切換活動公開：失敗",
+   "c": "write",
+   "s": false
+  },
+  "wr_event_template_save_ok": {
+   "n": "儲存活動範本：成功",
+   "c": "write",
+   "s": false
+  },
+  "wr_event_template_save_err": {
+   "n": "儲存活動範本：失敗",
+   "c": "write",
+   "s": false
+  },
+  "wr_event_template_delete_ok": {
+   "n": "刪除活動範本：成功",
+   "c": "write",
+   "s": false
+  },
+  "wr_event_template_delete_err": {
+   "n": "刪除活動範本：失敗",
+   "c": "write",
+   "s": false
+  },
+  "wr_event_favorite_ok": {
+   "n": "收藏活動：成功",
+   "c": "write",
+   "s": false
+  },
+  "wr_event_favorite_err": {
+   "n": "收藏活動：失敗",
+   "c": "write",
+   "s": false
+  },
+  "wr_event_blocklist_ok": {
+   "n": "修改活動黑名單：成功",
+   "c": "write",
+   "s": false
+  },
+  "wr_event_blocklist_err": {
+   "n": "修改活動黑名單：失敗",
+   "c": "write",
+   "s": false
+  },
+  "wr_event_external_edit_ok": {
+   "n": "編輯外部活動：成功",
+   "c": "write",
+   "s": false
+  },
+  "wr_event_external_edit_err": {
+   "n": "編輯外部活動：失敗",
+   "c": "write",
+   "s": false
+  },
+  "wr_event_teamsplit_ok": {
+   "n": "儲存活動分隊：成功",
+   "c": "write",
+   "s": false
+  },
+  "wr_event_teamsplit_err": {
+   "n": "儲存活動分隊：失敗",
+   "c": "write",
+   "s": false
+  },
+  "wr_attendance_save_ok": {
+   "n": "儲存簽到：成功",
+   "c": "write",
+   "s": false
+  },
+  "wr_attendance_save_err": {
+   "n": "儲存簽到：失敗",
+   "c": "write",
+   "s": false
+  },
+  "wr_attendance_remove_ok": {
+   "n": "移除簽到：成功",
+   "c": "write",
+   "s": false
+  },
+  "wr_attendance_remove_err": {
+   "n": "移除簽到：失敗",
+   "c": "write",
+   "s": false
+  },
+  "wr_attendance_edit_ok": {
+   "n": "修改出席紀錄：成功",
+   "c": "write",
+   "s": false
+  },
+  "wr_attendance_edit_err": {
+   "n": "修改出席紀錄：失敗",
+   "c": "write",
+   "s": false
+  },
+  "wr_line_notify_bind_ok": {
+   "n": "開啟 LINE 通知：成功",
+   "c": "write",
+   "s": false
+  },
+  "wr_line_notify_bind_err": {
+   "n": "開啟 LINE 通知：失敗",
+   "c": "write",
+   "s": false
+  },
+  "wr_line_notify_save_ok": {
+   "n": "儲存 LINE 通知設定：成功",
+   "c": "write",
+   "s": false
+  },
+  "wr_line_notify_save_err": {
+   "n": "儲存 LINE 通知設定：失敗",
+   "c": "write",
+   "s": false
+  },
+  "wr_inbox_read_ok": {
+   "n": "站內信標為已讀：成功",
+   "c": "write",
+   "s": false
+  },
+  "wr_inbox_read_err": {
+   "n": "站內信標為已讀：失敗",
+   "c": "write",
+   "s": false
+  },
+  "wr_inbox_read_all_ok": {
+   "n": "站內信全部已讀：成功",
+   "c": "write",
+   "s": false
+  },
+  "wr_inbox_read_all_err": {
+   "n": "站內信全部已讀：失敗",
+   "c": "write",
+   "s": false
+  },
+  "wr_inbox_delete_ok": {
+   "n": "刪除站內信：成功",
+   "c": "write",
+   "s": false
+  },
+  "wr_inbox_delete_err": {
+   "n": "刪除站內信：失敗",
+   "c": "write",
+   "s": false
+  },
+  "wr_inbox_clear_ok": {
+   "n": "清空站內信：成功",
+   "c": "write",
+   "s": false
+  },
+  "wr_inbox_clear_err": {
+   "n": "清空站內信：失敗",
+   "c": "write",
+   "s": false
+  },
+  "wr_profile_save_ok": {
+   "n": "儲存個人資料：成功",
+   "c": "write",
+   "s": false
+  },
+  "wr_profile_save_err": {
+   "n": "儲存個人資料：失敗",
+   "c": "write",
+   "s": false
+  },
+  "wr_profile_first_ok": {
+   "n": "完成首次資料：成功",
+   "c": "write",
+   "s": false
+  },
+  "wr_profile_first_err": {
+   "n": "完成首次資料：失敗",
+   "c": "write",
+   "s": false
+  },
+  "wr_companions_save_ok": {
+   "n": "儲存同行者：成功",
+   "c": "write",
+   "s": false
+  },
+  "wr_companions_save_err": {
+   "n": "儲存同行者：失敗",
+   "c": "write",
+   "s": false
+  },
+  "wr_social_link_save_ok": {
+   "n": "儲存社群連結：成功",
+   "c": "write",
+   "s": false
+  },
+  "wr_social_link_save_err": {
+   "n": "儲存社群連結：失敗",
+   "c": "write",
+   "s": false
+  },
+  "wr_club_avatar_ok": {
+   "n": "更換俱樂部頭像：成功",
+   "c": "write",
+   "s": false
+  },
+  "wr_club_avatar_err": {
+   "n": "更換俱樂部頭像：失敗",
+   "c": "write",
+   "s": false
+  },
+  "wr_club_cover_ok": {
+   "n": "更換俱樂部封面：成功",
+   "c": "write",
+   "s": false
+  },
+  "wr_club_cover_err": {
+   "n": "更換俱樂部封面：失敗",
+   "c": "write",
+   "s": false
+  },
+  "wr_club_settings_ok": {
+   "n": "儲存俱樂部設定：成功",
+   "c": "write",
+   "s": false
+  },
+  "wr_club_settings_err": {
+   "n": "儲存俱樂部設定：失敗",
+   "c": "write",
+   "s": false
+  },
+  "wr_club_roles_ok": {
+   "n": "變更俱樂部職務：成功",
+   "c": "write",
+   "s": false
+  },
+  "wr_club_roles_err": {
+   "n": "變更俱樂部職務：失敗",
+   "c": "write",
+   "s": false
+  },
+  "wr_club_member_note_ok": {
+   "n": "儲存成員備註：成功",
+   "c": "write",
+   "s": false
+  },
+  "wr_club_member_note_err": {
+   "n": "儲存成員備註：失敗",
+   "c": "write",
+   "s": false
+  },
+  "wr_club_match_data_ok": {
+   "n": "儲存成員背號位置：成功",
+   "c": "write",
+   "s": false
+  },
+  "wr_club_match_data_err": {
+   "n": "儲存成員背號位置：失敗",
+   "c": "write",
+   "s": false
+  },
+  "wr_club_subgroup_save_ok": {
+   "n": "建立或改名小組：成功",
+   "c": "write",
+   "s": false
+  },
+  "wr_club_subgroup_save_err": {
+   "n": "建立或改名小組：失敗",
+   "c": "write",
+   "s": false
+  },
+  "wr_club_subgroup_delete_ok": {
+   "n": "刪除小組：成功",
+   "c": "write",
+   "s": false
+  },
+  "wr_club_subgroup_delete_err": {
+   "n": "刪除小組：失敗",
+   "c": "write",
+   "s": false
+  },
+  "wr_club_subgroup_members_ok": {
+   "n": "儲存小組成員：成功",
+   "c": "write",
+   "s": false
+  },
+  "wr_club_subgroup_members_err": {
+   "n": "儲存小組成員：失敗",
+   "c": "write",
+   "s": false
+  },
+  "wr_cp_rules_draft_ok": {
+   "n": "儲存賽事規則文字草稿：成功",
+   "c": "write",
+   "s": false
+  },
+  "wr_cp_rules_draft_err": {
+   "n": "儲存賽事規則文字草稿：失敗",
+   "c": "write",
+   "s": false
+  },
+  "wr_cp_cheer_ok": {
+   "n": "賽事加油：成功",
+   "c": "write",
+   "s": false
+  },
+  "wr_cp_cheer_err": {
+   "n": "賽事加油：失敗",
+   "c": "write",
+   "s": false
+  },
+  "wr_card_save_ok": {
+   "n": "儲存外部賽事卡：成功",
+   "c": "write",
+   "s": false
+  },
+  "wr_card_save_err": {
+   "n": "儲存外部賽事卡：失敗",
+   "c": "write",
+   "s": false
+  },
+  "wr_card_delete_ok": {
+   "n": "刪除外部賽事卡：成功",
+   "c": "write",
+   "s": false
+  },
+  "wr_card_delete_err": {
+   "n": "刪除外部賽事卡：失敗",
+   "c": "write",
+   "s": false
+  },
+  "wr_admin_message_ok": {
+   "n": "發送後台站內信：成功",
+   "c": "write",
+   "s": false
+  },
+  "wr_admin_message_err": {
+   "n": "發送後台站內信：失敗",
+   "c": "write",
+   "s": false
+  },
+  "wr_admin_templates_ok": {
+   "n": "儲存通知範本：成功",
+   "c": "write",
+   "s": false
+  },
+  "wr_admin_templates_err": {
+   "n": "儲存通知範本：失敗",
+   "c": "write",
+   "s": false
+  },
+  "wr_admin_banner_ok": {
+   "n": "儲存橫幅：成功",
+   "c": "write",
+   "s": false
+  },
+  "wr_admin_banner_err": {
+   "n": "儲存橫幅：失敗",
+   "c": "write",
+   "s": false
+  },
+  "wr_admin_site_display_ok": {
+   "n": "儲存公告顯示：成功",
+   "c": "write",
+   "s": false
+  },
+  "wr_admin_site_display_err": {
+   "n": "儲存公告顯示：失敗",
+   "c": "write",
+   "s": false
+  },
+  "wr_admin_notif_ok": {
+   "n": "儲存通知開關：成功",
+   "c": "write",
+   "s": false
+  },
+  "wr_admin_notif_err": {
+   "n": "儲存通知開關：失敗",
+   "c": "write",
+   "s": false
+  },
+  "wr_admin_role_ok": {
+   "n": "變更角色權限：成功",
+   "c": "write",
+   "s": false
+  },
+  "wr_admin_role_err": {
+   "n": "變更角色權限：失敗",
+   "c": "write",
+   "s": false
+  },
+  "wr_admin_user_grant_ok": {
+   "n": "變更個人權限：成功",
+   "c": "write",
+   "s": false
+  },
+  "wr_admin_user_grant_err": {
+   "n": "變更個人權限：失敗",
+   "c": "write",
+   "s": false
+  },
+  "rs_signup_dup": {
+   "n": "活動報名被拒：已報名",
+   "c": "reason",
+   "s": false
+  },
+  "rs_signup_not_open": {
+   "n": "活動報名被拒：尚未開放",
+   "c": "reason",
+   "s": false
+  },
+  "rs_signup_ended": {
+   "n": "活動報名被拒：活動已結束",
+   "c": "reason",
+   "s": false
+  },
+  "rs_signup_limit": {
+   "n": "活動報名被拒：性別、年齡或俱樂部限制",
+   "c": "reason",
+   "s": false
+  },
+  "rs_signup_profile": {
+   "n": "活動報名被拒：資料未填完整",
+   "c": "reason",
+   "s": false
+  },
+  "rs_signup_other": {
+   "n": "活動報名被拒：其他原因",
+   "c": "reason",
+   "s": false
+  },
+  "rs_cancel_started": {
+   "n": "取消活動報名被拒：活動已開始或結束",
+   "c": "reason",
+   "s": false
+  },
+  "rs_cancel_dup": {
+   "n": "取消活動報名被拒：已取消過",
+   "c": "reason",
+   "s": false
+  },
+  "rs_cancel_missing": {
+   "n": "取消活動報名被拒：找不到報名",
+   "c": "reason",
+   "s": false
+  },
+  "rs_cancel_other": {
+   "n": "取消活動報名被拒：其他原因",
+   "c": "reason",
+   "s": false
+  },
+  "rs_cp_entry_not_open": {
+   "n": "賽事報名被拒：未開放或已截止",
+   "c": "reason",
+   "s": false
+  },
+  "rs_cp_entry_dup": {
+   "n": "賽事報名被拒：已報名",
+   "c": "reason",
+   "s": false
+  },
+  "rs_cp_entry_full": {
+   "n": "賽事報名被拒：組別額滿",
+   "c": "reason",
+   "s": false
+  },
+  "rs_cp_entry_no_right": {
+   "n": "賽事報名被拒：不是俱樂部代表",
+   "c": "reason",
+   "s": false
+  },
+  "rs_cp_entry_other": {
+   "n": "賽事報名被拒：其他原因",
+   "c": "reason",
+   "s": false
+  },
+  "rs_cp_join_full": {
+   "n": "賽事加入名單被拒：名單額滿",
+   "c": "reason",
+   "s": false
+  },
+  "rs_cp_join_locked": {
+   "n": "賽事加入名單被拒：名單已鎖定",
+   "c": "reason",
+   "s": false
+  },
+  "rs_cp_join_age": {
+   "n": "賽事加入名單被拒：年齡或生日不符",
+   "c": "reason",
+   "s": false
+  },
+  "rs_cp_join_dup": {
+   "n": "賽事加入名單被拒：已在名單",
+   "c": "reason",
+   "s": false
+  },
+  "rs_cp_join_other": {
+   "n": "賽事加入名單被拒：其他原因",
+   "c": "reason",
+   "s": false
+  },
+  "rs_cp_confirm_size": {
+   "n": "賽事確認名單被拒：人數不符",
+   "c": "reason",
+   "s": false
+  },
+  "rs_cp_confirm_fix": {
+   "n": "賽事確認名單被拒：名單需調整",
+   "c": "reason",
+   "s": false
+  },
+  "rs_cp_confirm_locked": {
+   "n": "賽事確認名單被拒：名單已鎖定",
+   "c": "reason",
+   "s": false
+  },
+  "rs_cp_confirm_other": {
+   "n": "賽事確認名單被拒：其他原因",
+   "c": "reason",
+   "s": false
+  },
+  "rs_cp_lock_pending": {
+   "n": "賽事鎖定名單被拒：還有報名未審",
+   "c": "reason",
+   "s": false
+  },
+  "rs_cp_lock_short": {
+   "n": "賽事鎖定名單被拒：人數不足",
+   "c": "reason",
+   "s": false
+  },
+  "rs_cp_lock_fix": {
+   "n": "賽事鎖定名單被拒：名單需調整",
+   "c": "reason",
+   "s": false
+  },
+  "rs_cp_lock_slots": {
+   "n": "賽事鎖定名單被拒：籤位未滿",
+   "c": "reason",
+   "s": false
+  },
+  "rs_cp_lock_other": {
+   "n": "賽事鎖定名單被拒：其他原因",
+   "c": "reason",
+   "s": false
+  },
+  "rs_cp_create_quota": {
+   "n": "建立賽事被拒：主辦數量上限",
+   "c": "reason",
+   "s": false
+  },
+  "rs_cp_create_off": {
+   "n": "建立賽事被拒：主辦功能關閉",
+   "c": "reason",
+   "s": false
+  },
+  "rs_cp_create_word": {
+   "n": "建立賽事被拒：名稱含禁用字",
+   "c": "reason",
+   "s": false
+  },
+  "rs_cp_create_schedule": {
+   "n": "建立賽事被拒：時間設定錯誤",
+   "c": "reason",
+   "s": false
+  },
+  "rs_cp_create_other": {
+   "n": "建立賽事被拒：其他原因",
+   "c": "reason",
+   "s": false
+  },
+  "rs_cp_publish_field": {
+   "n": "發布賽事被拒：欄位未填完整",
+   "c": "reason",
+   "s": false
+  },
+  "rs_cp_publish_schedule": {
+   "n": "發布賽事被拒：時間設定錯誤",
+   "c": "reason",
+   "s": false
+  },
+  "rs_cp_publish_other": {
+   "n": "發布賽事被拒：其他原因",
+   "c": "reason",
+   "s": false
+  },
+  "rs_cp_sched_unplaced": {
+   "n": "賽事產生賽程被拒：有場次排不進去",
+   "c": "reason",
+   "s": false
+  },
+  "rs_cp_sched_exists": {
+   "n": "賽事產生賽程被拒：已有賽程",
+   "c": "reason",
+   "s": false
+  },
+  "rs_cp_sched_many": {
+   "n": "賽事產生賽程被拒：場次太多",
+   "c": "reason",
+   "s": false
+  },
+  "rs_cp_sched_unlocked": {
+   "n": "賽事產生賽程被拒：名單未鎖定",
+   "c": "reason",
+   "s": false
+  },
+  "rs_cp_sched_other": {
+   "n": "賽事產生賽程被拒：其他原因",
+   "c": "reason",
+   "s": false
+  },
+  "rs_cp_result_conflict": {
+   "n": "賽事登錄比分被拒：資料已被別人更新",
+   "c": "reason",
+   "s": false
+  },
+  "rs_cp_result_score": {
+   "n": "賽事登錄比分被拒：比分不一致",
+   "c": "reason",
+   "s": false
+  },
+  "rs_cp_result_state": {
+   "n": "賽事登錄比分被拒：場次狀態不符",
+   "c": "reason",
+   "s": false
+  },
+  "rs_cp_result_pending": {
+   "n": "賽事登錄比分被拒：對戰隊伍未定",
+   "c": "reason",
+   "s": false
+  },
+  "rs_cp_result_other": {
+   "n": "賽事登錄比分被拒：其他原因",
+   "c": "reason",
+   "s": false
+  },
+  "rs_cp_invite_expired": {
+   "n": "接受賽事邀請被拒：邀請過期",
+   "c": "reason",
+   "s": false
+  },
+  "rs_cp_invite_used": {
+   "n": "接受賽事邀請被拒：邀請已使用",
+   "c": "reason",
+   "s": false
+  },
+  "rs_cp_invite_revoked": {
+   "n": "接受賽事邀請被拒：邀請已撤銷",
+   "c": "reason",
+   "s": false
+  },
+  "rs_cp_invite_invalid": {
+   "n": "接受賽事邀請被拒：邀請無效",
+   "c": "reason",
+   "s": false
+  },
+  "rs_cp_invite_other": {
+   "n": "接受賽事邀請被拒：其他原因",
+   "c": "reason",
+   "s": false
+  },
+  "rs_club_create_owner": {
+   "n": "建立俱樂部被拒：已是其他俱樂部主席",
+   "c": "reason",
+   "s": false
+  },
+  "rs_club_create_member": {
+   "n": "建立俱樂部被拒：俱樂部數量上限",
+   "c": "reason",
+   "s": false
+  },
+  "rs_club_create_off": {
+   "n": "建立俱樂部被拒：功能關閉",
+   "c": "reason",
+   "s": false
+  },
+  "rs_club_create_field": {
+   "n": "建立俱樂部被拒：欄位不符",
+   "c": "reason",
+   "s": false
+  },
+  "rs_club_create_other": {
+   "n": "建立俱樂部被拒：其他原因",
+   "c": "reason",
+   "s": false
+  },
+  "rs_club_review_done": {
+   "n": "審核入隊申請被拒：已審過",
+   "c": "reason",
+   "s": false
+  },
+  "rs_club_review_no_right": {
+   "n": "審核入隊申請被拒：沒有權限",
+   "c": "reason",
+   "s": false
+  },
+  "rs_club_review_other": {
+   "n": "審核入隊申請被拒：其他原因",
+   "c": "reason",
+   "s": false
+  },
+  "rs_deliver_join_pending": {
+   "n": "投遞站內信被拒：入隊申請審核中",
+   "c": "reason",
+   "s": false
+  },
+  "rs_deliver_join_cooldown": {
+   "n": "投遞站內信被拒：入隊申請冷卻中",
+   "c": "reason",
+   "s": false
+  },
+  "rs_deliver_other": {
+   "n": "投遞站內信被拒：其他原因",
+   "c": "reason",
+   "s": false
+  },
+  "rs_subinvite_expired": {
+   "n": "接受小組邀請被拒：邀請過期",
+   "c": "reason",
+   "s": false
+  },
+  "rs_subinvite_revoked": {
+   "n": "接受小組邀請被拒：邀請已撤銷",
+   "c": "reason",
+   "s": false
+  },
+  "rs_subinvite_full": {
+   "n": "接受小組邀請被拒：小組額滿",
+   "c": "reason",
+   "s": false
+  },
+  "rs_subinvite_not_member": {
+   "n": "接受小組邀請被拒：不是俱樂部成員",
+   "c": "reason",
+   "s": false
+  },
+  "rs_subinvite_other": {
+   "n": "接受小組邀請被拒：其他原因",
+   "c": "reason",
+   "s": false
+  },
+  "rs_friend_today": {
+   "n": "送出好友邀請被拒：今天已送過",
+   "c": "reason",
+   "s": false
+  },
+  "rs_friend_rate": {
+   "n": "送出好友邀請被拒：次數上限",
+   "c": "reason",
+   "s": false
+  },
+  "rs_friend_peer": {
+   "n": "送出好友邀請被拒：對方無法接收",
+   "c": "reason",
+   "s": false
+  },
+  "rs_friend_full": {
+   "n": "送出好友邀請被拒：好友數上限",
+   "c": "reason",
+   "s": false
+  },
+  "rs_friend_other": {
+   "n": "送出好友邀請被拒：其他原因",
+   "c": "reason",
+   "s": false
+  },
+  "rs_group_limit": {
+   "n": "建立群組被拒：群組數上限",
+   "c": "reason",
+   "s": false
+  },
+  "rs_group_rate": {
+   "n": "建立群組被拒：次數上限",
+   "c": "reason",
+   "s": false
+  },
+  "rs_group_members": {
+   "n": "建立群組被拒：成員無法加入",
+   "c": "reason",
+   "s": false
+  },
+  "rs_group_other": {
+   "n": "建立群組被拒：其他原因",
+   "c": "reason",
+   "s": false
+  },
+  "rs_promote_full": {
+   "n": "候補改正取被拒：名額已滿",
+   "c": "reason",
+   "s": false
+  },
+  "rs_promote_state": {
+   "n": "候補改正取被拒：已不在候補",
+   "c": "reason",
+   "s": false
+  },
+  "rs_promote_other": {
+   "n": "候補改正取被拒：其他原因",
+   "c": "reason",
+   "s": false
+  },
+  "rs_delself_not_ok": {
+   "n": "送出刪除帳號申請被拒：帳號不符資格",
+   "c": "reason",
+   "s": false
+  },
+  "rs_delself_rate": {
+   "n": "送出刪除帳號申請被拒：次數上限",
+   "c": "reason",
+   "s": false
+  },
+  "rs_delself_dup": {
+   "n": "送出刪除帳號申請被拒：已在處理",
+   "c": "reason",
+   "s": false
+  },
+  "rs_delself_other": {
+   "n": "送出刪除帳號申請被拒：其他原因",
+   "c": "reason",
+   "s": false
+  },
+  "rs_report_off": {
+   "n": "送出檢舉被拒：檢舉功能暫停",
+   "c": "reason",
+   "s": false
+  },
+  "rs_report_rate": {
+   "n": "送出檢舉被拒：次數上限",
+   "c": "reason",
+   "s": false
+  },
+  "rs_report_self": {
+   "n": "送出檢舉被拒：不能檢舉自己",
+   "c": "reason",
+   "s": false
+  },
+  "rs_report_other": {
+   "n": "送出檢舉被拒：其他原因",
+   "c": "reason",
+   "s": false
+  },
+  "_unknown": {
+   "n": "目錄外的鍵",
+   "c": "health",
+   "s": false
+  },
+  "_bad": {
+   "n": "數值不合格",
+   "c": "health",
+   "s": false
+  },
+  "_dropped": {
+   "n": "被限流丟掉的包數",
+   "c": "health",
+   "s": false
+  },
+  "_batches": {
+   "n": "收到的包數",
+   "c": "health",
+   "s": false
+  }
+ },
+ "actionKeys": {
+  "accountDeletionAdmin.cancel": "deladmin_cancel",
+  "accountDeletionAdmin.confirm": "deladmin_confirm",
+  "accountDeletionAdmin.dryRun": "deladmin_dry_run",
+  "accountDeletionAdmin.list": "deladmin_list",
+  "accountDeletionAdmin.resume": "deladmin_resume",
+  "accountDeletionSelf.status": "delself_status",
+  "accountDeletionSelf.submit": "delself_submit",
+  "accountDeletionSelf.withdraw": "delself_withdraw",
+  "adjustEventCapacity": "adjust_event_capacity",
+  "adjustExp": "adjust_exp",
+  "adjustTeamReservation": "adjust_team_reservation",
+  "adminManageUser.profile": "admin_user_profile",
+  "adminManageUser.restriction": "admin_user_restriction",
+  "adminManageUser.role": "admin_user_role",
+  "autoPromoteTeamRole": "auto_promote_team_role",
+  "cancelRegistration": "cancel_registration",
+  "clearLateCancelRed": "clear_late_cancel_red",
+  "commitIdentitySettings": "commit_identity_settings",
+  "commitSecondaryIdentityAvatar": "save_second_avatar",
+  "confirmEventAttendance": "confirm_event_attendance",
+  "cpEntry.addRosterByRep": "cp_add_roster_by_rep",
+  "cpEntry.assignSlot": "cp_assign_slot",
+  "cpEntry.bulkAddRoster": "cp_bulk_add_roster",
+  "cpEntry.confirmRoster": "cp_confirm_roster",
+  "cpEntry.joinRoster": "cp_join_roster",
+  "cpEntry.leaveRoster": "cp_leave_roster",
+  "cpEntry.lockRosters": "cp_lock_rosters",
+  "cpEntry.recheckRosterAge": "cp_recheck_roster_age",
+  "cpEntry.registerEntry": "cp_register_entry",
+  "cpEntry.revertReview": "cp_revert_review",
+  "cpEntry.reviewEntry": "cp_review_entry",
+  "cpEntry.setPaymentStatus": "cp_set_payment_status",
+  "cpEntry.syncRosterName": "cp_sync_roster_name",
+  "cpEntry.unconfirmRoster": "cp_unconfirm_roster",
+  "cpEntry.unlockRosters": "cp_unlock_rosters",
+  "cpEntry.updateRosterNickname": "cp_update_roster_nickname",
+  "cpEntry.updateRosterPlayer": "cp_update_roster_player",
+  "cpEntry.withdrawEntry": "cp_withdraw_entry",
+  "cpHost.addCoHosts": "cp_add_co_hosts",
+  "cpHost.addRulesFile": "cp_add_rules_file",
+  "cpHost.adminRemoveUserData": "cp_admin_remove_user_data",
+  "cpHost.assignStaff": "cp_assign_staff",
+  "cpHost.cancelMatch": "cp_cancel_match",
+  "cpHost.clearSchedule": "cp_clear_schedule",
+  "cpHost.clearTieDecision": "cp_clear_tie_decision",
+  "cpHost.confirmMatchResult": "cp_confirm_match_result",
+  "cpHost.continueWithdrawJob": "cp_continue_withdraw_job",
+  "cpHost.create": "cp_create",
+  "cpHost.createInvite": "cp_create_invite",
+  "cpHost.delete": "cp_delete",
+  "cpHost.deleteNotice": "cp_delete_notice",
+  "cpHost.endCompetition": "cp_end_competition",
+  "cpHost.explainTie": "cp_explain_tie",
+  "cpHost.generateSchedule": "cp_generate_schedule",
+  "cpHost.leaveCoHost": "cp_leave_co_host",
+  "cpHost.moderate": "cp_moderate",
+  "cpHost.postNotice": "cp_post_notice",
+  "cpHost.publish": "cp_publish",
+  "cpHost.recordResult": "cp_record_result",
+  "cpHost.removeDivision": "cp_remove_division",
+  "cpHost.removeRulesFile": "cp_remove_rules_file",
+  "cpHost.removeStaff": "cp_remove_staff",
+  "cpHost.rescheduleMatch": "cp_reschedule_match",
+  "cpHost.resetMatch": "cp_reset_match",
+  "cpHost.resizeDivision": "cp_resize_division",
+  "cpHost.resolveTie": "cp_resolve_tie",
+  "cpHost.restoreCompetition": "cp_restore_competition",
+  "cpHost.reviewReport": "cp_review_report",
+  "cpHost.revokeInvite": "cp_revoke_invite",
+  "cpHost.rotateInvite": "cp_rotate_invite",
+  "cpHost.setDivisionRules": "cp_set_division_rules",
+  "cpHost.setMatchLive": "cp_set_match_live",
+  "cpHost.setRulesText": "cp_set_rules_text",
+  "cpHost.setStatus": "cp_set_status",
+  "cpHost.setWalkover": "cp_set_walkover",
+  "cpHost.shiftMatchDay": "cp_shift_match_day",
+  "cpHost.shuffleSlots": "cp_shuffle_slots",
+  "cpHost.swapMatches": "cp_swap_matches",
+  "cpHost.swapSlots": "cp_swap_slots",
+  "cpHost.switchHostToClub": "cp_switch_host_to_club",
+  "cpHost.unpublish": "cp_unpublish",
+  "cpHost.update": "cp_update",
+  "cpParticipant.acceptInvite": "cp_accept_invite",
+  "cpParticipant.recordView": "cp_record_view",
+  "cpParticipant.reportCompetition": "cp_report_competition",
+  "cpParticipant.requestMyDataRemoval": "cp_remove_my_data",
+  "createCustomToken": "create_custom_token",
+  "createUserTeam": "create_user_team",
+  "deleteEvent": "delete_event",
+  "deleteTeam": "delete_team",
+  "deliverToInbox": "deliver_to_inbox",
+  "editPrivateMessage": "edit_private_message",
+  "enqueuePrivilegedLineNotification": "enqueue_line",
+  "forceDemoteToWaitlist": "force_demote_to_waitlist",
+  "forcePromoteWaitlist": "force_promote_waitlist",
+  "getPmAuditConversation": "get_pm_audit_conversation",
+  "getPmAuditLogs": "get_pm_audit_logs",
+  "getPrivateMessageSettings": "get_private_message_settings",
+  "incrementEventViewCount": "increment_event_view_count",
+  "lineLoginHandoff.claim": "handoff_claim",
+  "lineLoginHandoff.relay": "handoff_relay",
+  "listPmAuditThreads": "list_pm_audit_threads",
+  "listReports": "list_reports",
+  "listUserDirectory": "list_user_directory",
+  "markPrivateConversationRead": "mark_private_conversation_read",
+  "pmGroupAction.addMembers": "group_add_members",
+  "pmGroupAction.create": "group_create",
+  "pmGroupAction.delete": "group_delete",
+  "pmGroupAction.edit": "group_edit",
+  "pmGroupAction.leave": "group_leave",
+  "pmGroupAction.markRead": "group_mark_read",
+  "pmGroupAction.recall": "group_recall",
+  "pmGroupAction.rename": "group_rename",
+  "pmGroupAction.send": "group_send",
+  "reactPrivateMessage": "react_private_message",
+  "recallPrivateMessage": "recall_private_message",
+  "recordProfileView": "record_profile_view",
+  "recountTeamMembers": "recount_team_members",
+  "refreshMyActivityRecords": "refresh_my_activity_records",
+  "registerForEvent": "register_for_event",
+  "registerWebPushSubscription": "web_push_on",
+  "removeTeamMember": "remove_team_member",
+  "resolveReport": "resolve_report",
+  "reviewTeamJoin": "review_team_join",
+  "saveSportPrefs": "save_sport_prefs",
+  "searchPmAuditUsers": "search_pm_audit_users",
+  "sendPrivateMessage": "send_private_message",
+  "socialAction.accept": "social_accept",
+  "socialAction.block": "social_block",
+  "socialAction.cancel": "social_cancel",
+  "socialAction.follow": "social_follow",
+  "socialAction.reject": "social_reject",
+  "socialAction.request": "social_request",
+  "socialAction.setPrefs": "social_set_prefs",
+  "socialAction.unblock": "social_unblock",
+  "socialAction.unfollow": "social_unfollow",
+  "socialAction.unfriend": "social_unfriend",
+  "subgroupInvite.accept": "subinvite_accept",
+  "subgroupInvite.create": "subinvite_create",
+  "subgroupInvite.list": "subinvite_list",
+  "subgroupInvite.peek": "subinvite_peek",
+  "subgroupInvite.revoke": "subinvite_revoke",
+  "submitContactMessage": "submit_contact_message",
+  "submitReport": "submit_report",
+  "transferUserTeam": "transfer_user_team",
+  "unregisterWebPushSubscription": "web_push_off",
+  "updateMyTeamMatchData": "update_my_team_match_data",
+  "updatePrivateMessageSettings": "update_private_message_settings",
+  "writeAuditLog": "write_audit_log"
+ },
+ "reasonKeys": {
+  "registerForEvent": {
+   "ALREADY_REGISTERED": "rs_signup_dup",
+   "REG_NOT_OPEN": "rs_signup_not_open",
+   "EVENT_ENDED": "rs_signup_ended",
+   "EVENT_CANCELLED": "rs_signup_ended",
+   "GENDER_RESTRICTED": "rs_signup_limit",
+   "AGE_RESTRICTED": "rs_signup_limit",
+   "TEAM_RESTRICTED": "rs_signup_limit",
+   "PROFILE_INCOMPLETE": "rs_signup_profile",
+   "BIRTHDAY_REQUIRED": "rs_signup_profile"
+  },
+  "cancelRegistration": {
+   "EVENT_STARTED": "rs_cancel_started",
+   "EVENT_ENDED": "rs_cancel_started",
+   "ALREADY_CANCELLED": "rs_cancel_dup",
+   "REG_NOT_FOUND": "rs_cancel_missing"
+  },
+  "cpEntry.registerEntry": {
+   "REG_NOT_OPEN": "rs_cp_entry_not_open",
+   "REG_CLOSED": "rs_cp_entry_not_open",
+   "ENTRY_EXISTS": "rs_cp_entry_dup",
+   "DIVISION_FULL": "rs_cp_entry_full",
+   "DIVISION_APPROVED_FULL": "rs_cp_entry_full",
+   "NOT_CLUB_REP": "rs_cp_entry_no_right",
+   "NOT_CLUB_STAFF": "rs_cp_entry_no_right"
+  },
+  "cpEntry.joinRoster": {
+   "ROSTER_FULL": "rs_cp_join_full",
+   "ROSTERS_LOCKED": "rs_cp_join_locked",
+   "AGE_NOT_ELIGIBLE": "rs_cp_join_age",
+   "BIRTHDAY_REQUIRED": "rs_cp_join_age",
+   "ALREADY_IN_ROSTER": "rs_cp_join_dup"
+  },
+  "cpEntry.confirmRoster": {
+   "ROSTER_SIZE": "rs_cp_confirm_size",
+   "ROSTER_NEEDS_FIX": "rs_cp_confirm_fix",
+   "ROSTERS_LOCKED": "rs_cp_confirm_locked"
+  },
+  "cpEntry.lockRosters": {
+   "ENTRIES_PENDING": "rs_cp_lock_pending",
+   "ROSTERS_SHORT": "rs_cp_lock_short",
+   "ROSTERS_NEED_FIX": "rs_cp_lock_fix",
+   "SLOTS_UNFILLED": "rs_cp_lock_slots"
+  },
+  "cpHost.create": {
+   "HOST_QUOTA_ACTIVE": "rs_cp_create_quota",
+   "HOST_QUOTA_30D": "rs_cp_create_quota",
+   "CLUB_QUOTA_ACTIVE": "rs_cp_create_quota",
+   "HOST_DISABLED": "rs_cp_create_off",
+   "BANNED_WORD": "rs_cp_create_word",
+   "SCHEDULE_ORDER": "rs_cp_create_schedule",
+   "SCHEDULE_PAST": "rs_cp_create_schedule"
+  },
+  "cpHost.publish": {
+   "FIELD_REQUIRED": "rs_cp_publish_field",
+   "DIVISION_REQUIRED": "rs_cp_publish_field",
+   "SCHEDULE_PAST": "rs_cp_publish_schedule"
+  },
+  "cpHost.generateSchedule": {
+   "SCHEDULE_UNPLACED": "rs_cp_sched_unplaced",
+   "SCHEDULE_EXISTS": "rs_cp_sched_exists",
+   "TOO_MANY_MATCHES": "rs_cp_sched_many",
+   "ROSTERS_NOT_LOCKED": "rs_cp_sched_unlocked"
+  },
+  "cpHost.recordResult": {
+   "REV_CONFLICT": "rs_cp_result_conflict",
+   "SCORE_MISMATCH": "rs_cp_result_score",
+   "MATCH_STATE": "rs_cp_result_state",
+   "TEAMS_PENDING": "rs_cp_result_pending"
+  },
+  "cpParticipant.acceptInvite": {
+   "INVITE_EXPIRED": "rs_cp_invite_expired",
+   "INVITE_USED": "rs_cp_invite_used",
+   "INVITE_REVOKED": "rs_cp_invite_revoked",
+   "INVITE_INVALID": "rs_cp_invite_invalid"
+  },
+  "createUserTeam": {
+   "USER_TEAM_OWNER_LIMIT": "rs_club_create_owner",
+   "TEAM_MEMBERSHIP_LIMIT": "rs_club_create_member",
+   "TEAM_CREATE_CAPABILITY_DISABLED": "rs_club_create_off",
+   "CREATE_USER_TEAM_INVALID_FIELD": "rs_club_create_field"
+  },
+  "reviewTeamJoin": {
+   "TEAM_JOIN_REQUEST_NOT_PENDING": "rs_club_review_done",
+   "TEAM_JOIN_REVIEW_CONFLICT": "rs_club_review_done",
+   "TEAM_JOIN_REVIEW_DENIED": "rs_club_review_no_right"
+  },
+  "deliverToInbox": {
+   "JOIN_REQUEST_PENDING": "rs_deliver_join_pending",
+   "JOIN_REQUEST_COOLDOWN": "rs_deliver_join_cooldown"
+  },
+  "subgroupInvite.accept": {
+   "INVITE_EXPIRED": "rs_subinvite_expired",
+   "INVITE_REVOKED": "rs_subinvite_revoked",
+   "SUBGROUP_FULL": "rs_subinvite_full",
+   "NOT_MEMBER": "rs_subinvite_not_member"
+  },
+  "socialAction.request": {
+   "REQ_TODAY": "rs_friend_today",
+   "RATE_DAY": "rs_friend_rate",
+   "RATE_MINUTE": "rs_friend_rate",
+   "PEER_UNAVAILABLE": "rs_friend_peer",
+   "GRAPH_FULL": "rs_friend_full"
+  },
+  "pmGroupAction.create": {
+   "GROUP_LIMIT": "rs_group_limit",
+   "RATE_CREATE": "rs_group_rate",
+   "INVALID_MEMBERS": "rs_group_members",
+   "CANNOT_JOIN": "rs_group_members"
+  },
+  "forcePromoteWaitlist": {
+   "CAPACITY_EXCEEDED": "rs_promote_full",
+   "REGISTRATION_NOT_WAITLISTED": "rs_promote_state"
+  },
+  "accountDeletionSelf.submit": {
+   "ACCOUNT_NOT_ELIGIBLE": "rs_delself_not_ok",
+   "DAILY_CAP": "rs_delself_rate",
+   "RATE_LIMITED": "rs_delself_rate",
+   "ALREADY_PROCESSING": "rs_delself_dup"
+  },
+  "submitReport": {
+   "REPORTS_PAUSED": "rs_report_off",
+   "REPORT_RATE_LIMITED": "rs_report_rate",
+   "REPORT_SELF": "rs_report_self"
+  }
+ }
+}

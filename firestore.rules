@@ -3203,6 +3203,7 @@ service cloud.firestore {
         'admin.shop.entry',
         'admin.messages.entry',
         'admin.dashboard.entry',
+        'admin.usage.entry',
         'admin.seo.entry',
         'admin.themes.entry',
         'admin.exp.entry',
@@ -4247,6 +4248,28 @@ service cloud.firestore {
       allow create, update, delete: if false;
     }
     match /opsDailyStats/{dateKey} {
+      allow read, write: if false;
+    }
+
+    // 使用次數統計。只有遮罩後的區間彙總與健康狀態可讀；每日彙總與分片未遮罩，前端一律不可讀。只有 Functions（Admin SDK）寫。
+    function canViewUsage() {
+      return reviewOk() && (isSuperAdmin() || hasEffectivePerm('admin.usage.entry'));
+    }
+    match /usageWindows/{docId} {
+      allow get: if docId in ['7d', '28d', '90d'] && canViewUsage();
+      allow list, create, update, delete: if false;
+    }
+    match /usageHealth/{docId} {
+      allow get: if docId == 'latest' && canViewUsage();
+      allow list, create, update, delete: if false;
+    }
+    match /usageDaily/{docId} {
+      allow read, write: if false;
+    }
+    match /usageShards/{docId} {
+      allow read, write: if false;
+    }
+    match /usageShardsStg/{docId} {
       allow read, write: if false;
     }
 

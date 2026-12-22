@@ -1,0 +1,61 @@
+"use strict";
+
+/**
+ * 使用次數統計的共用常數。只存次數，不含會員代號。
+ * USAGE_START_DATE：正式統計打開的台北日（YYYY-MM-DD）。空字串＝未打開：彙總只更新 lastRunAt、不寫統計、不發資料警示。
+ * 有值時 index.js 必須同時匯出 usageBatch，並一起部署 usageBatch、usageRollup、opsDailyRollup（起始日寫在程式裡）。
+ */
+const USAGE_START_DATE = "";
+
+const USAGE_COLLECTIONS = Object.freeze({
+  shards: "usageShards",
+  shardsStg: "usageShardsStg",
+  daily: "usageDaily",
+  windows: "usageWindows",
+  health: "usageHealth",
+});
+const USAGE_HEALTH_DOC_ID = "latest";
+const USAGE_SHARD_COUNT = 10;
+
+const USAGE_ORIGINS = Object.freeze({
+  prod: "https://toosterx.com",
+  stg: "https://next.toosterx.com",
+});
+
+const USAGE_PLATFORMS = Object.freeze(["line", "web_ios", "web", "pwa", "android", "ios"]);
+// 寫進 s 的身分；staff 另放 staff map
+const USAGE_AUDIENCES = Object.freeze(["guest", "member", "unknown"]);
+const USAGE_STAFF = "staff";
+
+const USAGE_LIMITS = Object.freeze({
+  perSecond: 4,
+  perDay: 50000,
+  maxBytes: 8192,
+  maxKeys: 60,
+  maxCount: 500,
+});
+
+const USAGE_RETENTION_DAYS = Object.freeze({ shards: 35, shardsStg: 7, daily: 400 });
+const USAGE_BACKFILL_DAYS = 30;
+const USAGE_WINDOW_DAYS = Object.freeze([7, 28, 90]);
+// 只有這個區間存管理員操作
+const USAGE_STAFF_WINDOW = 28;
+// 分平台或身分後小於此值只存 -1（少於 5）
+const USAGE_MASK_BELOW = 5;
+
+module.exports = {
+  USAGE_AUDIENCES,
+  USAGE_BACKFILL_DAYS,
+  USAGE_COLLECTIONS,
+  USAGE_HEALTH_DOC_ID,
+  USAGE_LIMITS,
+  USAGE_MASK_BELOW,
+  USAGE_ORIGINS,
+  USAGE_PLATFORMS,
+  USAGE_RETENTION_DAYS,
+  USAGE_SHARD_COUNT,
+  USAGE_STAFF,
+  USAGE_STAFF_WINDOW,
+  USAGE_START_DATE,
+  USAGE_WINDOW_DAYS,
+};

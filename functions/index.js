@@ -270,6 +270,7 @@ const DEFAULT_ROLE_ENTRY_PERMISSION_RULES = Object.freeze([
   { code: "admin.seo.entry", minRole: "admin" },
   { code: "admin.repair.entry", minRole: "admin" },
   { code: "admin.dashboard.entry", minRole: "super_admin" },
+  { code: "admin.usage.entry", minRole: "super_admin" },
   { code: "admin.themes.entry", minRole: "super_admin" },
   { code: "admin.exp.entry", minRole: "super_admin" },
   { code: "admin.auto_exp.entry", minRole: "super_admin" },
@@ -20074,11 +20075,18 @@ exports.lineLoginHandoff = createLineLoginHandoffCallable({
 });
 
 const { createOpsRollupExports } = require("./ops-daily-rollup");
+const { checkUsageStall, createUsageRollupExports } = require("./usage-rollup");
 Object.assign(exports, createOpsRollupExports({
   db,
   Timestamp,
   onSchedule,
+  beforeDaily: () => checkUsageStall({ db, FieldValue }),
 }));
+
+// 使用次數統計。正式收集端點 usageBatch 在打開當天才匯出（見 usage-config.js 的 USAGE_START_DATE）；目前只有 staging 端點。
+Object.assign(exports, createUsageRollupExports({ db, FieldValue, Timestamp, onSchedule }));
+const { createUsageBatchExports } = require("./usage-collect");
+Object.assign(exports, createUsageBatchExports({ db, FieldValue, Timestamp, onRequest, targets: ["usageBatchStg"] }));
 
 // G4 賽事俱樂部鏡像（顧問 §3.372 方案 a）：主站 teams 代表 → asia-main cpClubs；獨立新函式，不碰 onTeamUpdate／watchUsersChanges。
 const { createCpClubMirrorExports } = require("./cp-club-mirror");

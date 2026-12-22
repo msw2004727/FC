@@ -743,6 +743,89 @@
         { "arrayConfig": "CONTAINS", "queryScope": "COLLECTION" },
         { "order": "ASCENDING", "queryScope": "COLLECTION_GROUP" }
       ]
+    },
+    {
+      "collectionGroup": "usageShards",
+      "fieldPath": "expiresAt",
+      "ttl": true,
+      "indexes": []
+    },
+    {
+      "collectionGroup": "usageShards",
+      "fieldPath": "s",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "usageShards",
+      "fieldPath": "t",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "usageShards",
+      "fieldPath": "staff",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "usageShardsStg",
+      "fieldPath": "expiresAt",
+      "ttl": true,
+      "indexes": []
+    },
+    {
+      "collectionGroup": "usageShardsStg",
+      "fieldPath": "s",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "usageShardsStg",
+      "fieldPath": "t",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "usageShardsStg",
+      "fieldPath": "staff",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "usageDaily",
+      "fieldPath": "expiresAt",
+      "ttl": true,
+      "indexes": []
+    },
+    {
+      "collectionGroup": "usageDaily",
+      "fieldPath": "s",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "usageDaily",
+      "fieldPath": "t",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "usageDaily",
+      "fieldPath": "staff",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "usageWindows",
+      "fieldPath": "cur",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "usageWindows",
+      "fieldPath": "prev",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "usageWindows",
+      "fieldPath": "staff",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "usageWindows",
+      "fieldPath": "series",
+      "indexes": []
     }
   ]
 }

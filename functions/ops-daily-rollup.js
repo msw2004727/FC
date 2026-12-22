@@ -561,11 +561,19 @@ async function runOpsRollup({ db, Timestamp, fieldPath, nowMs = Date.now(), mode
   }
 }
 
-function createOpsRollupExports({ db, Timestamp, onSchedule }) {
+// beforeDaily：使用統計的停擺檢查。排在營運彙總之前，營運彙總自己失敗時檢查仍有執行；它的錯誤一律吞掉。
+function createOpsRollupExports({ db, Timestamp, onSchedule, beforeDaily }) {
   return {
     opsDailyRollup: onSchedule(
       { ...SCHEDULE_BASE, schedule: "0 3 * * *" },
-      async () => runOpsRollup({ db, Timestamp, mode: "daily" }),
+      async () => {
+        try {
+          if (beforeDaily) await beforeDaily();
+        } catch (err) {
+          console.error("[opsDailyRollup] beforeDaily failed", err?.code || "");
+        }
+        return runOpsRollup({ db, Timestamp, mode: "daily" });
+      },
     ),
     opsWeeklyReconcile: onSchedule(
       { ...SCHEDULE_BASE, schedule: "30 3 * * 1" },
