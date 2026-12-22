@@ -363,6 +363,22 @@ describe('tournamentCards 運動項目 sport（選填）', () => {
     expect('sport' in (await getDoc(ref)).data()).toBe(false);
   });
 
+  test('權限者只改 sport 可存；沒帶 updatedAt 拒絕', async () => {
+    const ref = doc(await manager(), COL, 'tc_feda');
+    await assertFails(updateDoc(ref, { sport: 'tennis' }));
+    await assertSucceeds(updateDoc(ref, { sport: 'tennis', updatedAt: serverTimestamp() }));
+  });
+
+  test('審查帳號帶 sport：開關沒開拒絕，開了才比照原本權限', async () => {
+    await manager();
+    const token = { role: 'admin', reviewer: true, reviewerExpiresAt: Date.now() + 3600e3 };
+    const ref = doc(testEnv.authenticatedContext('uidAdmin', token).firestore(), COL, 'tc_feda');
+    await assertFails(updateDoc(ref, UPDATE_PAYLOAD({ sport: 'tennis' })));
+    await testEnv.withSecurityRulesDisabled((context) =>
+      setDoc(doc(context.firestore(), 'reviewerLogin', 'config'), { enabled: true }));
+    await assertSucceeds(updateDoc(ref, UPDATE_PAYLOAD({ sport: 'tennis' })));
+  });
+
   test('總管與個別授權者可帶 sport 新增與編輯', async () => {
     await seedGrant('uidGranted', { permissions: [PERM], enabled: true });
     for (const [uid, role, id] of [['uidSuper', 'super_admin', 'tc_a'], ['uidGranted', 'user', 'tc_b']]) {
