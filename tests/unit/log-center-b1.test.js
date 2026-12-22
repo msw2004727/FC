@@ -266,7 +266,8 @@ function extractMetaContent(block) {
 
 function extractObjectKeys(content) {
   const keys = [];
-  const pattern = /(?:^|[,\n])\s*(?:["']([^"']+)["']|([A-Za-z_$][\w$]*))\s*:/g;
+  // 也要認簡寫鍵（例如 caseId,）
+  const pattern = /(?:^|[,\n])\s*(?:["']([^"']+)["']|([A-Za-z_$][\w$]*))\s*(?=[:,]|$)/g;
   let match;
   while ((match = pattern.exec(content))) {
     keys.push(match[1] || match[2]);
@@ -431,7 +432,7 @@ describe("log center B1 account deletion duty handler audit registration", () =>
       "utf8"
     );
     const blocks = findWriteAuditBlocks(dutySource);
-    expect(blocks.length).toBeGreaterThan(0);
+    expect(blocks.length).toBeGreaterThanOrEqual(3);
     for (const block of blocks) {
       const action = extractLiteralProperty(block, "action");
       expect(action).toBeTruthy();
@@ -444,7 +445,9 @@ describe("log center B1 account deletion duty handler audit registration", () =>
       expect(sandbox.ALLOWED_AUDIT_TARGET_TYPES.has(targetType)).toBe(true);
 
       const metaContent = extractMetaContent(block);
-      for (const key of extractObjectKeys(metaContent)) {
+      const keys = extractObjectKeys(metaContent);
+      expect(keys).toContain("caseId");
+      for (const key of keys) {
         expect(sandbox.ALLOWED_AUDIT_META_KEYS.has(key)).toBe(true);
       }
     }

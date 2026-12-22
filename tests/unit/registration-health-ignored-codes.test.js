@@ -17,6 +17,7 @@ function loadHealthFilter() {
     'REGISTRATION_ERROR_LOG_CONTEXTS',
     'REGISTRATION_ERROR_LOG_ACTIONS',
   ].map((name) => extract(new RegExp(`const ${name} = Object\\.freeze\\(\\[[\\s\\S]*?\\]\\);`), name));
+  parts.push(extract(/const REGISTRATION_ERROR_LOG_EXACT_CONTEXTS = new Set\(\[[\s\S]*?\]\);/, 'REGISTRATION_ERROR_LOG_EXACT_CONTEXTS'));
   parts.push(extract(/const REGISTRATION_IGNORED_ERROR_CODES = new Set\(\[[\s\S]*?\]\);/, 'REGISTRATION_IGNORED_ERROR_CODES'));
   parts.push(extract(/function parseErrorLogContext\(value\) \{[\s\S]*?\n\}/, 'parseErrorLogContext'));
   parts.push(extract(/function normalizeRegistrationErrorCode\(logData, contextData\) \{[\s\S]*?\n\}/, 'normalizeRegistrationErrorCode'));
