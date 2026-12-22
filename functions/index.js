@@ -367,12 +367,15 @@ const ALLOWED_AUDIT_ACTIONS = new Set([
   "late_cancel_red_clear",
   "report_resolve",
 ]);
+// 只由伺服器內部寫入，writeAuditLog 不收
+const SERVER_ONLY_AUDIT_ACTIONS = new Set(["event_host_transfer", "event_cancel", "pm_group_owner_transfer"]);
 const ALLOWED_AUDIT_TARGET_TYPES = new Set([
   "system",
   "user",
   "event",
   "team",
   "message",
+  "pm_group",
 ]);
 const ALLOWED_AUDIT_RESULTS = new Set(["success", "failure"]);
 const ALLOWED_AUDIT_SOURCES = new Set(["web", "liff", "system", "cloud_function"]);
@@ -407,6 +410,9 @@ const ALLOWED_AUDIT_META_KEYS = new Set([
   // 刪除帳號站長取消（卡 F，顧問 §3.1765）：稽核 meta 記操作者與取消時間
   "actorUid",
   "cancelledAt",
+  // 刪除帳號移交稽核
+  "caseId",
+  "groupId",
   // 刪除帳號站長續跑（卡 G，顧問 §3.1771）：稽核 meta 記續跑時間與續跑的游標
   "resumedAt",
   "resumeCursor",
@@ -444,6 +450,8 @@ const REGISTRATION_ERROR_LOG_ACTIONS = Object.freeze([
   "event_signup_failed",
   "event_cancel_failed",
 ]);
+// 新站（FC-B）上報的 context 是純字串，要整個相等才算，避免誤中別的字串
+const REGISTRATION_ERROR_LOG_EXACT_CONTEXTS = new Set(["register-unknown", "cancel-unknown"]);
 const REGISTRATION_IGNORED_ERROR_CODES = new Set([
   "PROFILE_INCOMPLETE",
   "ALREADY_REGISTERED",
@@ -2117,6 +2125,12 @@ function normalizeAuditEnum(value, allowedValues, fallback = "") {
   return allowedValues.has(trimmed) ? trimmed : fallback;
 }
 
+function normalizeAuditAction(value) {
+  const allowed = normalizeAuditEnum(value, ALLOWED_AUDIT_ACTIONS);
+  if (allowed) return allowed;
+  return normalizeAuditEnum(value, SERVER_ONLY_AUDIT_ACTIONS);
+}
+
 function sanitizeAuditMeta(rawMeta) {
   if (!rawMeta || typeof rawMeta !== "object" || Array.isArray(rawMeta)) {
     return {};
@@ -3535,6 +3549,9 @@ exports.writeAuditLog = onCall(
   async (request) => {
     if (!request.auth) {
       throw new HttpsError("unauthenticated", "Authentication required");
+    }
+    if (!normalizeAuditEnum(request.data?.action, ALLOWED_AUDIT_ACTIONS)) {
+      throw new HttpsError("invalid-argument", "Unsupported audit action");
     }
 
     const payload = request.data || {};
@@ -9697,7 +9714,7 @@ function buildAuditEntryPayload({
   meta = {},
   now = new Date(),
 }) {
-  const normalizedAction = normalizeAuditEnum(action, ALLOWED_AUDIT_ACTIONS);
+  const normalizedAction = normalizeAuditAction(action);
   if (!normalizedAction) {
     throw new HttpsError("invalid-argument", "Unsupported audit action");
   }
@@ -12656,7 +12673,7 @@ async function refundEarlyBirdRegistrationsForCancelledEvent(event) {
 async function writeAuditEntryInternal({ action, targetType, targetId, targetLabel, result, source, meta, actorUid, actorName }) {
   try {
     const payload = buildAuditEntryPayload({
-      action: normalizeAuditEnum(action, ALLOWED_AUDIT_ACTIONS) || "unknown",
+      action: normalizeAuditAction(action) || "unknown",
       targetType: normalizeAuditEnum(targetType, ALLOWED_AUDIT_TARGET_TYPES) || "system",
       targetId: normalizeAuditText(targetId || ""),
       targetLabel: normalizeAuditText(targetLabel || ""),
@@ -12796,6 +12813,7 @@ function isRegistrationCallableErrorLog(logData = {}) {
   const touchesRegistrationFlow =
     REGISTRATION_ERROR_LOG_CONTEXTS.some((needle) => haystack.includes(needle))
     || REGISTRATION_ERROR_LOG_ACTIONS.some((needle) => haystack.includes(needle))
+    || REGISTRATION_ERROR_LOG_EXACT_CONTEXTS.has(String(logData.context || "").trim())
     || REGISTRATION_CALLABLE_NAMES.some((needle) => haystack.includes(needle));
   if (!touchesRegistrationFlow) return false;
   if (String(contextData.action || "") === "event_signup_profile_incomplete") return false;
@@ -12825,6 +12843,7 @@ async function findRegistrationErrorLogs({ windowMinutes, maxSampleSize }) {
   const cutoff = new Date(Date.now() - windowMinutes * 60 * 1000);
   const snap = await db.collection("errorLogs")
     .where("createdAt", ">=", Timestamp.fromDate(cutoff))
+    .orderBy("createdAt", "desc")
     .limit(maxSampleSize)
     .get();
   const errors = [];
