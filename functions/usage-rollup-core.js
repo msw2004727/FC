@@ -285,7 +285,8 @@ function evaluateStall({ health, startDate, nowMs } = {}) {
   if (lastRunAt == null || nowMs - lastRunAt > 48 * HOUR_MS) {
     lines.push("每日彙總超過 48 小時沒有執行");
   }
-  if (startDate) {
+  // 根本沒執行時，日期一定跟著落後，不必再說第二句
+  if (startDate && lines.length === 0) {
     const yesterday = resolveAsOf(nowMs);
     const lastDate = health.lastDate || addDaysKey(startDate, -1);
     const lagDays = Math.round((keyToMs(yesterday) - keyToMs(lastDate)) / DAY_MS);

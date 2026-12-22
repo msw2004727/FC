@@ -8,6 +8,7 @@ const {
   USAGE_BACKFILL_DAYS,
   USAGE_WINDOW_DAYS,
   USAGE_STAFF_WINDOW,
+  USAGE_RETENTION_DAYS,
 } = require("./usage-config");
 const { addDaysKey } = require("./ops-ltv-report");
 const { enumerateDateKeys, resolveAsOf } = require("./ops-rollup-core");
@@ -23,7 +24,6 @@ const {
 const { sendUsageAlert } = require("./usage-alert");
 
 const DAY_MS = 86400000;
-const DAILY_TTL_DAYS = 400;
 const MISSING_LOOKBACK_DAYS = 180;
 
 function dayStartMs(key) {
@@ -54,22 +54,26 @@ async function runUsageRollup({
   if (health.lastDate && health.lastDate > asOf) return;
 
   function dailyExpiresAt(key) {
-    return Timestamp.fromMillis(dayStartMs(key) + DAILY_TTL_DAYS * DAY_MS);
+    return Timestamp.fromMillis(dayStartMs(key) + USAGE_RETENTION_DAYS.daily * DAY_MS);
   }
 
-  async function writeMissingDaily(key) {
+  async function createIfAbsent(ref, doc) {
     try {
-      await db.collection(collections.daily).doc(key).create({
-        date: key,
-        missing: true,
-        expiresAt: dailyExpiresAt(key),
-        computedAt: FieldValue.serverTimestamp(),
-      });
+      await ref.create(doc);
     } catch (err) {
       // 已存在代表那天有資料，絕不可蓋掉。
       if (err && (err.code === 6 || err.code === "already-exists")) return;
       throw err;
     }
+  }
+
+  async function writeMissingDaily(key) {
+    await createIfAbsent(db.collection(collections.daily).doc(key), {
+      date: key,
+      missing: true,
+      expiresAt: dailyExpiresAt(key),
+      computedAt: FieldValue.serverTimestamp(),
+    });
   }
 
   async function aggregateDaily(key) {
@@ -82,14 +86,18 @@ async function runUsageRollup({
     for (const snap of snaps) {
       if (snap && snap.exists) addTotals(totals, snap.data());
     }
-    await db.collection(collections.daily).doc(key).set({
+    const dailyRef = db.collection(collections.daily).doc(key);
+    const doc = {
       date: key,
       s: totals.s,
       t: totals.t,
       staff: totals.staff,
       expiresAt: dailyExpiresAt(key),
       computedAt: FieldValue.serverTimestamp(),
-    });
+    };
+    if (snaps.some((snap) => snap.exists)) await dailyRef.set(doc);
+    // 沒有任何分片：寫全 0，但不蓋掉已算好的資料（例如分片被誤刪後重跑）
+    else await createIfAbsent(dailyRef, doc);
   }
 
   const windows = USAGE_WINDOW_DAYS.map(days => ({

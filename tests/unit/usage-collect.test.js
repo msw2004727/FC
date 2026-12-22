@@ -336,7 +336,7 @@ describe("限流與丟棄數", () => {
     expect(db.writes[5].data.t._dropped).toBeUndefined();
   });
 
-  test("每日上限觸發時立刻寫一次、之後不再寫、隔天恢復", async () => {
+  test("每日上限觸發時立刻寫一次、之後每分鐘最多補寫一次、隔天恢復", async () => {
     const limits = { ...USAGE_LIMITS, perSecond: 100, perDay: 2 };
     const { db, handler, setClock } = setup({ limits });
     const body = { v: 1, p: "web", w: "guest", n: { click: 1 } };
@@ -355,9 +355,18 @@ describe("限流與丟棄數", () => {
     await run(handler, req({ rawBody: toRaw(body) }));
     expect(db.writes).toHaveLength(3);
 
+    setClock(T0 + 59000);
+    await run(handler, req({ rawBody: toRaw(body) }));
+    expect(db.writes).toHaveLength(3);
+    setClock(T0 + 60000);
+    await run(handler, req({ rawBody: toRaw(body) }));
+    expect(db.writes).toHaveLength(4);
+    expect(db.writes[3].data.t).toEqual({ _dropped: inc(3) });
+    await run(handler, req({ rawBody: toRaw(body) }));
+
     setClock(T0 + 86400000);
     await run(handler, req({ rawBody: toRaw(body) }));
-    expect(db.writes).toHaveLength(5);
+    expect(db.writes).toHaveLength(6);
     expect(db.writes.some((w) => w.data.date === DAY2)).toBe(true);
   });
 

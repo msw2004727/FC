@@ -4,6 +4,7 @@ const { buildInboxMessageDoc } = require("./inbox-message-doc");
 const { resolveTodayKey } = require("./ops-rollup-core");
 
 const ALERT_TITLE = "使用統計異常";
+const MAX_RECIPIENTS = 5;
 
 async function sendUsageAlert({ db, FieldValue, nowMs, lines, logger }) {
   if (!Array.isArray(lines) || lines.length === 0) return;
@@ -15,13 +16,14 @@ async function sendUsageAlert({ db, FieldValue, nowMs, lines, logger }) {
 
   let snap;
   try {
-    snap = await db.collection("users").where("role", "==", "super_admin").limit(5).get();
+    snap = await db.collection("users").where("role", "==", "super_admin").limit(MAX_RECIPIENTS + 1).get();
   } catch (err) {
     logger.error("usageAlert 查詢管理員失敗", err && err.code);
     return;
   }
 
-  for (const userDoc of snap.docs) {
+  if (snap.docs.length > MAX_RECIPIENTS) logger.error("usageAlert 收件人超過上限，其餘未通知", MAX_RECIPIENTS);
+  for (const userDoc of snap.docs.slice(0, MAX_RECIPIENTS)) {
     const payload = buildInboxMessageDoc(
       {
         id: messageId,

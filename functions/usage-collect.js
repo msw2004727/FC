@@ -13,6 +13,7 @@ const {
 
 const TAIPEI_OFFSET_MS = 8 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
+const CAP_FLUSH_MS = 60 * 1000;
 
 function taipeiDateKey(ms) {
   return new Date(ms + TAIPEI_OFFSET_MS).toISOString().slice(0, 10);
@@ -49,7 +50,7 @@ function createUsageBatchHandler(options) {
   let secCount = 0;
   let dayKey = "";
   let dayCount = 0;
-  let dailyFlushed = false;
+  let lastCapFlushMs = -Infinity;
   let droppedDate = "";
   let droppedCount = 0;
   let lastLogMs = -Infinity;
@@ -93,7 +94,7 @@ function createUsageBatchHandler(options) {
     const sec = Math.floor(ms / 1000);
 
     if (sec !== secKey) { secKey = sec; secCount = 0; }
-    if (day !== dayKey) { dayKey = day; dayCount = 0; dailyFlushed = false; }
+    if (day !== dayKey) { dayKey = day; dayCount = 0; }
 
     // 1. 限流（無效請求也算在內）
     let blockedBy = null;
@@ -103,8 +104,9 @@ function createUsageBatchHandler(options) {
     if (blockedBy) {
       if (droppedCount === 0) droppedDate = day;
       droppedCount += 1;
-      if (blockedBy === "day" && !dailyFlushed) {
-        dailyFlushed = true;
+      // 達每日上限後要等隔天才有成功的包可以順便帶，所以每分鐘補寫一次；否則執行個體被回收就整段漏計
+      if (blockedBy === "day" && ms - lastCapFlushMs >= CAP_FLUSH_MS) {
+        lastCapFlushMs = ms;
         const pending = { date: droppedDate, count: droppedCount };
         droppedCount = 0;
         droppedDate = "";

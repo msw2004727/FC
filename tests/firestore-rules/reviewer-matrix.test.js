@@ -287,6 +287,8 @@ const EXPECTED = [
   ["/{path=**}/profilePrivate/{docId}", "list", "open"],
   ["/opsSummary/{docId}", "get", "open"],
   ["/opsParticipantDays/{dateKey}", "get,list", "open"],
+  ["/usageWindows/{docId}", "get", "gated"],
+  ["/usageHealth/{docId}", "get", "gated"],
   ["/clubCompStats/{teamId}", "get", "public"],
   ["/clubCompMembers/{teamId}", "get", "gated"],
   ["/clubCompMembers/{teamId}", "list", "gated"],

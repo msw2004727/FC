@@ -18,6 +18,7 @@ function makeFakeDb() {
   const store = new Map();
   const sets = [];
   const creates = [];
+  const writes = [];
   let failSet = null;
 
   function snap(path) {
@@ -41,6 +42,7 @@ function makeFakeDb() {
             ? Object.assign({}, store.get(path), data)
             : data;
         store.set(path, merged);
+        writes.push(path);
         sets.push({ path, data: merged, merge: !!(opts && opts.merge) });
       },
       async create(data) {
@@ -50,6 +52,7 @@ function makeFakeDb() {
           throw e;
         }
         store.set(path, data);
+        writes.push(path);
         creates.push({ path, data });
       },
       collection(name) {
@@ -90,6 +93,7 @@ function makeFakeDb() {
     _store: store,
     _sets: sets,
     _creates: creates,
+    _writes: writes,
     _setFail(fn) {
       failSet = fn;
     },
@@ -108,6 +112,11 @@ function put(db, path, data) {
 
 function get(db, path) {
   return db._store.get(path);
+}
+
+// 每日文件的寫入日期，依時間順序（有分片用 set，沒有分片用 create）
+function dailyWrites(db) {
+  return db._writes.filter((k) => k.startsWith("usageDaily/")).map((k) => k.slice("usageDaily/".length));
 }
 
 function dailyDoc(date, totals = {}) {
@@ -171,9 +180,7 @@ describe("runUsageRollup", () => {
       logger: quiet,
     });
 
-    const dailySets = db._sets
-      .filter((s) => s.path.startsWith("usageDaily/"))
-      .map((s) => s.path.slice("usageDaily/".length));
+    const dailySets = dailyWrites(db);
     expect(dailySets).toEqual([
       "2025-03-10",
       "2025-03-11",
@@ -211,7 +218,7 @@ describe("runUsageRollup", () => {
 
     const missingPaths = db._creates
       .map((c) => c.path.slice("usageDaily/".length))
-      .filter((p) => p.startsWith("2025-02-"));
+      .filter((p) => get(db, `usageDaily/${p}`).missing);
     expect(missingPaths).toEqual([
       "2025-02-03",
       "2025-02-04",
@@ -225,9 +232,7 @@ describe("runUsageRollup", () => {
       "2025-02-12",
     ]);
 
-    const dailySets = db._sets
-      .filter((s) => s.path.startsWith("usageDaily/"))
-      .map((s) => s.path.slice("usageDaily/".length));
+    const dailySets = dailyWrites(db).filter((d) => d >= "2025-02-13");
     expect(dailySets).toHaveLength(30);
     expect(dailySets[0]).toBe("2025-02-13");
     expect(dailySets[29]).toBe("2025-03-14");
@@ -268,6 +273,19 @@ describe("runUsageRollup", () => {
     expect(get(db, "usageDaily/2025-02-05")).toBe(existing);
     expect(db._sets.filter((s) => s.path === "usageDaily/2025-02-05")).toHaveLength(0);
     expect(db._creates.map((c) => c.path)).not.toContain("usageDaily/2025-02-05");
+  });
+
+  test("30 天內分片全都不在時，已算好的每日資料不被全 0 蓋掉；有分片時照樣重算覆寫", async () => {
+    const db = makeFakeDb();
+    put(db, "usageHealth/latest", { lastDate: "2025-03-12" });
+    const kept = dailyDoc("2025-03-13", { t: { _batches: 9 } });
+    put(db, "usageDaily/2025-03-13", kept);
+    put(db, "usageDaily/2025-03-14", dailyDoc("2025-03-14", { t: { _batches: 1 } }));
+    put(db, "usageShards/2025-03-14_3", { date: "2025-03-14", t: { _batches: 7 } });
+    await runUsageRollup({ db, FieldValue, Timestamp, nowMs: NOW, startDate: "2025-03-01", logger: quiet });
+    expect(get(db, "usageDaily/2025-03-13")).toBe(kept);
+    expect(get(db, "usageDaily/2025-03-14").t).toEqual({ _batches: 7 });
+    expect(get(db, "usageWindows/7d").cur.t._batches).toBe(16);
   });
 
   test("寫區間失敗：lastDate 不變、錯誤原樣丟出、重跑補回", async () => {
@@ -475,6 +493,25 @@ describe("runUsageRollup", () => {
 });
 
 describe("checkUsageStall", () => {
+  test("真的寄出：落後 3 天只寄給總管、同日重跑只一則；沒有健康文件不寄；彙總停跑只說一句", async () => {
+    const run = async (health, times = 1) => {
+      const db = makeFakeDb();
+      if (health) put(db, "usageHealth/latest", health);
+      put(db, "users/boss", { role: "super_admin" });
+      put(db, "users/admin1", { role: "admin" });
+      for (let i = 0; i < times; i += 1) {
+        await checkUsageStall({ db, FieldValue, nowMs: NOW, startDate: "2025-03-01", logger: quiet });
+      }
+      return db._creates;
+    };
+    const lagging = await run({ lastRunAt: NOW - 3600000, lastDate: "2025-03-11" }, 2);
+    expect(lagging.map((c) => c.path)).toEqual(["users/boss/inbox/usage_alert_2025-03-15"]);
+    expect(lagging[0].data.body).toBe("每日彙總有執行但沒有成功，最後成功日期 2025-03-11");
+    expect(await run(null)).toEqual([]);
+    const stopped = await run({ lastRunAt: NOW - 5 * 86400000, lastDate: "2025-03-09" });
+    expect(stopped.map((c) => c.data.body)).toEqual(["每日彙總超過 48 小時沒有執行"]);
+  });
+
   test("讀取丟錯也正常返回", async () => {
     const db = {
       collection() {

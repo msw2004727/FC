@@ -4645,6 +4645,40 @@
       "note": "無 uid（blockedUids 只轉旗標）"
     },
     {
+      "id": "main.usage-stats",
+      "db": "main",
+      "path": "usageWindows、usageHealth、usageDaily、usageShards、usageShardsStg",
+      "action": "none",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "usageWindows/{docId}"
+        },
+        {
+          "file": "main",
+          "match": "usageHealth/{docId}"
+        },
+        {
+          "file": "main",
+          "match": "usageDaily/{docId}"
+        },
+        {
+          "file": "main",
+          "match": "usageShards/{docId}"
+        },
+        {
+          "file": "main",
+          "match": "usageShardsStg/{docId}"
+        }
+      ],
+      "query": {
+        "kind": "none"
+      },
+      "note": "無 uid；使用次數統計只存次數"
+    },
+    {
       "id": "main.server-misc-none",
       "db": "main",
       "path": "eventAttendanceFlags、eventCommentNotify、eventViewCountMarkers、newEventPending、sportNewEventDaily、loginHandoffs、qaTestMode、qaTestAuthThrottle、scoreboard*、sportsApiProUsage、siteStats、webPushControl",

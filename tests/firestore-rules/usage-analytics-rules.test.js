@@ -60,7 +60,7 @@ const denied = {
   領隊: () => as("captain1", { role: "captain" }),
   "管理員沒有權限碼": () => as("admin1", { role: "admin" }),
   "個人授權已停用": () => as("revoked", { role: "user" }),
-  審查帳號: () => as("U00000000000000000000000000000090", { role: "user", reviewer: true }),
+  審查帳號: () => as("U00000000000000000000000000000090", { role: "reviewer", reviewer: true, reviewerExpiresAt: Date.now() + 3600000 }),
 };
 
 async function expectNoWriteNoList(db) {
@@ -87,6 +87,10 @@ describe("使用次數統計 Rules", () => {
     const db = denied[name]();
     for (const p of [...READABLE, ...HIDDEN]) await assertFails(getDoc(doc(db, p)));
     await expectNoWriteNoList(db);
+  });
+
+  test("對照：上面的審查帳號確實在有效期內、能讀一般登入者可讀的文件", async () => {
+    await assertSucceeds(getDoc(doc(denied.審查帳號(), "rolePermissions/admin")));
   });
 
   test("個別授權：總管可以給 admin.usage.entry，管理員不行；不存在的碼不收", async () => {

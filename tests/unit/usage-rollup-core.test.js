@@ -305,3 +305,10 @@ describe("usage-rollup-core", () => {
     ).toEqual([expect.stringMatching(/最後成功日期 \d{4}-\d{2}-\d{2}$/)]);
   });
 });
+
+test("buildWindow：前期的 s 與 p 也遮罩，all 不遮罩", () => {
+  const prev = { s: { web: { guest: { visit: 3 }, member: { visit: 1 } } }, t: {}, staff: { visit: 9 } };
+  const w = buildWindow({ days: 28, asOf: "2025-03-14", cur: emptyTotals(), prev, curDays: 0, prevDays: 1, series: [], includeStaff: true });
+  expect(w.prev).toEqual({ s: { web: { guest: { visit: -1 }, member: { visit: -1 } } }, p: { web: { visit: -1 } }, all: { visit: 4 }, t: {} });
+  expect(w.staff).toEqual({});
+});

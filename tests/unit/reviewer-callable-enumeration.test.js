@@ -81,6 +81,8 @@ const ON_REQUEST_EXCEPTIONS = {
   trackPageView: '公開頁面瀏覽計數（GET/POST）：把任一符合 ^[a-z0-9_-]{1,32}$ 的頁面 id 計數 +1'
     + '（siteStats/pageView_<id>，不存在就新建），沒有限流、不讀憑證；審查帳號＝未登入訪客，任何人本來就打得到，'
     + '不涉及使用者資料（既有行為，非本卡範圍）',
+  usageBatchStg: '使用次數統計收集（POST，只收 next.toosterx.com）：只收目錄內的鍵與次數、有限流，寫入 usageShardsStg 測試集合；'
+    + '不讀憑證、不含使用者代號；審查帳號＝訪客，前端本來就不送（顧問 §3.2047）',
 };
 
 function tag(kind) {
