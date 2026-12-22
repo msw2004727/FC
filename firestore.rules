@@ -2934,7 +2934,8 @@ service cloud.firestore {
     //  公開可讀；總管或持有 admin.tournaments.manage_all（預設 admin 起跳、可個別授權）可新增／編輯／刪除。
     //  （T-089 終驗：站長選「管理員以上管理」；不用 admin.tournaments.entry，R-IAM-010 禁止拿 .entry 當動作授權。）
     //  卡片 ID 為 generateId('tc_')（R-ID-006）。
-    //  欄位白名單：name, type, startDate, endDate, url, image, imagePath, createdBy, createdAt, updatedAt
+    //  欄位白名單：name, type, startDate, endDate, url, image, imagePath, sport, createdBy, createdAt, updatedAt
+    //  sport（運動項目）選填：小寫英文與底線、最多 30 字；不列舉項目，前端不認得的值當作沒填。
     //  沒有圖片時 image／imagePath 不寫；圖片放 Storage images/tournamentCards/{cardId}/{檔名}（沿用 images/** 規則，不可刪）。
     // ═══════════════════════════════════════════
     function isTournamentCardManager() {
@@ -2947,7 +2948,7 @@ service cloud.firestore {
 
     // cardId 已由呼叫端限定 tc_[A-Za-z0-9_]+，可直接接進 imagePath 的正規式。
     function isValidTournamentCard(data, cardId) {
-      return data.keys().hasOnly(['name', 'type', 'startDate', 'endDate', 'url', 'image', 'imagePath', 'createdBy', 'createdAt', 'updatedAt'])
+      return data.keys().hasOnly(['name', 'type', 'startDate', 'endDate', 'url', 'image', 'imagePath', 'sport', 'createdBy', 'createdAt', 'updatedAt'])
         && data.keys().hasAll(['name', 'type', 'startDate', 'endDate', 'url', 'createdBy', 'createdAt', 'updatedAt'])
         && data.name is string
         && data.name.size() > 0
@@ -2965,6 +2966,8 @@ service cloud.firestore {
         && (!('imagePath' in data)
           || (data.imagePath is string && data.imagePath.size() <= 300
             && data.imagePath.matches('images/tournamentCards/' + cardId + '/[^/]+')))
+        && (!('sport' in data)
+          || (data.sport is string && data.sport.size() <= 30 && data.sport.matches('[a-z_]+')))
         && data.createdBy is string
         && data.createdAt is timestamp
         && data.updatedAt == request.time;

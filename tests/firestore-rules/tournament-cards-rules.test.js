@@ -4,8 +4,9 @@
  *   - read：公開（含未登入）。
  *   - create／update／delete：`isSuperAdmin() || hasEffectivePerm('admin.tournaments.manage_all')`
  *     （rolePermissions 角色權限，或啟用中的 userPermissionGrants 個別授權）。不新增權限碼；只有 admin.tournaments.entry 不夠（R-IAM-010）。
- *   - create／update：文件 ID 須為 tc_[A-Za-z0-9_]+；欄位白名單：name, type, startDate, endDate, url, image, imagePath, createdBy, createdAt, updatedAt；
+ *   - create／update：文件 ID 須為 tc_[A-Za-z0-9_]+；欄位白名單：name, type, startDate, endDate, url, image, imagePath, sport, createdBy, createdAt, updatedAt；
  *     name 不可純空白；type ∈ league／cup／friendly；日期 YYYY-MM-DD 且 startDate <= endDate；url 以 https:// 開頭；
+ *     sport（選填）是小寫英文與底線、最多 30 字；
  *     image（有的話）以 https:// 開頭；imagePath（有的話）是 images/tournamentCards/{本卡 ID}/{檔名}；
  *     create 時 createdBy == 自己 uid、createdAt／updatedAt == request.time；update 不可改 createdBy／createdAt。
  *
@@ -32,6 +33,7 @@ const {
   serverTimestamp,
   setDoc,
   updateDoc,
+  deleteField,
 } = require('firebase/firestore');
 
 const PROJECT_ID = 'demo-rules-test';
@@ -301,6 +303,84 @@ describe('tournamentCards 編輯', () => {
   ])('權限者 %s 拒絕', async (_label, overrides) => {
     await seedRolePermission('admin', [PERM]);
     await assertFails(updateDoc(doc(ctx('uidAdmin', 'admin'), COL, 'tc_feda'), UPDATE_PAYLOAD(overrides)));
+  });
+});
+
+// 選填的運動項目。沒帶 sport 的舊卡與舊版前端由上面的既有案例涵蓋（payload 都沒有 sport）。
+describe('tournamentCards 運動項目 sport（選填）', () => {
+  const BAD = [
+    ['空字串', ''],
+    ['大寫', 'Football'],
+    ['中文', '足球'],
+    ['數字', 'sport1'],
+    ['連字號', 'table-tennis'],
+    ['空白', 'table tennis'],
+    ['合法字後面換行', 'football\n'],
+    ['標記文字', '<b>x</b>'],
+    ['31 字', 'a'.repeat(31)],
+    ['null', null],
+    ['數值', 1],
+    ['布林', true],
+    ['陣列', ['football']],
+    ['物件', { key: 'football' }],
+  ];
+  const GOOD = ['football', 'table_tennis', 'other', 'a'.repeat(30)];
+  const seedSport = (sport) => testEnv.withSecurityRulesDisabled((context) =>
+    updateDoc(doc(context.firestore(), COL, 'tc_feda'), { sport }));
+  const manager = async () => {
+    await seedRolePermission('admin', [PERM]);
+    return ctx('uidAdmin', 'admin');
+  };
+
+  test.each(GOOD)('權限者新增 sport=%s 可建', async (sport) => {
+    await assertSucceeds(setDoc(doc(await manager(), COL, 'tc_new'), CREATE_PAYLOAD('uidAdmin', { sport })));
+  });
+
+  test.each(GOOD)('權限者替舊卡補上 sport=%s 可存', async (sport) => {
+    await assertSucceeds(updateDoc(doc(await manager(), COL, 'tc_feda'), UPDATE_PAYLOAD({ sport })));
+  });
+
+  test.each(BAD)('新增 sport 是%s 拒絕', async (_label, sport) => {
+    await assertFails(setDoc(doc(await manager(), COL, 'tc_new'), CREATE_PAYLOAD('uidAdmin', { sport })));
+  });
+
+  test.each(BAD)('編輯 sport 是%s 拒絕', async (_label, sport) => {
+    await assertFails(updateDoc(doc(await manager(), COL, 'tc_feda'), UPDATE_PAYLOAD({ sport })));
+  });
+
+  test('舊版前端編輯已有 sport 的卡（payload 沒有 sport）：可存，而且 sport 保留', async () => {
+    await seedSport('basketball');
+    const ref = doc(await manager(), COL, 'tc_feda');
+    await assertSucceeds(updateDoc(ref, UPDATE_PAYLOAD()));
+    expect((await getDoc(ref)).data().sport).toBe('basketball');
+  });
+
+  test('改成別的運動、清掉運動都可存', async () => {
+    await seedSport('basketball');
+    const ref = doc(await manager(), COL, 'tc_feda');
+    await assertSucceeds(updateDoc(ref, UPDATE_PAYLOAD({ sport: 'tennis' })));
+    await assertSucceeds(updateDoc(ref, UPDATE_PAYLOAD({ sport: deleteField() })));
+    expect('sport' in (await getDoc(ref)).data()).toBe(false);
+  });
+
+  test('總管與個別授權者可帶 sport 新增與編輯', async () => {
+    await seedGrant('uidGranted', { permissions: [PERM], enabled: true });
+    for (const [uid, role, id] of [['uidSuper', 'super_admin', 'tc_a'], ['uidGranted', 'user', 'tc_b']]) {
+      const payload = CREATE_PAYLOAD(uid, { sport: 'tennis', imagePath: `images/tournamentCards/${id}/cover_1.webp` });
+      await assertSucceeds(setDoc(doc(ctx(uid, role), COL, id), payload));
+      await assertSucceeds(updateDoc(doc(ctx(uid, role), COL, 'tc_feda'), UPDATE_PAYLOAD({ sport: 'tennis' })));
+    }
+  });
+
+  test.each([
+    ['未登入', () => guest(), 'uidGuest'],
+    ['一般用戶', () => ctx('uidUser', 'user'), 'uidUser'],
+    ['沒有權限碼的 coach', () => ctx('uidCoach', 'coach'), 'uidCoach'],
+    ['沒有 rolePermissions 文件的 admin', () => ctx('uidAdmin', 'admin'), 'uidAdmin'],
+  ])('%s 帶合法 sport 仍不可新增、不可編輯、不可只改 sport', async (_label, make, uid) => {
+    await assertFails(setDoc(doc(make(), COL, 'tc_new'), CREATE_PAYLOAD(uid, { sport: 'football' })));
+    await assertFails(updateDoc(doc(make(), COL, 'tc_feda'), UPDATE_PAYLOAD({ sport: 'football' })));
+    await assertFails(updateDoc(doc(make(), COL, 'tc_feda'), { sport: 'football', updatedAt: serverTimestamp() }));
   });
 });
 
