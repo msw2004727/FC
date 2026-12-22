@@ -4380,6 +4380,114 @@ describe("/users/{userId} self-update security boundaries", () => {
     );
   });
 
+  test("owner can record the 2027-01-15 legal version", async () => {
+    await assertSucceeds(
+      updateDoc(doc(user(), "users", "uidUser"), {
+        termsAcceptedAt: "2027-01-15T12:00:00.000Z",
+        privacyAcceptedAt: "2027-01-15T12:00:00.000Z",
+        termsVersion: "2027-01-15",
+        privacyVersion: "2027-01-15",
+        legalAcceptedSource: "profile_completion_submit",
+        updatedAt: serverTimestamp(),
+      })
+    );
+  });
+
+  test("owner can record old terms with new privacy version", async () => {
+    await assertSucceeds(
+      updateDoc(doc(user(), "users", "uidUser"), {
+        termsAcceptedAt: "2027-01-15T12:00:00.000Z",
+        privacyAcceptedAt: "2027-01-15T12:00:00.000Z",
+        termsVersion: "2026-05-19",
+        privacyVersion: "2027-01-15",
+        legalAcceptedSource: "profile_completion_submit",
+        updatedAt: serverTimestamp(),
+      })
+    );
+  });
+
+  test("owner can move from old to new legal version", async () => {
+    await assertSucceeds(
+      updateDoc(doc(user(), "users", "uidUser"), {
+        termsAcceptedAt: "2026-05-19T12:00:00.000Z",
+        privacyAcceptedAt: "2026-05-19T12:00:00.000Z",
+        termsVersion: "2026-05-19",
+        privacyVersion: "2026-05-19",
+        legalAcceptedSource: "profile_completion_submit",
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertSucceeds(
+      updateDoc(doc(user(), "users", "uidUser"), {
+        termsAcceptedAt: "2027-01-15T12:00:00.000Z",
+        privacyAcceptedAt: "2027-01-15T12:00:00.000Z",
+        termsVersion: "2027-01-15",
+        privacyVersion: "2027-01-15",
+        legalAcceptedSource: "profile_completion_submit",
+        updatedAt: serverTimestamp(),
+      })
+    );
+  });
+
+  test("owner can update each legal version field on its own", async () => {
+    await assertSucceeds(
+      updateDoc(doc(user(), "users", "uidUser"), {
+        termsVersion: "2027-01-15",
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertSucceeds(
+      updateDoc(doc(user(), "users", "uidUser"), {
+        privacyVersion: "2027-01-15",
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertSucceeds(
+      updateDoc(doc(user(), "users", "uidUser"), {
+        termsVersion: "2026-05-19",
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertSucceeds(
+      updateDoc(doc(user(), "users", "uidUser"), {
+        privacyVersion: "2026-05-19",
+        updatedAt: serverTimestamp(),
+      })
+    );
+  });
+
+  test("owner CANNOT record unsupported terms or privacy version", async () => {
+    const unsupportedVersions = [
+      "2027-01-14",
+      "2027-01-16",
+      "2099-01-01",
+      "2027-01-15 ",
+      "",
+      null,
+      20270115,
+      true,
+      ["2027-01-15"],
+      { v: "2027-01-15" },
+    ];
+
+    for (const field of ["termsVersion", "privacyVersion"]) {
+      for (const version of unsupportedVersions) {
+        await assertFails(
+          updateDoc(doc(user(), "users", "uidUser"), {
+            [field]: version,
+            updatedAt: serverTimestamp(),
+          })
+        );
+      }
+      await assertSucceeds(
+        updateDoc(doc(user(), "users", "uidUser"), {
+          [field]: "2027-01-15",
+          updatedAt: serverTimestamp(),
+        })
+      );
+    }
+  });
+
   test("owner can update photoURL, pictureUrl, favorites, socialLinks", async () => {
     await assertSucceeds(
       updateDoc(doc(user(), "users", "uidUser"), {

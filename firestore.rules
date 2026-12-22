@@ -1634,10 +1634,10 @@ service cloud.firestore {
               && request.resource.data.privacyAcceptedAt.size() <= 40
           ))
           && (!changed.hasAny(['termsVersion']) || (
-              request.resource.data.termsVersion == '2026-05-19'
+              request.resource.data.termsVersion in ['2026-05-19', '2027-01-15']
           ))
           && (!changed.hasAny(['privacyVersion']) || (
-              request.resource.data.privacyVersion == '2026-05-19'
+              request.resource.data.privacyVersion in ['2026-05-19', '2027-01-15']
           ))
           && (!changed.hasAny(['legalAcceptedSource']) || (
               request.resource.data.legalAcceptedSource is string
