@@ -2031,6 +2031,21 @@
    "c": "action",
    "s": false
   },
+  "ac_cp_set_match_highlights_ok": {
+   "n": "賽事設定精華連結：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_set_match_highlights_rej": {
+   "n": "賽事設定精華連結：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_set_match_highlights_err": {
+   "n": "賽事設定精華連結：系統錯誤",
+   "c": "action",
+   "s": false
+  },
   "ac_cp_set_match_live_ok": {
    "n": "賽事設定直播連結：成功",
    "c": "action",
@@ -4469,6 +4484,7 @@
   "cpHost.revokeInvite": "cp_revoke_invite",
   "cpHost.rotateInvite": "cp_rotate_invite",
   "cpHost.setDivisionRules": "cp_set_division_rules",
+  "cpHost.setMatchHighlights": "cp_set_match_highlights",
   "cpHost.setMatchLive": "cp_set_match_live",
   "cpHost.setRulesText": "cp_set_rules_text",
   "cpHost.setStatus": "cp_set_status",
