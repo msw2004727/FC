@@ -159,13 +159,22 @@ service cloud.firestore {
           || (snapshot.avatarUrl is string && snapshot.avatarUrl.size() <= 1200));
     }
 
+    // 與兩站前端一致：pictureUrl 有值就用它，否則 photoURL，再沒有是空字串。
+    function mainIdentityAvatarUrl(data) {
+      let picture = data.get('pictureUrl', '');
+      let photo = data.get('photoURL', '');
+      return picture is string && picture != ''
+        ? picture
+        : (photo is string ? photo : '');
+    }
+
     function publicIdentitySnapshotMatchesMain(uid, snapshot) {
       let path = userRootPath(uid);
       let data = get(path).data;
       return exists(path)
         && snapshot.identityId == 'main'
         && snapshot.displayName == data.get('displayName', data.get('name', uid))
-        && snapshot.get('avatarUrl', '') == data.get('pictureUrl', data.get('photoURL', ''));
+        && snapshot.get('avatarUrl', '') == mainIdentityAvatarUrl(data);
     }
 
     function publicIdentitySnapshotMatchesSecondary(uid, snapshot) {
