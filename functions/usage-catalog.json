@@ -31,6 +31,11 @@
    "c": "page",
    "s": true
   },
+  "pv_admin_usage": {
+   "n": "後台使用分析：瀏覽",
+   "c": "page",
+   "s": true
+  },
   "pv_admin_users": {
    "n": "後台用戶管理：瀏覽",
    "c": "page",
@@ -318,6 +323,21 @@
   },
   "st_admin_reports_id_c": {
    "n": "後台檢舉：停留 60 秒以上",
+   "c": "stay",
+   "s": false
+  },
+  "st_admin_usage_a": {
+   "n": "後台使用分析：停留未滿 10 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_admin_usage_b": {
+   "n": "後台使用分析：停留 10 秒以上、未滿 60 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_admin_usage_c": {
+   "n": "後台使用分析：停留 60 秒以上",
    "c": "stay",
    "s": false
   },
@@ -3706,6 +3726,26 @@
    "c": "write",
    "s": false
   },
+  "wr_club_create_ok": {
+   "n": "管理身分建立俱樂部：成功",
+   "c": "write",
+   "s": false
+  },
+  "wr_club_create_err": {
+   "n": "管理身分建立俱樂部：失敗",
+   "c": "write",
+   "s": false
+  },
+  "wr_club_leave_ok": {
+   "n": "退出俱樂部：成功",
+   "c": "write",
+   "s": false
+  },
+  "wr_club_leave_err": {
+   "n": "退出俱樂部：失敗",
+   "c": "write",
+   "s": false
+  },
   "wr_club_avatar_ok": {
    "n": "更換俱樂部頭像：成功",
    "c": "write",
@@ -3793,16 +3833,6 @@
   },
   "wr_club_subgroup_members_err": {
    "n": "儲存小組成員：失敗",
-   "c": "write",
-   "s": false
-  },
-  "wr_cp_rules_draft_ok": {
-   "n": "儲存賽事規則文字草稿：成功",
-   "c": "write",
-   "s": false
-  },
-  "wr_cp_rules_draft_err": {
-   "n": "儲存賽事規則文字草稿：失敗",
    "c": "write",
    "s": false
   },
