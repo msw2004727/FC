@@ -5,7 +5,7 @@
  */
 
 import { matchDayOf } from '../engine/index.js';
-import { storedLiveLinks, type LiveLink } from './live-platforms.js';
+import { storedHighlights, storedLiveLinks, type LiveLink, type LivePlatformKey } from './live-platforms.js';
 
 export interface SummaryEntry {
   dv: string;
@@ -27,8 +27,10 @@ export interface SummaryEntry {
   cx?: number;
   /** PK 比分 [home, away]。penaltyScore 為 null 或不是整數對時省略（§3.317-6）。 */
   p?: [number, number];
-  /** 直播連結 [{ p, id }]（站長 12-09）。沒有就省略。 */
-  lv?: LiveLink[];
+  /** 直播連結：每個平台只放第一個 { p, id }，同平台 2 個以上才帶 c＝數量；不放名稱。沒有就省略。 */
+  lv?: Array<{ p: LivePlatformKey; id: string; c?: number }>;
+  /** 精華數量。0 就省略。 */
+  hn?: number;
 }
 
 const OFFSET_RE = /^([+-])(\d{2}):(\d{2})$/;
@@ -118,14 +120,25 @@ function penaltyPair(raw: unknown): [number, number] | null {
   return [o.home, o.away];
 }
 
+function summaryLinks(links: readonly LiveLink[]): NonNullable<SummaryEntry['lv']> {
+  const by = new Map<LivePlatformKey, { p: LivePlatformKey; id: string; c?: number }>();
+  for (const { p, id } of links) {
+    const first = by.get(p);
+    if (first) first.c = (first.c ?? 1) + 1;
+    else by.set(p, { p, id });
+  }
+  return [...by.values()];
+}
+
 export function summaryEntryOf(match: Record<string, unknown>, kickoffMs: number | null): SummaryEntry {
   const score = match.score && typeof match.score === 'object' ? match.score as Record<string, unknown> : {};
   const round = typeof match.round === 'number' && Number.isFinite(match.round) ? match.round : 0;
   const no = typeof match.matchNo === 'number' && Number.isFinite(match.matchNo) ? match.matchNo : null;
   const penalty = penaltyPair(match.penaltyScore);
   const cx = correctedAtMs(match.scoreCorrectedAt);
-  // 已取消的場次不帶直播連結（取消不清場次的 live，觀眾端一律不顯示）
-  const lv = match.status === 'cancelled' ? [] : storedLiveLinks(match.live);
+  // 已取消的場次不帶直播連結與精華（取消不清場次的 live／hl，觀眾端一律不顯示）
+  const lv = match.status === 'cancelled' ? [] : summaryLinks(storedLiveLinks(match.live));
+  const hn = match.status === 'cancelled' ? 0 : storedHighlights(match.hl).length;
   return {
     dv: typeof match.divisionId === 'string' ? match.divisionId : '',
     r: round,
@@ -141,7 +154,8 @@ export function summaryEntryOf(match: Record<string, unknown>, kickoffMs: number
     ...(match.status === 'cancelled' && typeof match.cancelReason === 'string' ? { cr: match.cancelReason.slice(0, 100) } : {}),
     ...(cx != null ? { cx } : {}),
     ...(penalty ? { p: penalty } : {}),
-    ...(lv.length ? { lv } : {})
+    ...(lv.length ? { lv } : {}),
+    ...(hn ? { hn } : {})
   };
 }
 

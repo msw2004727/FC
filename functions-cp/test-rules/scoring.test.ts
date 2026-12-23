@@ -1067,3 +1067,25 @@ describe('K9 隊徽快照與確認後改分不擋記分', () => {
     }));
   });
 });
+
+describe('直播與精華欄位只由伺服器寫入', () => {
+  const LIVE = [{ p: 'youtube', id: 'aqz-KE-bpKQ' }];
+  const HL = [{ id: '4t4AQ15yj1M' }];
+  const ref = () => doc(as('s1'), 'competitions/cp_pub/matches/mt_1');
+
+  it.each([['live', LIVE], ['hl', HL]])('記分員直寫不能新增 %s（單獨寫或夾在進球批次）', async (field, value) => {
+    await assertFails(updateDoc(ref(), { [field]: value, updatedAt: serverTimestamp() }));
+    await assertFails(updateDoc(ref(), { [field]: value, rev: 4, updatedAt: serverTimestamp() }));
+    await assertFails(scoreBatch(as('s1'), { ev: goal('home'), patch: { score: { home: 2, away: 0 }, [field]: value } }));
+    await assertFails(scoreBatch(as('s1'), { ev: { type: 'clock' }, patch: { [field]: value } }));
+  });
+
+  it.each(['live', 'hl'])('記分員直寫不能改寫或刪除既有 %s；不動它的進球照常通過', async field => {
+    await patchMatch('cp_pub', { live: LIVE, hl: HL });
+    const { deleteField } = await import('firebase/firestore');
+    for (const value of [[], deleteField()]) {
+      await assertFails(scoreBatch(as('s1'), { ev: goal('home'), patch: { score: { home: 2, away: 0 }, [field]: value } }));
+    }
+    await assertSucceeds(scoreBatch(as('s1'), { ev: goal('home'), patch: { score: { home: 2, away: 0 } } }));
+  });
+});

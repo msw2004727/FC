@@ -48,7 +48,9 @@ import {
   type GateResult
 } from './context.js';
 import { findBannedWord, requireLine } from './text.js';
-import { liveLinksInput } from './live-platforms.js';
+import {
+  highlightsInput, liveLinksInput, needsExpected, sameAsExpected, storedHighlights, storedLiveLinks
+} from './live-platforms.js';
 import { LIMITS, onlyKeys, requireEnum, statusReasonOf, teamLogoOf } from './validate.js';
 import {
   canCancelMatch,
@@ -1252,17 +1254,18 @@ export async function rescheduleMatch(deps: CpDeps, caller: Caller, gate: GateRe
 }
 
 /**
- * 場次直播連結（站長 12-09）：links 是主辦貼的網址陣列，空陣列＝清除。
- * 只存 { p, id }（live-platforms.ts），不存原始網址。
+ * 場次直播連結（站長 12-09）：links 是主辦貼的網址（字串或 { url, name? }）陣列，最多 10 筆，空陣列＝清除。
+ * 只存 { p, id, n? }（live-platforms.ts），不存原始網址。
+ * expected 是前端讀到時的清單，和現值不同回 LIVE_CHANGED；沒帶的舊前端只能覆寫它放得下的形狀（needsExpected）。
  * 不核也不加 rev：直播常在比賽中途補，避免和記分員的直寫（rev 遞增）互相衝突；live 不在記分直寫白名單內。
  * 已取消的場次不收；已結束的場次可補（賽後換成錄影連結）。assertResultEditable 沿用其「賽事須已發布」的限制。
  * 摘要片的 lv 由觸發器同步（WATCHED 含 live）。
  */
 export async function setMatchLive(deps: CpDeps, caller: Caller, gate: GateResult, input: Record<string, unknown>) {
-  onlyKeys(input, ['action', 'cid', 'mtId', 'links']);
+  onlyKeys(input, ['action', 'cid', 'mtId', 'links', 'expected']);
   const cid = requireId(input.cid, CID_RE, 'cid');
   const mtId = requireId(input.mtId, MTID_RE, 'mtId');
-  const links = liveLinksInput(input.links);
+  const links = liveLinksInput(input.links, gate.bannedWords);
   return deps.db.runTransaction(async tx => {
     const comp = await hostComp(deps, tx, caller, gate, cid);
     assertNotEnded(deps, comp, caller);
@@ -1272,9 +1275,39 @@ export async function setMatchLive(deps: CpDeps, caller: Caller, gate: GateResul
     if (!snap.exists) throw new CpError('not-found', 'MATCH_NOT_FOUND');
     const status = String(snap.get('status') ?? '');
     if (status === 'cancelled') throw pre('MATCH_STATE', { status });
+    const current = storedLiveLinks(snap.get('live'));
+    // null 視同沒帶（Callable 傳輸會把 undefined 變成 null）
+    const stale = input.expected == null ? needsExpected(current) : !sameAsExpected(input.expected, current);
+    if (stale) throw pre('LIVE_CHANGED');
     tx.update(ref, { live: links.length ? links : FieldValue.delete(), updatedAt: FieldValue.serverTimestamp() });
     writeAudit(deps, tx, cid, caller, 'setMatchLive', { mtId, platforms: links.map(l => l.p) });
     return { mtId, live: links };
+  });
+}
+
+/**
+ * 場次精華（只收 YouTube，最多 12 筆）：items 空陣列＝清除。expected 必填，和現值不同回 LIVE_CHANGED。
+ * 權限與 setMatchLive 相同；不套 assertNotEnded（整個賽事結束後仍可改）。已取消場次不收。
+ * 不核也不加 rev。摘要片的 hn 由觸發器同步（WATCHED 含 hl）。
+ */
+export async function setMatchHighlights(deps: CpDeps, caller: Caller, gate: GateResult, input: Record<string, unknown>) {
+  onlyKeys(input, ['action', 'cid', 'mtId', 'items', 'expected']);
+  const cid = requireId(input.cid, CID_RE, 'cid');
+  const mtId = requireId(input.mtId, MTID_RE, 'mtId');
+  const items = highlightsInput(input.items, gate.bannedWords);
+  if (input.expected == null) throw bad('FIELD_REQUIRED', { field: 'expected' });
+  return deps.db.runTransaction(async tx => {
+    const comp = await hostComp(deps, tx, caller, gate, cid);
+    assertResultEditable(comp);
+    const ref = deps.db.doc(`competitions/${cid}/matches/${mtId}`);
+    const snap = await readDoc(deps, tx, ref);
+    if (!snap.exists) throw new CpError('not-found', 'MATCH_NOT_FOUND');
+    const status = String(snap.get('status') ?? '');
+    if (status === 'cancelled') throw pre('MATCH_STATE', { status });
+    if (!sameAsExpected(input.expected, storedHighlights(snap.get('hl')))) throw pre('LIVE_CHANGED');
+    tx.update(ref, { hl: items.length ? items : FieldValue.delete(), updatedAt: FieldValue.serverTimestamp() });
+    writeAudit(deps, tx, cid, caller, 'setMatchHighlights', { mtId, count: items.length });
+    return { mtId, hl: items };
   });
 }
 
@@ -2097,6 +2130,7 @@ export const MATCH_HOST_ACTIONS = {
   resizeDivision,
   rescheduleMatch,
   setMatchLive,
+  setMatchHighlights,
   shiftMatchDay,
   swapMatches,
   recordResult,

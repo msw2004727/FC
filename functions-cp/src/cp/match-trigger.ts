@@ -8,6 +8,7 @@
  *   已解決場次回到未解決（含取消恢復成未賽）就清掉這次確認結束。手動結束（host）與自動結束（auto）不在這裡清。
  * - K3：進入或離開 confirmed 時更新射手榜。確認結束的同一筆寫入冠軍名，解除時刪除。
  *   進行中的進球、牌、換人、改期只寫摘要（afterHint 有值且兩邊都未計分、未解決時不重讀）。
+ *   只改直播連結／精華（linksOnlyChange）不論場次狀態都只寫摘要。
  *   確認結束後的同分裁定與撤銷由 match-host 呼叫 loadChampions 重算冠軍名。
  */
 import { LIMITS } from './validate.js';
@@ -310,13 +311,26 @@ async function syncEnded(deps: CpDeps, cid: string, wasResolved: boolean, isReso
   });
 }
 
-// live：直播連結（setMatchLive 不動 rev，要單獨監看才會更新摘要 lv）
-const WATCHED = ['status', 'score', 'penaltyScore', 'rev', 'kickoffAt', 'venueName', 'home', 'away', 'walkoverSide', 'matchNo', 'round', 'live'] as const;
+// live、hl：直播連結與精華（setMatchLive、setMatchHighlights 不動 rev，要單獨監看才會更新摘要 lv、hn）
+const WATCHED = ['status', 'score', 'penaltyScore', 'rev', 'kickoffAt', 'venueName', 'home', 'away', 'walkoverSide', 'matchNo', 'round', 'live', 'hl'] as const;
 
 /** §6.4：只在這些欄位變動時處理（時鐘、其他欄位變動直接返回）。penaltyScore 變了要重寫摘要的 p。 */
 export function watchedChanged(before: DocumentData | null, after: DocumentData | null): boolean {
   if (!before || !after) return before !== after;
   return WATCHED.some(k => JSON.stringify(before[k] ?? null) !== JSON.stringify(after[k] ?? null));
+}
+
+/** 連結欄位，加上寫它時一起更新的時間戳。 */
+const LINK_ONLY_FIELDS: ReadonlySet<string> = new Set(['live', 'hl', 'updatedAt']);
+
+/**
+ * 這次寫入是否只動直播連結／精華：前後都存在，且其他欄位（不限 WATCHED）全部相同。
+ * 比整份文件而不列欄位，避免漏掉影響重算的欄位（divisionId、groupId、resetRev 等）。
+ */
+export function linksOnlyChange(before: DocumentData | null, after: DocumentData | null): boolean {
+  if (!before || !after) return false;
+  return Object.keys({ ...before, ...after }).every(
+    k => LINK_ONLY_FIELDS.has(k) || JSON.stringify(before[k] ?? null) === JSON.stringify(after[k] ?? null));
 }
 
 function countsOrResolves(d: DocumentData | null): boolean {
@@ -346,7 +360,8 @@ export async function handleMatchWritten(
   if (afterHint !== undefined && !watchedChanged(before, afterHint)) return { summary: false, standing: false, ended: null };
   const summary = await syncSummary(deps, cid, mtId, before);
   // afterHint 為 null 或未傳：維持重讀目前文件（測試用 null 表示不信事件內容）。
-  if (afterHint != null && !matchNeedsServerFollowUp(before, afterHint)) {
+  // 只改連結：摘要寫完就好，不重算積分（重算會讓版本加一）。同時發生的確認等事件由它自己那次觸發重算。
+  if (afterHint != null && (linksOnlyChange(before, afterHint) || !matchNeedsServerFollowUp(before, afterHint))) {
     return { summary, standing: false, ended: null };
   }
   const cur = await readDoc(deps, null, deps.db.doc(`competitions/${cid}/matches/${mtId}`));
