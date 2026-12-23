@@ -1180,11 +1180,11 @@ describe('education course enrollment callable source contracts', () => {
     expect(source).toContain('NO_PENDING_ENROLLMENTS');
   });
 
-  test('public course roster callable projects sessions and students without requiring auth', () => {
+  test('course roster callable projects sessions and students for signed-in callers', () => {
     const source = readCloudFunctionSource('listEduCoursePublicRoster');
     expect(source).toContain('region: "asia-east1"');
     expect(source).toContain('normalizeEduCourseSessionRequestIds(request.data || {})');
-    expect(source).not.toContain('if (!request.auth?.uid)');
+    expect(source).toContain('if (!request.auth?.uid) throw new HttpsError("unauthenticated", "Authentication required");');
     expect(source).toContain('planRef.collection("sessions").doc(sessionId)');
     expect(source).not.toContain('teamRef.collection("students").get()');
     expect(source).toContain('fetchEduRosterStudentsByIds(teamRef, studentIds)');
@@ -1204,7 +1204,6 @@ describe('education course enrollment callable source contracts', () => {
     expect(source).toContain('rosterPublic');
     expect(source).toContain('const canManageRoster = isStaff || isEduCourseRosterAgentForData(plan, callerUid)');
     expect(source).toContain('!canManageRoster && plan.visibleOnTeamPage === false');
-    expect(source).toContain('!rosterPublic && !canManageRoster');
     expect(source).toContain('canManageRoster,');
     expect(source).toContain('cacheSource: forceRefresh ? "refresh" : "live"');
     expect(source).not.toContain('serializeCourseEnrollment');
@@ -1224,6 +1223,7 @@ describe('education course enrollment callable source contracts', () => {
       'exports.listEduCoursePublicRoster'
     );
     expect(finalizeSource).toContain('staffEnrollmentByStudentId: canManageRoster ? payload.staffEnrollmentByStudentId || {} : null');
+    expect(finalizeSource).toContain('canManageRoster ? rows : rows.filter((row) => row.canSelfLeave)');
   });
 
   test('course roster snapshot freshness rejects stale source revisions', () => {

@@ -7881,7 +7881,7 @@ function buildEduRosterSnapshotPayload({ teamId, planId, sessionId, rosterPublic
   return payload;
 }
 
-async function fetchEduRosterOwnedStudentsByCaller(teamRef, callerUid, studentIds) {
+async function fetchEduRosterOwnedStudentsByCaller(teamRef, callerUid, studentIds, { requireUniqueMatch = false } = {}) {
   const uid = sanitizeStr(callerUid, 128);
   const rosterIds = new Set((Array.isArray(studentIds) ? studentIds : []).map((value) => sanitizeStr(value, 100)).filter(Boolean));
   const ownedByRosterId = new Map();
@@ -7895,6 +7895,7 @@ async function fetchEduRosterOwnedStudentsByCaller(teamRef, callerUid, studentId
       ownedByRosterId.set(alias, {
         selfUid: sanitizeStr(student.selfUid, 128) || null,
         parentUid: sanitizeStr(student.parentUid, 128) || null,
+        docId: doc.id,
       });
     });
   };
@@ -7906,7 +7907,20 @@ async function fetchEduRosterOwnedStudentsByCaller(teamRef, callerUid, studentId
     ]);
     selfSnap.docs.forEach(addOwnedStudent);
     parentSnap.docs.forEach(addOwnedStudent);
+    // 歸屬判斷：名單代號只能對應到一份學員文件
+    if (requireUniqueMatch) {
+      const studentsRef = teamRef.collection("students");
+      await Promise.all(Array.from(ownedByRosterId, async ([rosterId, owned]) => {
+        const [directSnap, fieldSnap] = await Promise.all([
+          rosterId.includes("/") ? null : studentsRef.doc(rosterId).get(),
+          studentsRef.where("id", "==", rosterId).limit(2).get(),
+        ]);
+        const otherDirect = directSnap?.exists && directSnap.id !== owned.docId;
+        if (otherDirect || fieldSnap.docs.some((doc) => doc.id !== owned.docId)) ownedByRosterId.delete(rosterId);
+      }));
+    }
   } catch (err) {
+    ownedByRosterId.clear();
     console.warn("[listEduCoursePublicRoster] caller overlay lookup failed", {
       code: err?.code || "",
       message: err?.message || "",
@@ -7915,9 +7929,9 @@ async function fetchEduRosterOwnedStudentsByCaller(teamRef, callerUid, studentId
   return ownedByRosterId;
 }
 
-async function applyEduRosterCallerOverlay({ teamRef, callerUid, payload, studentIds }) {
+async function applyEduRosterCallerOverlay({ teamRef, callerUid, payload, studentIds, requireUniqueMatch }) {
   const baseStudents = Array.isArray(payload?.students) ? payload.students : [];
-  const ownedByRosterId = await fetchEduRosterOwnedStudentsByCaller(teamRef, callerUid, studentIds);
+  const ownedByRosterId = await fetchEduRosterOwnedStudentsByCaller(teamRef, callerUid, studentIds, { requireUniqueMatch });
   return baseStudents.map((row) => {
     const studentId = sanitizeStr(row?.studentId, 100);
     const owned = studentId ? ownedByRosterId.get(studentId) : null;
@@ -7939,7 +7953,15 @@ async function applyEduRosterCallerOverlay({ teamRef, callerUid, payload, studen
 }
 
 async function finalizeEduRosterResponse({ teamRef, callerUid, payload, studentIds, isStaff, canManageRoster, cacheMeta, cacheSource }) {
-  const students = await applyEduRosterCallerOverlay({ teamRef, callerUid, payload, studentIds });
+  const rows = await applyEduRosterCallerOverlay({
+    teamRef,
+    callerUid,
+    payload,
+    studentIds,
+    requireUniqueMatch: !canManageRoster,
+  });
+  // 課程名單讀取授權：管理者看全部，其他人只看自己或子女的列
+  const students = canManageRoster ? rows : rows.filter((row) => row.canSelfLeave);
   return {
     success: true,
     teamId: payload.teamId,
@@ -7951,25 +7973,23 @@ async function finalizeEduRosterResponse({ teamRef, callerUid, payload, studentI
     session: payload.session,
     staffEnrollmentByStudentId: canManageRoster ? payload.staffEnrollmentByStudentId || {} : null,
     students,
-    cacheMeta: cacheMeta ? { ...cacheMeta, source: cacheSource || "live" } : null,
+    cacheMeta: canManageRoster && cacheMeta ? { ...cacheMeta, source: cacheSource || "live" } : null,
   };
 }
 
 exports.listEduCoursePublicRoster = onCall(
   { region: "asia-east1", timeoutSeconds: 30, memory: "256MiB", minInstances: 0 },
   async (request) => {
-    const callerUid = sanitizeStr(request.auth?.uid, 128);
+    if (!request.auth?.uid) throw new HttpsError("unauthenticated", "Authentication required");
+    const callerUid = sanitizeStr(request.auth.uid, 128);
     const { teamId, planId, sessionId } = normalizeEduCourseSessionRequestIds(request.data || {});
     const teamDoc = await getTeamDocByTeamId(teamId);
     if (!teamDoc) throw createEduCourseHttpsError("TEAM_NOT_FOUND");
     const teamRef = teamDoc.ref;
-    let isStaff = false;
-    if (callerUid) {
-      const access = await getCallerAccessContext(request);
-      isStaff = isTeamStaffForData(teamDoc.data, callerUid)
-        || access.isSuperAdmin
-        || access.hasPermission("team.manage_all");
-    }
+    const access = await getCallerAccessContext(request);
+    const isStaff = isTeamStaffForData(teamDoc.data, callerUid)
+      || access.isSuperAdmin
+      || access.hasPermission("team.manage_all");
 
     const planRef = teamRef.collection("coursePlans").doc(planId);
     const sessionRef = planRef.collection("sessions").doc(sessionId);
@@ -7989,20 +8009,6 @@ exports.listEduCoursePublicRoster = onCall(
     const forceRefresh = request.data?.forceRefresh === true && canManageRoster;
     const rosterPublic = plan.rosterPublic !== false;
     const baseSession = buildEduRosterBaseSession(plan, session, sessionId);
-    if (!rosterPublic && !canManageRoster) {
-      return {
-        success: true,
-        teamId,
-        planId,
-        sessionId,
-        rosterPublic,
-        isStaff,
-        canManageRoster,
-        session: baseSession,
-        students: [],
-        cacheMeta: null,
-      };
-    }
 
     const studentIds = Array.isArray(session.studentIds)
       ? session.studentIds.map((value) => sanitizeStr(value, 100)).filter(Boolean)
