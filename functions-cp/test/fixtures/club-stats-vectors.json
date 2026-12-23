@@ -50,6 +50,9 @@
       { "teamId": "tm_1777000000000_abcdef", "key": "tm_1777000000000_abcdef__proj" },
       { "teamId": "tm_x_", "key": "tm_x___proj" }
     ],
+    "sportKeys": [
+      { "teamId": "tm_1777000000000_abcdef", "key": "tm_1777000000000_abcdef__sport" }
+    ],
     "recomputeKeys": [
       { "teamId": "tm_1777000000000_abcdef", "cid": "cp_AAAAAAAAAAAAAAAAAAAA", "key": "tm_1777000000000_abcdef__cp_AAAAAAAAAAAAAAAAAAAA" }
     ]

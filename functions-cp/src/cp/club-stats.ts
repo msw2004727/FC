@@ -18,6 +18,7 @@ import {
   MEMBER_CODES,
   PROJECTION_SCHEMA
 } from './club-stats-registry.js';
+import { sportTagOf } from './validate.js';
 
 export type Counts = Record<string, number>;
 
@@ -28,6 +29,7 @@ export interface CompSource {
   hidden?: unknown;
   visibility?: unknown;
   category?: unknown;
+  sportTag?: unknown;
   endedAt?: unknown;
   deletingAt?: unknown;
   firstMatchAt?: unknown;
@@ -46,6 +48,8 @@ export interface RosterSource { plId: string; uid?: unknown }
 
 export interface Sources {
   comp: CompSource | null;
+  /** 俱樂部的運動（主站 teams.sportTag）；沒填或俱樂部已刪為 null */
+  clubSport: string | null;
   /** 這個俱樂部（entries.teamId == teamId）在這場賽事的全部報隊（不分狀態） */
   entries: EntrySource[];
   /** 相關組別的積分榜 */
@@ -68,6 +72,8 @@ export interface CompCard {
   /** 排序用：結束時間，沒結束用首場時間 */
   atMs: number;
   endedMs: number | null;
+  /** 只有「運動和俱樂部不同、不計數據」的賽事才有：賽事的運動標籤，畫面只顯示它、不顯示戰績（站長 12-23） */
+  sportTag?: string;
 }
 
 export interface Contribution {
@@ -106,6 +112,17 @@ export function excludeReason(comp: CompSource | null, sinceMs = CLUB_STATS_SINC
   const ended = msOf(comp.endedAt);
   if (ended !== null && ended < sinceMs) return 'ENDED_BEFORE_SINCE';
   return null;
+}
+
+/** 俱樂部的運動：非空字串才算。沒填不當足球（站長 12-23）。 */
+export function clubSportOf(team: Record<string, unknown> | null | undefined): string | null {
+  const t = typeof team?.sportTag === 'string' ? team.sportTag.trim() : '';
+  return t || null;
+}
+
+/** 賽事運動和俱樂部相同才計入數據；俱樂部沒填運動一律不計（站長 12-23）。 */
+export function sportCounts(comp: CompSource, clubSport: string | null): boolean {
+  return clubSport !== null && sportTagOf(comp) === clubSport;
 }
 
 function zeroCounts(codes: readonly string[]): Counts {
@@ -190,6 +207,7 @@ function clipName(v: unknown): string {
  * - 成員（有 uid 的現行名單球員）：comps 1；reg＝該隊 confirmed 場數（不含棄權、取消）；w／d／l＝這些場的結果；
  *   cs＝這些場中本隊失球 0 的場數（站長 12-07 六軸定案：零封率）；
  *   g／y／r＝自己的射手榜數字；champ＝所在隊是冠軍。
+ * - 運動和俱樂部不同（或俱樂部沒填運動）：賽事仍列在清單，數字全 0、沒有名次與成員數字，卡片帶賽事的 sportTag。
  */
 export function computeContribution(src: Sources, sinceMs = CLUB_STATS_SINCE_MS): Contribution | null {
   if (excludeReason(src.comp, sinceMs) !== null) return null;
@@ -200,6 +218,19 @@ export function computeContribution(src: Sources, sinceMs = CLUB_STATS_SINCE_MS)
   const endedMs = msOf(comp.endedAt);
   const ended = endedMs !== null;
   const club = zeroCounts(CLUB_SUM_CODES);
+  const atMs = endedMs ?? msOf(comp.firstMatchAt) ?? 0;
+  if (!sportCounts(comp, src.clubSport)) {
+    return {
+      club,
+      card: {
+        name: clipName(comp.name), st: ended ? 'ended' : 'active', rank: null, champ: 0,
+        mp: 0, w: 0, d: 0, l: 0, gf: 0, ga: 0, atMs, endedMs, sportTag: sportTagOf(comp)
+      },
+      active: !ended,
+      incomplete: 0,
+      members: {}
+    };
+  }
   club.comps = 1;
   const members: Record<string, Counts> = {};
   let rank: number | null = null;
@@ -264,7 +295,6 @@ export function computeContribution(src: Sources, sinceMs = CLUB_STATS_SINCE_MS)
     }
   }
 
-  const firstMs = msOf(comp.firstMatchAt);
   return {
     club,
     card: {
@@ -273,7 +303,7 @@ export function computeContribution(src: Sources, sinceMs = CLUB_STATS_SINCE_MS)
       rank,
       champ: champAny ? 1 : 0,
       mp: club.mp, w: club.w, d: club.d, l: club.l, gf: club.gf, ga: club.ga,
-      atMs: endedMs ?? firstMs ?? 0,
+      atMs,
       endedMs
     },
     active: !ended,
@@ -448,7 +478,7 @@ export function entryNeedsMark(before: Record<string, unknown> | null, after: Re
 }
 
 const COMP_FIELDS = ['status', 'hidden', 'visibility', 'endedAt', 'deletingAt', 'name', 'category', 'firstMatchAt'] as const;
-/** 賽事根：計不計、卡片顯示會變的欄位（含友誼賽分類 category）。stateVersion、公告等其他寫入 0 讀略過。 */
+/** 賽事根：計不計、卡片顯示會變的欄位（含友誼賽分類 category、運動標籤）。stateVersion、公告等其他寫入 0 讀略過。 */
 export function compNeedsMark(before: Record<string, unknown> | null, after: Record<string, unknown> | null): boolean {
   if (!before && !after) return false;
   if (!before || !after) return true;
@@ -456,5 +486,6 @@ export function compNeedsMark(before: Record<string, unknown> | null, after: Rec
     const ms = msOf(v);
     return ms !== null ? { ms } : v ?? null;
   };
+  if (sportTagOf(before) !== sportTagOf(after)) return true;
   return COMP_FIELDS.some(f => canonical(norm(before[f])) !== canonical(norm(after[f])));
 }

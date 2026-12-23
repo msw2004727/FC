@@ -43,7 +43,7 @@ import {
   TIMEZONES,
   asRecord,
   assertFeeAllowed,
-  categoryInput,
+  categoryInput, sportTagInput,
   categoryOf,
   competitionName,
   contactNoteOf,
@@ -112,7 +112,7 @@ function divisionDoc(d: DivisionInput, order: number) {
 const CREATE_KEYS = [
   'action', 'name', 'hostType', 'hostTeamId', 'hostDisplay', 'sport', 'timezone', 'category',
   'regOpenAt', 'regCloseAt', 'firstMatchAt', 'lastMatchAt', 'venues', 'feeNote', 'liveLinks', 'divisions',
-  'contactNote', 'cover', 'orgs'
+  'contactNote', 'cover', 'orgs', 'sportTag'
 ];
 
 export async function createCompetition(deps: CpDeps, caller: Caller, gate: GateResult, input: Record<string, unknown>) {
@@ -126,6 +126,8 @@ export async function createCompetition(deps: CpDeps, caller: Caller, gate: Gate
   // 選填；缺值（沒帶或 null）寫 league。其他值白名單不過就 INVALID_FIELD
   const category = input.category == null ? 'league' : categoryInput(input.category);
   const sport = requireEnum(input.sport, SPORTS, 'sport');
+  // 運動標籤選填：缺值不寫這個鍵（讀取時當足球），舊版網頁建的賽事形狀不變
+  const tag = input.sportTag == null ? {} : { sportTag: sportTagInput(input.sportTag) };
   const timezone = requireEnum(input.timezone ?? 'Asia/Taipei', TIMEZONES, 'timezone');
   const sched = scheduleOf(input, nowMs, { requireFuture: true });
   const venues = venuesOf(input.venues);
@@ -214,14 +216,14 @@ export async function createCompetition(deps: CpDeps, caller: Caller, gate: Gate
 
     // 個人主辦的「自己的清單」走 cpMine（主文件不放 uid）；俱樂部主辦由目前代表以 hostTeamId 查（V16）
     const writeMine = hostType === 'personal'
-      ? await prepareMine(deps, tx, caller.uid, cid, { name, firstMatchAt: ts(sched.firstMatchAt), category }, { addHost: true })
+      ? await prepareMine(deps, tx, caller.uid, cid, { name, firstMatchAt: ts(sched.firstMatchAt), category, ...tag }, { addHost: true })
       : null;
 
     // ── 寫 ──
     const now = FieldValue.serverTimestamp();
     // 主文件不放建立者 uid（§3.251 (c)）；個人主辦身分寫在 staff/{uid}（host），俱樂部主辦只認目前代表
     tx.create(deps.db.doc(`competitions/${cid}`), {
-      name, sport, category, hostType, hostTeamId, hostDisplay,
+      name, sport, ...tag, category, hostType, hostTeamId, hostDisplay,
       // §12.2 b：內部期一律 internal，用戶端無法指定
       visibility: gate.isPublic ? 'public' : 'internal',
       status: 'draft', statusReason: null, hidden: false,
@@ -318,7 +320,7 @@ function standingGroupIds(schedule: unknown): string[] {
 // ── update ─────────────────────────────────────────────────────────────
 const UPDATE_KEYS = [
   'action', 'cid', 'name', 'category', 'hostDisplay', 'regOpenAt', 'regCloseAt', 'firstMatchAt', 'lastMatchAt',
-  'venues', 'feeNote', 'liveLinks', 'divisions', 'contactNote', 'cover', 'orgs', 'dryRun', 'ackAffected'
+  'venues', 'feeNote', 'liveLinks', 'divisions', 'contactNote', 'cover', 'orgs', 'sportTag', 'dryRun', 'ackAffected'
 ];
 const SCHEDULE_KEYS = ['regOpenAt', 'regCloseAt', 'firstMatchAt', 'lastMatchAt'];
 
@@ -341,7 +343,7 @@ export async function updateCompetition(deps: CpDeps, caller: Caller, gate: Gate
   const orgs = has('orgs') ? orgsOf(input.orgs, gate.bannedWords) : undefined;
   // 顧問 §3.536 第 3 點：已結束／已取消時主辦與管理員都只能「只送 cover: null」移除封面，換新與其他欄位照舊擋
   const removeCoverOnly = cover === null && Object.keys(input).every(k => k === 'action' || k === 'cid' || k === 'cover');
-  let mineSync: { name: string; firstMatchAt: Timestamp; category: 'league' | 'cup' | 'friendly' } | null = null;
+  let mineSync: Parameters<typeof syncMineIndex>[2] | null = null;
   let restampLastMatchAtMs: number | null = null;
   let jobId: string | null = null;
   let dryRunResult: { cid: string; dryRun: true; affected: Array<{ dvId: string; enId: string; name: string; players: number }> } | null = null;
@@ -361,6 +363,7 @@ export async function updateCompetition(deps: CpDeps, caller: Caller, gate: Gate
     if (has('name')) patch.name = competitionName(input.name, gate.bannedWords);
     // 與改名相同：已結束／已取消在上面 COMPETITION_CLOSED 擋下；這裡只驗白名單
     if (has('category')) patch.category = categoryInput(input.category);
+    if (has('sportTag')) patch.sportTag = sportTagInput(input.sportTag);
     if (has('hostDisplay')) {
       if (comp.hostType !== 'personal') throw bad('UNKNOWN_FIELD', { field: 'hostDisplay' });
       patch.hostDisplay = hostDisplayName(input.hostDisplay, gate.bannedWords);
@@ -592,15 +595,16 @@ export async function updateCompetition(deps: CpDeps, caller: Caller, gate: Gate
       ...(renamedDivisions.length ? { renamedDivisions } : {}),
       ...(auditTightened.length ? { tightened: auditTightened, affected: auditAffected } : {})
     });
-    if (patch.name !== undefined || patch.firstMatchAt !== undefined || patch.category !== undefined) {
+    if (patch.name !== undefined || patch.firstMatchAt !== undefined || patch.category !== undefined || patch.sportTag !== undefined) {
       mineSync = {
         name: (patch.name as string | undefined) ?? comp.name,
         firstMatchAt: (patch.firstMatchAt as Timestamp | undefined) ?? comp.firstMatchAt,
-        category: categoryOf({ category: patch.category !== undefined ? patch.category : comp.category })
+        category: categoryOf({ category: patch.category !== undefined ? patch.category : comp.category }),
+        ...(patch.sportTag !== undefined ? { sportTag: patch.sportTag as string } : {})
       };
     }
   });
-  // cpMine 索引同步名稱、首場、分類（顧問 §3.254、§3.264）：交易外盡力而為，找不到索引的略過
+  // cpMine 索引同步名稱、首場、分類、運動標籤（顧問 §3.254、§3.264）：交易外盡力而為，找不到索引的略過
   if (dryRunResult) return dryRunResult;
   if (mineSync) await syncMineIndex(deps, cid, mineSync);
   // 賽事已在上面的交易改好；重蓋稽核到期日失敗不回錯給主辦（Opus 複審 P3-b），記 log 由每日回填與人工補。
@@ -621,10 +625,13 @@ export async function updateCompetition(deps: CpDeps, caller: Caller, gate: Gate
   return { cid };
 }
 
-/** 依伺服器資料推導持有本賽事 cpMine 索引的人（全部 staff、球員、報隊者），更新名稱、首場、分類。
+/** 依伺服器資料推導持有本賽事 cpMine 索引的人（全部 staff、球員、報隊者），更新名稱、首場、分類；運動標籤有改才帶。
  * 收集與扇出改走 mine.ts 共用函式（第 6 項設計書 §2.2 (b)）；行為不變：只 update、找不到索引的略過、寫入錯誤不回錯給主辦。 */
-export async function syncMineIndex(deps: CpDeps, cid: string, fields: { name: string; firstMatchAt: Timestamp; category: string }): Promise<void> {
-  await patchMineHolders(deps, cid, { name: fields.name, firstMatchAt: fields.firstMatchAt, category: fields.category });
+export async function syncMineIndex(deps: CpDeps, cid: string, fields: { name: string; firstMatchAt: Timestamp; category: string; sportTag?: string }): Promise<void> {
+  await patchMineHolders(deps, cid, {
+    name: fields.name, firstMatchAt: fields.firstMatchAt, category: fields.category,
+    ...(fields.sportTag !== undefined ? { sportTag: fields.sportTag } : {})
+  });
 }
 
 // ── publish ────────────────────────────────────────────────────────────

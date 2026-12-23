@@ -13,12 +13,15 @@
  *      沒有正本或俱樂部已刪：公開那份寫墓碑（deleted:true＋戳記，不含數字與 uid）、成員那份刪掉；
  *      從沒有正本也沒有投影的俱樂部（多數成員異動）0 寫。
  *    兩個工作者都先在交易外看一次標記：已被重寫或刪掉就不讀來源（正常輪多 1 讀，換掉過時輪的整段讀取）。
+ *    C 俱樂部改運動（{teamId}__sport）：讀這個俱樂部已有的貢獻，每輪最多 SPORT_PAGE 場補重算標記；
+ *      超過的把游標寫回同一筆標記接續。中途又改運動＝標記被重寫、游標歸零，舊的那輪放棄。
  * 3. 每日對帳（cpDaily 呼叫 runClubStatsDaily）：殘留標記重觸發、近 30 天正本與主庫版本比對、成員人數比對（已刪俱樂部的墓碑略過）。
  *
  * 不記 uid；log 只帶遮罩後的 teamId 與 cid。
  */
 import { logger } from 'firebase-functions/v2';
 import type { DocumentReference, DocumentSnapshot, Transaction } from 'firebase-admin/firestore';
+import { FieldPath } from 'firebase-admin/firestore';
 import { CID_RE, FieldValue, TEAM_ID_RE, readDoc, readQuery, type CpDeps } from './context.js';
 import { isLiveClubMember, teamIdsOfMainUser } from './main-profile.js';
 import {
@@ -30,18 +33,21 @@ import {
   PUBLIC_COLLECTION,
   parseDirtyKey,
   projKey,
-  recomputeKey
+  recomputeKey,
+  sportKey
 } from './club-stats-registry.js';
 import {
   applyContribution,
   buildProjection,
   changedStandingEnIds,
   changedStatsMatches,
+  clubSportOf,
   compNeedsMark,
   computeContribution,
   contentHash,
   entryNeedsMark,
   excludeReason,
+  sportCounts,
   stampNewer,
   tsMicros,
   type Agg,
@@ -75,6 +81,8 @@ const DIV_ENTRIES_MAX = 64;
 const STANDINGS_SCAN = 64;
 /** 正本／投影文件大小警戒（Firestore 單份上限 1 MiB；計畫書 §3.2）。 */
 const DOC_SIZE_WARN = 800_000;
+/** 俱樂部改運動時，一輪最多補幾場賽事的重算標記；其餘下一輪接續。 */
+export const SPORT_PAGE = 50;
 
 function approxSize(v: unknown): number {
   return Buffer.byteLength(JSON.stringify(v) ?? '', 'utf8');
@@ -191,7 +199,7 @@ export async function onCompWrittenForClubs(deps: CpDeps, cid: string, before: D
 // ── 工作者 A：重算 ────────────────────────────────────────────────────
 /** 交易外讀一場賽事的全部來源（只讀這個俱樂部的報隊與相關組別）。 */
 export async function loadSources(deps: CpDeps, teamId: string, cid: string, sinceMs = CLUB_STATS_SINCE_MS): Promise<Sources> {
-  const empty: Sources = { comp: null, entries: [], standings: [], stats: {}, matchesByEn: {}, rosterByEn: {} };
+  const empty: Sources = { comp: null, clubSport: null, entries: [], standings: [], stats: {}, matchesByEn: {}, rosterByEn: {} };
   const compSnap = await readDoc(deps, null, deps.db.doc(`competitions/${cid}`));
   if (!compSnap.exists) return empty;
   const comp = compSnap.data() as Data;
@@ -204,6 +212,10 @@ export async function loadSources(deps: CpDeps, teamId: string, cid: string, sin
   const out: Sources = { ...empty, comp, entries };
   const approved = entries.filter(e => e.status === 'approved' && typeof e.dvId === 'string');
   if (approved.length === 0) return out;
+  // 運動不同就不計：多讀 1 份俱樂部文件，但省下積分榜、射手榜、場次與名單
+  const team = await readDoc(deps, null, deps.mainDb.doc(`teams/${teamId}`));
+  out.clubSport = clubSportOf(team.exists ? (team.data() as Data) : null);
+  if (!sportCounts(comp, out.clubSport)) return out;
   const dvIds = [...new Set(approved.map(e => e.dvId as string))].sort();
   for (let i = 0; i < dvIds.length; i += 10) {
     const st = await readQuery(deps, null, deps.db.collection(`competitions/${cid}/standings`)
@@ -295,6 +307,32 @@ export async function recomputePair(
     // 投影交給下一輪 B；與正本同交易提交，正本提交後即使當機，投影標記也還在
     tx.set(projRef, projMarkerData(teamId));
     return 'changed' as const;
+  });
+}
+
+// ── 工作者 C：俱樂部改運動 ──────────────────────────────────────────────
+export type SportResult = 'superseded' | 'done' | 'more';
+
+/** 補標記在推進游標之前：中途當機由平台重試，同一頁重寫一次（冪等）。 */
+export async function expandSportMarker(deps: CpDeps, teamId: string, startDirtyAt: unknown, page = SPORT_PAGE): Promise<SportResult> {
+  const ref = deps.db.doc(`${DIRTY_COLLECTION}/${sportKey(teamId)}`);
+  const marker = await readDoc(deps, null, ref);
+  if (!marker.exists || !sameTs(marker.get('dirtyAt'), startDirtyAt)) return 'superseded';
+  const after = marker.get('after');
+  let q = deps.db.collection(CONTRIB_COLLECTION).where('teamId', '==', teamId).orderBy(FieldPath.documentId());
+  if (typeof after === 'string' && after) q = q.startAfter(after);
+  const snap = await readQuery(deps, null, q.select('cid').limit(page + 1));
+  const docs = snap.docs.slice(0, page);
+  await markPairs(deps, docs.map(d => ({ teamId, cid: String(d.get('cid')) })));
+  return deps.db.runTransaction(async tx => {
+    const cur = await readDoc(deps, tx, ref);
+    if (!cur.exists || !sameTs(cur.get('dirtyAt'), startDirtyAt)) return 'superseded' as const;
+    if (snap.size <= page) {
+      tx.delete(ref);
+      return 'done' as const;
+    }
+    tx.update(ref, { after: docs[docs.length - 1].id, dirtyAt: FieldValue.serverTimestamp() });
+    return 'more' as const;
   });
 }
 
@@ -400,6 +438,7 @@ export async function handleClubDirty(deps: CpDeps, key: string, after: Data | n
   const startDirtyAt = after.dirtyAt;
   if (tsMicros(startDirtyAt) === null) return 'no-dirtyAt'; // serverTimestamp 一定有值；沒有＝不是我們寫的
   if (parsed.kind === 'cid') return recomputePair(deps, parsed.teamId, parsed.cid, startDirtyAt, sinceMs);
+  if (parsed.kind === 'sport') return expandSportMarker(deps, parsed.teamId, startDirtyAt);
   const res = await projectClub(deps, parsed.teamId, startDirtyAt);
   await clearMarker(deps, deps.db.doc(`${DIRTY_COLLECTION}/${projKey(parsed.teamId)}`), startDirtyAt);
   return res;

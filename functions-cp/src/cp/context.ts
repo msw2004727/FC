@@ -152,6 +152,8 @@ export interface CompDoc {
   status: 'draft' | 'published' | 'postponed' | 'cancelled';
   /** 賽事分類。舊文件可能沒有；讀取用 categoryOf，缺值視為 league */
   category?: 'league' | 'cup' | 'friendly';
+  /** 運動標籤（站長 12-23）。舊文件沒有；讀取用 sportTagOf，缺值視為足球。記分規則看 sport，不看這個 */
+  sportTag?: string;
   hidden: boolean;
   regOpenAt: Timestamp;
   regCloseAt: Timestamp;

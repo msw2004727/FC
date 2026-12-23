@@ -116,6 +116,8 @@ export const PUBLIC_COLLECTION = 'clubCompStats';
 export const MEMBERS_COLLECTION = 'clubCompMembers';
 
 export const PROJ_SUFFIX = '__proj';
+/** 俱樂部改運動：主 codebase 寫一筆，工作者分批展開成每場賽事的重算標記。 */
+export const SPORT_SUFFIX = '__sport';
 export const PROJECTION_SCHEMA = 1;
 
 const CID_RE = /^cp_[A-Za-z0-9]{20}$/;
@@ -128,12 +130,20 @@ export function projKey(teamId: string): string {
   return `${teamId}${PROJ_SUFFIX}`;
 }
 
+export function sportKey(teamId: string): string {
+  return `${teamId}${SPORT_SUFFIX}`;
+}
+
 /** 解析標記文件 id；形狀不對回 null（觸發器直接略過）。 */
-export function parseDirtyKey(key: string): { kind: 'cid'; teamId: string; cid: string } | { kind: 'proj'; teamId: string } | null {
+export function parseDirtyKey(key: string): { kind: 'cid'; teamId: string; cid: string } | { kind: 'proj' | 'sport'; teamId: string } | null {
   if (typeof key !== 'string') return null;
   if (key.endsWith(PROJ_SUFFIX)) {
     const teamId = key.slice(0, -PROJ_SUFFIX.length);
     return TEAM_ID_RE.test(teamId) ? { kind: 'proj', teamId } : null;
+  }
+  if (key.endsWith(SPORT_SUFFIX)) {
+    const teamId = key.slice(0, -SPORT_SUFFIX.length);
+    return TEAM_ID_RE.test(teamId) ? { kind: 'sport', teamId } : null;
   }
   const m = /^(.+)__(cp_[A-Za-z0-9]{20})$/.exec(key);
   if (!m || !TEAM_ID_RE.test(m[1]) || !CID_RE.test(m[2])) return null;

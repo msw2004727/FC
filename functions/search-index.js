@@ -88,7 +88,7 @@ const EVENT_SELECT_FIELDS = Object.freeze([
 ]);
 const TEAM_SELECT_FIELDS = Object.freeze(["id", "name", "region", "sportTag", "type", "members", "active"]);
 const COMPETITION_SELECT_FIELDS = Object.freeze([
-  "name", "sport", "category", "venues", "status", "hidden", "visibility", "deletingAt",
+  "name", "sport", "sportTag", "category", "venues", "status", "hidden", "visibility", "deletingAt",
   "regOpenAt", "regCloseAt", "firstMatchAt", "lastMatchAt", "endedAt",
 ]);
 
@@ -313,7 +313,8 @@ function toCompetitionEntry(doc, cid, now) {
 
   const venues = Array.isArray(doc.venues) ? doc.venues : [];
   const place = cleanText(venues[0]?.name, PLACE_MAX);
-  const sport = cleanText(doc.sport, TAG_MAX);
+  // 運動標籤優先；沒有就用記分規則的 sport（舊賽事都是足球）
+  const sport = cleanText(doc.sportTag, TAG_MAX) || cleanText(doc.sport, TAG_MAX);
   const category = COMPETITION_CATEGORY_LABELS[doc.category] || COMPETITION_CATEGORY_LABELS.league;
   const tags = [sportLabelOf(sport), category, "賽事"].filter(Boolean);
   return [KIND_COMPETITION, String(cid), name, place, tags, taipeiDateKey(first), status, sport, 0, ""];

@@ -60,6 +60,30 @@ describe("teamIdsOfUser（規則 E）", () => {
   });
 });
 
+describe("俱樂部改運動的標記（站長 12-23：只計相同運動）", () => {
+  test("鍵格式同共用向量", () => {
+    for (const v of VECTORS.paths.sportKeys) expect(marks.sportKey(v.teamId)).toBe(v.key);
+  });
+  test("只有更新且運動真的變了才寫；補填、清空都算變", () => {
+    const need = marks.teamWriteNeedsSportMark;
+    expect(need(true, { sportTag: "football" }, true, { sportTag: "basketball" })).toBe(true);
+    expect(need(true, {}, true, { sportTag: "football" })).toBe(true);
+    expect(need(true, { sportTag: "football" }, true, {})).toBe(true);
+    expect(need(true, { sportTag: "football", viewCount: 1 }, true, { sportTag: " football ", viewCount: 2 })).toBe(false);
+    expect(need(true, {}, true, { sportTag: "" })).toBe(false);
+    expect(need(false, null, true, { sportTag: "football" })).toBe(false);
+    expect(need(true, { sportTag: "football" }, false, null)).toBe(false);
+  });
+  test("盲寫整份覆寫一筆（清掉游標）；teamId 形狀不對不寫", async () => {
+    const set = jest.fn().mockResolvedValue();
+    const cpDb = { collection: (c) => ({ doc: (id) => ({ set: (...a) => set(`${c}/${id}`, ...a) }) }) };
+    await expect(marks.writeSportMark(cpDb, FieldValue, TEAM_ID)).resolves.toBe(1);
+    expect(set.mock.calls).toEqual([[`cpClubDirty/${TEAM_ID}__sport`, { kind: "sport", teamId: TEAM_ID, dirtyAt: SERVER_TS }]]);
+    await expect(marks.writeSportMark(cpDb, FieldValue, "bad/id")).resolves.toBe(0);
+    expect(set).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("writeProjMarks", () => {
   test("盲寫、去重、略過形狀不對的 teamId", async () => {
     const cpDb = fakeCpDb();
@@ -164,10 +188,10 @@ describe("onTeamWrittenForCompetitions：併入投影標記（不另開 teams �
     };
     return { counters, db, cpDb };
   }
-  function handler(w, markClubStatsProj) {
+  function handler(w, markClubStatsProj, markClubStatsSport) {
     return createOnTeamWrittenForCompetitionsHandler({
       db: w.db, getCpDb: () => w.cpDb, FieldValue, logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
-      env: {}, now: () => NOW, markClubStatsProj,
+      env: {}, now: () => NOW, markClubStatsProj, markClubStatsSport,
     });
   }
   const ev = (before, after) => ({
@@ -183,6 +207,21 @@ describe("onTeamWrittenForCompetitions：併入投影標記（不另開 teams �
     await expect(handler(w, mark)(ev(before, { ...before, viewCount: 2 }))).resolves.toEqual({ status: "unchanged" });
     expect(mark).not.toHaveBeenCalled();
     expect(w.counters.teamReads + w.counters.txReads).toBe(0);
+  });
+
+  test("改運動：只寫運動標記，鏡像照舊不寫；失敗重拋讓平台重試", async () => {
+    const w = world();
+    const proj = jest.fn();
+    const sport = jest.fn().mockResolvedValue(1);
+    const before = { captainUid: "U_cap", name: "隊", members: 3, sportTag: "football" };
+    const event = ev(before, { ...before, sportTag: "tennis" });
+    await expect(handler(w, proj, sport)(event)).resolves.toEqual({ status: "unchanged" });
+    expect(sport.mock.calls).toEqual([[TEAM_ID]]);
+    expect(proj).not.toHaveBeenCalled();
+    expect(w.counters.teamReads + w.counters.txReads).toBe(0);
+    await handler(w, proj, sport)(ev(before, { ...before, viewCount: 2 }));
+    expect(sport).toHaveBeenCalledTimes(1);
+    await expect(handler(w, proj, jest.fn().mockRejectedValue(new Error("x")))(event)).rejects.toThrow("x");
   });
 
   test("成員人數改變：寫標記，鏡像照舊不寫", async () => {

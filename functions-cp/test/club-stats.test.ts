@@ -17,11 +17,13 @@ import {
   derivedStat,
   parseDirtyKey,
   projKey,
-  recomputeKey
+  recomputeKey,
+  sportKey
 } from '../src/cp/club-stats-registry.js';
 import {
   applyContribution,
   buildProjection,
+  clubSportOf,
   changedStandingEnIds,
   changedStatsMatches,
   compNeedsMark,
@@ -63,6 +65,7 @@ function baseSources(over: Partial<Sources> = {}): Sources {
   ];
   return {
     comp: comp(),
+    clubSport: 'football',
     entries: [{ enId: EN_A, dvId: DV, status: 'approved', teamId: 'tm_a' }],
     standings: [{
       divisionId: DV,
@@ -113,6 +116,11 @@ describe('登錄表與共用向量', () => {
       expect(projKey(k.teamId)).toBe(k.key);
       expect(parseDirtyKey(k.key)).toEqual({ kind: 'proj', teamId: k.teamId });
     }
+    for (const k of V.paths.sportKeys) {
+      expect(sportKey(k.teamId)).toBe(k.key);
+      expect(parseDirtyKey(k.key)).toEqual({ kind: 'sport', teamId: k.teamId });
+    }
+    expect(parseDirtyKey('__sport')).toBeNull();
     for (const k of V.paths.recomputeKeys) {
       expect(recomputeKey(k.teamId, k.cid)).toBe(k.key);
       expect(parseDirtyKey(k.key)).toEqual({ kind: 'cid', teamId: k.teamId, cid: k.cid });
@@ -141,6 +149,50 @@ describe('整場不計（excludeReason）', () => {
     expect(excludeReason(comp({ category: 'cup' }), SINCE)).toBeNull();
     expect(excludeReason(comp({ category: undefined }), SINCE)).toBeNull();
     expect(excludeReason(comp({ endedAt: ts(SINCE) }), SINCE)).toBeNull();
+  });
+});
+
+describe('只計相同運動（站長 12-23）', () => {
+  const ZERO = Object.fromEntries(CLUB_SUM_CODES.map(c => [c, 0]));
+  it('賽事沒有標籤＝足球：足球俱樂部照計，卡片不帶 sportTag', () => {
+    const plain = computeContribution(baseSources(), SINCE)!;
+    expect('sportTag' in plain.card).toBe(false);
+    expect(computeContribution(baseSources({ comp: comp({ sportTag: 'football' }) }), SINCE)).toEqual(plain);
+  });
+  it('籃球賽對籃球俱樂部照計', () => {
+    const c = computeContribution(baseSources({ comp: comp({ sportTag: 'basketball' }), clubSport: 'basketball' }), SINCE)!;
+    expect(c.club).toMatchObject({ comps: 1, mp: 4 });
+    expect(c.card.sportTag).toBeUndefined();
+  });
+  it.each([
+    ['籃球俱樂部、足球賽', 'basketball', {}, 'football'],
+    ['足球俱樂部、籃球賽', 'football', { sportTag: 'basketball' }, 'basketball'],
+    ['沒填運動的俱樂部、足球賽', null, {}, 'football']
+  ])('%s：賽事仍列出、數字全 0、沒有名次與成員', (_n, clubSport, over, tag) => {
+    const c = computeContribution(baseSources({ comp: comp({ endedAt: ts(SINCE + 5), ...over }), clubSport }), SINCE)!;
+    expect(c.club).toEqual(ZERO);
+    expect(c.members).toEqual({});
+    expect(c.card).toEqual({
+      name: '秋季盃', st: 'ended', rank: null, champ: 0, mp: 0, w: 0, d: 0, l: 0, gf: 0, ga: 0,
+      atMs: SINCE + 5, endedMs: SINCE + 5, sportTag: tag
+    });
+  });
+  it('改成不同運動再改回來：正本回到原樣', () => {
+    const yes = computeContribution(baseSources(), SINCE);
+    const no = computeContribution(baseSources({ clubSport: 'tennis' }), SINCE);
+    const a = applyContribution(null, CID, null, yes);
+    const b = applyContribution(a.agg, CID, yes, no);
+    expect(b.agg.members).toEqual({});
+    const pub = buildProjection(b.agg, new Set(['u1'])).pub;
+    expect(pub.club).toEqual(ZERO); // 沒有 best
+    expect(pub.comps).toMatchObject([{ cid: CID, sportTag: 'football' }]);
+    const c = applyContribution(b.agg, CID, no, yes);
+    expect(c.agg.comps).toEqual(a.agg.comps);
+    expect(c.agg.members).toEqual(a.agg.members);
+  });
+  it('俱樂部運動：去頭尾空白，空字串與型別不對當沒填', () => {
+    expect([{ sportTag: ' football ' }, { sportTag: ' ' }, { sportTag: 1 }, {}, null].map(d => clubSportOf(d as never)))
+      .toEqual(['football', null, null, null, null]);
   });
 });
 
@@ -367,5 +419,8 @@ describe('輕觸發器 0 讀判斷', () => {
     expect(compNeedsMark(b, { ...b, endedAt: ts(SINCE + 1) })).toBe(true);
     expect(compNeedsMark(b, { ...b, firstMatchAt: ts((b.firstMatchAt as Timestamp).toMillis()) })).toBe(false);
     expect(compNeedsMark(b, null)).toBe(true);
+    expect(compNeedsMark(b, { ...b, sportTag: 'basketball' })).toBe(true);
+    // 沒有這個欄位就是足球：補上 football 不必重算
+    expect(compNeedsMark(b, { ...b, sportTag: 'football' })).toBe(false);
   });
 });

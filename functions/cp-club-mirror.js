@@ -20,7 +20,7 @@
  */
 
 const { isDeepStrictEqual } = require("util");
-const { teamWriteNeedsProjMark, writeProjMarks } = require("./club-comp-stats-marks");
+const { teamWriteNeedsProjMark, teamWriteNeedsSportMark, writeProjMarks, writeSportMark } = require("./club-comp-stats-marks");
 
 const REGION = "asia-east1";
 const CP_DATABASE_ID = "asia-main";
@@ -352,6 +352,7 @@ function createOnTeamWrittenForCompetitionsHandler({
   env = process.env,
   now = () => Date.now(),
   markClubStatsProj = null,
+  markClubStatsSport = null,
 }) {
   let warnedEmptyBuckets = false;
   return async (event) => {
@@ -377,6 +378,20 @@ function createOnTeamWrittenForCompetitionsHandler({
         await markClubStatsProj(teamId);
       } catch (err) {
         logger.error("[onTeamWrittenForCompetitions] club stats proj mark failed; will retry", {
+          teamId: maskTeamId(teamId),
+          code: err?.code ?? null,
+          message: sanitizeErrorMessage(err?.message || err, teamId),
+        });
+        throw err;
+      }
+    }
+    // 改運動：賽事數據只計相同運動，要重算這個俱樂部的每場賽事（functions-cp 工作者分批展開）。
+    if (typeof markClubStatsSport === "function"
+      && teamWriteNeedsSportMark(!!before?.exists, before?.exists ? before.data() : null, !!after?.exists, after?.exists ? after.data() : null)) {
+      try {
+        await markClubStatsSport(teamId);
+      } catch (err) {
+        logger.error("[onTeamWrittenForCompetitions] club stats sport mark failed; will retry", {
           teamId: maskTeamId(teamId),
           code: err?.code ?? null,
           message: sanitizeErrorMessage(err?.message || err, teamId),
@@ -470,10 +485,11 @@ function createCpClubMirrorExports({ onDocumentWritten, db, getFirestore, FieldV
     return cpDb;
   };
   const markClubStatsProj = (teamId) => writeProjMarks(getCpDb(), FieldValue, [teamId]);
+  const markClubStatsSport = (teamId) => writeSportMark(getCpDb(), FieldValue, teamId);
   return {
     onTeamWrittenForCompetitions: onDocumentWritten(
       { ...TRIGGER_OPTIONS },
-      createOnTeamWrittenForCompetitionsHandler({ db, getCpDb, FieldValue, logger, markClubStatsProj }),
+      createOnTeamWrittenForCompetitionsHandler({ db, getCpDb, FieldValue, logger, markClubStatsProj, markClubStatsSport }),
     ),
   };
 }

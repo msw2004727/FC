@@ -36,6 +36,12 @@ describe("sport-catalog", () => {
     expect(catalog.SPORT_CATALOG.map((s) => [s.tag, s.label])).toEqual(EXPECTED_FCB_SPORTS);
   });
 
+  test("T-CAT-01b 賽事運動標籤（functions-cp validate.ts SPORT_TAGS）與清單同項同序", () => {
+    const src = fs.readFileSync(path.join(__dirname, "../../functions-cp/src/cp/validate.ts"), "utf8");
+    const body = /export const SPORT_TAGS = \[([\s\S]*?)\] as const;/.exec(src)[1];
+    expect([...body.matchAll(/'([a-z_]+)'/g)].map((m) => m[1])).toEqual(catalog.SPORT_CATALOG.map((s) => s.tag));
+  });
+
   test("T-CAT-02 FAV 清單不含 other、20 項、不重複", () => {
     expect(catalog.FAV_SPORT_TAGS).toHaveLength(20);
     expect(catalog.FAV_SPORT_TAGS).not.toContain("other");

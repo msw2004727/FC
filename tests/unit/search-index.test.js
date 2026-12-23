@@ -197,6 +197,14 @@ describe("toTeamEntry 收錄條件", () => {
 
 // ── 賽事收錄 ─────────────────────────────────────
 describe("toCompetitionEntry 收錄條件（同 isCompetitionShareable）", () => {
+  test("運動標籤優先於記分規則的 sport；沒有標籤照舊", () => {
+    const e = toCompetitionEntry(comp({ sportTag: "basketball" }), CID, NOW);
+    expect(e[4]).toContain("籃球");
+    expect(e[4]).not.toContain("足球");
+    expect(e[7]).toBe("basketball");
+    expect(toCompetitionEntry(comp(), CID, NOW)[7]).toBe("football");
+  });
+
   test("公開已發布賽事收錄", () => {
     expect(toCompetitionEntry(comp(), CID, NOW)).toEqual(
       ["c", CID, "台中冬季盃", "朝馬足球場", ["足球", "盃賽", "賽事"], "2026-12-19", "open", "football", 0, ""],

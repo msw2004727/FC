@@ -8,6 +8,7 @@ import { FieldValue, Timestamp, type Firestore } from 'firebase-admin/firestore'
 import { adminDb, clearDb } from '../test-rules/_harness.js';
 import { ReadMeter, type CpDeps } from '../src/cp/context.js';
 import {
+  expandSportMarker,
   handleClubDirty,
   onCompWrittenForClubs,
   onEntryWrittenForClubs,
@@ -18,6 +19,7 @@ import {
   runClubStatsDaily
 } from '../src/cp/club-stats-worker.js';
 import { processCompetition } from '../src/cp/removal.js';
+import { applyClubSportRecompute, clubSportSnapshot, planClubSportRecompute } from '../src/cp/club-sport-recompute.js';
 
 const MAIN = '(default)';
 const SINCE = Date.parse('2026-12-07T00:00:00+08:00');
@@ -125,8 +127,8 @@ async function seed(opts: { category?: string; endedAt?: Timestamp | null; first
   await b.commit();
   const m = adminDb(MAIN);
   const mb = m.batch();
-  mb.set(m.doc(`teams/${TEAM}`), { name: '甲隊', members: 3, captainUid: 'cap' });
-  mb.set(m.doc(`teams/${TEAM_B}`), { name: '乙隊', members: 1 });
+  mb.set(m.doc(`teams/${TEAM}`), { name: '甲隊', members: 3, captainUid: 'cap', sportTag: 'football' });
+  mb.set(m.doc(`teams/${TEAM_B}`), { name: '乙隊', members: 1, sportTag: 'football' });
   // R-ID-002：users 文件上的 uid 欄位可以不等於文件 id；比對一律用文件 id
   mb.set(m.doc('users/u1'), { uid: 'line_other_value', teamIds: [TEAM] });
   mb.set(m.doc('users/u2'), { teamId: TEAM });
@@ -524,5 +526,110 @@ describe('每日對帳（cpDaily）', () => {
     expect((await adminDb().doc(`cpClubDirty/${TEAM_B}__proj`).get()).exists).toBe(true);
     await drain();
     expect((await pub())?.version).toBe(1);
+  });
+});
+
+describe('只計相同運動（站長 12-23）', () => {
+  beforeEach(() => seed());
+  const pub = async () => (await adminDb(MAIN).doc(`clubCompStats/${TEAM}`).get()).data()!;
+  const mem = async () => (await adminDb(MAIN).doc(`clubCompMembers/${TEAM}`).get()).data()!;
+  const sportRef = () => adminDb().doc(`cpClubDirty/${TEAM}__sport`);
+  const setSport = async (sportTag: string | null) => {
+    await adminDb(MAIN).doc(`teams/${TEAM}`).update({ sportTag: sportTag ?? FieldValue.delete() });
+    await sportRef().set({ kind: 'sport', teamId: TEAM, dirtyAt: FieldValue.serverTimestamp() });
+  };
+
+  it('俱樂部改運動 → 數字歸零、賽事仍列出；改回來數字恢復', async () => {
+    await markEntryApproved();
+    await drain();
+    const before = await pub();
+    const beforeMem = await mem();
+    expect(before.club).toMatchObject({ comps: 1, mp: 1, w: 1 });
+    await setSport('basketball');
+    await drain();
+    const off = await pub();
+    expect(off.club).toMatchObject({ comps: 0, mp: 0, w: 0, g: 0 });
+    expect(off.club).not.toHaveProperty('best');
+    expect(off.comps).toMatchObject([{ cid: CID, sportTag: 'football', rank: null, mp: 0 }]);
+    expect((await mem()).members).toEqual({});
+    await setSport('football');
+    await drain();
+    expect((await pub()).club).toEqual(before.club);
+    expect((await pub()).comps).toEqual(before.comps);
+    expect((await mem()).members).toEqual(beforeMem.members);
+  });
+
+  it('俱樂部沒填運動：任何賽事都不計，賽事仍列出', async () => {
+    await adminDb(MAIN).doc(`teams/${TEAM}`).update({ sportTag: FieldValue.delete() });
+    await markEntryApproved();
+    await drain();
+    expect((await pub()).club.comps).toBe(0);
+    expect((await pub()).comps).toHaveLength(1);
+  });
+
+  it('賽事改標籤 → 重算；運動不同時只多讀俱樂部，不讀積分榜、射手榜、場次、名單', async () => {
+    await markEntryApproved();
+    await drain();
+    const b = (await compRef().get()).data()!;
+    await compRef().update({ sportTag: 'tennis' });
+    expect(await onCompWrittenForClubs(deps(), CID, b, { ...b, sportTag: 'tennis' })).toBe(2);
+    const ref = adminDb().doc(`cpClubDirty/${TEAM}__${CID}`);
+    const meter = new ReadMeter();
+    expect(await recomputePair(deps({ meter }), TEAM, CID, (await ref.get()).get('dirtyAt'), SINCE)).toBe('changed');
+    // 標記 1、賽事 1、報隊 1、俱樂部 1；交易內標記、貢獻、正本 3
+    expect(meter.reads).toBe(7);
+    await drain();
+    expect((await pub()).comps).toMatchObject([{ cid: CID, sportTag: 'tennis' }]);
+  });
+
+  it('賽事很多：分頁接續補標記，每場剛好一次；別的俱樂部不動', async () => {
+    const b = adminDb().batch();
+    const cids = Array.from({ length: 5 }, (_, i) => `cp_${String(i).padStart(20, '0')}`);
+    for (const cid of cids) b.set(adminDb().doc(`cpClubContrib/${TEAM}__${cid}`), { teamId: TEAM, cid });
+    b.set(adminDb().doc(`cpClubContrib/${TEAM_B}__${cids[0]}`), { teamId: TEAM_B, cid: cids[0] });
+    await b.commit();
+    await setSport('basketball');
+    const run = async () => expandSportMarker(deps(), TEAM, (await sportRef().get()).get('dirtyAt'), 2);
+    expect([await run(), await run(), await run()]).toEqual(['more', 'more', 'done']);
+    expect((await sportRef().get()).exists).toBe(false);
+    const keys = (await adminDb().collection('cpClubDirty').get()).docs.map(d => d.id).sort();
+    expect(keys).toEqual(cids.map(c => `${TEAM}__${c}`));
+  });
+
+  it('展開到一半又改運動：舊的那輪放棄，新標記從頭開始', async () => {
+    const b = adminDb().batch();
+    for (let i = 0; i < 3; i++) b.set(adminDb().doc(`cpClubContrib/${TEAM}__cp_${String(i).padStart(20, '0')}`), { teamId: TEAM, cid: `cp_${String(i).padStart(20, '0')}` });
+    await b.commit();
+    await setSport('basketball');
+    const first = (await sportRef().get()).get('dirtyAt');
+    expect(await expandSportMarker(deps(), TEAM, first, 2)).toBe('more');
+    expect(await expandSportMarker(deps(), TEAM, first, 2)).toBe('superseded');
+    await setSport('tennis');
+    expect((await sportRef().get()).get('after')).toBeUndefined();
+    expect(await expandSportMarker(deps(), TEAM, (await sportRef().get()).get('dirtyAt'), 5)).toBe('done');
+  });
+
+  it('一次性重算：只算不寫；數字不符就停；套用後再算為 0；輸出與備份沒有 uid', async () => {
+    await markEntryApproved();
+    await onEntryWrittenForClubs(deps(), CID, { status: 'pending', teamId: TEAM_B }, { status: 'approved', teamId: TEAM_B });
+    await drain();
+    // 模擬規則上線前算好的資料：俱樂部其實沒填運動，數字卻還在
+    await adminDb(MAIN).doc(`teams/${TEAM}`).update({ sportTag: FieldValue.delete() });
+    const plan = await planClubSportRecompute(deps());
+    expect(plan).toMatchObject({
+      clubs: 2, comps: 2, affectedComps: 1, affectedClubs: 1, zeroedClubs: 1, noSportClubs: 1,
+      skippedClubs: 0, skippedComps: 0, scanMore: false
+    });
+    expect((await adminDb().collection('cpClubDirty').get()).size).toBe(0);
+    const snap = await clubSportSnapshot(deps(), plan.pairs);
+    expect(snap).toHaveLength(1);
+    expect(snap[0].club).toMatchObject({ comps: 1 });
+    expect(JSON.stringify(snap)).not.toMatch(/"u1"|members|uids/);
+    await expect(applyClubSportRecompute(deps(), plan, 2)).rejects.toThrow('CONFIRM_COUNT_MISMATCH');
+    expect(await applyClubSportRecompute(deps(), plan, 1, 0)).toEqual({ marked: 0, left: 1 });
+    expect(await applyClubSportRecompute(deps(), plan, 1)).toEqual({ marked: 1, left: 0 });
+    await drain();
+    expect((await pub()).club.comps).toBe(0);
+    expect((await planClubSportRecompute(deps())).affectedComps).toBe(0);
   });
 });

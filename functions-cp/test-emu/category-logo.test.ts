@@ -28,6 +28,39 @@ async function published(over: Record<string, unknown> = {}) {
   return c;
 }
 
+describe('運動標籤 sportTag（站長 12-23）', () => {
+  beforeEach(() => resetAll());
+  const comp = async (cid: string) => (await adminDb().doc(`competitions/${cid}`).get()).data()!;
+  const mine = async (cid: string) => (await adminDb().doc(`cpMine/tester/items/${cid}`).get()).data()!;
+
+  it('建賽帶標籤：根文件與 cpMine 都有；記分規則 sport 不變', async () => {
+    const { cid } = await ok<{ cid: string }>(call(handleCpHost, TESTER, createInput({ sportTag: 'basketball' })));
+    expect(await comp(cid)).toMatchObject({ sport: 'football', sportTag: 'basketball' });
+    expect((await mine(cid)).sportTag).toBe('basketball');
+  });
+
+  it('舊版網頁沒帶標籤：兩份都不寫這個鍵；改名也不會補上', async () => {
+    const { cid } = await ok<{ cid: string }>(call(handleCpHost, TESTER, createInput()));
+    await ok(call(handleCpHost, TESTER, { action: 'update', cid, name: '【測試】改名盃' }));
+    expect(await comp(cid)).not.toHaveProperty('sportTag');
+    expect(await mine(cid)).not.toHaveProperty('sportTag');
+    expect((await mine(cid)).name).toBe('【測試】改名盃');
+  });
+
+  it('改標籤：根文件與 cpMine 一起換；非主辦、清單外的值、已結束都擋下', async () => {
+    const { cid } = await ok<{ cid: string }>(call(handleCpHost, TESTER, createInput({ sportTag: 'basketball' })));
+    await ok(call(handleCpHost, TESTER, { action: 'update', cid, sportTag: 'tennis' }));
+    expect((await comp(cid)).sportTag).toBe('tennis');
+    expect((await mine(cid)).sportTag).toBe('tennis');
+    await fails(call(handleCpHost, TESTER2, { action: 'update', cid, sportTag: 'yoga' }), 'NOT_HOST');
+    await fails(call(handleCpHost, TESTER, { action: 'update', cid, sportTag: 'cricket' }), 'INVALID_FIELD');
+    await fails(call(handleCpHost, TESTER, { action: 'update', cid, sportTag: null }), 'INVALID_FIELD');
+    await adminDb().doc(`competitions/${cid}`).update({ endedAt: new Date() });
+    await fails(call(handleCpHost, TESTER, { action: 'update', cid, sportTag: 'yoga' }), 'COMPETITION_CLOSED');
+    expect((await comp(cid)).sportTag).toBe('tennis');
+  });
+});
+
 describe('賽事分類 category（§3.264）', () => {
   beforeEach(() => resetAll());
 

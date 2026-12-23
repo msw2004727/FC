@@ -6,7 +6,7 @@
  */
 import type { DocumentSnapshot, Transaction } from 'firebase-admin/firestore';
 import { FieldValue, readDoc, readQuery, type CompDoc, type CpDeps } from './context.js';
-import { categoryOf } from './validate.js';
+import { categoryOf, sportTagOf } from './validate.js';
 
 const SCORE_ORDER = ['scorer', 'referee'] as const;
 export type ScoreRole = (typeof SCORE_ORDER)[number];
@@ -35,12 +35,12 @@ function scoreRolesOn(snap: DocumentSnapshot): ScoreRole[] {
 
 /**
  * 讀（交易讀階段呼叫）→ 回傳寫入函式（寫階段呼叫）。comp 只取 name、firstMatchAt、category（缺值視為 league）、
- * hidden（只有 true 才算下架；缺值＝未下架）。整份覆寫時帶 hidden，避免把下架扇出寫好的旗標洗掉（第 6 項設計書 §2.2 (a)）。
+ * sportTag（沒有就不寫這個鍵）、hidden（只有 true 才算下架；缺值＝未下架）。整份覆寫時帶 hidden，避免把下架扇出寫好的旗標洗掉（第 6 項設計書 §2.2 (a)）。
  * cpMine 只存 hidden 布林，不存下架原因與時間。
  */
 export async function prepareMine(
   deps: CpDeps, tx: Transaction, uid: string, cid: string,
-  comp: Pick<CompDoc, 'name' | 'firstMatchAt'> & { category?: unknown; hidden?: unknown }, ch: MineChange
+  comp: Pick<CompDoc, 'name' | 'firstMatchAt'> & { category?: unknown; hidden?: unknown; sportTag?: unknown }, ch: MineChange
 ): Promise<() => void> {
   const ref = deps.db.doc(`cpMine/${uid}/items/${cid}`);
   const snap: DocumentSnapshot = await readDoc(deps, tx, ref);
@@ -72,6 +72,7 @@ export async function prepareMine(
     }
     tx.set(ref, {
       cid, name: comp.name, firstMatchAt: comp.firstMatchAt, category: categoryOf(comp), roles, host,
+      ...(comp.sportTag != null ? { sportTag: sportTagOf(comp) } : {}),
       entryIds: [...entryIds], plIds: [...plIds], hidden: comp.hidden === true, updatedAt: FieldValue.serverTimestamp()
     });
   };

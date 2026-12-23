@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { allowedLogoBuckets } from '../src/cp/logo-hosts.js';
 import { CpError } from '../src/cp/errors.js';
-import { CATEGORIES, TEAM_LOGO_MAX, categoryInput, categoryOf, teamLogoOf } from '../src/cp/validate.js';
+import { CATEGORIES, TEAM_LOGO_MAX, categoryInput, categoryOf, SPORT_TAGS, sportTagInput, sportTagOf, teamLogoOf } from '../src/cp/validate.js';
 
 function thrown(fn: () => unknown): CpError | null {
   try { fn(); return null; } catch (e) { return e as CpError; }
@@ -30,6 +30,19 @@ describe('category 白名單（§3.264）', () => {
     expect(e?.code).toBe('invalid-argument');
     expect(e?.reason).toBe('INVALID_FIELD');
     expect(e?.params).toEqual({ field: 'category' });
+  });
+});
+
+describe('運動標籤 sportTag（站長 12-23）', () => {
+  it('寫入端只收清單內的值', () => {
+    for (const t of SPORT_TAGS) expect(sportTagInput(t)).toBe(t);
+    for (const v of ['', 'Football', ' football', 'cricket', 1, null, undefined, ['football'], {}]) {
+      expect(thrown(() => sportTagInput(v))?.params).toEqual({ field: 'sportTag' });
+    }
+  });
+  it('讀取端：缺值＝足球、不認得＝其他', () => {
+    expect([null, {}, { sportTag: null }, { sportTag: '' }, { sportTag: 'tennis' }, { sportTag: 'cricket' }, { sportTag: 1 }].map(d => sportTagOf(d)))
+      .toEqual(['football', 'football', 'football', 'football', 'tennis', 'other', 'other']);
   });
 });
 

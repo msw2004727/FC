@@ -11,6 +11,16 @@ export const CATEGORIES = ['league', 'cup', 'friendly'] as const;
 export type CompetitionCategory = (typeof CATEGORIES)[number];
 
 export const SPORTS = ['football'] as const;
+/**
+ * 賽事運動標籤（站長 12-23）：只用來分類、篩選與決定計入哪些俱樂部；記分規則仍看 sport（目前只有足球）。
+ * 清單與順序同 functions/sport-catalog.js 與 FC-B sports.ts（tests/unit/sport-catalog.test.js 比對），改一份要同步其他份。
+ */
+export const SPORT_TAGS = [
+  'football', 'basketball', 'pickleball', 'dodgeball', 'restaurant', 'escape_room', 'esports', 'baseball_softball',
+  'volleyball', 'table_tennis', 'tennis', 'badminton', 'hiking', 'running', 'cycling', 'motorcycle', 'skateboard',
+  'dance', 'yoga', 'martial_arts', 'other'
+] as const;
+export type SportTag = (typeof SPORT_TAGS)[number];
 export const TIMEZONES = ['Asia/Taipei'] as const;
 export const PLAYERS_ON_FIELD = [5, 7, 8, 9, 11] as const;
 export const LIMITS = Object.freeze({
@@ -92,6 +102,19 @@ export function requireEnum<T extends string>(v: unknown, list: readonly T[], fi
 export function categoryOf(doc: { category?: unknown } | null | undefined): CompetitionCategory {
   const c = doc?.category;
   return typeof c === 'string' && (CATEGORIES as readonly string[]).includes(c) ? c as CompetitionCategory : 'league';
+}
+
+/** 讀取端運動標籤：缺值視為足球（舊賽事沒有這個欄位），不認得的值視為其他。不丟錯。 */
+export function sportTagOf(doc: { sportTag?: unknown } | null | undefined): SportTag {
+  const t = doc?.sportTag;
+  if (t === undefined || t === null || t === '') return 'football';
+  return typeof t === 'string' && (SPORT_TAGS as readonly string[]).includes(t) ? t as SportTag : 'other';
+}
+
+/** 寫入端運動標籤白名單。缺值由呼叫端另處理。 */
+export function sportTagInput(v: unknown): SportTag {
+  if (typeof v !== 'string' || !(SPORT_TAGS as readonly string[]).includes(v)) throw bad('INVALID_FIELD', { field: 'sportTag' });
+  return v as SportTag;
 }
 
 /** 寫入端白名單。其他值（含型別不對、空字串）回 INVALID_FIELD。缺值由呼叫端另處理。 */

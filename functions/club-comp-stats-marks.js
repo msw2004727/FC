@@ -17,6 +17,7 @@ const { isDeepStrictEqual } = require("util");
 const CP_DATABASE_ID = "asia-main";
 const DIRTY_COLLECTION = "cpClubDirty";
 const PROJ_SUFFIX = "__proj";
+const SPORT_SUFFIX = "__sport";
 // 與 functions-cp/src/cp/context.ts TEAM_ID_RE 相同
 const TEAM_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 // 成員判斷（functions-cp main-profile.ts isLiveClubMember）會用到的 teams 欄位：人數、自訂 id、幹部
@@ -30,6 +31,10 @@ const MARK_BATCH = 400;
 
 function projKey(teamId) {
   return `${teamId}${PROJ_SUFFIX}`;
+}
+
+function sportKey(teamId) {
+  return `${teamId}${SPORT_SUFFIX}`;
 }
 
 function pickMemberFields(data) {
@@ -48,6 +53,15 @@ function teamWriteNeedsProjMark(beforeExists, beforeData, afterExists, afterData
   if (!beforeExists) return false;
   if (!afterExists) return true;
   return !isDeepStrictEqual(pickMemberFields(beforeData), pickMemberFields(afterData));
+}
+
+/**
+ * 俱樂部改運動要重算每場賽事（站長 12-23：只計相同運動）：只看更新；正規化同 functions-cp clubSportOf。
+ */
+function teamWriteNeedsSportMark(beforeExists, beforeData, afterExists, afterData) {
+  if (!beforeExists || !afterExists) return false;
+  const sportOf = (d) => (typeof d?.sportTag === "string" ? d.sportTag.trim() : "");
+  return sportOf(beforeData) !== sportOf(afterData);
 }
 
 /** 主站 users 有效隊伍清單（規則 E，同 functions-cp main-profile.ts teamIdsOfMainUser）。 */
@@ -75,6 +89,17 @@ async function writeProjMarks(cpDb, FieldValue, teamIds) {
     await batch.commit();
   }
   return ids.length;
+}
+
+/** 盲寫一筆運動標記（0 讀）；整份覆寫會清掉上一輪的游標，從頭重算。回傳寫了幾筆。 */
+async function writeSportMark(cpDb, FieldValue, teamId) {
+  if (typeof teamId !== "string" || !TEAM_ID_RE.test(teamId)) return 0;
+  await cpDb.collection(DIRTY_COLLECTION).doc(sportKey(teamId)).set({
+    kind: "sport",
+    teamId,
+    dirtyAt: FieldValue.serverTimestamp(),
+  });
+  return 1;
 }
 
 function maskUid(uid) {
@@ -159,8 +184,12 @@ module.exports = {
   createClubCompStatsMarkExports,
   createOnUserDeletedForClubStatsHandler,
   pickMemberFields,
+  SPORT_SUFFIX,
   projKey,
+  sportKey,
   teamIdsOfUser,
   teamWriteNeedsProjMark,
+  teamWriteNeedsSportMark,
   writeProjMarks,
+  writeSportMark,
 };
