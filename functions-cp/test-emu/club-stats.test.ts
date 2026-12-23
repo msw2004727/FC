@@ -38,14 +38,14 @@ function deps(over: Partial<CpDeps> = {}): CpDeps {
   return { db: adminDb(), mainDb: adminDb(MAIN), now: () => new Date(), ...over };
 }
 
-/** 用閘門包住某個庫的 runTransaction：第一次呼叫等 gate 打開才進交易。 */
-function gated(db: Firestore, gate: Promise<void>): Firestore {
+/** 用閘門包住某個庫的 runTransaction：第一次呼叫等 gate 打開才進交易；到了閘門先呼叫 reached。 */
+function gated(db: Firestore, gate: Promise<void>, reached: () => void = () => {}): Firestore {
   let first = true;
   return new Proxy(db, {
     get(t, p) {
       if (p === 'runTransaction') {
         return async (fn: never) => {
-          if (first) { first = false; await gate; }
+          if (first) { first = false; reached(); await gate; }
           return t.runTransaction(fn);
         };
       }
@@ -615,9 +615,9 @@ describe('只計相同運動（站長 12-23）', () => {
       await markEntryApproved();
       const ref = adminDb().doc(`cpClubDirty/${TEAM}__${CID}`);
       const g = openable();
-      const slow = recomputePair(deps({ db: gated(adminDb(), g.gate) }), TEAM, CID, (await ref.get()).get('dirtyAt'), SINCE);
-      // 等慢的那輪讀完足球、停在交易前
-      await new Promise(r => setTimeout(r, 300));
+      const at = openable();
+      const slow = recomputePair(deps({ db: gated(adminDb(), g.gate, at.open) }), TEAM, CID, (await ref.get()).get('dirtyAt'), SINCE);
+      await at.gate; // 慢的那輪已讀完足球、停在交易前
       await setSport('basketball');
       expect(await expandSportMarker(deps(), TEAM, (await sportRef().get()).get('dirtyAt'))).toBe('done');
       g.open();
@@ -631,8 +631,9 @@ describe('只計相同運動（站長 12-23）', () => {
   it('展開輪查完、推進前又改運動：不刪也不推進新標記', async () => {
     await setSport('basketball');
     const g = openable();
-    const slow = expandSportMarker(deps({ db: gated(adminDb(), g.gate) }), TEAM, (await sportRef().get()).get('dirtyAt'));
-    await new Promise(r => setTimeout(r, 300));
+    const at = openable();
+    const slow = expandSportMarker(deps({ db: gated(adminDb(), g.gate, at.open) }), TEAM, (await sportRef().get()).get('dirtyAt'));
+    await at.gate;
     await setSport('tennis');
     const latest = (await sportRef().get()).get('dirtyAt');
     g.open();
@@ -648,6 +649,11 @@ describe('只計相同運動（站長 12-23）', () => {
     const cut = await planClubSportRecompute(deps(), { page: 1, pageMax: 1, all: true });
     expect(cut).toMatchObject({ clubs: 1, scanMore: true });
     await expect(applyClubSportRecompute(deps(), cut, 1)).rejects.toThrow('SCAN_INCOMPLETE');
+    expect((await planClubSportRecompute(deps(), { all: true })).affectedComps).toBe(2);
+    // 俱樂部、賽事已刪：平常略過，all 仍要補
+    await adminDb(MAIN).doc(`teams/${TEAM_B}`).delete();
+    await compRef().delete();
+    expect(await planClubSportRecompute(deps())).toMatchObject({ affectedComps: 0, skippedClubs: 1, skippedComps: 1 });
     expect((await planClubSportRecompute(deps(), { all: true })).affectedComps).toBe(2);
   });
 

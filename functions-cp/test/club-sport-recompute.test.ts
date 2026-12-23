@@ -13,6 +13,7 @@ describe('一次性重算工具參數', () => {
     expect(parseClubSportArgs(['--apply', '--confirm-count', '3', '--backup', 'a.json'], {}))
       .toEqual({ apply: true, all: false, confirmCount: 3, backup: 'a.json' });
   });
+  it('--all', () => expect(parseClubSportArgs(['--all'], {}).all).toBe(true));
   it('不認得的參數與服務帳號金鑰都拒絕', () => {
     expect(() => parseClubSportArgs(['--aply'], {})).toThrow('BAD_ARGUMENT');
     expect(() => parseClubSportArgs(['--backup', '--apply'], {})).toThrow('BAD_ARGUMENT');
