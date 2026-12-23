@@ -314,6 +314,14 @@ describe("課程名單讀取授權", () => {
     });
   });
 
+  test("學員文件讀取失敗的警告只帶 code 與 message", async () => {
+    const env = setup();
+    env.db.failWhen = (op) => op.type === "doc" && op.path === `${STUDENTS}/stu-other`;
+    await env.call("u-coach");
+    const logged = env.warn.mock.calls.filter(([message]) => message.includes("student doc lookup failed"));
+    expect(logged.map(([, details]) => details)).toEqual([{ code: "unavailable", message: "unavailable" }]);
+  });
+
   test("快照保存完整名單", async () => {
     const env = setup();
     expect(idsOf(await env.call("u-stranger"))).toEqual([]);

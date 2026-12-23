@@ -2583,8 +2583,8 @@ service cloud.firestore {
       }
 
       // ── Education: Students（學員）──
-      // 該隊幹部、canManageAnyTeam、學員本人或家長可讀；一般用戶只能建 pending 學員；幹部（含教練）可建任意狀態+改刪
-      // 學員本人/代理人可退學（僅限 enrollStatus → inactive）
+      // 學員資料授權：該隊幹部（含教練）、canManageAnyTeam、學員本人或家長可讀
+      // 建立、修改、刪除只限該隊幹部與 canManageAnyTeam
       // 課程資料讀取權限收斂：取代原本「認證可讀」；非幹部的列表查詢要帶 where selfUid／parentUid == 自己
       match /students/{studentId} {
         function isEduStudentOwnedByAuth(data) {
@@ -2594,17 +2594,9 @@ service cloud.firestore {
         }
 
         allow read: if isCurrentUserTeamStaff(teamId) || canManageAnyTeam() || isEduStudentOwnedByAuth(resource.data);
-        allow create: if reviewOk() && (isAuth()
-          && hasString('name')
-          && (
-            request.resource.data.enrollStatus == 'pending'
-            || isCurrentUserTeamStaff(teamId)
-          ));
-        allow update: if reviewOk() && (isCurrentUserTeamStaff(teamId) || canManageAnyTeam()
-          || (isAuth()
-              && request.resource.data.enrollStatus == 'inactive'
-              && (resource.data.selfUid == request.auth.uid
-                  || resource.data.parentUid == request.auth.uid)));
+        allow create: if reviewOk() && (isCurrentUserTeamStaff(teamId) || canManageAnyTeam())
+          && hasString('name');
+        allow update: if reviewOk() && (isCurrentUserTeamStaff(teamId) || canManageAnyTeam());
         allow delete: if reviewOk() && (isCurrentUserTeamStaff(teamId) || canManageAnyTeam());
       }
     }

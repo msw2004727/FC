@@ -4168,91 +4168,66 @@ describe("/teams/{teamId}/students/{studentId}", () => {
     );
   });
 
-  test("create: authenticated can create with pending status", async () => {
-    await assertSucceeds(
-      setDoc(doc(user(), "teams", "teamA", "students", "stu_pending"), {
-        name: "New Student",
-        enrollStatus: "pending",
-      })
-    );
+  // 學員資料授權：建立、修改、刪除只限該隊幹部、team.manage_all 與 super_admin
+  const studentRef = (db, id) => doc(db, "teams", "teamA", "students", id);
+  const studentSeed = {
+    name: "Student",
+    enrollStatus: "active",
+    selfUid: "uidUser",
+    parentUid: "uidA",
+  };
+  const memberActors = [
+    ["一般會員", () => user("uidMember")],
+    ["學員本人", () => user()],
+    ["家長", () => memberA()],
+    ["他隊幹部", () => memberB()],
+    ["訪客", () => guest()],
+  ];
+  const staffActors = [
+    ["創辦幹部", () => captain()],
+    ["領隊", () => leader()],
+    ["教練", () => coach()],
+    ["team.manage_all 管理員（非該隊幹部）", () => admin()],
+    ["team.manage_all 個別授權（非該隊幹部）", () => user("uidGranted")],
+    ["super_admin", () => superAdmin()],
+  ];
+
+  async function seedStudentActors() {
+    await seedUserDoc("uidGranted");
+    await seedUserPermissionGrant("uidGranted", ["team.manage_all"]);
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      await updateDoc(doc(ctx.firestore(), "teams", "teamA"), { coachUids: ["uidCoach"] });
+    });
+  }
+
+  test.each(memberActors)("create: %s cannot create in any status", async (_label, actor) => {
+    await seedStudentActors();
+    for (const enrollStatus of ["pending", "active"]) {
+      await assertFails(
+        setDoc(studentRef(actor(), `stu_new_${enrollStatus}`), { ...studentSeed, enrollStatus })
+      );
+    }
   });
 
-  test("create: captain/leader can create with any status", async () => {
-    await assertSucceeds(
-      setDoc(doc(captain(), "teams", "teamA", "students", "stu_active"), {
-        name: "Active Student",
-        enrollStatus: "active",
-      })
-    );
+  test.each(memberActors)("update: %s cannot update", async (_label, actor) => {
+    await seedStudentActors();
+    await seedPath(["teams", "teamA", "students", "stu_upd"], studentSeed);
+    await assertFails(updateDoc(studentRef(actor(), "stu_upd"), { enrollStatus: "inactive" }));
+    await assertFails(updateDoc(studentRef(actor(), "stu_upd"), { name: "Renamed" }));
   });
 
-  test("create: regular user cannot create with active status", async () => {
-    await assertFails(
-      setDoc(doc(user(), "teams", "teamA", "students", "stu_active_user"), {
-        name: "Active Student",
-        enrollStatus: "active",
-      })
-    );
+  test.each(staffActors)("write: %s can create, update and delete", async (_label, actor) => {
+    await seedStudentActors();
+    await assertSucceeds(setDoc(studentRef(actor(), "stu_pending"), { name: "P", enrollStatus: "pending" }));
+    await assertSucceeds(setDoc(studentRef(actor(), "stu_active"), { name: "A", enrollStatus: "active" }));
+    await assertSucceeds(updateDoc(studentRef(actor(), "stu_pending"), { enrollStatus: "active" }));
+    await assertSucceeds(deleteDoc(studentRef(actor(), "stu_active")));
   });
 
   test("create: must have name", async () => {
-    await assertFails(
-      setDoc(doc(user(), "teams", "teamA", "students", "stu_noname"), {
-        enrollStatus: "pending",
-      })
-    );
-  });
-
-  test("update: captain/leader can update", async () => {
-    await seedPath(["teams", "teamA", "students", "stu_upd"], {
-      name: "Student",
-      enrollStatus: "pending",
-    });
-    await assertSucceeds(
-      updateDoc(doc(captain(), "teams", "teamA", "students", "stu_upd"), {
-        enrollStatus: "active",
-      })
-    );
-  });
-
-  test("update: self (selfUid) can set inactive", async () => {
-    await seedPath(["teams", "teamA", "students", "stu_self"], {
-      name: "Self Student",
-      enrollStatus: "active",
-      selfUid: "uidUser",
-    });
-    await assertSucceeds(
-      updateDoc(doc(user(), "teams", "teamA", "students", "stu_self"), {
-        enrollStatus: "inactive",
-      })
-    );
-  });
-
-  test("update: parentUid can set inactive", async () => {
-    await seedPath(["teams", "teamA", "students", "stu_parent"], {
-      name: "Child Student",
-      enrollStatus: "active",
-      parentUid: "uidA",
-    });
-    await assertSucceeds(
-      updateDoc(doc(memberA(), "teams", "teamA", "students", "stu_parent"), {
-        enrollStatus: "inactive",
-      })
-    );
-  });
-
-  test("update: unrelated user cannot update", async () => {
-    await seedPath(["teams", "teamA", "students", "stu_unrelated"], {
-      name: "Unrelated Student",
-      enrollStatus: "active",
-      selfUid: "uidOther",
-      parentUid: "uidOther",
-    });
-    await assertFails(
-      updateDoc(doc(user(), "teams", "teamA", "students", "stu_unrelated"), {
-        enrollStatus: "inactive",
-      })
-    );
+    await assertFails(setDoc(studentRef(captain(), "stu_noname"), { enrollStatus: "pending" }));
+    await assertFails(setDoc(studentRef(captain(), "stu_noname"), { name: "", enrollStatus: "pending" }));
+    await assertFails(setDoc(studentRef(admin(), "stu_noname"), { enrollStatus: "pending" }));
   });
 
   test("delete: captain/leader/admin can delete", async () => {

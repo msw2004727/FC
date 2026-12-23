@@ -163,7 +163,7 @@ describe('course-linked event registration sync contracts', () => {
       'exports.watchRegistrationCallableHealth'
     );
 
-    expect(helperSource).toContain('getCourseLinkedStudentInTransaction(transaction, teamDoc.ref, reg)');
+    expect(helperSource).toContain('getCourseLinkedStudentInTransaction(transaction, teamDoc.ref, reg, cancelReason)');
     expect(helperSource).toContain('if (cancelReason === "user_cancel" && !isStudentOwnedByUid(student, callerUid))');
     expect(helperSource).toContain('COURSE_ATTENDANCE_ALREADY_SIGNED_IN');
     expect(helperSource).toContain('transaction.update(item.ref, { status: "removed", updatedAt: now })');

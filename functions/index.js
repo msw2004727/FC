@@ -97,6 +97,7 @@ const {
   decideCoursePlanRegistration,
   getApprovedStudentIdSet,
   isStudentOwnedByUid,
+  normalizeRequestedStudentIds,
 } = require("./edu-course-enrollment-core");
 // @line/bot-sdk: lazy-loaded — 只有 processLinePushQueue 使用
 let _messagingApi;
@@ -5513,7 +5514,26 @@ function courseLinkedAttendanceLeaveDocId(courseLinkId, studentId) {
   return `event_leave_${courseLinkedDocIdPart(courseLinkId, "link").slice(0, 32)}_${courseLinkedDocIdPart(studentId, "student")}`;
 }
 
-async function getCourseLinkedStudentInTransaction(transaction, teamRef, reg) {
+// 歸屬判斷：本人取消時，代號只能對到同一份學員文件，否則視同不屬於呼叫者
+async function getCourseLinkedStudentInTransaction(transaction, teamRef, reg, cancelReason) {
+  const student = await findCourseLinkedStudentInTransaction(transaction, teamRef, reg);
+  if (!student || cancelReason !== "user_cancel") return student;
+  const studentsRef = teamRef.collection("students");
+  const requestedStudentId = sanitizeStr(reg.courseStudentId, 100);
+  const querySnap = await transaction.get(studentsRef.where("id", "==", requestedStudentId).limit(2));
+  const matches = querySnap.docs.map((docSnap) => ({ ...(docSnap.data() || {}), _docId: docSnap.id }));
+  if (student._docId === requestedStudentId) {
+    matches.push(student);
+  } else if (!requestedStudentId.includes("/")) {
+    const directSnap = await transaction.get(studentsRef.doc(requestedStudentId));
+    if (directSnap.exists) matches.push({ ...(directSnap.data() || {}), _docId: directSnap.id });
+  }
+  const unique = resolveUniqueEduStudent(matches, requestedStudentId);
+  const owner = unique && unique._docId === student._docId ? unique : null;
+  return { ...student, selfUid: owner?.selfUid || null, parentUid: owner?.parentUid || null };
+}
+
+async function findCourseLinkedStudentInTransaction(transaction, teamRef, reg) {
   const studentsRef = teamRef.collection("students");
   const requestedStudentId = sanitizeStr(reg?.courseStudentId, 100);
   const requestedDocId = sanitizeStr(reg?.courseStudentDocId, 100);
@@ -5623,7 +5643,7 @@ async function loadCourseCancellationAttendanceContextsInTransaction(
   for (const reg of courseRegs) {
     const requestedStudentId = sanitizeStr(reg.courseStudentId, 100);
     if (seenStudents.has(requestedStudentId)) continue;
-    const student = await getCourseLinkedStudentInTransaction(transaction, teamDoc.ref, reg);
+    const student = await getCourseLinkedStudentInTransaction(transaction, teamDoc.ref, reg, cancelReason);
     if (!student) throw createEduCourseHttpsError("STUDENT_NOT_FOUND");
     const studentAliases = getCourseLinkedStudentIds(student, requestedStudentId);
     if (!studentAliases.includes(requestedStudentId)) {
@@ -6417,7 +6437,7 @@ function buildCourseEnrollmentSummary({ plan, enrollments, students, migrationCo
   students.forEach((student) => {
     if (isCourseEnrollmentOwnedByCaller({}, student, callerUid)) {
       const studentId = sanitizeStr(student.id || student._docId, 100);
-      if (studentId) viewerStudentIds.add(studentId);
+      if (studentId && resolveUniqueEduStudent(students, studentId)) viewerStudentIds.add(studentId);
     }
   });
   const viewerStatuses = {};
@@ -6841,7 +6861,6 @@ exports.listEduCourseEnrollments = onCall(
       const data = doc.data() || {};
       return { ...data, id: sanitizeStr(data.id || doc.id, 100), _docId: doc.id };
     });
-    const studentsById = new Map(students.map((student) => [String(student.id || student._docId || ""), student]));
     const enrollments = enrollSnap.docs.map((doc) => ({ id: doc.id, _docId: doc.id, ...(doc.data() || {}) }));
     const summary = buildCourseEnrollmentSummary({
       plan,
@@ -6854,7 +6873,7 @@ exports.listEduCourseEnrollments = onCall(
     const visibleEnrollments = enrollments
       .map((enrollment) => {
         const studentId = sanitizeStr(enrollment.studentId, 100);
-        const student = studentsById.get(studentId);
+        const student = resolveUniqueEduStudent(students, studentId);
         const owned = isCourseEnrollmentOwnedByCaller(enrollment, student, callerUid);
         if (!isStaff && !owned) return null;
         return serializeCourseEnrollment(enrollment, { includePrivate: isStaff });
@@ -7098,6 +7117,18 @@ function getEduStudentIdAliases(student, fallbackId) {
   ].filter(Boolean)));
 }
 
+// 歸屬判斷：代號（文件代號或 id 欄位）恰好對到一份學員文件才回傳，0 份或多份回 null
+function resolveUniqueEduStudent(students, studentId) {
+  if (!studentId) return null;
+  const matches = new Map();
+  students.forEach((student) => {
+    if (sanitizeStr(student._docId, 100) === studentId || sanitizeStr(student.id, 100) === studentId) {
+      matches.set(student._docId, student);
+    }
+  });
+  return matches.size === 1 ? matches.values().next().value : null;
+}
+
 function isEduStudentInPlan(student, plan, enrollments) {
   const studentIdAliases = getEduStudentIdAliases(student);
   if (!studentIdAliases.length || !plan) return false;
@@ -7237,12 +7268,14 @@ exports.getEduStudentAttendanceOverview = onCall(
       return id === targetStudentId || docId === targetStudentId;
     });
     if (!student) throw createEduCourseHttpsError("STUDENT_NOT_FOUND");
-    if (!isStaff && !isStudentOwnedByUid(student, callerUid)) {
+    // 非幹部：後面會用全部代號查紀錄，所以每個代號都要恰好對到這位學員
+    const studentIdAliases = getEduStudentIdAliases(student, targetStudentId);
+    const uniquelyResolved = studentIdAliases.every((id) => resolveUniqueEduStudent(students, id));
+    if (!isStaff && !(uniquelyResolved && isStudentOwnedByUid(student, callerUid))) {
       throw createEduCourseHttpsError("STUDENT_FORBIDDEN");
     }
 
     const todayKey = getTaipeiDateKey();
-    const studentIdAliases = getEduStudentIdAliases(student, targetStudentId);
     let attendanceDocs = attendanceSnap.docs;
     const alternateStudentIds = studentIdAliases.filter((id) => id !== targetStudentId);
     if (alternateStudentIds.length) {
@@ -7668,7 +7701,6 @@ async function fetchEduRosterStudentsByIds(teamRef, studentIds) {
       .then((snap) => ({ studentId, snap }))
       .catch((err) => {
         console.warn("[listEduCoursePublicRoster] student doc lookup failed", {
-          studentId,
           code: err?.code || "",
           message: err?.message || "",
         });
@@ -8174,11 +8206,7 @@ exports.saveEduCourseSelfLeave = onCall(
       const data = doc.data() || {};
       return { ...data, id: sanitizeStr(data.id || doc.id, 100), _docId: doc.id };
     });
-    const student = students.find((item) => {
-      const id = sanitizeStr(item.id, 100);
-      const docId = sanitizeStr(item._docId, 100);
-      return id === targetStudentId || docId === targetStudentId;
-    });
+    const student = resolveUniqueEduStudent(students, targetStudentId);
     if (!student || !isStudentOwnedByUid(student, callerUid)) {
       throw new HttpsError("permission-denied", "STUDENT_FORBIDDEN", { code: "STUDENT_FORBIDDEN" });
     }
@@ -8311,11 +8339,7 @@ exports.saveEduCourseSelfAttendance = onCall(
       const data = doc.data() || {};
       return { ...data, id: sanitizeStr(data.id || doc.id, 100), _docId: doc.id };
     });
-    const student = students.find((item) => {
-      const id = sanitizeStr(item.id, 100);
-      const docId = sanitizeStr(item._docId, 100);
-      return id === targetStudentId || docId === targetStudentId;
-    });
+    const student = resolveUniqueEduStudent(students, targetStudentId);
     if (!student || !isStudentOwnedByUid(student, callerUid)) {
       throw new HttpsError("permission-denied", "STUDENT_FORBIDDEN", { code: "STUDENT_FORBIDDEN" });
     }
@@ -8879,6 +8903,14 @@ exports.registerForEduCoursePlan = onCall(
         loadEduAutoMigrationCompletedInTransaction(tx),
       ]);
       const studentsById = new Map(students.map((student) => [String(student.id || student._docId || ""), student]));
+      // 歸屬判斷：非幹部要求的代號對到多份時，清掉該筆的歸屬欄位（其餘欄位保留，名額計算不變）
+      if (!isStaff) {
+        normalizeRequestedStudentIds(requestedStudentIds).forEach((id) => {
+          if (studentsById.has(id) && !resolveUniqueEduStudent(students, id)) {
+            studentsById.set(id, { ...studentsById.get(id), selfUid: null, parentUid: null });
+          }
+        });
+      }
       const decision = decideCoursePlanRegistration({
         plan,
         enrollments,
@@ -8968,11 +9000,11 @@ exports.cancelCourseEnrollment = onCall(
       const nowTimestamp = Timestamp.now();
 
       requestedStudentIds.forEach((studentId) => {
-        const student = studentsById.get(studentId);
-        if (!student) {
+        if (!studentsById.has(studentId)) {
           skippedStudentIds.push({ studentId, code: "STUDENT_NOT_FOUND" });
           return;
         }
+        const student = resolveUniqueEduStudent(students, studentId);
         if (!isStudentOwnedByUid(student, callerUid)) {
           throw createEduCourseHttpsError("STUDENT_FORBIDDEN", "STUDENT_FORBIDDEN", { code: "STUDENT_FORBIDDEN", studentId });
         }
