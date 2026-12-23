@@ -2,6 +2,7 @@
  * 俱樂部賽事數據「只計相同運動」一次性重算 CLI（核心在 src/cp/club-sport-recompute.ts，先 npm run build 產生 lib）。
  * 預設只算不寫，只印數量。
  * 正式寫入：--apply --confirm-count <只算時的受影響場數> --backup <檔案>；要另外授權（R-SAFE-013）。
+ * --all：不判斷、全部補標記，只在回退 functions-cp 後使用；沒有「已套用」可判斷，所以一次補完，筆數以 --confirm-count 為準。
  * 備份檔是俱樂部層級的舊數字，不含成員；檔案已存在就停，不覆蓋。
  * 只用站長本人登入後的既有 ADC；設了 GOOGLE_APPLICATION_CREDENTIALS 就拒絕。
  */
@@ -18,15 +19,17 @@ async function main() {
   const args = parseClubSportArgs(process.argv.slice(2), process.env);
   const app = initializeApp({ projectId: PROJECT_ID });
   const deps = { db: getFirestore(app, 'asia-main'), mainDb: getFirestore(app), now: () => new Date() };
-  const plan = await planClubSportRecompute(deps);
+  const plan = await planClubSportRecompute(deps, { all: args.all });
   const { pairs, ...counts } = plan;
-  console.log(`模式 ${args.apply ? 'apply' : '只算不寫'}｜專案 ${PROJECT_ID}`);
+  console.log(`模式 ${args.apply ? 'apply' : '只算不寫'}${args.all ? '（全部重算）' : ''}｜專案 ${PROJECT_ID}`);
   console.log(counts);
   if (!args.apply) return;
+  if (plan.scanMore) throw new Error('SCAN_INCOMPLETE');
   if (args.confirmCount !== plan.affectedComps) throw new Error('CONFIRM_COUNT_MISMATCH');
-  const batch = pairs.slice(0, PAIR_MAX);
+  const max = args.all ? pairs.length : PAIR_MAX;
+  const batch = pairs.slice(0, max);
   writeFileSync(args.backup, JSON.stringify(await clubSportSnapshot(deps, batch), null, 2), { flag: 'wx' });
-  console.log(await applyClubSportRecompute(deps, plan, args.confirmCount));
+  console.log(await applyClubSportRecompute(deps, plan, args.confirmCount, max));
 }
 
 main().catch(err => {

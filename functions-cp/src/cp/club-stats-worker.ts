@@ -284,12 +284,14 @@ export async function recomputePair(
   const contribRef = deps.db.doc(`${CONTRIB_COLLECTION}/${recomputeKey(teamId, cid)}`);
   const aggRef = deps.db.doc(`${AGG_COLLECTION}/${teamId}`);
   const projRef = deps.db.doc(`${DIRTY_COLLECTION}/${projKey(teamId)}`);
-  return deps.db.runTransaction(async tx => {
+  let firstTime = false;
+  const result = await deps.db.runTransaction(async tx => {
     const marker = await readDoc(deps, tx, markerRef);
     if (!marker.exists || !sameTs(marker.get('dirtyAt'), startDirtyAt)) return 'superseded' as const;
     const oldSnap = await readDoc(deps, tx, contribRef);
     const aggSnap = await readDoc(deps, tx, aggRef);
     const old = contribOf(oldSnap);
+    firstTime = !oldSnap.exists && next !== null;
     const { agg, changed, negative } = applyContribution(aggOf(aggSnap), cid, old, next);
     tx.delete(markerRef);
     if (!changed) return 'unchanged' as const;
@@ -308,6 +310,13 @@ export async function recomputePair(
     tx.set(projRef, projMarkerData(teamId));
     return 'changed' as const;
   });
+  // 第一次計入：提交前若剛好改運動，展開輪（expandSportMarker）查不到這場就不會補標記。
+  // 提交後再看一次俱樂部運動，和這輪用的不同就自己補；已有貢獻的賽事由展開輪負責，不必多讀。
+  if (result === 'changed' && firstTime) {
+    const team = await readDoc(deps, null, deps.mainDb.doc(`teams/${teamId}`));
+    if (clubSportOf(team.exists ? (team.data() as Data) : null) !== src.clubSport) await markPairs(deps, [{ teamId, cid }]);
+  }
+  return result;
 }
 
 // ── 工作者 C：俱樂部改運動 ──────────────────────────────────────────────

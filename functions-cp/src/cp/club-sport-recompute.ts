@@ -3,16 +3,19 @@
  *
  * - 只算不寫是預設：比對正本每場賽事「現在有沒有計入」與「依新規則該不該計入」，不同的才算受影響。
  * - 寫入只補重算標記（cpClubDirty），實際重算由 cpOnClubDirty 照平常流程做；不直接改任何數字。
- * - 可重跑：已套用的不再算受影響；超過單次上限的下次接續。
+ * - 可重跑：俱樂部分頁掃完；已套用的不再算受影響，超過單次標記上限的下次接續。
+ * - all＝不判斷、每場都補標記：回退 functions-cp 後，讓舊版把數字全部重算回去用。
  * - 輸出只有數量，不含 uid、俱樂部與賽事代號。
  */
+import { FieldPath, type QueryDocumentSnapshot } from 'firebase-admin/firestore';
 import { readQuery, type CpDeps } from './context.js';
 import { AGG_COLLECTION, CONTRIB_COLLECTION, recomputeKey } from './club-stats-registry.js';
 import { clubSportOf, sportCounts, type Agg } from './club-stats.js';
 import { markPairs } from './club-stats-worker.js';
 
-/** 一次最多掃幾個俱樂部；多抓一筆偵測超量。 */
-export const CLUB_SCAN = 500;
+/** 俱樂部每頁幾個、最多幾頁；掃不完（scanMore）就不准套用。 */
+export const CLUB_PAGE = 500;
+export const CLUB_PAGE_MAX = 20;
 /** 一次最多補幾筆重算標記。 */
 export const PAIR_MAX = 200;
 const GET_BATCH = 100;
@@ -29,7 +32,7 @@ export interface ClubSportPlan {
   /** 俱樂部或賽事文件已不存在：不處理 */
   skippedClubs: number;
   skippedComps: number;
-  /** 俱樂部數超過單次掃描上限 */
+  /** 俱樂部數超過掃描上限，沒掃完 */
   scanMore: boolean;
   reads: number;
   pairs: Array<{ teamId: string; cid: string }>;
@@ -46,32 +49,41 @@ async function getFields(db: CpDeps['db'], paths: string[]): Promise<Map<string,
   return out;
 }
 
-export async function planClubSportRecompute(deps: CpDeps): Promise<ClubSportPlan> {
-  const snap = await readQuery(deps, null, deps.db.collection(AGG_COLLECTION).select('comps').limit(CLUB_SCAN + 1));
-  const aggs = snap.docs.slice(0, CLUB_SCAN).map(d => ({ teamId: d.id, comps: (d.get('comps') ?? {}) as Agg['comps'] }));
+export async function planClubSportRecompute(deps: CpDeps, opts: { all?: boolean; page?: number; pageMax?: number } = {}): Promise<ClubSportPlan> {
+  const { all = false, page = CLUB_PAGE, pageMax = CLUB_PAGE_MAX } = opts;
+  const found: QueryDocumentSnapshot[] = [];
+  let scanMore = true;
+  for (let i = 0; i < pageMax && scanMore; i++) {
+    let q = deps.db.collection(AGG_COLLECTION).orderBy(FieldPath.documentId());
+    if (found.length > 0) q = q.startAfter(found[found.length - 1].id);
+    const snap = await readQuery(deps, null, q.select('comps').limit(page));
+    found.push(...snap.docs);
+    scanMore = snap.size === page;
+  }
+  const aggs = found.map(d => ({ teamId: d.id, comps: (d.get('comps') ?? {}) as Agg['comps'] }));
   const cids = [...new Set(aggs.flatMap(a => Object.keys(a.comps)))].sort();
   const teams = await getFields(deps.mainDb, aggs.map(a => `teams/${a.teamId}`));
   const comps = await getFields(deps.db, cids.map(c => `competitions/${c}`));
   const plan: ClubSportPlan = {
     clubs: aggs.length, comps: 0, affectedComps: 0, affectedClubs: 0, zeroedClubs: 0, noSportClubs: 0,
-    skippedClubs: 0, skippedComps: 0, scanMore: snap.size > CLUB_SCAN, reads: snap.size + aggs.length + cids.length, pairs: []
+    skippedClubs: 0, skippedComps: 0, scanMore, reads: found.length + aggs.length + cids.length, pairs: []
   };
   for (const a of aggs) {
     const team = teams.get(a.teamId);
-    if (!team) { plan.skippedClubs += 1; continue; }
+    if (!team && !all) { plan.skippedClubs += 1; continue; }
     const sport = clubSportOf(team);
     let affected = 0;
     let countedNow = 0;
     let countedNext = 0;
     for (const cid of Object.keys(a.comps).sort()) {
       const comp = comps.get(cid);
-      if (!comp) { plan.skippedComps += 1; continue; }
+      if (!comp && !all) { plan.skippedComps += 1; continue; }
       plan.comps += 1;
       const now = a.comps[cid].card?.sportTag === undefined;
-      const next = sportCounts(comp, sport);
+      const next = comp ? sportCounts(comp, sport) : false;
       if (now) countedNow += 1;
       if (next) countedNext += 1;
-      if (now === next) continue;
+      if (now === next && !all) continue;
       affected += 1;
       plan.pairs.push({ teamId: a.teamId, cid });
     }
@@ -98,18 +110,20 @@ export async function clubSportSnapshot(deps: CpDeps, pairs: ClubSportPlan['pair
 export async function applyClubSportRecompute(
   deps: CpDeps, plan: ClubSportPlan, expected: number, max = PAIR_MAX
 ): Promise<{ marked: number; left: number }> {
+  if (plan.scanMore) throw new Error('SCAN_INCOMPLETE');
   if (expected !== plan.affectedComps) throw new Error('CONFIRM_COUNT_MISMATCH');
   const marked = await markPairs(deps, plan.pairs.slice(0, max));
   return { marked, left: plan.pairs.length - marked };
 }
 
-export interface ClubSportArgs { apply: boolean; confirmCount: number | null; backup: string | null }
+export interface ClubSportArgs { apply: boolean; all: boolean; confirmCount: number | null; backup: string | null }
 
 export function parseClubSportArgs(argv: string[], env: Record<string, string | undefined>): ClubSportArgs {
   if (env.GOOGLE_APPLICATION_CREDENTIALS) throw new Error('SERVICE_ACCOUNT_KEY_NOT_ALLOWED');
-  const out: ClubSportArgs = { apply: false, confirmCount: null, backup: null };
+  const out: ClubSportArgs = { apply: false, all: false, confirmCount: null, backup: null };
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--apply') out.apply = true;
+    else if (argv[i] === '--all') out.all = true;
     else if (argv[i] === '--confirm-count' && /^\d+$/.test(argv[i + 1] ?? '')) out.confirmCount = Number(argv[++i]);
     else if (argv[i] === '--backup' && argv[i + 1] && !argv[i + 1].startsWith('--')) out.backup = argv[++i];
     else throw new Error('BAD_ARGUMENT');

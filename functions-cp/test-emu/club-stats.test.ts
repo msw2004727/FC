@@ -143,7 +143,7 @@ async function drain(d: CpDeps = deps(), max = 40): Promise<string[]> {
   for (let i = 0; i < max; i++) {
     const snap = await adminDb().collection('cpClubDirty').get();
     if (snap.empty) return log;
-    for (const doc of snap.docs) log.push(`${doc.id.endsWith('__proj') ? 'proj' : 'cid'}:${await handleClubDirty(d, doc.id, doc.data(), SINCE)}`);
+    for (const doc of snap.docs) log.push(`${/__(proj|sport)$/.exec(doc.id)?.[1] ?? 'cid'}:${await handleClubDirty(d, doc.id, doc.data(), SINCE)}`);
   }
   throw new Error('標記處理不完');
 }
@@ -607,6 +607,48 @@ describe('只計相同運動（站長 12-23）', () => {
     await setSport('tennis');
     expect((await sportRef().get()).get('after')).toBeUndefined();
     expect(await expandSportMarker(deps(), TEAM, (await sportRef().get()).get('dirtyAt'), 5)).toBe('done');
+  });
+
+  it('第一次計入時剛好改運動：展開輪查不到這場，重算輪提交後自己補（連跑 10 次）', async () => {
+    for (let i = 0; i < REPEAT; i++) {
+      await seed();
+      await markEntryApproved();
+      const ref = adminDb().doc(`cpClubDirty/${TEAM}__${CID}`);
+      const g = openable();
+      const slow = recomputePair(deps({ db: gated(adminDb(), g.gate) }), TEAM, CID, (await ref.get()).get('dirtyAt'), SINCE);
+      // 等慢的那輪讀完足球、停在交易前
+      await new Promise(r => setTimeout(r, 300));
+      await setSport('basketball');
+      expect(await expandSportMarker(deps(), TEAM, (await sportRef().get()).get('dirtyAt'))).toBe('done');
+      g.open();
+      expect(await slow).toBe('changed');
+      expect((await adminDb().doc(`cpClubContrib/${TEAM}__${CID}`).get()).get('club').comps).toBe(1);
+      await drain();
+      expect((await pub()).club.comps).toBe(0);
+    }
+  });
+
+  it('展開輪查完、推進前又改運動：不刪也不推進新標記', async () => {
+    await setSport('basketball');
+    const g = openable();
+    const slow = expandSportMarker(deps({ db: gated(adminDb(), g.gate) }), TEAM, (await sportRef().get()).get('dirtyAt'));
+    await new Promise(r => setTimeout(r, 300));
+    await setSport('tennis');
+    const latest = (await sportRef().get()).get('dirtyAt');
+    g.open();
+    expect(await slow).toBe('superseded');
+    expect((await sportRef().get()).get('dirtyAt').isEqual(latest)).toBe(true);
+  });
+
+  it('一次性重算：俱樂部分頁掃完；沒掃完不准套用；all 每場都補', async () => {
+    await markEntryApproved();
+    await onEntryWrittenForClubs(deps(), CID, { status: 'pending', teamId: TEAM_B }, { status: 'approved', teamId: TEAM_B });
+    await drain();
+    expect(await planClubSportRecompute(deps(), { page: 1 })).toMatchObject({ clubs: 2, affectedComps: 0, scanMore: false });
+    const cut = await planClubSportRecompute(deps(), { page: 1, pageMax: 1, all: true });
+    expect(cut).toMatchObject({ clubs: 1, scanMore: true });
+    await expect(applyClubSportRecompute(deps(), cut, 1)).rejects.toThrow('SCAN_INCOMPLETE');
+    expect((await planClubSportRecompute(deps(), { all: true })).affectedComps).toBe(2);
   });
 
   it('一次性重算：只算不寫；數字不符就停；套用後再算為 0；輸出與備份沒有 uid', async () => {
