@@ -4,6 +4,7 @@
  * iPhone App 推播裝置：iosPushDevices/{代號 SHA-256 前 32 碼}，只由後端經 Admin SDK 讀寫（Rules 全拒）。
  *
  * Callable iosPushDevice：
+ *   status    要登入、只收 action。回 { open }＝總開關現在是否開放這個人登記；不寫資料，讀不到開關回 false。
  *   register  要登入；uid 只取登入身分。依序檢查：輸入 → 總開關 → 交易內（users 存在、沒有在申請或執行
  *             刪除帳號、已同意目前版本的補充說明、24 小時內相同不寫、每日寫入上限、每人上限台數）。
  *   release   不需登入：憑文件 id＋解除碼刪除。不看總開關、同意與帳號狀態（收回一律可以做）。
@@ -26,8 +27,8 @@ const webPushConfig = require("./web-push-config");
 const { taipeiDayKey } = require("./notification-fields");
 
 const LOG = "[iosPushDevice]";
-const ACTIONS = Object.freeze(["register", "release", "test"]);
-const LOGIN_ACTIONS = Object.freeze(["register", "test"]);
+const ACTIONS = Object.freeze(["register", "release", "test", "status"]);
+const LOGIN_ACTIONS = Object.freeze(["register", "test", "status"]);
 // publicStatusOf 的值裡代表「申請中或執行中」的幾個
 const OPEN_DELETION_STATUSES = Object.freeze(["submitted", "on_hold", "reviewing", "processing"]);
 
@@ -257,6 +258,13 @@ function createIosPushDevice({
     return { outcome: removed ? "released" : "not_found", response: { removed } };
   }
 
+  // 網頁決定要不要顯示開關用。只看總開關；資格與同意在 register 查。
+  async function status(uid) {
+    const pushSwitch = await config.loadIosPushSwitch(db, logger);
+    const open = config.isRegistrationOpenFor(pushSwitch, uid);
+    return { outcome: open ? "open" : "closed", response: { open } };
+  }
+
   async function handler(request) {
     const data = request?.data;
     const action = data !== null && typeof data === "object" ? data.action : undefined;
@@ -269,6 +277,7 @@ function createIosPushDevice({
       register: validate.parseRegisterInput,
       release: validate.parseReleaseInput,
       test: validate.parseTestInput,
+      status: validate.parseStatusInput,
     };
     const input = parsers[action](data);
     if (!input) throw invalid();
@@ -278,6 +287,7 @@ function createIosPushDevice({
       let result;
       if (action === "register") result = await register(uid, input);
       else if (action === "release") result = await release(input);
+      else if (action === "status") result = await status(uid);
       else result = await sendTest(uid, request);
       outcome = result.outcome;
       return result.response;

@@ -639,3 +639,47 @@ describe("測試推播（action test）", () => {
     expect(queued(fake)).toHaveLength(10);
   });
 });
+
+describe("查詢是否開放（action status）", () => {
+  const status = (env, uid = UID_A, extra = {}) => env.call(uid, { action: "status", ...extra });
+  const seedWith = (control) => {
+    const seed = baseSeed();
+    if (control === undefined) delete seed[controlPath];
+    else seed[controlPath] = control;
+    return seed;
+  };
+
+  test.each([
+    ["on", { iosMode: "on" }, true],
+    ["test 且是本人", { iosMode: "test", iosTestUid: UID_A }, true],
+    ["test 但是別人", { iosMode: "test", iosTestUid: UID_B }, false],
+    ["off", { iosMode: "off" }, false],
+    ["沒設定欄位", {}, false],
+    ["值不對", { iosMode: "ON" }, false],
+    ["沒有控制文件", undefined, false],
+  ])("%s", async (_name, control, open) => {
+    const env = setup(seedWith(control));
+    await expect(status(env)).resolves.toEqual({ open });
+    expect(env.fake.state.writes).toEqual([]);
+    expect(reads(env.fake)).toBe(1);
+  });
+
+  test("讀不到開關回 open:false", async () => {
+    const env = setup();
+    env.fake.db.collection = () => { throw Object.assign(new Error("x"), { code: 14 }); };
+    await expect(status(env)).resolves.toEqual({ open: false });
+  });
+
+  test("要登入", async () => {
+    const env = setup();
+    await expect(status(env, null)).rejects.toEqual(reject("unauthenticated", "UNAUTHENTICATED"));
+  });
+
+  test.each([[{ uid: UID_B }], [{ token: "ab".repeat(32) }], [{ deviceId: "a".repeat(32) }]])(
+    "多帶 %j 拒絕", async (extra) => {
+      const env = setup();
+      await expect(status(env, UID_A, extra)).rejects.toEqual(INVALID);
+      expect(reads(env.fake)).toBe(0);
+    },
+  );
+});

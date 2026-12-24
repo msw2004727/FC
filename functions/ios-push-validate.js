@@ -20,6 +20,7 @@ const REGISTER_KEYS = Object.freeze(["action", "token", "releaseHash", "appVersi
 const RELEASE_KEYS = Object.freeze(["action", "deviceId", "releaseCode"]);
 
 const TEST_KEYS = Object.freeze(["action"]);
+const STATUS_KEYS = Object.freeze(["action"]);
 
 const matches = (value, pattern) => typeof value === "string" && pattern.test(value);
 const onlyKeys = (data, allowed) => Object.keys(data).every((key) => allowed.includes(key));
@@ -48,6 +49,11 @@ function parseTestInput(data) {
   return onlyKeys(data, TEST_KEYS) ? {} : null;
 }
 
+// 查詢有沒有開放登記：只收 action
+function parseStatusInput(data) {
+  return onlyKeys(data, STATUS_KEYS) ? {} : null;
+}
+
 // 固定時間比較；存的雜湊格式不對一律不相符
 function isReleaseCodeMatch(storedHash, releaseCode) {
   if (!matches(storedHash, HEX_64)) return false;
@@ -60,5 +66,6 @@ module.exports = {
   parseRegisterInput,
   parseReleaseInput,
   parseTestInput,
+  parseStatusInput,
   isReleaseCodeMatch,
 };
