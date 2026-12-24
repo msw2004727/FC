@@ -799,6 +799,22 @@ test("runRound：完成後再跑一次冪等，處理函式不再被呼叫", asy
   assert.equal(calls.length, callsBefore);
 });
 
+test("runRound：案件上存的 commentMode 原樣傳給處理函式（§3.2231）", async () => {
+  for (const mode of ["clear", "keep", undefined]) {
+    const FieldValue = createFakeFieldValue();
+    const db = createFakeDb();
+    const overrides = mode === undefined ? {} : { commentMode: mode };
+    const ref = db.seed("accountDeletionRequests", "U_TEST_alice001", makeRequestDoc(overrides));
+    const seen = [];
+    const spy = async (ctx) => { seen.push(ctx.commentMode); return { done: true, writes: 0, reads: 1 }; };
+    const handlers = Object.fromEntries(EXEC_STEPS.map((step) => [step, spy]));
+    const runner = createPhaseRunner({ db, FieldValue, logger: createLogger(), now: () => 0, table: makeMiniTable(), handlers });
+    await runner({ ref, uid: "U_TEST_alice001", caseId: "DR-1214-ABCD", myLease: 12345, startedAtMs: 0 });
+    assert.ok(seen.length > 0);
+    assert.deepEqual([...new Set(seen)], [mode]);
+  }
+});
+
 function makeRequestBase(nowMs) {
   const early = nowMs - 60 * 60 * 1000;
   return {

@@ -33,7 +33,9 @@ const SUBMIT_LIMITS = Object.freeze({
 const NOTICE_VERSION_RE = /^v[0-9]{1,3}-[0-9]{8}$/;
 // 伺服器接受的刪除帳號說明版本（顧問 §3.1881 第 1 點）：格式對但不在清單內一律拒絕；改版時可暫時同時列新舊兩版。
 // FC-B 前端有對應的固定值測試，兩邊必須一致。
-const ACCEPTED_NOTICE_VERSIONS = Object.freeze(["v1-20261215"]);
+const ACCEPTED_NOTICE_VERSIONS = Object.freeze(["v1-20261215", "v2-20270115"]);
+// iPhone App 外殼在瀏覽器識別字串加的標記（§3.2231）；只用來記申請來源，不是安全邊界
+const IOS_APP_UA_MARK = "ToosterXiOS/";
 const CASE_ID_CHARSET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 
 const ERROR_CODES = Object.freeze({
@@ -58,6 +60,12 @@ const ACTIVE_STATES = Object.freeze([
   "manual_review",
   "executing",
 ]);
+
+function isFromIosApp(request) {
+  const headers = request && request.rawRequest ? request.rawRequest.headers : null;
+  const ua = headers ? headers["user-agent"] : null;
+  return typeof ua === "string" && ua.includes(IOS_APP_UA_MARK);
+}
 
 function sha256Hex(text) {
   return crypto.createHash("sha256").update(text).digest("hex");
@@ -303,7 +311,7 @@ function createAccountDeletionSelfHandler(deps = {}) {
     }
   }
 
-  async function handleSubmit(uid, data, mods, nowMs) {
+  async function handleSubmit(uid, data, mods, nowMs, fromIosApp) {
     if (data.confirm !== true) {
       throw httpsError("invalid-argument", ERROR_CODES.INVALID_ARGUMENT);
     }
@@ -379,6 +387,7 @@ function createAccountDeletionSelfHandler(deps = {}) {
           seedCommitment,
           noticeVersion: data.noticeVersion,
           source: "fcb",
+          fromIosApp,
           submitStamps: [...rate.recent, nowMs],
           schemaVersion: 1,
         };
@@ -653,7 +662,7 @@ function createAccountDeletionSelfHandler(deps = {}) {
     }
 
     if (action === "submit") {
-      return handleSubmit(uid, data, mods, nowMs);
+      return handleSubmit(uid, data, mods, nowMs, isFromIosApp(request));
     }
     if (action === "withdraw") {
       return handleWithdraw(uid, nowMs, mods);

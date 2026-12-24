@@ -16,6 +16,30 @@ const SUBMIT_LINE_NOTICE_FLAG = "submitLineNoticeEnabled";
 // 本人撤回 LINE 通知的獨立開關（顧問 §3.1889 補）：規則同送出通知；獨立是為了 LINE 額度吃緊時可只關其中一種。
 const WITHDRAW_LINE_NOTICE_FLAG = "withdrawLineNoticeEnabled";
 
+// 清空留言生效日（毫秒，顧問 §3.2228、§3.2231）：開始處理時間在這一刻或以後的案件清空留言與回覆內容。
+// 只有「沒有設定」＝照舊（null）；讀不到或格式不對一律丟錯，呼叫端當作這次失敗，不可猜成照舊或清空。
+const COMMENT_CLEAR_FROM_FIELD = "commentClearFrom";
+// 合理毫秒範圍：擋掉誤填秒數（會讓全部案件立刻清空）或微秒（永遠不清空）
+const COMMENT_CLEAR_FROM_MIN_MS = 1e12;
+const COMMENT_CLEAR_FROM_MAX_MS = 1e13;
+
+function parseCommentClearFrom(snap) {
+  if (!snap) throw new Error("comment clear config unreadable");
+  if (snap.exists !== true) return null;
+  const data = snap.data();
+  if (!data || typeof data !== "object") throw new Error("comment clear config unreadable");
+  if (!Object.prototype.hasOwnProperty.call(data, COMMENT_CLEAR_FROM_FIELD)) return null;
+  const value = data[COMMENT_CLEAR_FROM_FIELD];
+  if (!Number.isSafeInteger(value) || value < COMMENT_CLEAR_FROM_MIN_MS || value >= COMMENT_CLEAR_FROM_MAX_MS) {
+    throw new Error("comment clear config invalid");
+  }
+  return value;
+}
+
+function commentModeFor(clearFrom, startedAtMs) {
+  return clearFrom !== null && startedAtMs >= clearFrom ? "clear" : "keep";
+}
+
 async function readAccountDeletionEnabled(db) {
   try {
     const snap = await db.collection(ACCOUNT_DELETION_CONFIG_COLLECTION).doc(ACCOUNT_DELETION_CONFIG_DOC).get();
@@ -66,6 +90,9 @@ module.exports = {
   COMPLETION_LINE_NOTICE_FLAG,
   SUBMIT_LINE_NOTICE_FLAG,
   WITHDRAW_LINE_NOTICE_FLAG,
+  COMMENT_CLEAR_FROM_FIELD,
+  parseCommentClearFrom,
+  commentModeFor,
   readAccountDeletionEnabled,
   readCompletionLineNoticeEnabled,
   readSubmitLineNoticeEnabled,

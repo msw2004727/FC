@@ -161,7 +161,10 @@ function createFakeFirestore(initialData) {
       if (typeof db.onTransactionStart === "function") db.onTransactionStart(db);
       const updates = [];
       const tx = {
-        get: async (ref) => makeDocSnapshot(db, ref.path),
+        get: async (ref) => {
+          db._checkFailures({ type: "tx_get", path: ref.path });
+          return makeDocSnapshot(db, ref.path);
+        },
         update: (ref, fields) => { updates.push({ path: ref.path, fields }); },
       };
       const result = await fn(tx);
@@ -362,7 +365,7 @@ function makeHarness(options = {}) {
     getFirestore: () => createFakeFirestore({ "cpOwnerConfig/removal": { uids: [CALLER_UID] } }),
     now: () => state.now,
     projectId: PROJECT_ID,
-    loadTable: () => SMALL_TABLE,
+    loadTable: () => options.table || SMALL_TABLE,
   });
   return { db, logger, handler, state };
 }
@@ -658,5 +661,183 @@ describe("站長後台 Callable：confirm", () => {
     expect(CONFIRM_ROLES).toEqual(["super_admin"]);
     expect(Object.isFrozen(ADMIN_ACTIONS)).toBe(true);
     expect(Object.isFrozen(CONFIRM_ROLES)).toBe(true);
+  });
+});
+
+describe("清空留言生效日 commentClearFrom（顧問 §3.2228、§3.2231）", () => {
+  const REQ = "accountDeletionRequests/" + UID;
+  const CONFIG = "accountDeletionConfig/runtime";
+  const config = (commentClearFrom) => (commentClearFrom === undefined ? { enabled: true } : { enabled: true, commentClearFrom });
+  const harness = (options = {}) => makeHarness({ callerRole: "super_admin", ...options });
+  const dryRun = (h) => call(h, makeRequest({ action: "dryRun", caseId: CASE_ID }));
+  const confirm = (h, summaryHash) => call(h, makeRequest({ action: "confirm", caseId: CASE_ID, summaryHash }));
+
+  function commentTable() {
+    const table = makeSmallTable();
+    const extra = ["comments", "replies"].map((name) => ({
+      id: `main.${name}.author`, db: "main", path: `${name}.authorUid`, action: "anonymize_author",
+      basis: "owner_decision", decisionRef: null,
+      query: { kind: "query", collection: name, group: true, where: [{ field: "authorUid", op: "==", value: "{uid}" }] },
+    }));
+    const entries = [...table.entries, ...extra];
+    return { ...table, entries, planTable: toPlanTable({ version: "test-loc-v1", entries }) };
+  }
+
+  test.each([
+    ["生效前一毫秒", NOW + 1, "keep"],
+    ["剛好生效", NOW, "clear"],
+    ["生效後一毫秒", NOW - 1, "clear"],
+    ["沒有設定", undefined, "keep"],
+  ])("%s：預覽與確認都是 %s → %s，確認時存進案件", async (_label, clearFrom, mode) => {
+    const h = harness({ configDoc: config(clearFrom) });
+    const dry = await issueSummary(h);
+    expect(dry.commentClear).toEqual({
+      mode,
+      clearFrom: clearFrom === undefined ? null : clearFrom,
+      count: 0,
+      irreversible: mode === "clear",
+      notice: clearFrom === undefined ? "尚未設定清空留言生效日" : null,
+    });
+    expect(dry.summary.commentMode).toBe(mode);
+    expect(h.db.store.get(REQ).summary.commentMode).toBe(mode);
+    const r = await confirm(h, dry.summaryHash);
+    expect(r.error).toBeNull();
+    expect(r.result.confirmed).toBe(true);
+    expect(h.db.store.get(REQ).commentMode).toBe(mode);
+    expect(h.db.store.get(REQ).executionStartedAt).toBe(NOW);
+  });
+
+  test("預覽筆數＝本人留言＋回覆（含已刪除）", async () => {
+    const h = harness({
+      table: commentTable(),
+      configDoc: config(NOW),
+      data: {
+        "events/e1/comments/c1": { authorUid: UID },
+        "events/e1/comments/c2": { authorUid: UID, deleted: true },
+        "events/e1/comments/c1/replies/r1": { authorUid: UID },
+        "events/e1/comments/c3": { authorUid: "U_other" },
+      },
+    });
+    const dry = await dryRun(h);
+    expect(dry.error).toBeNull();
+    expect(dry.result.commentClear.count).toBe(3);
+  });
+
+  test("清空與保留的摘要雜湊不同", async () => {
+    const a = await issueSummary(harness({ configDoc: config(NOW + 1) }));
+    const b = await issueSummary(harness({ configDoc: config(NOW) }));
+    expect(a.summaryHash).not.toBe(b.summaryHash);
+  });
+
+  test("預覽後跨過生效日：摘要作廢，重看後才能確認", async () => {
+    const h = harness({ configDoc: config(NOW + 1000) });
+    const dry = await issueSummary(h);
+    expect(dry.commentClear.mode).toBe("keep");
+    h.state.now = NOW + 1000;
+    const r = await confirm(h, dry.summaryHash);
+    expect(r.result).toMatchObject({ confirmed: false, reason: "summary_voided_hash_mismatch" });
+    expect(h.db.store.get(REQ).state).toBe("awaiting_confirmation");
+    expect(h.db.store.get(REQ).commentMode).toBeUndefined();
+    const again = await issueSummary(h);
+    expect(again.commentClear.mode).toBe("clear");
+    expect((await confirm(h, again.summaryHash)).result.confirmed).toBe(true);
+    expect(h.db.store.get(REQ).commentMode).toBe("clear");
+  });
+
+  test("預覽後改日期讓規則改變：摘要作廢；改日期但規則相同：照常確認", async () => {
+    const h = harness({ configDoc: config(NOW - 1) });
+    const dry = await issueSummary(h);
+    h.db.store.set(CONFIG, config(NOW + 5000));
+    expect((await confirm(h, dry.summaryHash)).result.reason).toBe("summary_voided_hash_mismatch");
+
+    const same = harness({ configDoc: config(NOW + 5000) });
+    const dry2 = await issueSummary(same);
+    same.db.store.set(CONFIG, config(NOW + 9000));
+    expect((await confirm(same, dry2.summaryHash)).result.confirmed).toBe(true);
+    expect(same.db.store.get(REQ).commentMode).toBe("keep");
+  });
+
+  test("確認時用交易內讀到的設定", async () => {
+    const h = harness({ configDoc: config(NOW + 5000) });
+    const dry = await issueSummary(h);
+    h.db.onTransactionStart = (db) => db.store.set(CONFIG, config(NOW));
+    expect((await confirm(h, dry.summaryHash)).result.reason).toBe("summary_voided_hash_mismatch");
+  });
+
+  test("確認時讀設定失敗：這次確認失敗、什麼都不寫，重試可成功", async () => {
+    const h = harness({ configDoc: config(NOW) });
+    const dry = await issueSummary(h);
+    const before = { ...h.db.store.get(REQ) };
+    h.db.failures.push({ match: (i) => i.type === "tx_get" && i.path === CONFIG, error: new Error("boom") });
+    const r = await confirm(h, dry.summaryHash);
+    expect(r.error.message).toBe(ERROR_CODES.CONFIRM_FAILED);
+    expect(h.db.store.get(REQ)).toEqual(before);
+    h.db.failures.length = 0;
+    expect((await confirm(h, dry.summaryHash)).result.confirmed).toBe(true);
+    expect(h.db.store.get(REQ).commentMode).toBe("clear");
+  });
+
+  test("預覽時讀設定失敗：預覽失敗、不簽摘要", async () => {
+    const h = harness({ configDoc: config(NOW) });
+    let reads = 0;
+    // 第一次讀是總開關，第二次是生效日
+    h.db.failures.push({
+      match: (i) => i.type === "doc_get" && i.path === CONFIG && (reads += 1) === 2,
+      error: new Error("boom"),
+    });
+    const r = await dryRun(h);
+    expect(r.error.message).toBe(ERROR_CODES.COMMENT_CLEAR_CONFIG_INVALID);
+    expect(h.db.store.get(REQ).summaryHash).toBeNull();
+  });
+
+  test.each([
+    ["null", null], ["字串", "1700000000000"], ["小數", NOW + 0.5], ["負數", -1], ["零", 0],
+    ["秒而非毫秒", 1700000000], ["NaN", NaN], ["物件", {}], ["布林", true],
+  ])("格式不對（%s）：預覽失敗、確認失敗、不寫", async (_label, bad) => {
+    const h = harness({ configDoc: { enabled: true, commentClearFrom: bad } });
+    const dry = await dryRun(h);
+    expect(dry.error.message).toBe(ERROR_CODES.COMMENT_CLEAR_CONFIG_INVALID);
+    expect(h.db.store.get(REQ).summaryHash).toBeNull();
+
+    const later = harness({ configDoc: config(NOW) });
+    const ok = await issueSummary(later);
+    const before = { ...later.db.store.get(REQ) };
+    later.db.store.set(CONFIG, { enabled: true, commentClearFrom: bad });
+    const r = await confirm(later, ok.summaryHash);
+    expect(r.error.message).toBe(ERROR_CODES.COMMENT_CLEAR_CONFIG_INVALID);
+    expect(later.db.store.get(REQ)).toEqual(before);
+  });
+
+  test.each([
+    ["沒有設定生效日", undefined, true],
+    ["生效前一毫秒", NOW + 1, true],
+    ["剛好生效", NOW, false],
+    ["生效後", NOW - 1, false],
+  ])("App 送出的案件（%s）", async (_label, clearFrom, blocked) => {
+    const h = harness({ configDoc: config(clearFrom), record: baseRequestRecord({ fromIosApp: true }) });
+    const dry = await issueSummary(h);
+    expect(dry.fromIosApp).toBe(true);
+    expect(dry.iosBlocked).toBe(blocked);
+    const before = { ...h.db.store.get(REQ) };
+    const r = await confirm(h, dry.summaryHash);
+    if (blocked) {
+      expect(r.error.code).toBe("failed-precondition");
+      expect(r.error.message).toBe(ERROR_CODES.IOS_CASE_BEFORE_CLEAR_DATE);
+      expect(h.db.store.get(REQ)).toEqual(before);
+    } else {
+      expect(r.result.confirmed).toBe(true);
+      expect(h.db.store.get(REQ).commentMode).toBe("clear");
+    }
+  });
+
+  test("網站案件與沒有來源欄位的舊案不受影響", async () => {
+    for (const extra of [{}, { fromIosApp: false }]) {
+      const h = harness({ record: baseRequestRecord(extra) });
+      const dry = await issueSummary(h);
+      expect(dry.fromIosApp).toBe(false);
+      expect(dry.iosBlocked).toBe(false);
+      expect((await confirm(h, dry.summaryHash)).result.confirmed).toBe(true);
+      expect(h.db.store.get(REQ).commentMode).toBe("keep");
+    }
   });
 });

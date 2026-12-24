@@ -20,12 +20,14 @@ const path = require("path");
 const { spawnSync } = require("child_process");
 
 const ROOT = path.resolve(__dirname, "..", "..");
-// 每一輪依序跑三組，各自一份新模擬器（互不污染全庫快照）：主流程、單項情境案（§3.1856／§3.1860）、
+// 每一輪依序跑四組，各自一份新模擬器（互不污染全庫快照）：主流程、單項情境案（§3.1856／§3.1860）、
 // 賽事庫真觸發器（§3.1856 階段 3：Functions 模擬器只載 functions-cp 的 cp codebase，跑前先 tsc 建置 lib/）
 const SUITES = [
   { name: "main", file: "tests/emulator-w12/account-deletion-w12.emulator.test.js",
     config: "firebase.w12.json", only: "firestore,storage,auth" },
   { name: "cases", file: "tests/emulator-w12/account-deletion-w12-cases.emulator.test.js",
+    config: "firebase.w12.json", only: "firestore,storage,auth" },
+  { name: "comment-clear", file: "tests/emulator-w12/account-deletion-w12-comment-clear.emulator.test.js",
     config: "firebase.w12.json", only: "firestore,storage,auth" },
   { name: "cp-trigger", file: "tests/emulator-w12/account-deletion-w12-cp-trigger.emulator.test.js",
     config: "firebase.w12-cp.json", only: "firestore,functions,storage,auth" },

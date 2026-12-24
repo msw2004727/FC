@@ -8,7 +8,11 @@
 const crypto = require("crypto");
 const {
   ACCOUNT_DELETION_REQUESTS,
+  ACCOUNT_DELETION_CONFIG_COLLECTION,
+  ACCOUNT_DELETION_CONFIG_DOC,
   CASE_ID_RE,
+  parseCommentClearFrom,
+  commentModeFor,
   readAccountDeletionEnabled,
 } = require("./account-deletion-config");
 
@@ -62,6 +66,8 @@ const ERROR_CODES = Object.freeze({
   RESUME_FAILED: "RESUME_FAILED",
   RESUME_REASON_INVALID: "RESUME_REASON_INVALID",
   LIST_FAILED: "LIST_FAILED",
+  COMMENT_CLEAR_CONFIG_INVALID: "COMMENT_CLEAR_CONFIG_INVALID",
+  IOS_CASE_BEFORE_CLEAR_DATE: "IOS_CASE_BEFORE_CLEAR_DATE",
 });
 
 const CANCEL_REASON_LABELS = Object.freeze({
@@ -96,6 +102,14 @@ const LIST_ROW_KEYS = Object.freeze([
 ]);
 
 const HASH_RE = /^[0-9a-f]{64}$/;
+
+const COMMENT_CLEAR_DATE_UNSET_NOTICE = "尚未設定清空留言生效日";
+const IOS_CASE_BLOCKED_MESSAGE = "這件申請是從 iPhone App 送出的，清空留言生效日之前（含尚未設定生效日）不能確認處理";
+
+// 沒有這欄（舊案）＝網站；只有明確 false 才算網站
+function isIosAppCase(data) {
+  return data.fromIosApp !== undefined && data.fromIosApp !== false;
+}
 
 function sha256Hex(text) {
   return crypto.createHash("sha256").update(text).digest("hex");
@@ -1189,7 +1203,21 @@ function createAccountDeletionAdminHandler(deps = {}) {
       throw new HttpsError("internal", ERROR_CODES.SNAPSHOT_FAILED);
     }
 
-    const planResult = mods.buildDeletionPlan({
+    const configRef = db.collection(ACCOUNT_DELETION_CONFIG_COLLECTION).doc(ACCOUNT_DELETION_CONFIG_DOC);
+    // 預覽用這一刻的設定算清空或保留；確認時另在交易內重讀重算，兩邊不同摘要就作廢
+    let preview = null;
+    if (data.action === "dryRun") {
+      try {
+        const clearFrom = parseCommentClearFrom(await configRef.get());
+        preview = { clearFrom, mode: commentModeFor(clearFrom, now()) };
+      } catch (err) {
+        const errCode = err && err.code !== undefined && err.code !== null ? err.code : null;
+        log.error("[accountDeletionAdmin] comment clear config failed", { caseId, code: errCode });
+        throw new HttpsError("internal", ERROR_CODES.COMMENT_CLEAR_CONFIG_INVALID);
+      }
+    }
+
+    const planFor = (commentMode) => mods.buildDeletionPlan({
       locationTable: table.planTable,
       snapshot: {
         caseId,
@@ -1198,7 +1226,9 @@ function createAccountDeletionAdminHandler(deps = {}) {
         activePenaltyCount: snapshot.activePenaltyCount,
       },
       seedCommitment,
+      commentMode,
     });
+    const planResult = planFor(preview === null ? undefined : preview.mode);
 
     if (!planResult || planResult.ok !== true) {
       const reason = planResult && planResult.reason ? planResult.reason : null;
@@ -1208,7 +1238,7 @@ function createAccountDeletionAdminHandler(deps = {}) {
     }
 
     const plan = planResult.plan;
-    const planDigest = mods.computePlanDigest(plan, hashFn);
+    let planDigest = mods.computePlanDigest(plan, hashFn);
     let estimatedWrites = 0;
     for (const step of plan.steps) {
       if (step.type === mods.STEP_TYPES.LOCATION_ACTION && Number.isSafeInteger(step.count)) {
@@ -1229,6 +1259,7 @@ function createAccountDeletionAdminHandler(deps = {}) {
       const nowMs = now();
       let confirmed = false;
       let reason = null;
+      let errorCode = null;
       try {
         const txResult = await db.runTransaction(async (tx) => {
           const freshSnap = await tx.get(reqRef);
@@ -1241,6 +1272,20 @@ function createAccountDeletionAdminHandler(deps = {}) {
           }
           const freshRecord = {};
           for (const key of mods.RECORD_KEYS) freshRecord[key] = fresh[key];
+
+          // 清空或保留：同一筆交易讀設定，用同一個開始時間（nowMs）決定
+          const configSnap = await tx.get(configRef);
+          let clearFrom;
+          try {
+            clearFrom = parseCommentClearFrom(configSnap);
+          } catch (_) {
+            return { confirmed: false, errorCode: ERROR_CODES.COMMENT_CLEAR_CONFIG_INVALID };
+          }
+          const commentMode = commentModeFor(clearFrom, nowMs);
+          if (isIosAppCase(fresh) && commentMode !== "clear") {
+            return { confirmed: false, errorCode: ERROR_CODES.IOS_CASE_BEFORE_CLEAR_DATE };
+          }
+          planDigest = mods.computePlanDigest(planFor(commentMode).plan, hashFn);
 
           const tr = mods.transition({
             record: freshRecord,
@@ -1266,6 +1311,7 @@ function createAccountDeletionAdminHandler(deps = {}) {
               ...recordUpdate,
               execCursor: "step1_lockout",
               confirmedBy: request.auth.uid,
+              commentMode,
               confirmedPlanDigest: planDigest,
               confirmedTableVersion: plan.tableVersion,
               confirmedEstimatedWrites: estimatedWrites,
@@ -1276,10 +1322,18 @@ function createAccountDeletionAdminHandler(deps = {}) {
         });
         confirmed = !!(txResult && txResult.confirmed === true);
         reason = txResult && txResult.reason !== undefined ? txResult.reason : null;
+        errorCode = txResult && txResult.errorCode ? txResult.errorCode : null;
       } catch (err) {
         const errCode = err && err.code !== undefined && err.code !== null ? err.code : null;
         log.error("[accountDeletionAdmin] confirm failed", { caseId, code: errCode });
         throw new HttpsError("internal", ERROR_CODES.CONFIRM_FAILED);
+      }
+
+      if (errorCode !== null) {
+        log.info("[accountDeletionAdmin] confirm refused", { caseId, code: errorCode });
+        throw new HttpsError("failed-precondition", errorCode,
+          errorCode === ERROR_CODES.IOS_CASE_BEFORE_CLEAR_DATE
+            ? { message: IOS_CASE_BLOCKED_MESSAGE } : undefined);
       }
 
       log.info("[accountDeletionAdmin] confirm", {
@@ -1389,6 +1443,16 @@ function createAccountDeletionAdminHandler(deps = {}) {
       blockingReasons: plan.blockingReasons,
       issued,
       summaryHash: issued ? planDigest : null,
+      // 清空留言（§3.2231）：後台顯示清空或保留、筆數、不可復原；fromIosApp 顯示來源
+      commentClear: {
+        mode: preview.mode,
+        clearFrom: preview.clearFrom,
+        count: (snapshot.counts["main.comments.author"] || 0) + (snapshot.counts["main.replies.author"] || 0),
+        irreversible: preview.mode === "clear",
+        notice: preview.clearFrom === null ? COMMENT_CLEAR_DATE_UNSET_NOTICE : null,
+      },
+      fromIosApp: isIosAppCase(reqData),
+      iosBlocked: isIosAppCase(reqData) && preview.mode !== "clear",
       // 伺服器時間（epoch 毫秒，§3.1827 題 1）：只在回應、不進摘要雜湊；未簽發為 null
       summaryIssuedAtMs: issued ? summaryIssuedAtMs : null,
       summaryExpiresAtMs: issued ? summaryExpiresAtMs : null,

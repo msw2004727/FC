@@ -10,8 +10,9 @@ const {
 } = require("../../functions/account-deletion-admin");
 const { toPlanTable, loadLocationTable } = require("../../functions/account-deletion-locations");
 const { CONFIRMATION_VALID_HOURS, HOUR_MS, getDeadlines } = require("../../functions/account-deletion-state");
-// 本次加回應時間欄位前（HEAD 15ffd97cf）以同一組測試資料算出的 planDigest；欄位不進摘要雜湊，值必須不變
-const GOLDEN_PLAN_DIGEST = "746f4c36abca8d2363d20b01dd271665d6db2ede4a63fbc828ff825953562a81";
+// 同一組測試資料的 planDigest 固定值；回應的時間欄位不進摘要雜湊，值必須不變。
+// §3.2231 起摘要多了 summary.commentMode（沒設定生效日＝keep）：原值 746f4c36…，拿掉 commentMode 仍會算回原值。
+const GOLDEN_PLAN_DIGEST = "d1e55a93fe99e8c07f785f7517a08f50018f31967774b0fc27079bc7de8a59cf";
 
 const UID = "U_TEST_alice001";
 const CASE_ID = "DR-1214-ABCD";

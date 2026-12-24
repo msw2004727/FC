@@ -493,6 +493,8 @@ function buildCpSeed({ uid, name, tag }) {
   put("cp.audits", `competitions/${comp}/audits/${t("au1")}`, { actorUid: uid });
   put("cp.reports", `competitions/${comp}/reports/${t("rp1")}`, { reporterUid: uid });
   put("cp.cheerers", `competitions/${comp}/cheerers/${uid}`, { at: 1 });
+  put("cp.fan_live_list", `competitions/${comp}/matches/${t("mt1")}/media/fans`, { items: [{ f: t("fan1"), id: "abcdefghijk", n: name, at: 1 }] });
+  put("cp.fan_owners", `competitions/${comp}/matches/${t("mt1")}/fanOwners/${uid}`, { u: uid, cid: comp, f: t("fan1"), lf: t("fan1"), at: 1, edits: 0, blocked: false });
   put("cp.control", `competitions/${comp}/matches/${t("mt1")}/control/${t("ct1")}`, { scorer: { uid } });
   put("cp.mine", `cpMine/${uid}/items/${t("it1")}`, { k: 1 });
   put("cp.clubs", `cpClubs/${t("teamLC")}`, { memberUids: [uid] });

@@ -110,6 +110,7 @@ function setupRefHandler(db, table, nowVal) {
         seed: opts.seed !== undefined ? opts.seed : SEED,
         locationId: id,
         entry,
+        commentMode: "keep",
         scanCursor:
           opts.scanCursor !== undefined ? opts.scanCursor : null,
         limits: opts.limits || LIMITS,

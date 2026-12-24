@@ -362,19 +362,20 @@ function makeHarness(options = {}) {
   });
   const randomBytes = jest.fn(() => Buffer.alloc(32, 0xab));
   const loadTable = options.loadTable || (() => loadLocationTable());
+  const clock = { now: NOW };
   const handler = createAccountDeletionSelfHandler({
     db,
     FieldValue,
     FieldPath: { documentId: () => "__name__" },
     HttpsError: FakeHttpsError,
     logger,
-    now: () => NOW,
+    now: () => clock.now,
     randomBytes,
     randomInt,
     loadTable,
     hashFn: (text) => crypto.createHash("sha256").update(text).digest("hex"),
   });
-  return { db, logger, handler, randomInt, randomBytes };
+  return { db, logger, handler, randomInt, randomBytes, clock };
 }
 
 async function call(harness, request) {
@@ -483,8 +484,8 @@ describe("刪除帳號本人 Callable", () => {
     }
   });
 
-  test("說明版本接受清單固定值：必須等於 ['v1-20261215']，與 FC-B 前端固定值測試一致（§3.1881 第 1 點）", () => {
-    expect(ACCEPTED_NOTICE_VERSIONS).toEqual(["v1-20261215"]);
+  test("說明版本接受清單固定值：必須等於 ['v1-20261215', 'v2-20270115']，與 FC-B 前端固定值測試一致（§3.1881 第 1 點）", () => {
+    expect(ACCEPTED_NOTICE_VERSIONS).toEqual(["v1-20261215", "v2-20270115"]);
     expect(Object.isFrozen(ACCEPTED_NOTICE_VERSIONS)).toBe(true);
     for (const version of ACCEPTED_NOTICE_VERSIONS) expect(NOTICE_VERSION_RE.test(version)).toBe(true);
   });
@@ -1769,5 +1770,56 @@ describe("本人送出／撤回：登入來源為 Apple 的會員", () => {
       level: "warn", message: "[authSource] read failed, LINE allowed",
       meta: { entry: "deletion_self", uid: `Ua${"*".repeat(29)}aa`, code: "unavailable" },
     });
+  });
+});
+
+describe("申請來源 fromIosApp 與新版說明版本（顧問 §3.2231）", () => {
+  const APP_UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 27_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 ToosterXiOS/1.0";
+  const WEB_UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 27_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/604.1";
+  const path = `accountDeletionRequests/${UID}`;
+  const submit = (ua, noticeVersion = "v1-20261215") => ({
+    ...requestWith(UID, { action: "submit", confirm: true, noticeVersion }),
+    ...(ua === undefined ? {} : { rawRequest: { headers: { "user-agent": ua } } }),
+  });
+  const harness = () => makeHarness({ data: { [`users/${UID}`]: { displayName: "Alice" } } });
+
+  test("依這次請求的瀏覽器識別字串記 fromIosApp", async () => {
+    for (const [ua, expected] of [
+      [APP_UA, true], [WEB_UA, false], [undefined, false], ["", false], ["ToosterXiOS", false], [["ToosterXiOS/1.0"], false],
+    ]) {
+      const h = harness();
+      const r = await call(h, submit(ua));
+      expect(r.error).toBeNull();
+      expect(h.db.store.get(path).fromIosApp).toBe(expected);
+    }
+  });
+
+  test("前端資料自帶的 fromIosApp 不採信", async () => {
+    const h = harness();
+    const request = submit(APP_UA);
+    request.data.fromIosApp = false;
+    await call(h, request);
+    expect(h.db.store.get(path).fromIosApp).toBe(true);
+  });
+
+  test("撤回後從網站重送：來源重新判斷（反向亦同）", async () => {
+    for (const [first, second, expected] of [[APP_UA, WEB_UA, false], [WEB_UA, APP_UA, true]]) {
+      const h = harness();
+      await call(h, submit(first));
+      expect((await call(h, requestWith(UID, { action: "withdraw" }))).error).toBeNull();
+      h.clock.now += 120000;
+      const again = await call(h, submit(second));
+      expect(again.result.created).toBe(true);
+      expect(h.db.store.get(path).fromIosApp).toBe(expected);
+    }
+  });
+
+  test("新舊兩個說明版本都能送出", async () => {
+    for (const version of ["v1-20261215", "v2-20270115"]) {
+      const h = harness();
+      const r = await call(h, submit(WEB_UA, version));
+      expect(r.error).toBeNull();
+      expect(h.db.store.get(path).noticeVersion).toBe(version);
+    }
   });
 });

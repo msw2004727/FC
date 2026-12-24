@@ -238,6 +238,8 @@ function createPhaseRunner(deps = {}) {
           seed: typeof data.seed === "string" ? data.seed : null,
           // W9（§3.1832 第 6 題）：本件確認時間，賽事庫移除工作要晚於它才算本件的
           confirmedAtMs: Number.isSafeInteger(data.executionStartedAt) ? data.executionStartedAt : null,
+          // 清空留言（§3.2231）：確認時存進案件的值原樣傳下去，執行中不讀設定
+          commentMode: data.commentMode,
           step: next.step,
           locationId: next.locationId,
           entry,

@@ -35,6 +35,7 @@ const CTRL = `U${"6f".repeat(16)}`;
 const CASE_ID = "DR-1215-CPTR";
 const SEED = "t".repeat(64);
 const COMP_COUNT = 7;
+const FAN_SELF_NAME = "本人暱稱W12";
 const DAY = 24 * 60 * 60 * 1000;
 const POLL_MS = 2000;
 const MAX_CALLS = 120;
@@ -117,7 +118,21 @@ async function seedComp(i) {
   await cpDb.doc(`competitions/${cid}/entries/${enCtrl}`).set({ rosterCount: 1, rosterConfirmed: true });
   await cpDb.doc(`cpMine/${UID}/items/${cid}`).set({ cid, name: `【W12】自動盃 ${i + 1}`, roles: ["player"], host: "主辦人" });
   await cpDb.doc(`cpMine/${CTRL}/items/${cid}`).set({ cid, name: `【W12】自動盃 ${i + 1}`, roles: ["player"], host: "主辦人" });
-  return { cid, plSelf, plCtrl };
+  const mtId = `mt_${"t".repeat(19)}${i}`;
+  const matchRef = cpDb.doc(`competitions/${cid}/matches/${mtId}`);
+  await matchRef.set({ fan: 2 });
+  const mc = (await matchRef.get()).createTime;
+  const at = Timestamp.fromMillis(nowMs);
+  const mine = { f: `fself${i}`, id: "selfvideo01", n: FAN_SELF_NAME, at };
+  const other = { f: `fctrl${i}`, id: "ctrlvideo01", n: "對照暱稱W12", at };
+  await matchRef.collection("media").doc("fans").set({ items: [mine, other], mc });
+  await matchRef.collection("fanOwners").doc(UID).set({ u: UID, cid, mc, f: mine.f, lf: mine.f, at, edits: 0, blocked: false });
+  await matchRef.collection("fanOwners").doc(CTRL).set({ u: CTRL, cid, mc, f: other.f, lf: other.f, at, edits: 0, blocked: false });
+  const otherBefore = {
+    item: JSON.stringify(other),
+    owner: JSON.stringify((await matchRef.collection("fanOwners").doc(CTRL).get()).data()),
+  };
+  return { cid, plSelf, plCtrl, mtId, otherBefore };
 }
 
 test("W12 賽事庫真觸發器：主庫寫排入文件 → cpOnRemovalRequest 逐輪跑完 7 場 → 主庫步驟回 done", async () => {
@@ -167,6 +182,23 @@ test("W12 賽事庫真觸發器：主庫寫排入文件 → cpOnRemovalRequest �
   expect(job.status).toBe("done");
   expect(job.reasonCode).toBe("account_deleted");
   expect(job.requestedAt.toMillis()).toBeGreaterThan(confirmedAtMs);
+
+  const fanProof = [];
+  for (const { cid, mtId, otherBefore } of comps) {
+    const matchRef = cpDb.doc(`competitions/${cid}/matches/${mtId}`);
+    const list = (await matchRef.collection("media").doc("fans").get()).data();
+    const selfOwner = await matchRef.collection("fanOwners").doc(UID).get();
+    const otherOwner = (await matchRef.collection("fanOwners").doc(CTRL).get()).data();
+    fanProof.push({
+      listHasSelfName: JSON.stringify(list).includes(FAN_SELF_NAME),
+      selfOwnerExists: selfOwner.exists,
+      otherUnchanged: list.items.length === 1 && JSON.stringify(list.items[0]) === otherBefore.item
+        && JSON.stringify(otherOwner) === otherBefore.owner,
+      fan: (await matchRef.get()).data().fan,
+    });
+  }
+  result.fanProof = fanProof;
+  expect(fanProof).toEqual(comps.map(() => ({ listHasSelfName: false, selfOwnerExists: false, otherUnchanged: true, fan: 1 })));
 
   for (const { cid, plSelf, plCtrl } of comps) {
     expect((await cpDb.doc(`competitions/${cid}/rosterPrivate/${plSelf}`).get()).exists).toBe(false);

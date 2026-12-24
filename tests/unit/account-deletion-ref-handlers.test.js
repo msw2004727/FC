@@ -18,6 +18,7 @@ const {
   transformTeamReservation,
   transformReservationSummaries,
   transformCommentAuthor,
+  transformReplyAuthor,
   transformDeletedBy,
   transformEventDelegates,
   transformEventBlocked,
@@ -74,6 +75,7 @@ function setupHandler(db, table, nowVal) {
         entry,
         scanCursor:
           opts.scanCursor !== undefined ? opts.scanCursor : null,
+        commentMode: Object.prototype.hasOwnProperty.call(opts, "commentMode") ? opts.commentMode : "keep",
         limits: opts.limits || { maxReads: 300, maxWrites: 400 },
         deadlineMs:
           opts.deadlineMs !== undefined
@@ -716,6 +718,7 @@ describe("account-deletion-ref-handlers", () => {
       anonEvent: () => "anon_" + "2".repeat(32),
       nowMs: Date.UTC(2026, 11, 20),
       DELETE: {},
+      commentMode: "keep",
     };
     const others = deepFreeze({
       createdByUid: BOB, rebuiltByUid: NEAR, courseOwnerUids: [BOB, NEAR], updatedByUid: BOB,
@@ -777,5 +780,112 @@ describe("account-deletion-ref-handlers", () => {
     const dump = db.dump();
     for (let i = 0; i < 7; i += 1) expect(dump[`events/e${i}`].blockedUids).toEqual([BOB]);
     expect(dump["events/z9"].blockedUids).toEqual([BOB]);
+  });
+});
+
+describe("留言清空（commentMode，顧問 §3.2228、§3.2231）", () => {
+  const COMMENT_PATH = "events/e1/comments/c1";
+  const REPLY_PATH = "events/e1/comments/cb/replies/r1";
+
+  function seedDb() {
+    const mine = { authorUid: UID, authorName: "Alice", authorPhoto: "http://a" };
+    return createFakeFirestore({
+      [COMMENT_PATH]: { ...mine, body: "我的電話 0900", likeCount: 3, replyCount: 1, recentLikers: [{ uid: BOB }], deleted: false, createdAt: 11 },
+      "events/e1/comments/c-del": { ...mine, body: "殘留內文", deleted: true },
+      "events/e1/comments/c-hidden": { ...mine, body: "被隱藏的內文", hidden: true },
+      "events/e1/comments/cb": { authorUid: BOB, authorName: "Bob", authorPhoto: "http://b", body: "Bob 的留言", replyCount: 1 },
+      [REPLY_PATH]: { ...mine, body: "我的回覆", likeCount: 1 },
+      "events/e1/comments/c1/replies/rb": { authorUid: BOB, authorName: "Bob", authorPhoto: "", body: "別人的回覆" },
+      "events/e1/comments/c1/likes/x": { uid: BOB },
+    });
+  }
+
+  async function runBoth(call, commentMode) {
+    await call("main.comments.author", { commentMode });
+    await call("main.replies.author", { commentMode });
+  }
+
+  test("clear：內文與作者同一次寫入；已刪除、被隱藏的也清；別人的東西不動", async () => {
+    const db = seedDb();
+    const before = db.dump();
+    const writes = [];
+    const run = db.runTransaction.bind(db);
+    db.runTransaction = (fn) => run((tx) => fn({
+      ...tx,
+      update: (ref, data) => { writes.push({ path: ref.path, keys: Object.keys(data).sort() }); tx.update(ref, data); },
+    }));
+    const { call } = setupHandler(db, loadTable(), Date.now());
+    await runBoth(call, "clear");
+    const after = db.dump();
+    for (const path of [COMMENT_PATH, "events/e1/comments/c-del", "events/e1/comments/c-hidden", REPLY_PATH]) {
+      expect(after[path].body).toBe(path === REPLY_PATH ? "回覆已刪除" : "留言已刪除");
+      expect(after[path].authorUid).toMatch(/^anon_[0-9a-f]{32}$/);
+      const mine = writes.filter((w) => w.path === path);
+      expect(mine).toHaveLength(1);
+      expect(mine[0].keys).toEqual(["authorName", "authorPhoto", "authorUid", "body"]);
+    }
+    const { authorUid, authorName, authorPhoto, body, ...rest } = after[COMMENT_PATH];
+    const { authorUid: u0, authorName: n0, authorPhoto: p0, body: b0, ...rest0 } = before[COMMENT_PATH];
+    expect(rest).toEqual(rest0);
+    expect(after["events/e1/comments/c-del"].deleted).toBe(true);
+    expect(after["events/e1/comments/c-hidden"].hidden).toBe(true);
+    for (const path of ["events/e1/comments/cb", "events/e1/comments/c1/replies/rb", "events/e1/comments/c1/likes/x"]) {
+      expect(after[path]).toEqual(before[path]);
+    }
+  });
+
+  test("keep：只改作者欄位，內文原樣", async () => {
+    const db = seedDb();
+    const before = db.dump();
+    const { call } = setupHandler(db, loadTable(), Date.now());
+    await runBoth(call, "keep");
+    const after = db.dump();
+    for (const path of Object.keys(before)) {
+      expect(after[path].body).toBe(before[path].body);
+    }
+    expect(after[COMMENT_PATH].authorUid).toMatch(/^anon_/);
+  });
+
+  test("commentMode 缺少或值不對：丟固定代碼轉人工，作者與內文都不寫", async () => {
+    for (const commentMode of [undefined, null, "", "Clear", "delete", true]) {
+      for (const id of ["main.comments.author", "main.replies.author"]) {
+        const db = seedDb();
+        const before = db.dump();
+        const { call } = setupHandler(db, loadTable(), Date.now());
+        await expect(call(id, { commentMode })).rejects.toMatchObject({ code: "comment_mode_invalid" });
+        expect(db.dump()).toEqual(before);
+      }
+    }
+  });
+
+  test("中途停下再接續：同一個模式，結果一致（不重寫已處理的文件）", async () => {
+    {
+      const db = seedDb();
+      const { call } = setupHandler(db, loadTable(), Date.now());
+      const first = await call("main.comments.author", { commentMode: "clear", limits: { maxReads: 300, maxWrites: 1 } });
+      expect(first.done).toBe(false);
+      const half = db.dump();
+      let cursor = first.scanCursor;
+      for (let i = 0; i < 10; i += 1) {
+        const r = await call("main.comments.author", { commentMode: "clear", scanCursor: cursor });
+        if (r.done) break;
+        cursor = r.scanCursor;
+      }
+      const after = db.dump();
+      // 依路徑排序第一份是 c-del：第一輪就寫完，接續時不可再動
+      expect(half["events/e1/comments/c-del"].body).toBe("留言已刪除");
+      expect(half[COMMENT_PATH].body).toBe("我的電話 0900");
+      expect(after["events/e1/comments/c-del"]).toEqual(half["events/e1/comments/c-del"]);
+      for (const path of [COMMENT_PATH, "events/e1/comments/c-del", "events/e1/comments/c-hidden"]) {
+        expect(after[path].body).toBe("留言已刪除");
+      }
+    }
+  });
+
+  test("純函式：回覆與留言用不同的固定字", () => {
+    const env = { uid: UID, P: DELETED_USER_DISPLAY_NAME, anonRecord: () => "anon_x", commentMode: "clear" };
+    expect(transformCommentAuthor({ authorUid: UID, body: "a" }, env).patch.body).toBe("留言已刪除");
+    expect(transformReplyAuthor({ authorUid: UID, body: "a" }, env).patch.body).toBe("回覆已刪除");
+    expect(transformReplyAuthor({ authorUid: BOB, body: "a" }, env)).toEqual({ skip: true });
   });
 });

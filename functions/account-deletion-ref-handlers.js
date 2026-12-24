@@ -384,23 +384,35 @@ function transformReservationSummaries(data, env) {
     : { skip: true };
 }
 
-function transformCommentAuthor(data, env) {
-  const d = data || {};
-  if (d.authorUid !== env.uid) return { skip: true };
-  const patch = {
-    authorUid: env.anonRecord(),
-    authorName: env.P,
-    authorPhoto: "",
-  };
-  if (hasOwn(d, "identitySnapshot")) {
-    patch.identitySnapshot = {
-      identityId: "main",
-      displayName: env.P,
-      avatarUrl: "",
+// 留言與回覆（§3.2228、§3.2231）：依案件的 commentMode，clear 時內文與作者同一次寫入
+// （作者換掉後就查不到了，分兩次寫中斷會漏清）；缺少或值不對一律轉人工，不猜。
+// 只換內文，不標 deleted（別人的回覆照常顯示）；已刪除、被隱藏的也一樣清。
+function makeCommentAuthorTransform(clearedBody) {
+  return function transformAuthor(data, env) {
+    const d = data || {};
+    if (d.authorUid !== env.uid) return { skip: true };
+    if (env.commentMode !== "clear" && env.commentMode !== "keep") {
+      return { manual: "comment_mode_invalid" };
+    }
+    const patch = {
+      authorUid: env.anonRecord(),
+      authorName: env.P,
+      authorPhoto: "",
     };
-  }
-  return { patch };
+    if (hasOwn(d, "identitySnapshot")) {
+      patch.identitySnapshot = {
+        identityId: "main",
+        displayName: env.P,
+        avatarUrl: "",
+      };
+    }
+    if (env.commentMode === "clear") patch.body = clearedBody;
+    return { patch };
+  };
 }
+
+const transformCommentAuthor = makeCommentAuthorTransform("留言已刪除");
+const transformReplyAuthor = makeCommentAuthorTransform("回覆已刪除");
 
 function transformDeletedBy(data, env) {
   const d = data || {};
@@ -1475,7 +1487,7 @@ const REF_LOCATIONS = Object.freeze({
     source: "self",
     target: "self",
     clears: true,
-    transform: transformCommentAuthor,
+    transform: transformReplyAuthor,
   }),
   "main.comments.deleted-by": Object.freeze({
     source: "self",
@@ -2292,6 +2304,7 @@ function createRefLocationHandler(deps) {
                     });
                   },
                   contextData,
+                  commentMode: ctx.commentMode,
                   nowMs: now(),
                   DELETE: DELETE_SENTINEL,
                 };
@@ -2520,6 +2533,7 @@ function createRefLocationHandler(deps) {
               },
               contextData,
               pairData,
+              commentMode: ctx.commentMode,
               nowMs: now(),
               Timestamp,
               DELETE: DELETE_SENTINEL,
@@ -2711,6 +2725,7 @@ module.exports = {
   transformTeamReservation,
   transformReservationSummaries,
   transformCommentAuthor,
+  transformReplyAuthor,
   transformDeletedBy,
   transformEventDelegates,
   transformEventBlocked,

@@ -301,7 +301,11 @@ function compareIds(a, b) {
  */
 function buildDeletionPlan(input) {
   if (!isPlainObject(input)) return fail(REASONS.INPUT_INVALID, null);
-  const { locationTable, snapshot, seedCommitment } = input;
+  const { locationTable, snapshot, seedCommitment, commentMode } = input;
+  // 清空留言（§3.2231）：有給就寫進摘要、進雜湊
+  if (commentMode !== undefined && commentMode !== "clear" && commentMode !== "keep") {
+    return fail(REASONS.INPUT_INVALID, "commentMode");
+  }
   const openDecisions = input.openDecisions === undefined ? OPEN_DECISIONS : input.openDecisions;
   if (!Array.isArray(openDecisions) || openDecisions.length > 1000
     || !openDecisions.every((d) => typeof d === "string" && DECISION_REF_RE.test(d))
@@ -454,6 +458,7 @@ function buildDeletionPlan(input) {
         autoExpire,
         manualOutOfScope,
         activePenaltyCount: snapshot.activePenaltyCount,
+        ...(commentMode === undefined ? {} : { commentMode }),
       },
     },
   };
