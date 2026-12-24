@@ -6,6 +6,8 @@
  */
 
 const { maskUid, stripControlChars } = require("./notification-fields");
+const { ORIGINALS_COLLECTION } = require("./content-filter-moderation");
+const { isRestorableMask } = require("./content-filter-restore");
 
 const REPORT_TARGET_ID_RE = /^[a-f0-9]{40}$/;
 const REPORT_OUTCOMES = Object.freeze(["dismissed", "content_removed", "warned", "restricted"]);
@@ -249,6 +251,12 @@ function createListReportsHandler({
           }
           addRef(targetDocPath(data));
         });
+        // 留言與回覆多讀一次保存的原文，才分得出被遮過字。
+        rows.forEach(({ doc, data }) => {
+          if (data.targetType === "comment" || data.targetType === "reply") {
+            addRef(`${ORIGINALS_COLLECTION}/${doc.id}`);
+          }
+        });
 
         const snapByPath = new Map();
         if (refs.length > 0) {
@@ -333,6 +341,9 @@ function createListReportsHandler({
             display,
             targetGone,
             ...filterFields(data),
+            ...(isRestorableMask(
+              snapByPath.get(targetPath), snapByPath.get(`${ORIGINALS_COLLECTION}/${doc.id}`), Number(now()),
+            ) ? { filterMasked: true } : {}),
           };
         });
 
@@ -382,6 +393,18 @@ function createListReportsHandler({
       });
       const nextCursor = docs.length === input.limit ? docs[docs.length - 1].id : null;
 
+      let masked = false;
+      const detailPath = targetData.targetType === "comment" || targetData.targetType === "reply"
+        ? targetDocPath(targetData)
+        : null;
+      if (detailPath) {
+        const [contentSnap, originalSnap] = await db.getAll(
+          db.doc(detailPath),
+          db.doc(`${ORIGINALS_COLLECTION}/${input.reportTargetId}`),
+        );
+        masked = isRestorableMask(contentSnap, originalSnap, Number(now()));
+      }
+
       count = items.length;
       result = "ok";
       return {
@@ -389,6 +412,7 @@ function createListReportsHandler({
         items,
         nextCursor,
         ...filterFields(targetData),
+        ...(masked ? { filterMasked: true } : {}),
       };
     } catch (err) {
       if (err instanceof HttpsError) {

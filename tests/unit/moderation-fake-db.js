@@ -195,6 +195,8 @@ class FakeDb {
       txDeletes: 0,
       txCreates: 0,
     };
+    // 測試需要時指定快照的 createTime（路徑 → {seconds, nanoseconds}）。
+    this.createTimes = new Map();
     this.getAllCalls = [];
     this.outsideGetAllCalls = [];
     this.failCommits = 0;
@@ -388,7 +390,8 @@ class Query {
 function snapshot(db, path) {
   const exists = db.store.has(path);
   const data = exists ? clone(db.store.get(path)) : undefined;
-  return { exists, id: path.split("/").pop(), ref: new DocRef(db, path), data: () => clone(data) };
+  const createTime = exists ? db.createTimes.get(path) : undefined;
+  return { exists, id: path.split("/").pop(), ref: new DocRef(db, path), createTime, data: () => clone(data) };
 }
 
 class DocRef {

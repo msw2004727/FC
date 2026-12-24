@@ -7,6 +7,8 @@
  * 紀錄一定帶分類；詞庫沒給或認不得的分類記 uncategorized，不影響是否處理。
  * ENFORCE_NOT_BEFORE_MS 之前一律不動作。
  * 還原後原文文件換成不含內文的標記（restored: true），同一事件重送時視為處理過。
+ * 「同一事件重送」＝內容雜湊與觸發文件的建立時間（快照 createTime）都相同；任一邊沒有建立時間就不算。
+ * 同一代號重建出的文件當新內容處理；前一則留下的原文另存為 {目標代號}-{建立時間}，不覆蓋。
  * onCall 以外的依賴全部注入；index.js 只接線。
  */
 
@@ -42,6 +44,16 @@ function isDocId(value) {
 
 function contentHash(body) {
   return sha256Prefix(body);
+}
+
+// 只比對快照的 createTime（伺服器產生），不用文件內的時間欄位。
+function sameCreateTime(left, right) {
+  return Boolean(left && right)
+    && left.seconds === right.seconds && left.nanoseconds === right.nanoseconds;
+}
+
+function archivedOriginalId(targetId, createTime) {
+  return `${targetId}-${createTime.seconds}-${createTime.nanoseconds}`;
 }
 
 function targetIds(type, { eventDocId, commentId, replyId }) {
@@ -110,13 +122,15 @@ function createContentModerator({
     }, { createdAt: FieldValue.serverTimestamp() });
   }
 
-  async function notifyAuthor({ authorUid, eventDocId, targetId, nowMs }) {
+  async function notifyAuthor({ authorUid, eventDocId, targetId, createTime, nowMs }) {
     try {
       if (!isDocId(authorUid)) return;
       const eventSnap = await db.collection("events").doc(eventDocId).get();
       const title = sanitizeCommentText(eventSnap.exists ? eventSnap.data()?.title : "", 30) || "活動";
       await createInbox(authorUid, inboxDoc({
-        id: `flt_hide_${targetId}`,
+        id: createTime
+          ? `flt_hide_${targetId}_${createTime.seconds}_${createTime.nanoseconds}`
+          : `flt_hide_${targetId}`,
         title: "系統通知",
         body: `你在「${title}」的留言因違反使用規範已隱藏。如有疑問，請聯絡客服。`,
         meta: { eventDocId },
@@ -152,7 +166,7 @@ function createContentModerator({
   }
 
   // 一筆交易內：重讀內容 → 保存原文 → 改內容 →（一級）待處理項目與管理員通知次數。
-  function apply({ type, ids, body, masked, level, category, authorUid, nowMs }) {
+  function apply({ type, ids, body, masked, level, category, authorUid, createTime, nowMs }) {
     const targetKey = buildTargetKey(type, ids);
     const targetId = reportTargetId(targetKey);
     const hash = contentHash(body);
@@ -164,14 +178,16 @@ function createContentModerator({
     return db.runTransaction(async (tx) => {
       const contentSnap = await tx.get(contentRef);
       const originalSnap = await tx.get(originalRef);
+      const previous = originalSnap.exists ? originalSnap.data() : null;
       // 同一事件重送：已處理過，不再寫。
-      if (originalSnap.exists && originalSnap.data().contentHash === hash) {
-        if (originalSnap.data().restored === true) return { status: "restored", targetId };
-        return { status: "done", level: originalSnap.data().level, targetId };
+      if (previous && previous.contentHash === hash && sameCreateTime(previous.contentCreateTime, createTime)) {
+        if (previous.restored === true) return { status: "restored", targetId };
+        return { status: "done", level: previous.level, targetId };
       }
       const current = contentSnap.exists ? contentSnap.data() : null;
-      // 作者已自刪或內容已不同：不寫回、不建項目。
-      if (!current || current.deleted === true || current.body !== body) {
+      // 作者已自刪、內容已不同，或現在的文件不是觸發的那一份：不寫回、不建項目。
+      if (!current || current.deleted === true || current.body !== body
+        || (createTime && !sameCreateTime(contentSnap.createTime, createTime))) {
         return { status: "stale", level, targetId };
       }
       let targetSnap = null;
@@ -181,6 +197,12 @@ function createContentModerator({
         dailySnap = await tx.get(dailyRef);
       }
 
+      // 前一份內容的原文（還原標記沒有內文，不必留）。
+      if (previous && previous.restored !== true) {
+        const suffix = previous.contentCreateTime
+          || { seconds: millisOf(previous.createdAt) || 0, nanoseconds: 0 };
+        tx.set(db.collection(ORIGINALS_COLLECTION).doc(archivedOriginalId(targetId, suffix)), previous);
+      }
       tx.set(originalRef, {
         targetKey,
         targetType: type,
@@ -190,6 +212,7 @@ function createContentModerator({
         category,
         body,
         contentHash: hash,
+        contentCreateTime: createTime || null,
         maskedHash: level === 2 ? contentHash(masked) : null,
         createdAt: Timestamp.fromMillis(nowMs),
         expireAt: Timestamp.fromMillis(nowMs + ORIGINAL_RETENTION_MS),
@@ -210,8 +233,11 @@ function createContentModerator({
       });
 
       const existing = targetSnap.exists ? targetSnap.data() : null;
-      // 同一內容只送一次（含管理員已結案的）。
-      if (existing?.autoFilter?.contentHash === hash) return { status: "applied", level, targetId };
+      // 同一份內容只送一次（含管理員已結案的）。
+      if (existing?.autoFilter?.contentHash === hash
+        && sameCreateTime(existing.autoFilter.contentCreateTime, createTime)) {
+        return { status: "applied", level, targetId };
+      }
 
       const state = nextTargetState(
         existing ? { ...existing, firstReportAtMs: millisOf(existing.firstReportAt) } : null,
@@ -221,6 +247,11 @@ function createContentModerator({
       // count 是檢舉人數：系統項目不算人。
       if (existing?.status === "open") data.count = existing.count || 0;
       else data.count = 0;
+      // 前一份內容的還原紀錄不沿用到這一份。
+      if (existing?.contentRestoredAt !== undefined) {
+        data.contentRestoredAt = FieldValue.delete();
+        data.contentRestoredCycle = FieldValue.delete();
+      }
       tx.set(targetRef, {
         ...data,
         targetKey,
@@ -230,7 +261,9 @@ function createContentModerator({
         firstReportAt: Timestamp.fromMillis(firstReportAtMs),
         lastReportAt: Timestamp.fromMillis(lastReportAtMs),
         expireAt: Timestamp.fromMillis(nowMs + REPORT_RETENTION_MS),
-        autoFilter: { level, category, at: Timestamp.fromMillis(nowMs), contentHash: hash },
+        autoFilter: {
+          level, category, at: Timestamp.fromMillis(nowMs), contentHash: hash, contentCreateTime: createTime || null,
+        },
         updatedAt: FieldValue.serverTimestamp(),
       }, { merge: true });
 
@@ -248,11 +281,12 @@ function createContentModerator({
   }
 
   /**
-   * @param {{type: "comment"|"reply", eventDocId: string, commentId: string, replyId?: string, data: object}} input
-   *   data 是觸發當下的文件內容。
+   * @param {{type: "comment"|"reply", eventDocId: string, commentId: string, replyId?: string, data: object,
+   *   createTime?: object}} input
+   *   data 是觸發當下的文件內容；createTime 是觸發快照的建立時間。
    * @returns {Promise<null|{level: 1}|{level: 2, maskedBody: string}>} null＝沒有處理，呼叫端照原樣繼續。
    */
-  async function moderate({ type, eventDocId, commentId, replyId, data }) {
+  async function moderate({ type, eventDocId, commentId, replyId, data, createTime }) {
     try {
       const body = data?.body;
       if (typeof body !== "string" || !body || data.deleted === true || !isDocId(data.authorUid)) return null;
@@ -267,12 +301,16 @@ function createContentModerator({
       const category = categoryOf(body, level, lists);
 
       const nowMs = now();
-      const outcome = await apply({ type, ids, body, masked, level, category, authorUid: data.authorUid, nowMs });
+      const outcome = await apply({
+        type, ids, body, masked, level, category, authorUid: data.authorUid, createTime, nowMs,
+      });
       // 已還原：不寫、不改、不通知；回 level 1 讓呼叫端不發新留言通知。
       if (outcome.status === "restored") return { level: 1 };
       if (outcome.level === 1) {
         if (outcome.status !== "stale") {
-          await notifyAuthor({ authorUid: data.authorUid, eventDocId, targetId: outcome.targetId, nowMs });
+          await notifyAuthor({
+            authorUid: data.authorUid, eventDocId, targetId: outcome.targetId, createTime, nowMs,
+          });
         }
         if (outcome.adminCycle) {
           await notifyAdmins({ targetId: outcome.targetId, cycle: outcome.adminCycle, type, nowMs });
@@ -296,12 +334,15 @@ function createOnEventReplyCreatedHandler({ moderate }) {
     const data = event?.data?.data?.();
     if (!data) return;
     const { eventId, commentId, replyId } = event.params || {};
-    await moderate({ type: "reply", eventDocId: eventId, commentId, replyId, data });
+    await moderate({
+      type: "reply", eventDocId: eventId, commentId, replyId, data, createTime: event.data.createTime,
+    });
   };
 }
 
 /**
- * 留言與回覆的更新觸發：作者自己刪除時，二級保存的原文與還原標記一起刪；一級原文保留到期滿。
+ * 留言與回覆的更新觸發：作者自己刪除時，這一份內容的二級原文與還原標記一起刪；一級原文保留到期滿。
+ * 建立時間對不上（同代號的其他份內容）的原文不動。
  * 其他更新（按讚、管理者操作）不讀不寫。
  */
 function createOnModeratedContentUpdatedHandler({ db, logger = console }) {
@@ -317,10 +358,20 @@ function createOnModeratedContentUpdatedHandler({ db, logger = console }) {
     const ids = targetIds(type, { eventDocId: eventId, commentId, replyId });
     if (!ids) return;
     try {
-      const ref = db.collection(ORIGINALS_COLLECTION).doc(reportTargetId(buildTargetKey(type, ids)));
+      const createTime = event.data.after.createTime;
+      if (!createTime) return;
+      const targetId = reportTargetId(buildTargetKey(type, ids));
+      // 清理晚到時，這一份的原文可能已被移到另存的代號。
+      const refs = [targetId, archivedOriginalId(targetId, createTime)]
+        .map((id) => db.collection(ORIGINALS_COLLECTION).doc(id));
       await db.runTransaction(async (tx) => {
-        const snap = await tx.get(ref);
-        if (snap.exists && (snap.data().level === 2 || snap.data().restored === true)) tx.delete(ref);
+        const snaps = await Promise.all(refs.map((ref) => tx.get(ref)));
+        snaps.forEach((snap, index) => {
+          if (!snap.exists) return;
+          const original = snap.data();
+          if (!sameCreateTime(original.contentCreateTime, createTime)) return;
+          if (original.level === 2 || original.restored === true) tx.delete(refs[index]);
+        });
       });
     } catch (error) {
       logger.error(`${LABEL} original cleanup failed`, { type, code: errorCode(error) });
@@ -336,6 +387,7 @@ module.exports = {
   FILTER_DAILY_NOTIFY_LIMIT,
   contentHash,
   contentPath,
+  sameCreateTime,
   createContentModerator,
   createOnEventReplyCreatedHandler,
   createOnModeratedContentUpdatedHandler,

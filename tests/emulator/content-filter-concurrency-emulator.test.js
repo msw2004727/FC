@@ -60,7 +60,12 @@ const moderator = () => createContentModerator({
   now: () => Date.parse("2027-02-01T10:00:00+08:00"),
 });
 const comment = (body) => ({ authorUid: "authorUid", authorName: "A", body, deleted: false, visibility: "public" });
-const run = (m, id, body) => m.moderate({ type: "comment", eventDocId: "ev1", commentId: id, data: comment(body) });
+// 建立時間取真實快照的 createTime，和觸發事件帶的是同一個值。
+const createTimeOf = async (id) => (await db.doc(`events/ev1/comments/${id}`).get()).createTime;
+const run = async (m, id, body, createTime) => m.moderate({
+  type: "comment", eventDocId: "ev1", commentId: id, data: comment(body),
+  createTime: createTime || await createTimeOf(id),
+});
 const size = async (name) => (await db.collection(name).get()).size;
 
 test.each(RUNS)("第 %i 次：同一留言同時送達多次，只處理一次", async () => {
@@ -133,4 +138,27 @@ test.each(RUNS)("第 %i 次：系統項目上多人同時檢舉、同一人重�
   expect(results).toEqual(Array(PARALLEL).fill({ ok: true }));
   expect((await db.collection("reportTargets").get()).docs[0].data()).toMatchObject({ count: PARALLEL / 2, cycle: 1 });
   expect(await size("users/superUid/inbox")).toBe(1);
+});
+
+test.each(RUNS)("第 %i 次：同代號同內文重建要重新處理，各自的重送只處理一次", async () => {
+  await reset();
+  const ref = db.doc("events/ev1/comments/c1");
+  await ref.set(comment("甲乙丙"));
+  const first = await createTimeOf("c1");
+  const m = moderator();
+  await run(m, "c1", "甲乙丙", first);
+  await ref.delete();
+  await ref.set(comment("甲乙丙"));
+  const second = await createTimeOf("c1");
+  expect(second.isEqual(first)).toBe(false);
+  const results = await Promise.all(Array.from(
+    { length: PARALLEL }, (_, i) => run(m, "c1", "甲乙丙", i % 2 ? second : first),
+  ));
+  expect(results).toEqual(Array(PARALLEL).fill({ level: 1 }));
+  expect((await ref.get()).data()).toMatchObject({ deleted: true, body: "" });
+  const originals = (await db.collection("moderationOriginals").get()).docs.map((d) => d.data());
+  expect(originals).toHaveLength(2);
+  expect(originals.filter((o) => o.contentCreateTime.isEqual(second))).toHaveLength(1);
+  expect(originals.filter((o) => o.contentCreateTime.isEqual(first))).toHaveLength(1);
+  expect(await size("users/authorUid/inbox")).toBe(2);
 });

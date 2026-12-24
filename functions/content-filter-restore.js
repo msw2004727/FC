@@ -4,16 +4,21 @@
  * restoreModeratedContent：限最高管理員，把系統隱藏或遮字的留言／回覆從保存的原文寫回；
  * 原文文件換成不含內文的標記（保存期限不變），再次還原回 RESTORE_NO_ORIGINAL。
  * 只在內容仍是系統留下的樣子時寫回；作者已自刪、帳號刪除清掉內容或其他人改過的一律不寫。
+ * 文件的建立時間要和原文記錄的相同（同代號重建的文件不寫）；原文沒有記建立時間的也不寫。
  * 回應、log 與稽核不含原文。
  */
 
 const { maskUid } = require("./notification-fields");
-const { ORIGINALS_COLLECTION, SYSTEM_ACTOR, contentHash, contentPath } = require("./content-filter-moderation");
+const {
+  ORIGINALS_COLLECTION, SYSTEM_ACTOR, contentHash, contentPath, sameCreateTime,
+} = require("./content-filter-moderation");
 
 const AUDIT_ACTION = "moderation_content_restore";
 const TARGET_ID_RE = /^[0-9a-f]{40}$/;
 
-function isUnchangedSinceFilter(content, original) {
+function isUnchangedSinceFilter(contentSnap, original) {
+  const content = contentSnap.data();
+  if (!sameCreateTime(contentSnap.createTime, original.contentCreateTime)) return false;
   if (content.authorUid !== original.authorUid || !content.authorName) return false;
   if (original.level === 1) {
     return content.deleted === true && content.deletedByUid === SYSTEM_ACTOR
@@ -64,7 +69,7 @@ function createRestoreModeratedContentHandler({
         const contentSnap = await tx.get(contentRef);
         const targetRef = db.collection("reportTargets").doc(targetId);
         const targetSnap = await tx.get(targetRef);
-        if (!contentSnap.exists || !isUnchangedSinceFilter(contentSnap.data(), original)) {
+        if (!contentSnap.exists || !isUnchangedSinceFilter(contentSnap, original)) {
           return { reject: ["failed-precondition", "RESTORE_CONTENT_CHANGED"] };
         }
         if (original.level === 1) {
@@ -80,9 +85,12 @@ function createRestoreModeratedContentHandler({
           tx.update(contentRef, { body: original.body });
         }
         // 整份覆寫：內文與遮字雜湊不留。
-        const { targetKey, targetType, ids, authorUid, level, contentHash: hash, createdAt, expireAt } = original;
+        const {
+          targetKey, targetType, ids, authorUid, level, contentHash: hash, contentCreateTime, createdAt, expireAt,
+        } = original;
         tx.set(originalRef, {
-          restored: true, targetKey, targetType, ids, authorUid, level, contentHash: hash, createdAt, expireAt,
+          restored: true, targetKey, targetType, ids, authorUid, level, contentHash: hash, contentCreateTime,
+          createdAt, expireAt,
           restoredAt: FieldValue.serverTimestamp(),
         });
         // 待處理項目不自動結案，只記「哪一輪已還原」，由管理員手動結案。
@@ -130,7 +138,17 @@ function createRestoreModeratedContentCallable({ onCall, ...dependencies }) {
   );
 }
 
+/** 這份內容目前是系統遮字後的樣子，且保存的原文還能還原。 */
+function isRestorableMask(contentSnap, originalSnap, nowMs) {
+  if (!contentSnap?.exists || !originalSnap?.exists) return false;
+  const original = originalSnap.data();
+  if (original.level !== 2 || original.restored === true) return false;
+  if (original.expireAt?.toMillis && original.expireAt.toMillis() <= nowMs) return false;
+  return isUnchangedSinceFilter(contentSnap, original);
+}
+
 module.exports = {
+  isRestorableMask,
   AUDIT_ACTION,
   createRestoreModeratedContentHandler,
   createRestoreModeratedContentCallable,

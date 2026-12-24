@@ -47,11 +47,16 @@ function seed({ config = { contentFilterMode: "enforce" }, body = `前${L1}後`,
   };
 }
 
+// 快照的建立時間；同代號重建出的文件是另一個值。
+const CT1 = { seconds: 1800000000, nanoseconds: 123456000 };
+const CT2 = { seconds: 1800000000, nanoseconds: 123457000 };
+
 // 事後處理的日期下限（台灣時間）。
 const ENFORCE_FROM = Date.parse("2027-01-15T00:00:00+08:00");
 
 function setup(options = {}) {
   const db = new FakeDb(seed(options));
+  for (const path of db.paths("events/")) if (path.includes("/comments/")) db.createTimes.set(path, CT1);
   const logger = { info: jest.fn(), warn: jest.fn(), error: jest.fn() };
   const source = createContentFilterSource({ db, logger });
   const categorize = options.categorize === null ? undefined : (options.categorize || (() => "threat"));
@@ -59,7 +64,7 @@ function setup(options = {}) {
     db, FieldValue, Timestamp, source, logger, now: () => options.nowMs ?? NOW, ...(categorize ? { categorize } : {}),
   });
   const run = (body, overrides = {}) => moderator.moderate({
-    type: "comment", eventDocId: EVENT, commentId: "c1", data: commentData(body), ...overrides,
+    type: "comment", eventDocId: EVENT, commentId: "c1", data: commentData(body), createTime: CT1, ...overrides,
   });
   return { db, logger, source, moderator, run, store: () => Object.fromEntries(db.store) };
 }
@@ -131,8 +136,9 @@ describe("一級", () => {
       db: t.db, FieldValue, Timestamp, logger: t.logger, now: () => NOW, categorize: () => "threat",
       source: createContentFilterSource({ db: t.db, logger: t.logger }),
     });
-    expect(await later.moderate({ type: "comment", eventDocId: EVENT, commentId: "c1", data: commentData(`前${L1}後`) }))
-      .toEqual({ level: 1 });
+    expect(await later.moderate({
+      type: "comment", eventDocId: EVENT, commentId: "c1", data: commentData(`前${L1}後`), createTime: CT1,
+    })).toEqual({ level: 1 });
   });
 
   test("併發 12 則不同留言：項目 12 個，管理員通知每日上限 10，且和使用者檢舉分開計", async () => {
@@ -156,7 +162,10 @@ describe("一級", () => {
   });
 
   test("管理員已結案且內容沒變：不重開", async () => {
-    const resolved = { status: "resolved", outcome: "dismissed", cycle: 1, autoFilter: { contentHash: contentHash(`前${L1}後`) } };
+    const resolved = {
+      status: "resolved", outcome: "dismissed", cycle: 1,
+      autoFilter: { contentHash: contentHash(`前${L1}後`), contentCreateTime: { seconds: 1800000000, nanoseconds: 123456000 } },
+    };
     const t = setup({ extra: { [ITEM]: resolved } });
     await t.run(`前${L1}後`);
     expect(t.db.data(ITEM)).toEqual(resolved);
@@ -244,10 +253,13 @@ describe("不動作的情況", () => {
 test("回覆：路徑與代號用回覆自己的", async () => {
   const t = setup({ extra: { [REPLY_PATH]: commentData(L1, { commentId: "c1" }) } });
   const handler = createOnEventReplyCreatedHandler({ moderate: t.moderator.moderate });
-  await handler({ params: { eventId: EVENT, commentId: "c1", replyId: "r1" }, data: { data: () => commentData(L1) } });
+  await handler({
+    params: { eventId: EVENT, commentId: "c1", replyId: "r1" },
+    data: { data: () => commentData(L1), createTime: CT1 },
+  });
   expect(t.db.data(REPLY_PATH)).toMatchObject({ deleted: true, moderationHidden: true, body: "" });
   expect(t.db.data(COMMENT_PATH).body).toBe(`前${L1}後`);
-  expect(t.db.data(`moderationOriginals/${REPLY_TARGET}`)).toMatchObject({ targetType: "reply" });
+  expect(t.db.data(`moderationOriginals/${REPLY_TARGET}`)).toMatchObject({ targetType: "reply", contentCreateTime: CT1 });
   expect(t.db.data(`reportTargets/${REPLY_TARGET}`)).toMatchObject({ targetType: "reply" });
 });
 
@@ -273,7 +285,7 @@ function notifySetup({ config, body, wired = true }) {
     caps: { globalPerDay: 15, authorPerDay: 3, recipientPerDay: 6 },
   });
   const fire = () => handler({
-    params: { eventId: EVENT, commentId: "c1" }, data: { data: () => commentData(body) },
+    params: { eventId: EVENT, commentId: "c1" }, data: { data: () => commentData(body), createTime: CT1 },
   });
   return { ...t, fire, enqueueLineFromServer };
 }
@@ -282,6 +294,7 @@ describe("留言通知銜接", () => {
   test("一級：主辦與管理員收不到新留言通知（站內信與 LINE 都沒有）", async () => {
     const t = notifySetup({ config: { contentFilterMode: "enforce" }, body: `前${L1}後` });
     await t.fire();
+    expect(t.db.data(ORIGINAL).contentCreateTime).toEqual(CT1);
     expect(inbox(t.db, HOST)).toEqual([]);
     expect(inbox(t.db, SUPER).every((path) => path.includes("/inbox/flt_"))).toBe(true);
     expect(t.enqueueLineFromServer).not.toHaveBeenCalled();
@@ -346,7 +359,7 @@ describe("作者自刪時的原文清理", () => {
     const handler = createOnModeratedContentUpdatedHandler({ db: t.db, logger: t.logger });
     const update = (before, after) => handler({
       params: { eventId: EVENT, commentId: "c1" },
-      data: { before: { data: () => before }, after: { data: () => after } },
+      data: { before: { data: () => before }, after: { data: () => after, createTime: CT1 } },
     });
     return { ...t, update };
   }
@@ -412,7 +425,8 @@ describe("還原", () => {
     expect(Object.keys(after).sort()).toEqual(Object.keys(t.before).sort());
     const marker = t.db.data(ORIGINAL);
     expect(Object.keys(marker).sort()).toEqual([
-      "authorUid", "contentHash", "createdAt", "expireAt", "ids", "level", "restored", "restoredAt", "targetKey", "targetType",
+      "authorUid", "contentCreateTime", "contentHash", "createdAt", "expireAt", "ids", "level", "restored", "restoredAt",
+      "targetKey", "targetType",
     ]);
     expect(marker).toMatchObject({ restored: true, authorUid: AUTHOR, contentHash: contentHash(body) });
     expect(marker.expireAt.toMillis()).toBe(NOW + ORIGINAL_RETENTION_MS);
@@ -451,7 +465,7 @@ describe("還原", () => {
       params: { eventId: EVENT, commentId: "c1" },
       data: {
         before: { data: () => commentData(body) },
-        after: { data: () => commentData("", { deleted: true, deletedByUid: AUTHOR }) },
+        after: { data: () => commentData("", { deleted: true, deletedByUid: AUTHOR }), createTime: CT1 },
       },
     });
     expect(t.db.data(ORIGINAL)).toBeUndefined();
@@ -577,5 +591,117 @@ describe("還原後的待處理項目", () => {
     await t.run(`前${L2}後`);
     await restore(t);
     expect(t.db.paths("reportTargets/")).toEqual([]);
+  });
+});
+
+// ─── 同代號重建 ───
+
+describe("同代號、同內文重建的文件", () => {
+  const ARCHIVE = `moderationOriginals/${TARGET}-${CT1.seconds}-${CT1.nanoseconds}`;
+  const selfDeleted = commentData("", { deleted: true, deletedByUid: AUTHOR });
+
+  function rebuild(t, body, createTime = CT2) {
+    t.db.store.set(COMMENT_PATH, commentData(body));
+    t.db.createTimes.set(COMMENT_PATH, createTime);
+  }
+  const restore = (t) => createRestoreModeratedContentHandler({
+    db: t.db, HttpsError: FakeHttpsError, FieldValue, logger: t.logger, now: () => NOW,
+    getCallerAccessContext: async () => ({ role: "super_admin" }), writeAuditEntry: async () => {},
+  })({ auth: { uid: SUPER }, data: { reportTargetId: TARGET } });
+  const cleanup = (t, createTime) => createOnModeratedContentUpdatedHandler({ db: t.db, logger: t.logger })({
+    params: { eventId: EVENT, commentId: "c1" },
+    data: { before: { data: () => commentData("x") }, after: { data: () => selfDeleted, createTime } },
+  });
+
+  test("重新處理：前一份原文另存、項目重開、作者與管理員重新通知", async () => {
+    const t = setup();
+    await t.run(`前${L1}後`);
+    t.db.store.set(ITEM, { ...t.db.store.get(ITEM), status: "resolved", outcome: "content_removed" });
+    rebuild(t, `前${L1}後`);
+    expect(await t.run(`前${L1}後`, { createTime: CT2 })).toEqual({ level: 1 });
+    expect(t.db.data(COMMENT_PATH)).toMatchObject({ deleted: true, moderationHidden: true, body: "" });
+    expect(t.db.data(ORIGINAL).contentCreateTime).toEqual(CT2);
+    expect(t.db.data(ARCHIVE)).toMatchObject({ level: 1, body: `前${L1}後`, contentCreateTime: CT1 });
+    expect(t.db.data(ITEM)).toMatchObject({ status: "open", cycle: 2, autoFilter: { contentCreateTime: CT2 } });
+    expect(inbox(t.db, AUTHOR)).toHaveLength(2);
+    expect(inbox(t.db, SUPER)).toHaveLength(2);
+    // 新這一份的重送仍只處理一次。
+    const before = t.store();
+    const results = await Promise.all(Array.from({ length: 12 }, () => t.run(`前${L1}後`, { createTime: CT2 })));
+    expect(results).toEqual(Array(12).fill({ level: 1 }));
+    expect(t.store()).toEqual(before);
+  });
+
+  test.each([`前${L1}後`, `前${L2}後`])("%s：還原後重建要重新處理", async (body) => {
+    const t = setup({ body });
+    await t.run(body);
+    await restore(t);
+    rebuild(t, body);
+    await t.run(body, { createTime: CT2 });
+    expect(t.db.data(COMMENT_PATH).body).not.toBe(body);
+    expect(t.db.data(ORIGINAL)).toMatchObject({ body, contentCreateTime: CT2 });
+    expect(t.db.data(ORIGINAL)).not.toHaveProperty("restored");
+    // 還原標記沒有內文，不另存。
+    expect(t.db.paths("moderationOriginals/")).toHaveLength(1);
+  });
+
+  test("沒結案的項目：前一份的還原紀錄不沿用", async () => {
+    const t = setup();
+    await t.run(`前${L1}後`);
+    await restore(t);
+    rebuild(t, `前${L1}後`);
+    await t.run(`前${L1}後`, { createTime: CT2 });
+    const item = t.db.data(ITEM);
+    expect(item).toMatchObject({ status: "open", cycle: 1, count: 0 });
+    expect(item).not.toHaveProperty("contentRestoredAt");
+    expect(item).not.toHaveProperty("contentRestoredCycle");
+  });
+
+  test("前一份的事件晚到：不套到重建出的文件", async () => {
+    const t = setup();
+    rebuild(t, `前${L1}後`);
+    const before = t.store();
+    await t.run(`前${L1}後`);
+    expect(t.store()).toEqual(before);
+  });
+
+  test.each([`前${L2}後`, `前${L1}後`])("%s：重建成系統留下的樣子，不能用前一份原文還原", async (body) => {
+    const t = setup({ body });
+    await t.run(body);
+    t.db.createTimes.set(COMMENT_PATH, CT2);
+    const before = t.store();
+    await expect(restore(t)).rejects.toMatchObject({ message: "RESTORE_CONTENT_CHANGED" });
+    expect(t.store()).toEqual(before);
+  });
+
+  test("原文沒有記建立時間：重送當新內容、不能還原、自刪不清", async () => {
+    const t = setup({ body: `前${L2}後` });
+    await t.run(`前${L2}後`);
+    const { contentCreateTime, ...legacy } = t.db.store.get(ORIGINAL);
+    t.db.store.set(ORIGINAL, legacy);
+    await expect(restore(t)).rejects.toMatchObject({ message: "RESTORE_CONTENT_CHANGED" });
+    await cleanup(t, CT1);
+    expect(t.db.data(ORIGINAL)).toBeDefined();
+    rebuild(t, `前${L2}後`, CT1);
+    await t.run(`前${L2}後`);
+    expect(t.db.data(COMMENT_PATH).body).toBe("前＊＊後");
+    expect(t.db.data(ORIGINAL).contentCreateTime).toEqual(CT1);
+  });
+
+  test("重建那一份自刪：不清前一份的原文", async () => {
+    const t = setup({ body: `前${L2}後` });
+    await t.run(`前${L2}後`);
+    await cleanup(t, CT2);
+    expect(t.db.data(ORIGINAL)).toBeDefined();
+  });
+
+  test("前一份的清理晚到：只清另存的那一份", async () => {
+    const t = setup({ body: `前${L2}後` });
+    await t.run(`前${L2}後`);
+    rebuild(t, `後${L2}前`);
+    await t.run(`後${L2}前`, { createTime: CT2 });
+    await cleanup(t, CT1);
+    expect(t.db.data(ARCHIVE)).toBeUndefined();
+    expect(t.db.data(ORIGINAL)).toMatchObject({ contentCreateTime: CT2 });
   });
 });

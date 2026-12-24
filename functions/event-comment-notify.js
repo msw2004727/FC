@@ -688,7 +688,9 @@ function createOnEventCommentCreatedHandler(deps) {
       let filtered = null;
       if (moderateContent) {
         try {
-          filtered = await moderateContent({ type: "comment", eventDocId, commentId, data: snap.data() });
+          filtered = await moderateContent({
+            type: "comment", eventDocId, commentId, data: snap.data(), createTime: snap.createTime,
+          });
         } catch (error) {
           logger.warn(LOG_LABEL, { commentId: log.commentId, contentFilterError: String(error?.code ?? "unknown") });
         }

@@ -1025,3 +1025,45 @@ describe("系統過濾與還原欄位", () => {
     }
   });
 });
+
+describe("遮過字的留言", () => {
+  const crypto = require("crypto");
+  const hash = (text) => crypto.createHash("sha256").update(text, "utf8").digest("hex").slice(0, 40);
+  const createTime = { seconds: 100, nanoseconds: 5000 };
+  const original = {
+    level: 2, authorUid: "u1", maskedHash: hash("前＊＊後"), contentCreateTime: createTime, body: "原本的字",
+  };
+
+  async function listed({ originalPatch = {}, contentTime = createTime, body = "前＊＊後", stored = true } = {}) {
+    const targetId = tid("a");
+    const target = baseTarget();
+    const contentPath = `events/${target.ids.eventId}/comments/${target.ids.commentId}`;
+    const db = new FakeDb({
+      "users/admin-1": { role: "super_admin" },
+      [`reportTargets/${targetId}`]: target,
+      [contentPath]: { authorUid: "u1", authorName: "A", body, deleted: false },
+      ...(stored ? { [`moderationOriginals/${targetId}`]: { ...original, ...originalPatch } } : {}),
+    });
+    db.createTimes.set(contentPath, contentTime);
+    const list = makeList(db);
+    const rows = await list.handler(req("admin-1", { mode: "targets", status: "open", limit: 20 }));
+    const detail = await list.handler(req("admin-1", { mode: "reports", reportTargetId: targetId, limit: 20 }));
+    expect(JSON.stringify([rows, detail])).not.toContain("原本的字");
+    return [rows.items[0], detail];
+  }
+
+  it("帶出 filterMasked，不帶原文", async () => {
+    for (const result of await listed()) expect(result.filterMasked).toBe(true);
+  });
+
+  it.each([
+    ["沒有保存原文", { stored: false }],
+    ["同代號重建的文件", { contentTime: { seconds: 100, nanoseconds: 6000 } }],
+    ["內文已改", { body: "別的" }],
+    ["已還原", { originalPatch: { restored: true } }],
+    ["一級原文", { originalPatch: { level: 1 } }],
+    ["原文已過期", { originalPatch: { expireAt: { toMillis: () => 1 } } }],
+  ])("%s：不帶", async (_label, options) => {
+    for (const result of await listed(options)) expect(result).not.toHaveProperty("filterMasked");
+  });
+});
