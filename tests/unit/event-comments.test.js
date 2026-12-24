@@ -294,3 +294,41 @@ describe('activity detail comments source contracts', () => {
     expect(rules).toContain('request.time < data.endTimestamp');
   });
 });
+
+describe('留言刪除寫入一致化（管理者刪除）', () => {
+  function loadActions() {
+    const update = jest.fn(() => Promise.resolve());
+    const app = {};
+    vm.runInNewContext(readProjectFile('js/modules/event/event-comments-actions.js'), {
+      App: app,
+      ApiService: {
+        getEvent: () => ({ id: 'event-1' }),
+        getCurrentUser: () => ({ uid: 'host-1' }),
+      },
+      confirm: () => true,
+      console,
+    });
+    // 檔案載入後再替換相依方法，避免被模組自己的定義蓋掉。
+    Object.assign(app, {
+      _canManageEventComments: () => true,
+      _getEventCommentRefs: jest.fn(async () => ({ commentRef: { update }, replyRef: { update } })),
+      _eventCommentServerTimestamp: () => 'server-time',
+    });
+    return { app, update };
+  }
+
+  test.each([
+    ['留言', '_deleteEventComment', ['event-1', 'c-1']],
+    ['回覆', '_deleteEventCommentReply', ['event-1', 'c-1', 'r-1']],
+  ])('刪除%s時一併清空內文', async (_label, method, args) => {
+    const { app, update } = loadActions();
+    await app[method](...args);
+    expect(update.mock.calls).toEqual([[{
+      deleted: true,
+      deletedByUid: 'host-1',
+      deletedAt: 'server-time',
+      updatedAt: 'server-time',
+      body: '',
+    }]]);
+  });
+});
