@@ -378,7 +378,7 @@ describe("account-deletion-line-notice", () => {
     expect(LINE_NOTICE_DAILY_CAP).toBe(50);
   });
 
-  test("冷啟動：模組原始碼的 require 只有 config 與 notification-fields", () => {
+  test("冷啟動：模組原始碼的 require 只有 config、notification-fields 與 auth-source", () => {
     const filePath = path.join(__dirname, "../../functions/account-deletion-line-notice.js");
     const source = fs.readFileSync(filePath, "utf8");
     const requires = [...source.matchAll(/require\(\s*["']([^"']+)["']\s*\)/g)]
@@ -387,6 +387,7 @@ describe("account-deletion-line-notice", () => {
     expect(requires).toEqual([
       "./account-deletion-config",
       "./notification-fields",
+      "./auth-source",
     ]);
   });
 
@@ -406,5 +407,58 @@ describe("account-deletion-line-notice", () => {
     };
 
     await expect(readCompletionLineNoticeEnabled(db)).resolves.toBe(false);
+  });
+});
+
+describe("完成通知：登入來源為 Apple 的會員", () => {
+  const APPLE_UID = `U${"a".repeat(32)}`;
+  const counterId = `${LINE_NOTICE_COUNTER_PREFIX}${taipeiDayKey(NOW_MS)}`;
+
+  function setupDb() {
+    const db = createFakeFirestore();
+    enableCompletionNotice(db);
+    seedDoc(db, "authSources", APPLE_UID, { provider: "apple" });
+    return db;
+  }
+
+  test("不推播、不保留每日額度、不寫計數文件", async () => {
+    const db = setupDb();
+    const { notifier, pushText, logger } = createNotifier({ db });
+    await expect(notifier({ uid: APPLE_UID, caseId: CASE_ID }))
+      .resolves.toEqual({ outcome: "apple_member", delivered: false });
+    expect(pushText).not.toHaveBeenCalled();
+    expect(readDoc(db, LIMITS_COLLECTION, counterId)).toBeNull();
+    expect(logger.info).toHaveBeenCalledWith(
+      "[accountDeletionLineNotice] result",
+      { caseId: CASE_ID, outcome: "apple_member" }
+    );
+
+    seedDoc(db, LIMITS_COLLECTION, counterId, { reserved: 5 });
+    await notifier({ uid: APPLE_UID, caseId: CASE_ID });
+    expect(readDoc(db, LIMITS_COLLECTION, counterId)).toEqual({ reserved: 5 });
+  });
+
+  test("同一份資料下 LINE 會員照常送達", async () => {
+    const db = setupDb();
+    const { notifier, pushText } = createNotifier({ db });
+    await expect(notifier({ uid: UID, caseId: CASE_ID })).resolves.toEqual({ outcome: "sent", delivered: true });
+    expect(pushText).toHaveBeenCalledTimes(1);
+  });
+
+  test("登入來源讀取失敗時照發並記警示", async () => {
+    const db = setupDb();
+    const original = db.collection;
+    db.collection = (name) => {
+      if (name !== "authSources") return original(name);
+      return { doc: () => ({ get: async () => { throw new Error(`boom ${APPLE_UID}`); } }) };
+    };
+    const { notifier, pushText, logger } = createNotifier({ db });
+    await expect(notifier({ uid: APPLE_UID, caseId: CASE_ID }))
+      .resolves.toEqual({ outcome: "sent", delivered: true });
+    expect(pushText).toHaveBeenCalledTimes(1);
+    expect(logger.warn).toHaveBeenCalledWith("[authSource] read failed, LINE allowed", {
+      entry: "deletion_completed", uid: `Ua${"*".repeat(29)}aa`, code: null,
+    });
+    expect(JSON.stringify(logger.warn.mock.calls)).not.toContain(APPLE_UID);
   });
 });

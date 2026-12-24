@@ -4699,11 +4699,17 @@ async function resolveLineNotificationRecipient({ uid, category, source }) {
   if (!lineNotify.bound) return { skipped: "not_bound" };
   if (!settings[settingsKey]) return { skipped: "category_disabled" };
 
+  const targetUid = getLineRecipientUidFromUserDoc(found, uid);
+  // Apple 會員沒有 LINE。對外一律回 not_bound，不透露對方的登入方式。
+  if (await notificationGuards.shouldSkipLineForApple(targetUid, "resolve_recipient")) {
+    return { skipped: "not_bound" };
+  }
+
   const notificationToggles = await getNotificationTogglesWithFallback(source);
   if (shouldSkipLineNotificationByToggles(category, source, notificationToggles)) {
     return { skipped: "notification_toggle_disabled" };
   }
-  return { found, targetUid: getLineRecipientUidFromUserDoc(found, uid) };
+  return { found, targetUid };
 }
 
 // 防護：每日上限（呼叫者／目標／全域池，僅計實際入列）後寫入 linePushQueue；回傳 queueId。

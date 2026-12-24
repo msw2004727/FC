@@ -12,6 +12,7 @@ const {
   readWithdrawLineNoticeEnabled,
 } = require("./account-deletion-config");
 const { taipeiDayKey } = require("./notification-fields");
+const { shouldSkipLineForAppleMember } = require("./auth-source");
 
 const LINE_NOTICE_DAILY_CAP = 50;
 const LINE_USER_ID_RE = /^U[0-9a-f]{32}$/;
@@ -22,6 +23,7 @@ const LINE_NOTICE_OUTCOMES = Object.freeze({
   INVALID_TARGET: "invalid_target",
   NOT_REACHABLE: "not_reachable",
   FAILED: "failed",
+  APPLE_MEMBER: "apple_member",
 });
 const LINE_NOTICE_COUNTER_PREFIX = "line-notice-";
 const LINE_NOTICE_COUNTER_COLLECTION = "accountDeletionLimits";
@@ -108,6 +110,7 @@ function createDeletionCompletedLineNotifier(deps) {
     INVALID_TARGET,
     NOT_REACHABLE,
     FAILED,
+    APPLE_MEMBER,
   } = LINE_NOTICE_OUTCOMES;
 
   function logSafely(method, ...args) {
@@ -172,6 +175,12 @@ function createDeletionCompletedLineNotifier(deps) {
         await incrementCounter("invalidTarget", nowMs, caseId, outcome);
         logSafely("info", "[accountDeletionLineNotice] result", { caseId, outcome });
         return { outcome, delivered: false };
+      }
+
+      // 沒有 LINE 的會員：在保留每日額度之前略過，不寫計數文件
+      if (await shouldSkipLineForAppleMember({ db, uid, logger, entry: "deletion_completed" })) {
+        logSafely("info", "[accountDeletionLineNotice] result", { caseId, outcome: APPLE_MEMBER });
+        return { outcome: APPLE_MEMBER, delivered: false };
       }
 
       const counterRef = counterRefFor(nowMs);
@@ -242,7 +251,7 @@ function createSelfLineNotifier(deps, { name, label, readEnabled, buildText }) {
     }
   }
   const { db, logger, pushText } = deps;
-  const { SENT, DISABLED, INVALID_TARGET, NOT_REACHABLE, FAILED } = LINE_NOTICE_OUTCOMES;
+  const { SENT, DISABLED, INVALID_TARGET, NOT_REACHABLE, FAILED, APPLE_MEMBER } = LINE_NOTICE_OUTCOMES;
   const LABEL = label;
 
   function logSafely(method, ...args) {
@@ -269,6 +278,10 @@ function createSelfLineNotifier(deps, { name, label, readEnabled, buildText }) {
       if (typeof uid !== "string" || !LINE_USER_ID_RE.test(uid)) {
         logSafely("info", `${LABEL} result`, { caseId, outcome: INVALID_TARGET });
         return { outcome: INVALID_TARGET, delivered: false };
+      }
+      if (await shouldSkipLineForAppleMember({ db, uid, logger, entry: "deletion_self" })) {
+        logSafely("info", `${LABEL} result`, { caseId, outcome: APPLE_MEMBER });
+        return { outcome: APPLE_MEMBER, delivered: false };
       }
       const text = buildText(payload);
       if (typeof text !== "string") {

@@ -775,3 +775,40 @@ test("Finalizer：已認領但未寫 delivered（推播後中斷）→ 重跑不
   assert.equal(notifyCalls.length, 0);
   assert.equal(db.dump()[`${RECEIPTS_COLLECTION}/${CASE_ID}`].lineNoticeDelivered, false);
 });
+
+test("Finalizer＋真通知器：登入來源為 Apple → 不推播、不保留額度，收尾照常完成", async () => {
+  const { createDeletionCompletedLineNotifier } = require("../../functions/account-deletion-line-notice");
+  const APPLE_UID = "U" + "a".repeat(32);
+  const db = createFakeFirestore({
+    [`accountDeletionRequests/${APPLE_UID}`]: makeRequest({ leaseUntil: 555, caseId: CASE_ID }),
+    "accountDeletionConfig/runtime": { completionLineNoticeEnabled: true },
+    [`authSources/${APPLE_UID}`]: { provider: "apple" },
+  });
+  const logger = createLogger();
+  const pushed = [];
+  const notifyCompletion = createDeletionCompletedLineNotifier({
+    db,
+    FieldValue,
+    logger,
+    now: () => 1700000000000,
+    pushText: async (message) => { pushed.push(message); },
+  });
+  const finalize = createCompletionFinalizer({
+    db,
+    cpDb: null,
+    FieldValue,
+    Timestamp,
+    now: () => 1700000000000,
+    logger,
+    notifyCompletion,
+  });
+  const ref = db.collection("accountDeletionRequests").doc(APPLE_UID);
+  const result = await finalize({ ref, uid: APPLE_UID, caseId: CASE_ID, myLease: 555 });
+
+  assert.equal(result.outcome, "completed");
+  assert.equal(pushed.length, 0);
+  const dump = db.dump();
+  assert.equal(`accountDeletionRequests/${APPLE_UID}` in dump, false);
+  assert.equal(dump[`${RECEIPTS_COLLECTION}/${CASE_ID}`].lineNoticeDelivered, false);
+  assert.equal(Object.keys(dump).some((key) => key.startsWith("accountDeletionLimits/")), false);
+});
