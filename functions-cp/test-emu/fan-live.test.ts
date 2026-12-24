@@ -1,5 +1,5 @@
 /**
- * 觀眾直播（模擬器）：分享、撤回、移除、開關、檢舉的結果與錯誤碼；時段；摘要；清除；刪帳號。
+ * 觀眾直播（模擬器）：分享、撤回、移除、開關、檢舉的結果與錯誤碼；全時開放；每人 24 小時上限；摘要；清除；刪帳號。
  * 觸發器由測試直接呼叫。
  */
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -14,7 +14,7 @@ import type { Handler } from '../src/cp/callable.js';
 import { ADMIN, MAIN, STRANGER, TESTER2, TESTER3, call, fails, makeDeps, ok, resetAll, setBannedWords } from './_cp.js';
 import { matchesOf, record } from './_step3.js';
 import {
-  HOUR, depsAt, entryOf, fanCount, listOf, matchPath, member, ownerOf, remove, report, setKickoff, setOpen,
+  DAY, HOUR, depsAt, entryOf, fanCount, listOf, matchPath, member, ownerOf, remove, report, setKickoff, setOpen,
   seedMembers, setupFan, share, shared, withdraw, yt, ytId
 } from './_fan.js';
 
@@ -100,39 +100,38 @@ describe('分享', () => {
     await adminDb().doc(matchPath(c.cid, c.mt)).update({ status: 'cancelled' });
     await fails(s(), 'MATCH_STATE');
     await adminDb().doc(matchPath(c.cid, c.mt)).update({ status: 'scheduled' });
+  });
+
+  it('全時開放：沒有開賽時間、開賽前很久、開賽後很久都能分享；取消的場次不行', async () => {
     await setKickoff(c.cid, c.mt, null);
-    await fails(s(), 'FAN_LIVE_NO_KICKOFF', 'failed-precondition');
+    await ok(share(c.cid, member(0), c.mt, yt(1)));
+    await setKickoff(c.cid, c.mt, Date.now() + 60 * DAY);
+    await ok(share(c.cid, member(1), c.mt, yt(2)));
+    await setKickoff(c.cid, c.mt, Date.now() - 400 * DAY);
+    await ok(share(c.cid, member(2), c.mt, yt(3)));
+    await adminDb().doc(matchPath(c.cid, c.mt)).update({ status: 'cancelled' });
+    await fails(share(c.cid, member(3), c.mt, yt(4)), 'MATCH_STATE', 'failed-precondition');
   });
 
-  it('時段：開賽前 1 小時到開賽後 3 小時，含頭尾', async () => {
-    const k = Date.now() + 10 * 86400_000;
-    await setKickoff(c.cid, c.mt, k);
-    await fails(share(c.cid, member(0), c.mt, yt(1), depsAt(k - HOUR - 1)), 'FAN_LIVE_TOO_EARLY', 'failed-precondition');
-    expect(await params(share(c.cid, member(0), c.mt, yt(1), depsAt(k - HOUR - 1)))).toEqual({ from: k - HOUR, to: k + 3 * HOUR });
-    await ok(share(c.cid, member(0), c.mt, yt(1), depsAt(k - HOUR)));
-    await ok(share(c.cid, member(1), c.mt, yt(2), depsAt(k + 3 * HOUR)));
-    await fails(share(c.cid, member(2), c.mt, yt(3), depsAt(k + 3 * HOUR + 1)), 'FAN_LIVE_TOO_LATE', 'failed-precondition');
-  });
-
-  it('改期後時段跟著變', async () => {
+  it('改期後仍能分享', async () => {
     const before = (await matchesOf(c)).find(m => m.id === c.mt)!;
     const k = ((await comp().get()).get('firstMatchAt') as Timestamp).toMillis() + HOUR;
     await ok(call(handleCpHost, ADMIN, { action: 'rescheduleMatch', cid: c.cid, mtId: c.mt, expectedRev: before.rev, kickoffAt: k, force: true }));
-    await fails(share(c.cid, member(0), c.mt, yt(1)), 'FAN_LIVE_TOO_EARLY');
-    await ok(share(c.cid, member(0), c.mt, yt(1), depsAt(k)));
+    await ok(share(c.cid, member(0), c.mt, yt(1)));
   });
 
-  it('賽事結束（endedAt 已寫入）後，時段內仍能分享、撤回與移除', async () => {
-    const k = Date.now() - HOUR;
-    await setKickoff(c.cid, c.mt, k);
+  it('賽事結束很久（status 仍是 published）也能分享、撤回與移除', async () => {
+    await setKickoff(c.cid, c.mt, Date.now() - 400 * DAY);
     await adminDb().doc(matchPath(c.cid, c.mt)).update({ status: 'finished' });
-    await comp().update({ endedAt: Timestamp.fromMillis(Date.now() - 60_000) });
+    await comp().update({ endedAt: Timestamp.fromMillis(Date.now() - 399 * DAY) });
+    expect((await comp().get()).get('status')).toBe('published');
     const a = await shared(c.cid, member(0), c.mt, yt(1));
     await shared(c.cid, member(1), c.mt, yt(2));
     await ok(remove(c.cid, c.mt, a.f, ADMIN));
     await ok(withdraw(c.cid, member(1), c.mt));
     expect(await listOf(c.cid, c.mt)).toEqual([]);
     await ok(setOpen(c.cid, false));
+    await fails(share(c.cid, member(2), c.mt, yt(3)), 'FAN_LIVE_OFF');
   });
 
   it('同一人一場一筆：再分享是更換；連按兩次只有一筆；最多更換 5 次、間隔 30 秒', async () => {
@@ -177,6 +176,70 @@ describe('分享', () => {
     await ok(remove(c.cid, c.mt, a.f, ADMIN, off));
     await ok(withdraw(c.cid, member(1), c.mt, off));
     expect(await listOf(c.cid, c.mt)).toEqual([]);
+  });
+});
+
+describe('每人 24 小時最多 30 場', () => {
+  /** 直接寫入別場的歸屬（等同之前分享過）。at 是分享時間。 */
+  const seedOwners = async (uid: string, n: number, at: number) => {
+    const b = adminDb().batch();
+    for (let i = 0; i < n; i++) {
+      b.set(adminDb().doc(`competitions/seed_cup/matches/seed_${uid}_${i}/fanOwners/${uid}`), { u: uid, cid: 'seed_cup', f: null, at: Timestamp.fromMillis(at), edits: 0, blocked: false });
+    }
+    await b.commit();
+  };
+  const recentOf = async (uid: string, now: number) => (await adminDb().collectionGroup('fanOwners').where('u', '==', uid).get())
+    .docs.filter(d => now - (d.get('at') as Timestamp).toMillis() < DAY).length;
+
+  it('第 30 場可以、第 31 場擋；滿 24 小時後恢復', async () => {
+    const big = await setupFan(4, ['甲', '乙', '丙', '丁', '戊', '己', '庚', '辛', '壬']);
+    expect(big.mts.length).toBeGreaterThanOrEqual(31);
+    const t0 = Date.now();
+    for (let i = 0; i < 30; i++) await shared(big.cid, member(0), big.mts[i]!, yt(i), depsAt(t0 + i));
+    const next = (ms: number) => share(big.cid, member(0), big.mts[30]!, yt(30), depsAt(ms));
+    await fails(next(t0 + 1000), 'FAN_LIVE_DAILY_LIMIT', 'resource-exhausted');
+    expect(await params(next(t0 + 1000))).toEqual({ max: 30 });
+    expect(await ownerOf(big.cid, big.mts[30]!, member(0).uid)).toBeUndefined();
+    await fails(next(t0 + DAY - 1), 'FAN_LIVE_DAILY_LIMIT');
+    // 別人不受影響
+    await ok(share(big.cid, member(1), big.mts[30]!, yt(31), depsAt(t0 + 1000)));
+    await ok(next(t0 + DAY));
+  });
+
+  it('更換同一場、撤回後再分享同一場不算新的一場；撤回或移除不會空出名額', async () => {
+    const t0 = Date.now();
+    const uid = member(0).uid;
+    await seedOwners(uid, 29, t0);
+    const a = await shared(c.cid, member(0), c.mts[0]!, yt(0), depsAt(t0));
+    await shared(c.cid, member(0), c.mts[0]!, yt(1), depsAt(t0 + 31_000));
+    await ok(withdraw(c.cid, member(0), c.mts[0]!));
+    expect((await ownerOf(c.cid, c.mts[0]!, uid))!.at).toBeInstanceOf(Timestamp);
+    await fails(share(c.cid, member(0), c.mts[1]!, yt(2), depsAt(t0 + 62_000)), 'FAN_LIVE_DAILY_LIMIT');
+    expect((await shared(c.cid, member(0), c.mts[0]!, yt(1), depsAt(t0 + 62_000))).f).toBe(a.f);
+    await ok(remove(c.cid, c.mts[0]!, a.f));
+    await fails(share(c.cid, member(0), c.mts[1]!, yt(2), depsAt(t0 + 93_000)), 'FAN_LIVE_DAILY_LIMIT');
+  });
+
+  it('超過 24 小時的舊場次再分享算新的一場', async () => {
+    const t0 = Date.now();
+    await shared(c.cid, member(0), c.mts[0]!, yt(0), depsAt(t0 - DAY - 1000));
+    await seedOwners(member(0).uid, 30, t0);
+    await fails(share(c.cid, member(0), c.mts[0]!, yt(1), depsAt(t0)), 'FAN_LIVE_DAILY_LIMIT');
+    // 同一支影片重送（沒有寫入）不受上限影響
+    await ok(share(c.cid, member(0), c.mts[0]!, yt(0), depsAt(t0)));
+  });
+
+  it('同一人同時分享多場：連跑 10 次都不超過上限', async () => {
+    await seedMembers(10);
+    for (let round = 0; round < 10; round++) {
+      const who = member(round);
+      await seedOwners(who.uid, 29, Date.now());
+      const out = await Promise.all(c.mts.slice(0, 5).map((mtId, i) => share(c.cid, who, mtId, yt(round * 10 + i))));
+      const reasons = out.map(o => (o.ok ? 'ok' : o.error.reason));
+      expect(reasons.filter(r => r === 'ok'), `第 ${round + 1} 次 ${reasons.join()}`).toHaveLength(1);
+      for (const r of reasons) expect(['ok', 'FAN_LIVE_DAILY_LIMIT', 'FAN_LIVE_BUSY']).toContain(r);
+      expect(await recentOf(who.uid, Date.now())).toBe(30);
+    }
   });
 });
 

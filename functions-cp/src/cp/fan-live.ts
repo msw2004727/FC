@@ -1,5 +1,5 @@
 /**
- * 觀眾直播：會員在比賽時段內分享自己的 YouTube 直播。
+ * 觀眾直播：會員分享某一場比賽的 YouTube 直播，不限時段。
  *
  * 資料（asia-main）：
  * - matches/{mt}.fan：目前幾筆（0 就刪欄位）。只有伺服器寫。
@@ -25,11 +25,12 @@ import { onlyKeys } from './validate.js';
 
 /** 停用開關：改成 false 重新部署後，不再收新的分享；撤回、移除、檢舉仍可用。 */
 export const FAN_LIVE_ENABLED = true;
-export const FAN_LIVE_BEFORE_MS = 3_600_000;
-export const FAN_LIVE_AFTER_MS = 3 * 3_600_000;
 /** 同一場最多更換幾次（含撤回後再分享）。 */
 export const FAN_LIVE_EDITS_MAX = 5;
 export const FAN_LIVE_GAP_MS = 30_000;
+/** 同一人 24 小時內最多分享幾場（所有賽事合計）。 */
+export const FAN_LIVE_DAILY_MAX = 30;
+const DAY_MS = 86_400_000;
 /** 同一賽事被移除幾場之後，整個賽事都不能再分享。 */
 export const FAN_LIVE_BLOCKED_MATCHES = 2;
 export const FAN_NAME_MAX = 20;
@@ -135,16 +136,10 @@ function assertShareOpen(comp: CompDoc, gate: GateResult): void {
   if (comp.fanLive === false) throw pre('FAN_LIVE_OFF');
 }
 
-/** 場次沒取消、有開賽時間、現在在「開賽前 1 小時～開賽後 3 小時」（含頭尾）。不看賽事是否已結束。 */
-function assertShareWindow(match: DocumentSnapshot, nowMs: number): void {
+/** 場次存在且沒取消。不限時段，也不看賽事是否已結束。 */
+function assertShareMatch(match: DocumentSnapshot): void {
   if (!match.exists) throw new CpError('not-found', 'MATCH_NOT_FOUND');
   if (match.get('status') === 'cancelled') throw pre('MATCH_STATE', { status: 'cancelled' });
-  const kickoff = match.get('kickoffAt');
-  if (!(kickoff instanceof Timestamp)) throw pre('FAN_LIVE_NO_KICKOFF');
-  const from = kickoff.toMillis() - FAN_LIVE_BEFORE_MS;
-  const to = kickoff.toMillis() + FAN_LIVE_AFTER_MS;
-  if (nowMs < from) throw pre('FAN_LIVE_TOO_EARLY', { from, to });
-  if (nowMs > to) throw pre('FAN_LIVE_TOO_LATE', { from, to });
 }
 
 export async function shareFanLive(deps: CpDeps, caller: Caller, gate: GateResult, input: Record<string, unknown>) {
@@ -164,7 +159,7 @@ export async function shareFanLive(deps: CpDeps, caller: Caller, gate: GateResul
     const nowMs = deps.now().getTime();
     assertShareOpen(await loadComp(deps, tx, cid), gate);
     const match = await readDoc(deps, tx, matchRef);
-    assertShareWindow(match, nowMs);
+    assertShareMatch(match);
 
     const ownerRef = fanOwnerRef(matchRef, uid);
     const ownerSnap = await readDoc(deps, tx, ownerRef);
@@ -180,6 +175,14 @@ export async function shareFanLive(deps: CpDeps, caller: Caller, gate: GateResul
     // 同一支影片重送（連按兩次）：回原本那筆，不寫、不算更換
     if (current && current.id === link.id) {
       return { mtId, f: current.f, id: current.id, n: current.n, count: items.length, wrote: false };
+    }
+    // 一場一份歸屬文件，撤回或被移除都留著，所以用各份的分享時間算；本場已在 24 小時內就不算新的一場
+    const today = mine.docs.filter(d => {
+      const at = d.get('at');
+      return at instanceof Timestamp && nowMs - at.toMillis() < DAY_MS;
+    });
+    if (today.length >= FAN_LIVE_DAILY_MAX && !today.some(d => d.ref.path === ownerRef.path)) {
+      throw new CpError('resource-exhausted', 'FAN_LIVE_DAILY_LIMIT', { max: FAN_LIVE_DAILY_MAX });
     }
     let edits = 0;
     if (owner) {
