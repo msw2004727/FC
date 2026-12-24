@@ -103,8 +103,8 @@ describe('併發', () => {
       // 第二場被移除後整個賽事會封鎖，每輪換一位
     }
     console.log('[分享對移除]', JSON.stringify(seen));
-    // 不排隊時兩筆交易會互相等鎖，模擬器偶爾讓其中一筆整筆失敗（INTERNAL，呼叫端重試即可）；上面的最終狀態每一輪都核過
-    if (noQueue) delete seen.INTERNAL;
+    // 不排隊時兩筆交易會互相等鎖，偶爾有一筆重試用完仍搶不到（FAN_LIVE_BUSY，使用者重試即可；不可以是 INTERNAL）；上面的最終狀態每一輪都核過
+    if (noQueue) delete seen.FAN_LIVE_BUSY;
     expect(Object.keys(seen).sort()).toEqual(['FAN_LIVE_BLOCKED', '分享先']);
   }, 180_000);
 

@@ -489,6 +489,51 @@ describe('寫入後複核讀不到會員', () => {
   });
 });
 
+describe('交易搶不到鎖', () => {
+  /** 從分享寫入後開始，讓接下來 times 次交易都回搶鎖失敗。 */
+  const lockedAfterShare = (times: number) => {
+    const deps = makeDeps();
+    const real = deps.db;
+    let left = times;
+    const locked = new Proxy(real, {
+      get(target, key) {
+        if (key === 'runTransaction' && left > 0) {
+          return async () => { left -= 1; throw Object.assign(new Error('Aborted'), { code: 10 }); };
+        }
+        const v = Reflect.get(target, key) as unknown;
+        return typeof v === 'function' ? (v as (...a: unknown[]) => unknown).bind(target) : v;
+      }
+    });
+    deps.testHooks = {
+      fanAfterShare: async () => {
+        deps.db = locked;
+        await adminDb(MAIN).doc(`users/${member(0).uid}`).update({ accountDeletionExecuting: true });
+      }
+    };
+    return deps;
+  };
+
+  it('收回時連續搶不到兩輪，第三輪仍會收回，公開清單不留暱稱', async () => {
+    await fails(share(c.cid, member(0), c.mt, yt(0), lockedAfterShare(2)), 'ACCOUNT_UNAVAILABLE');
+    expect(await listOf(c.cid, c.mt)).toEqual([]);
+    expect(await fanCount(c.cid, c.mt)).toBeUndefined();
+    expect(await ownerOf(c.cid, c.mt, member(0).uid)).toBeUndefined();
+  });
+
+  it('分享搶不到鎖回可重試的 FAN_LIVE_BUSY，什麼都不寫', async () => {
+    const deps = makeDeps();
+    deps.db = new Proxy(deps.db, {
+      get(target, key) {
+        if (key === 'runTransaction') return async () => { throw Object.assign(new Error('Aborted'), { code: 10 }); };
+        const v = Reflect.get(target, key) as unknown;
+        return typeof v === 'function' ? (v as (...a: unknown[]) => unknown).bind(target) : v;
+      }
+    });
+    await fails(share(c.cid, member(0), c.mt, yt(0), deps), 'FAN_LIVE_BUSY', 'unavailable');
+    expect(await listOf(c.cid, c.mt)).toEqual([]);
+  });
+});
+
 describe('回傳與紀錄不含帳號', () => {
   it('每個動作的回傳值與賽事底下的公開文件找不到帳號與本名', async () => {
     const a = await shared(c.cid, member(0), c.mt, yt(0));

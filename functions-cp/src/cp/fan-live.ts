@@ -12,7 +12,7 @@
  */
 import { randomBytes } from 'node:crypto';
 import { FieldPath, type DocumentReference, type DocumentSnapshot, type Transaction } from 'firebase-admin/firestore';
-import { CpError, bad, notFound, pre } from './errors.js';
+import { CpError, bad, notFound, pre, unavailable } from './errors.js';
 import {
   CID_RE, FieldValue, Timestamp, assertCompVisible, loadComp, readDoc, readQuery, requireId,
   writeAudit, writeSystemAudit, type Caller, type CompDoc, type CpDeps, type GateResult
@@ -55,6 +55,23 @@ function inTurn<T>(deps: CpDeps, key: string, run: () => Promise<T>): Promise<T>
   turns.set(key, tail);
   return next;
 }
+
+/** 交易重試用完仍搶不到鎖（gRPC ABORTED）。排隊只在單一執行個體內有效，正式環境有多個時仍會發生。 */
+const isContention = (e: unknown): boolean => (e as { code?: unknown } | null)?.code === 10;
+
+/** 搶不到鎖回 FAN_LIVE_BUSY（可重試），不回 INTERNAL。rounds：整筆交易再重來幾輪。 */
+export async function orBusy<T>(run: () => Promise<T>, rounds = 1): Promise<T> {
+  for (let round = 1; ; round += 1) {
+    try {
+      return await run();
+    } catch (e) {
+      if (!isContention(e)) throw e;
+      if (round >= rounds) throw unavailable('FAN_LIVE_BUSY');
+    }
+  }
+}
+/** 收回一定要盡量做完：暱稱不能因為搶不到鎖而留在公開清單。 */
+const REVERT_ROUNDS = 3;
 
 export interface FanItem { f: string; id: string; n: string; at: Timestamp }
 
@@ -132,7 +149,7 @@ export async function shareFanLive(deps: CpDeps, caller: Caller, gate: GateResul
   const name = fanNickname(member, gate.bannedWords);
   const matchRef = fanMatchRef(deps, cid, mtId);
 
-  const out = await inTurn(deps, matchRef.path, () => deps.db.runTransaction(async tx => {
+  const out = await orBusy(() => inTurn(deps, matchRef.path, () => deps.db.runTransaction(async tx => {
     const nowMs = deps.now().getTime();
     assertShareOpen(await loadComp(deps, tx, cid), gate);
     const match = await readDoc(deps, tx, matchRef);
@@ -175,7 +192,7 @@ export async function shareFanLive(deps: CpDeps, caller: Caller, gate: GateResul
     tx.set(ownerRef, { u: uid, cid, mc: match.createTime!, f, lf: f, at, edits, blocked: false });
     writeSystemAudit(deps, tx, cid, 'shareFanLive', { mtId, count: next.length });
     return { mtId, f, id: link.id, n: name, count: next.length, wrote: true };
-  }, FAN_TX));
+  }, FAN_TX)));
 
   const { wrote, ...result } = out;
   if (wrote) await recheckMember(deps, uid, cid, mtId);
@@ -203,7 +220,7 @@ async function recheckMember(deps: CpDeps, uid: string, cid: string, mtId: strin
 /** 收回本人剛寫的那筆。dropOwner：帳號要刪了，歸屬一併刪掉。 */
 async function revertShare(deps: CpDeps, uid: string, cid: string, mtId: string, dropOwner: boolean): Promise<void> {
   const matchRef = fanMatchRef(deps, cid, mtId);
-  await inTurn(deps, matchRef.path, () => deps.db.runTransaction(async tx => {
+  await orBusy(() => inTurn(deps, matchRef.path, () => deps.db.runTransaction(async tx => {
     await loadComp(deps, tx, cid);
     const match = await readDoc(deps, tx, matchRef);
     const ownerRef = fanOwnerRef(matchRef, uid);
@@ -215,7 +232,7 @@ async function revertShare(deps: CpDeps, uid: string, cid: string, mtId: string,
     if (dropOwner) tx.delete(ownerRef);
     else tx.update(ownerRef, { f: null });
     writeSystemAudit(deps, tx, cid, 'revertFanLive', { mtId, count: next.length });
-  }, FAN_TX));
+  }, FAN_TX)), REVERT_ROUNDS);
 }
 
 /** 本人撤回：不限時段，賽事關閉分享或停用時仍可撤。更換次數保留。沒有可撤的回 removed:false。 */
@@ -224,7 +241,7 @@ export async function withdrawFanLive(deps: CpDeps, caller: Caller, gate: GateRe
   const cid = requireId(input.cid, CID_RE, 'cid');
   const mtId = requireId(input.mtId, FAN_MTID_RE, 'mtId');
   const matchRef = fanMatchRef(deps, cid, mtId);
-  return inTurn(deps, matchRef.path, () => deps.db.runTransaction(async tx => {
+  return orBusy(() => inTurn(deps, matchRef.path, () => deps.db.runTransaction(async tx => {
     assertCompVisible(await loadComp(deps, tx, cid), gate);
     const match = await readDoc(deps, tx, matchRef);
     if (!match.exists) throw new CpError('not-found', 'MATCH_NOT_FOUND');
@@ -238,7 +255,7 @@ export async function withdrawFanLive(deps: CpDeps, caller: Caller, gate: GateRe
     tx.update(ownerRef, { f: null });
     writeSystemAudit(deps, tx, cid, 'withdrawFanLive', { mtId, count: next.length });
     return { mtId, removed: next.length !== items.length, count: next.length };
-  }, FAN_TX));
+  }, FAN_TX)));
 }
 
 /** cpHost：開關整個賽事的觀眾分享（主辦、協辦、管理員；賽事已結束仍可用）。沒有欄位＝開放，只有關閉時寫 false；已分享的內容保留，打開就恢復顯示。 */
@@ -247,14 +264,14 @@ export async function setFanLiveOpen(deps: CpDeps, caller: Caller, gate: GateRes
   const cid = requireId(input.cid, CID_RE, 'cid');
   const open = input.open;
   if (typeof open !== 'boolean') throw bad('FIELD_TYPE', { field: 'open' });
-  return deps.db.runTransaction(async tx => {
+  return orBusy(() => deps.db.runTransaction(async tx => {
     await hostComp(deps, tx, caller, gate, cid);
     tx.update(deps.db.doc(`competitions/${cid}`), {
       fanLive: open ? FieldValue.delete() : false, updatedAt: FieldValue.serverTimestamp()
     });
     writeAudit(deps, tx, cid, caller, 'setFanLiveOpen', { open });
     return { cid, open };
-  });
+  }));
 }
 
 /** cpHost：移除一筆，並讓分享的人在這一場不能再分享。對方剛好先撤回時仍會記上。 */
@@ -264,7 +281,7 @@ export async function removeFanLive(deps: CpDeps, caller: Caller, gate: GateResu
   const mtId = requireId(input.mtId, FAN_MTID_RE, 'mtId');
   const f = requireId(input.f, FAN_F_RE, 'f');
   const matchRef = fanMatchRef(deps, cid, mtId);
-  return inTurn(deps, matchRef.path, () => deps.db.runTransaction(async tx => {
+  return orBusy(() => inTurn(deps, matchRef.path, () => deps.db.runTransaction(async tx => {
     await hostComp(deps, tx, caller, gate, cid);
     const match = await readDoc(deps, tx, matchRef);
     if (!match.exists) throw new CpError('not-found', 'MATCH_NOT_FOUND');
@@ -278,7 +295,7 @@ export async function removeFanLive(deps: CpDeps, caller: Caller, gate: GateResu
     if (owner) tx.update(owner.ref, { f: null, blocked: true });
     writeAudit(deps, tx, cid, caller, 'removeFanLive', { mtId, count: next.length });
     return { mtId, f, removed, count: next.length };
-  }, FAN_TX));
+  }, FAN_TX)));
 }
 
 const isOwnerPath = (path: string) => {
