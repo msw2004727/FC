@@ -416,6 +416,7 @@ Object.assign(App, {
         deletedByUid: ApiService.getCurrentUser?.()?.uid || '',
         deletedAt: this._eventCommentServerTimestamp(),
         updatedAt: this._eventCommentServerTimestamp(),
+        body: '',
       });
       this.showToast?.('留言已刪除');
       this._clearEventCommentsCacheForEvent?.(eventId);
@@ -438,6 +439,7 @@ Object.assign(App, {
         deletedByUid: ApiService.getCurrentUser?.()?.uid || '',
         deletedAt: this._eventCommentServerTimestamp(),
         updatedAt: this._eventCommentServerTimestamp(),
+        body: '',
       });
       this.showToast?.('回覆已刪除');
       this._clearEventCommentsCacheForEvent?.(eventId);
