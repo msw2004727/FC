@@ -202,6 +202,7 @@ function loadModules() {
   const locations = require("./account-deletion-locations");
   const inbox = require("./inbox-message-doc");
   const push = require("./web-push-config");
+  const iosPush = require("./ios-push-config");
   const statusLookup = require("./account-deletion-status-lookup");
   const authSource = require("./auth-source");
   lazyModules = {
@@ -214,6 +215,7 @@ function loadModules() {
     loadLocationTable: locations.loadLocationTable,
     buildInboxMessageDoc: inbox.buildInboxMessageDoc,
     WEB_PUSH_COLLECTIONS: push.WEB_PUSH_COLLECTIONS,
+    IOS_PUSH_COLLECTIONS: iosPush.IOS_PUSH_COLLECTIONS,
     generateStatusCode: statusLookup.generateStatusCode,
     isStatusCode: statusLookup.isStatusCode,
     shouldSkipLineForAppleMember: authSource.shouldSkipLineForAppleMember,
@@ -457,6 +459,17 @@ function createAccountDeletionSelfHandler(deps = {}) {
         await batchDelete(db, refs);
       } catch (error) {
         warnSideEffect("[accountDeletionSelf] web push delete failed", uid, caseId, error);
+      }
+
+      // iPhone App 推播裝置：送出申請就刪
+      try {
+        const snap = await db.collection(mods.IOS_PUSH_COLLECTIONS.devices)
+          .where("uid", "==", uid)
+          .get();
+        const refs = snap && Array.isArray(snap.docs) ? snap.docs.map((doc) => doc.ref) : [];
+        await batchDelete(db, refs);
+      } catch (error) {
+        warnSideEffect("[accountDeletionSelf] ios push delete failed", uid, caseId, error);
       }
 
       try {

@@ -7,6 +7,8 @@
  *   register  要登入；uid 只取登入身分。依序檢查：輸入 → 總開關 → 交易內（users 存在、沒有在申請或執行
  *             刪除帳號、已同意目前版本的補充說明、24 小時內相同不寫、每日寫入上限、每人上限台數）。
  *   release   不需登入：憑文件 id＋解除碼刪除。不看總開關、同意與帳號狀態（收回一律可以做）。
+ *   test      只送呼叫者自己，不收任何參數。呼叫者要同時是 iosTestUid 與最高管理員，總開關不是 off；
+ *             帳號資格與同意同 register，本人要有可用裝置，每天最多 10 則。只寫一筆 iosPushQueue。
  *
  * 文件欄位：schema、uid、token、releaseHash、mode（normal｜farewell）、createdAt、lastSeenAt、expireAt、
  *   appVersion（選填）、badSince（選填，發送端寫入；重新登記即清掉）。
@@ -14,6 +16,7 @@
  * 回傳、錯誤與紀錄一律不含裝置代號、會員代號、文件 id、解除碼；紀錄只有動作與固定結果代碼。
  */
 
+const crypto = require("crypto");
 const config = require("./ios-push-config");
 const validate = require("./ios-push-validate");
 const { isDeletionRunning } = require("./ios-app-consent");
@@ -23,7 +26,8 @@ const webPushConfig = require("./web-push-config");
 const { taipeiDayKey } = require("./notification-fields");
 
 const LOG = "[iosPushDevice]";
-const ACTIONS = Object.freeze(["register", "release"]);
+const ACTIONS = Object.freeze(["register", "release", "test"]);
+const LOGIN_ACTIONS = Object.freeze(["register", "test"]);
 // publicStatusOf 的值裡代表「申請中或執行中」的幾個
 const OPEN_DELETION_STATUSES = Object.freeze(["submitted", "on_hold", "reviewing", "processing"]);
 
@@ -54,6 +58,12 @@ function isDeletionOpenOrRunning(user, request) {
   return user.accountDeletionPending === true
     || isDeletionRunning(user, request)
     || (request !== null && OPEN_DELETION_STATUSES.includes(publicStatusOf(request)));
+}
+
+// 可送的裝置：一般模式且沒過期（自動清除有延遲，使用時自己再查一次）
+function isUsableIosPushDevice(data, nowMs) {
+  return data?.mode === "normal" && typeof data.token === "string" && data.token.length > 0
+    && toMillis(data.expireAt) > nowMs;
 }
 
 // 撤回補充說明時用：回傳要在同一筆交易刪除的本人裝置參照
@@ -100,6 +110,8 @@ function createIosPushDevice({
   now = Date.now,
   // ios-app-consent.js 的 assertIosAppConsent(tx, uid)
   assertIosAppConsent,
+  // test 用：(request) => 呼叫者的角色。沒提供時 test 一律拒絕。
+  getCallerRole = null,
 }) {
   if (!db || typeof db.runTransaction !== "function") throw new TypeError("Firestore is required");
   if (!FieldValue || typeof FieldValue.serverTimestamp !== "function") throw new TypeError("FieldValue is required");
@@ -180,6 +192,54 @@ function createIosPushDevice({
     return { outcome, response: { ok: true } };
   }
 
+  async function sendTest(uid, request) {
+    const denied = () => new HttpsError("permission-denied", "IOS_PUSH_TEST_DENIED");
+    const pushSwitch = await config.loadIosPushSwitch(db, logger);
+    if (pushSwitch.mode === "off" || !pushSwitch.testUid || pushSwitch.testUid !== uid) throw denied();
+    if (!getCallerRole || (await getCallerRole(request)) !== "super_admin") throw denied();
+
+    const userRef = db.collection("users").doc(uid);
+    const requestRef = db.collection("accountDeletionRequests").doc(uid);
+    const queueRef = db.collection(config.IOS_PUSH_COLLECTIONS.queue)
+      .doc(`test_${crypto.randomBytes(16).toString("hex")}`);
+    const outcome = await runTx(db, async (tx) => {
+      const nowMs = now();
+      const [userSnap, requestSnap] = await tx.getAll(userRef, requestRef);
+      const deletion = requestSnap.exists ? requestSnap.data() || {} : null;
+      if (!userSnap.exists || isDeletionOpenOrRunning(userSnap.data() || {}, deletion)) return "not_eligible";
+      await assertIosAppConsent(tx, uid);
+
+      const owned = await tx.get(devicesOf(db).where("uid", "==", uid));
+      if (!owned.docs.some((doc) => isUsableIosPushDevice(doc.data(), nowMs))) return "no_device";
+
+      const counterRef = db.collection(webPushConfig.WEB_PUSH_COLLECTIONS.daily)
+        .doc(`${config.IOS_PUSH_TEST_COUNTER_PREFIX}${taipeiDayKey(nowMs)}_${uidHashOf(uid)}`);
+      const counterSnap = await tx.get(counterRef);
+      const sent = counterSnap.exists ? Number(counterSnap.data()?.count) || 0 : 0;
+      if (sent >= config.IOS_PUSH_TEST_PER_UID_PER_DAY) return "rate_limited";
+
+      tx.create(queueRef, config.buildIosPushQueueDoc({
+        ...config.IOS_PUSH_TEST_NOTICE,
+        source: "test",
+        kind: "test",
+        recipientUid: uid,
+        createdAt: FieldValue.serverTimestamp(),
+        nowMs,
+      }));
+      tx.set(counterRef, {
+        count: FieldValue.increment(1),
+        updatedAt: FieldValue.serverTimestamp(),
+        expireAt: new Date(nowMs + webPushConfig.WEB_PUSH_DAILY_RETENTION_MS),
+      }, { merge: true });
+      return "queued";
+    });
+
+    if (outcome === "not_eligible") throw new HttpsError("failed-precondition", "ACCOUNT_NOT_ELIGIBLE");
+    if (outcome === "no_device") throw new HttpsError("failed-precondition", "IOS_PUSH_NO_DEVICE");
+    if (outcome === "rate_limited") throw new HttpsError("resource-exhausted", "RATE_LIMITED");
+    return { outcome, response: { ok: true } };
+  }
+
   async function release({ deviceId, releaseCode }) {
     const ref = devicesOf(db).doc(deviceId);
     const removed = await runTx(db, async (tx) => {
@@ -196,15 +256,23 @@ function createIosPushDevice({
     const action = data !== null && typeof data === "object" ? data.action : undefined;
     if (!ACTIONS.includes(action)) throw invalid();
     const uid = request.auth?.uid;
-    if (action === "register" && (typeof uid !== "string" || !uid)) {
+    if (LOGIN_ACTIONS.includes(action) && (typeof uid !== "string" || !uid)) {
       throw new HttpsError("unauthenticated", "UNAUTHENTICATED");
     }
-    const input = action === "register" ? validate.parseRegisterInput(data) : validate.parseReleaseInput(data);
+    const parsers = {
+      register: validate.parseRegisterInput,
+      release: validate.parseReleaseInput,
+      test: validate.parseTestInput,
+    };
+    const input = parsers[action](data);
     if (!input) throw invalid();
 
     let outcome = "error";
     try {
-      const result = action === "register" ? await register(uid, input) : await release(input);
+      let result;
+      if (action === "register") result = await register(uid, input);
+      else if (action === "release") result = await release(input);
+      else result = await sendTest(uid, request);
       outcome = result.outcome;
       return result.response;
     } catch (error) {
@@ -226,4 +294,5 @@ module.exports = {
   createIosPushDevice,
   createListIosPushDeviceRefs,
   markIosPushDevicesFarewell,
+  isUsableIosPushDevice,
 };

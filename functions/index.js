@@ -79,6 +79,8 @@ const { createSubmitReportCallable } = require("./moderation");
 const { createListReportsCallable, createResolveReportCallable } = require("./moderation-admin");
 const { createLineLoginHandoffCallable } = require("./line-login-handoff");
 const { createIosAppConsent, CALLABLE_OPTIONS: IOS_APP_CONSENT_OPTIONS } = require("./ios-app-consent");
+const { createIosPushDevice, createListIosPushDeviceRefs } = require("./ios-push-device");
+const { IOS_PUSH_CALLABLE_OPTIONS } = require("./ios-push-config");
 // iPhone App 登入（LINE、Apple）：處理函式在各模組，這裡只接線。
 const { parseLoginKeyring } = require("./login-keyring");
 const { createIssueLoginNonceHandler, ISSUE_LOGIN_NONCE_OPTIONS } = require("./login-nonce");
@@ -170,11 +172,25 @@ exports.recordProfileView = createRecordProfileViewCallable({
 });
 
 // iPhone App 補充說明的同意紀錄：查詢、同意、撤回。App 登入寫同意紀錄也用這一個實例。
-const iosAppConsent = createIosAppConsent({ db, FieldValue, HttpsError, logger });
+// 撤回同意時一併刪掉本人的推播裝置。
+const iosAppConsent = createIosAppConsent({
+  db, FieldValue, HttpsError, logger, listPushDeviceRefs: createListIosPushDeviceRefs(db),
+});
 exports.iosAppConsent = onCall(
   { ...IOS_APP_CONSENT_OPTIONS },
   iosAppConsent.handler,
 );
+
+// iPhone App 推播裝置：登記、解除、測試。同意紀錄在後端查（同一個實例）。
+const iosPushDevice = createIosPushDevice({
+  db,
+  FieldValue,
+  HttpsError,
+  logger,
+  assertIosAppConsent: iosAppConsent.assertIosAppConsent,
+  getCallerRole: getCallerRoleWithFallback,
+});
+exports.iosPushDevice = onCall({ ...IOS_PUSH_CALLABLE_OPTIONS }, iosPushDevice.handler);
 
 const LINE_CHANNEL_ACCESS_TOKEN = defineSecret("LINE_CHANNEL_ACCESS_TOKEN");
 const NEWS_API_KEY = defineSecret("NEWS_API_KEY");

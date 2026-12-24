@@ -1,5 +1,5 @@
 {
-  "version": "3a-loc-v12-20261224",
+  "version": "3a-loc-v13-20261224",
   "schemaVersion": 1,
   "notes": [
     "刪除帳號資料位置表單一出處（3a 接線 W1）。每一列對應 buildDeletionPlan 的一個位置；rules 為對應的 Rules match（相對路徑，去掉根），Rules 外的伺服器集合為空陣列。",
@@ -3850,6 +3850,50 @@
       "query": {
         "kind": "query",
         "collection": "webPushQueue",
+        "group": false,
+        "where": [
+          {
+            "field": "recipientUid",
+            "op": "==",
+            "value": "{uid}"
+          }
+        ]
+      },
+      "note": "Rules 外；TTL"
+    },
+    {
+      "id": "main.ios-push-devices",
+      "db": "main",
+      "path": "iosPushDevices.uid",
+      "action": "delete_owned_docs",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [],
+      "query": {
+        "kind": "query",
+        "collection": "iosPushDevices",
+        "group": false,
+        "where": [
+          {
+            "field": "uid",
+            "op": "==",
+            "value": "{uid}"
+          }
+        ]
+      },
+      "note": "Rules 外；iPhone App 推播裝置，申請當下刪"
+    },
+    {
+      "id": "main.ios-push-queue",
+      "db": "main",
+      "path": "iosPushQueue.recipientUid",
+      "action": "auto_expire",
+      "basis": "auto",
+      "decisionRef": null,
+      "rules": [],
+      "query": {
+        "kind": "query",
+        "collection": "iosPushQueue",
         "group": false,
         "where": [
           {

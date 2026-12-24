@@ -477,6 +477,9 @@ function buildSeed({ uid, name, peers, tag, withSingletons }) {
   put("main.web-push-subscriptions", `webPushSubscriptions/${t("wps1")}`, { uid, endpoint: "https://example.invalid/p" }, "delete",
     { note: "送出申請時就刪（self.js）" });
   put("main.web-push-queue", `webPushQueue/${t("wpq1")}`, { recipientUid: uid }, "retain", { note: "auto_expire" });
+  put("main.ios-push-devices", `iosPushDevices/${t("ipd1")}`, { uid, token: "0".repeat(64), mode: "normal" }, "delete",
+    { note: "送出申請時就刪（self.js）" });
+  put("main.ios-push-queue", `iosPushQueue/${t("ipq1")}`, { recipientUid: uid }, "retain", { note: "auto_expire" });
   put("main.web-push-daily", `webPushDaily/${t("wpd1")}`, { n: 1 }, "retain", { note: "auto_expire" });
   put("main.inventory", `inv_w12/${t("item1")}`, { uid, adminUids: [uid] }, "retain", { note: "manual_out_of_scope（D6 人工處理）" });
   put("main.block-edges.blocker", `blockEdges/${uid}__${A}`, { blockerUid: uid, blockedUid: A }, "delete");

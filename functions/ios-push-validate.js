@@ -19,6 +19,8 @@ const APP_VERSION_PATTERN = /^[0-9A-Za-z.+-]{1,32}$/;
 const REGISTER_KEYS = Object.freeze(["action", "token", "releaseHash", "appVersion"]);
 const RELEASE_KEYS = Object.freeze(["action", "deviceId", "releaseCode"]);
 
+const TEST_KEYS = Object.freeze(["action"]);
+
 const matches = (value, pattern) => typeof value === "string" && pattern.test(value);
 const onlyKeys = (data, allowed) => Object.keys(data).every((key) => allowed.includes(key));
 
@@ -41,6 +43,11 @@ function parseReleaseInput(data) {
   return { deviceId, releaseCode };
 }
 
+// 測試推播不收任何參數（收件人一律是呼叫者自己）
+function parseTestInput(data) {
+  return onlyKeys(data, TEST_KEYS) ? {} : null;
+}
+
 // 固定時間比較；存的雜湊格式不對一律不相符
 function isReleaseCodeMatch(storedHash, releaseCode) {
   if (!matches(storedHash, HEX_64)) return false;
@@ -52,5 +59,6 @@ module.exports = {
   deviceIdOf,
   parseRegisterInput,
   parseReleaseInput,
+  parseTestInput,
   isReleaseCodeMatch,
 };

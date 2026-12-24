@@ -18,6 +18,16 @@ const IOS_PUSH_MAX_DEVICES_PER_UID = 5;
 const IOS_PUSH_REGISTER_REFRESH_SKIP_MS = DAY_MS;
 const IOS_PUSH_REGISTER_WRITES_PER_UID_PER_DAY = 20;
 const IOS_PUSH_DEVICE_RETENTION_MS = 120 * DAY_MS;
+// 測試推播：每人每天上限；計數沿用 webPushDaily
+const IOS_PUSH_TEST_PER_UID_PER_DAY = 10;
+const IOS_PUSH_TEST_COUNTER_PREFIX = "iostest_";
+const IOS_PUSH_TEST_NOTICE = Object.freeze({
+  title: "ToosterX 測試通知",
+  body: "收到這則代表 App 推播可以使用。",
+  path: "/inbox",
+});
+// 佇列保存期限（和網頁推播佇列相同；同一文件 id 在期限內只成立一次）
+const IOS_PUSH_QUEUE_RETENTION_MS = webPush.WEB_PUSH_QUEUE_RETENTION_MS;
 // 每日寫入計數沿用 webPushDaily（已列入刪除帳號位置表的自動過期項），以前綴區分
 const IOS_PUSH_REGISTER_COUNTER_PREFIX = "iosreg_";
 
@@ -55,6 +65,22 @@ function isRegistrationOpenFor(pushSwitch, uid) {
   return pushSwitch.mode === "test" && !!pushSwitch.testUid && pushSwitch.testUid === uid;
 }
 
+// iosPushQueue 一筆；路由、測試推播共用。欄位固定，不放裝置代號。
+function buildIosPushQueueDoc({ source, kind, recipientUid, title, body, path, createdAt, nowMs }) {
+  return {
+    schema: 1,
+    source,
+    kind,
+    recipientUid,
+    title,
+    body,
+    path,
+    status: "pending",
+    createdAt,
+    expireAt: new Date(nowMs + IOS_PUSH_QUEUE_RETENTION_MS),
+  };
+}
+
 module.exports = {
   IOS_PUSH_COLLECTIONS,
   IOS_PUSH_MODES,
@@ -63,7 +89,12 @@ module.exports = {
   IOS_PUSH_REGISTER_WRITES_PER_UID_PER_DAY,
   IOS_PUSH_DEVICE_RETENTION_MS,
   IOS_PUSH_REGISTER_COUNTER_PREFIX,
+  IOS_PUSH_TEST_PER_UID_PER_DAY,
+  IOS_PUSH_TEST_COUNTER_PREFIX,
+  IOS_PUSH_TEST_NOTICE,
+  IOS_PUSH_QUEUE_RETENTION_MS,
   IOS_PUSH_CALLABLE_OPTIONS,
+  buildIosPushQueueDoc,
   parseIosPushSwitch,
   loadIosPushSwitch,
   isRegistrationOpenFor,

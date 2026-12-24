@@ -501,6 +501,9 @@ describe("刪除帳號本人 Callable", () => {
         "linePushQueue/q2": { uid: UID, status: "pending" },
         "linePushQueue/q3": { uid: UID, status: "sent" },
         "linePushQueue/q4": { uid: OTHER_UID, status: "pending" },
+        "iosPushDevices/ios1": { uid: UID, mode: "normal" },
+        "iosPushDevices/ios2": { uid: UID, mode: "farewell" },
+        "iosPushDevices/ios3": { uid: OTHER_UID, mode: "normal" },
       },
     });
     const r = await call(h, requestWith(UID, {
@@ -534,6 +537,9 @@ describe("刪除帳號本人 Callable", () => {
     expect(h.db.store.has("linePushQueue/q2")).toBe(false);
     expect(h.db.store.has("linePushQueue/q3")).toBe(true);
     expect(h.db.store.has("linePushQueue/q4")).toBe(true);
+    expect(h.db.store.has("iosPushDevices/ios1")).toBe(false);
+    expect(h.db.store.has("iosPushDevices/ios2")).toBe(false);
+    expect(h.db.store.has("iosPushDevices/ios3")).toBe(true);
 
     const inboxPath = `users/${UID}/inbox/acctdel_${stored.caseId}_submitted`;
     const inbox = h.db.store.get(inboxPath);

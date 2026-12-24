@@ -7,7 +7,7 @@
 
 const crypto = require("crypto");
 const {
-  createFakeFirestore, FieldValue, HttpsError,
+  createFakeFirestore, FakeTimestamp, FieldValue, HttpsError,
 } = require("./registration-callable-harness");
 const config = require("../../functions/ios-push-config");
 const validate = require("../../functions/ios-push-validate");
@@ -161,7 +161,7 @@ describe("輸入驗證", () => {
   const reg = (patch) => ({ action: "register", token: goodToken, releaseHash: goodHash, ...patch });
 
   test.each([
-    ["沒有資料", undefined], ["字串", "register"], ["未知動作", { action: "test" }],
+    ["沒有資料", undefined], ["字串", "register"], ["未知動作", { action: "send" }],
     ["繼承屬性名", { action: "toString" }], ["缺代號", { action: "register", releaseHash: goodHash }],
     ["缺雜湊", { action: "register", token: goodToken }], ["夾帶會員代號", reg({ uid: UID_B })],
     ["代號大寫", reg({ token: goodToken.toUpperCase() })], ["代號奇數長", reg({ token: `${goodToken}a` })],
@@ -544,5 +544,98 @@ describe("回傳與紀錄", () => {
       expect(text).not.toContain(secret);
     }
     expect(logger.lines.length).toBeGreaterThan(0);
+  });
+});
+
+describe("測試推播（action test）", () => {
+  const testSeed = (extra = {}) => ({
+    ...baseSeed(),
+    [controlPath]: { sendEnabled: true, iosMode: "test", iosTestUid: UID_A },
+    "iosPushDevices/d1": { uid: UID_A, token: fakeToken(), mode: "normal", expireAt: FakeTimestamp.fromMillis(NOW + DAY) },
+    ...extra,
+  });
+  const queued = (fake) => writesTo(fake, "iosPushQueue/");
+  const DENIED = reject("permission-denied", "IOS_PUSH_TEST_DENIED");
+  const NO_DEVICE = reject("failed-precondition", "IOS_PUSH_NO_DEVICE");
+
+  function testSetup(seed = testSeed(), { role = "super_admin", noRole = false } = {}) {
+    const base = setup(seed);
+    const consent = createIosAppConsent({ db: base.fake.db, FieldValue, HttpsError, logger: base.logger, now: () => NOW });
+    const api = device.createIosPushDevice({
+      db: base.fake.db, FieldValue, HttpsError, logger: base.logger, now: () => NOW,
+      assertIosAppConsent: consent.assertIosAppConsent,
+      ...(noRole ? {} : { getCallerRole: async () => role }),
+    });
+    const send = (uid = UID_A, data = { action: "test" }) => api.handler({ auth: uid ? { uid, token: {} } : null, data });
+    return { ...base, send };
+  }
+
+  test("本人＝測試收件人且最高管理員：寫一筆給自己的佇列，不含裝置代號", async () => {
+    const { fake, logger, send } = testSetup();
+    await expect(send()).resolves.toEqual({ ok: true });
+    expect(queued(fake)).toHaveLength(1);
+    const doc = fake.get(queued(fake)[0].path);
+    expect(Object.keys(doc).sort()).toEqual([
+      "body", "createdAt", "expireAt", "kind", "path", "recipientUid", "schema", "source", "status", "title",
+    ]);
+    expect(doc).toMatchObject({
+      schema: 1, source: "test", kind: "test", recipientUid: UID_A, path: "/inbox", status: "pending",
+      title: config.IOS_PUSH_TEST_NOTICE.title, body: config.IOS_PUSH_TEST_NOTICE.body,
+    });
+    expect(logger.lines.join("")).not.toContain(UID_A);
+    expect(logger.lines.join("")).not.toContain(fake.get("iosPushDevices/d1").token);
+  });
+
+  test.each([
+    ["別人（最高管理員但不是測試收件人）", testSeed(), {}, UID_B],
+    ["一般管理員", testSeed(), { role: "admin" }, UID_A],
+    ["沒有提供角色查詢", testSeed(), { noRole: true }, UID_A],
+    ["沒設 iosTestUid", testSeed({ [controlPath]: { iosMode: "test" } }), {}, UID_A],
+    ["全開但沒設 iosTestUid", testSeed({ [controlPath]: { iosMode: "on" } }), {}, UID_A],
+    ["總開關關", testSeed({ [controlPath]: { iosMode: "off", iosTestUid: UID_A } }), {}, UID_A],
+    ["沒設 iosMode", testSeed({ [controlPath]: { iosTestUid: UID_A } }), {}, UID_A],
+  ])("%s → 拒絕且不寫", async (_label, seed, options, uid) => {
+    const { fake, send } = testSetup(seed, options);
+    await expect(send(uid)).rejects.toEqual(DENIED);
+    expect(fake.state.writes).toEqual([]);
+  });
+
+  test("夾帶收件人 → INVALID_REQUEST，零讀寫", async () => {
+    const { fake, send } = testSetup();
+    for (const extra of [{ uid: UID_B }, { recipientUid: UID_B }, { title: "x" }]) {
+      await expect(send(UID_A, { action: "test", ...extra })).rejects.toEqual(INVALID);
+    }
+    expect(reads(fake)).toBe(0);
+    expect(fake.state.writes).toEqual([]);
+  });
+
+  test("沒登入 → 拒絕", async () => {
+    const { send } = testSetup();
+    await expect(send(null)).rejects.toEqual(reject("unauthenticated", "UNAUTHENTICATED"));
+  });
+
+  test.each([
+    ["沒有裝置", { "iosPushDevices/d1": { uid: UID_B, token: "a".repeat(64), mode: "normal", expireAt: FakeTimestamp.fromMillis(NOW + DAY) } }],
+    ["只剩 farewell", { "iosPushDevices/d1": { uid: UID_A, token: "a".repeat(64), mode: "farewell", expireAt: FakeTimestamp.fromMillis(NOW + DAY) } }],
+    ["只剩過期", { "iosPushDevices/d1": { uid: UID_A, token: "a".repeat(64), mode: "normal", expireAt: FakeTimestamp.fromMillis(NOW) } }],
+  ])("%s → IOS_PUSH_NO_DEVICE，不計次", async (_label, extra) => {
+    const { fake, send } = testSetup(testSeed(extra));
+    await expect(send()).rejects.toEqual(NO_DEVICE);
+    expect(fake.state.writes).toEqual([]);
+  });
+
+  test("沒同意／刪除帳號申請中 → 拒絕", async () => {
+    const seed = testSeed();
+    delete seed[`iosAppConsents/${UID_A}`];
+    await expect(testSetup(seed).send()).rejects.toEqual(CONSENT);
+    const pending = testSetup(testSeed({ [`accountDeletionRequests/${UID_A}`]: { state: "cooling_off" } }));
+    await expect(pending.send()).rejects.toEqual(NOT_ELIGIBLE);
+  });
+
+  test("每天最多 10 則", async () => {
+    const { fake, send } = testSetup();
+    for (let i = 0; i < 10; i += 1) await send();
+    await expect(send()).rejects.toEqual(reject("resource-exhausted", "RATE_LIMITED"));
+    expect(queued(fake)).toHaveLength(10);
   });
 });

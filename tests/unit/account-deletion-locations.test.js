@@ -406,7 +406,8 @@ describe("檔案格式與純模組", () => {
     // §3.1930：新增 main.admin-reports（action none），升 v8；新增 main.ios-app-consents，升 v10
     // §3.2245：新增 main.apple-identities、main.auth-sources（由收尾交易刪除），升 v11
     // §3.2217：新增 main.account-deletion-status-lookups（action none），升 v12
-    expect(table.version).toBe("3a-loc-v12-20261224");
+    // §3.2215 附加條件 7：新增 main.ios-push-devices、main.ios-push-queue，升 v13
+    expect(table.version).toBe("3a-loc-v13-20261224");
     const get = (id) => table.entries.find((item) => item.id === id);
     const expected = [
       ["main.comments.recent-likers", "remove_reference", { kind: "derived", from: "main.likes" }],
