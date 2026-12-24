@@ -4306,7 +4306,7 @@ service cloud.firestore {
 
     // 文字過濾詞庫：只有管理員可單筆讀取；會員送出前檢查走 Functions（checkPublicText），不讀詞庫。寫入只走 Functions（Admin SDK）。
     match /moderationWords/{docId} {
-      allow get: if reviewOk() && docId in ['level1', 'level2'] && isAdmin();
+      allow get: if reviewOk() && (docId in ['level1', 'level2'] && isAdmin());
       allow list, create, update, delete: if false;
     }
 
