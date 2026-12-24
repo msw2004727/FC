@@ -1471,6 +1471,8 @@ service cloud.firestore {
           && hasString('uid')
           && request.resource.data.uid == userId
           && hasString('displayName')
+          // 主暱稱上限 80 字（size() 以 Unicode 碼位計）。
+          && request.resource.data.displayName.size() <= 80
           && request.resource.data.keys().hasOnly(userRootCreateAllowedKeys())
           && !request.resource.data.keys().hasAny(forbiddenUserRootCreateKeys())
           && (!('lineUserId' in request.resource.data) || request.resource.data.lineUserId == userId)
@@ -1611,6 +1613,7 @@ service cloud.firestore {
           && (!changed.hasAny(['displayName']) || (
               request.resource.data.displayName is string
               && request.resource.data.displayName.size() > 0
+              && request.resource.data.displayName.size() <= 80
           ))
           && (!changed.hasAny(['photoURL']) || (
               request.resource.data.photoURL == null
@@ -1711,6 +1714,7 @@ service cloud.firestore {
           && (!changed.hasAny(['displayName']) || (
               request.resource.data.displayName is string
               && request.resource.data.displayName.size() > 0
+              && request.resource.data.displayName.size() <= 80
           ))
           && (!changed.hasAny(['pictureUrl']) || (
               request.resource.data.pictureUrl == null
