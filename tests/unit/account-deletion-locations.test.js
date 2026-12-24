@@ -404,7 +404,8 @@ describe("檔案格式與純模組", () => {
     const table = loadLocationTable();
     // W9（§3.1836 C）：本卡改了多列處理方式，版號升 v6；自動觸發（§3.1840）改 cp.removal-job 備註，升 v7
     // §3.1930：新增 main.admin-reports（action none），升 v8；新增 main.ios-app-consents，升 v10
-    expect(table.version).toBe("3a-loc-v10-20261224");
+    // §3.2245：新增 main.apple-identities、main.auth-sources（由收尾交易刪除），升 v11
+    expect(table.version).toBe("3a-loc-v11-20261224");
     const get = (id) => table.entries.find((item) => item.id === id);
     const expected = [
       ["main.comments.recent-likers", "remove_reference", { kind: "derived", from: "main.likes" }],
@@ -474,4 +475,18 @@ describe("iOS App 同意紀錄列", () => {
       rules: [], query: { kind: "doc", path: "iosAppConsents/{uid}" },
     });
   });
+});
+
+test("App 登入資料：Apple 對照與登入來源由收尾交易刪、票券紀錄與開關併入無個資那一列", () => {
+  for (const id of ["main.apple-identities", "main.auth-sources"]) {
+    const entry = mustEntry(json, id);
+    expect(entry).toMatchObject({ db: "main", action: "none", rules: [], query: { kind: "none" } });
+    expect(entry.note).toContain("createCompletionFinalizer");
+  }
+  const misc = mustEntry(json, "main.server-misc-none");
+  expect(misc.path).toContain("loginNonces");
+  expect(misc.path).toContain("appleAuthConfig");
+  expect(misc.note).toContain("24 小時");
+  expect(mustEntry(json, "main.comments.author").note).toContain("留言已刪除");
+  expect(mustEntry(json, "main.replies.author").note).toContain("回覆已刪除");
 });

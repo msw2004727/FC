@@ -312,13 +312,13 @@ test("接線第 ① 批：沒給 phaseHandlers 時執行器停在 step3_ready", 
   expectNoPiiInLogs(logs);
 });
 
-test("組裝批（§3.1805、§3.1822）：index.js tick 注入 getFirestore、phaseHandlers、completionFinalizer，並帶 LINE secret", () => {
+test("組裝批（§3.1805、§3.1822）：index.js tick 注入 getFirestore、phaseHandlers、completionFinalizer，並帶 LINE 與 App 登入的 secret", () => {
   const src = fs.readFileSync(path.join(__dirname, "../../functions/index.js"), "utf8");
   const lines = src.split(/\r?\n/);
   const tickLine = lines.find((line) => line.includes("exports.accountDeletionTick = "));
   expect(tickLine).toBeDefined();
   expect(tickLine).toContain("getFirestore");
-  expect(tickLine).toContain("{ ...ACCOUNT_DELETION_TICK_OPTIONS, secrets: [LINE_CHANNEL_ACCESS_TOKEN] }");
+  expect(tickLine).toContain("{ ...ACCOUNT_DELETION_TICK_OPTIONS, secrets: [LINE_CHANNEL_ACCESS_TOKEN, LOGIN_KEYRING, APPLE_SIGNIN_KEY] }");
   expect(tickLine).toContain("phaseHandlers: accountDeletionPhaseHandlers");
   expect(tickLine).toContain("completionFinalizer: accountDeletionCompletionFinalizer");
   const phaseLine = lines.find((line) => line.startsWith("const accountDeletionPhaseHandlers = createAccountDeletionPhaseHandlers("));
@@ -326,6 +326,9 @@ test("組裝批（§3.1805、§3.1822）：index.js tick 注入 getFirestore、p
   expect(phaseLine).toContain("cancelRegistrationsForEvent: cancelEventRegistrationsForAccountDeletion");
   expect(phaseLine).toContain("getStorage: getStorageAdmin");
   expect(phaseLine).toContain("writeAudit: writeAuditEntryInternal");
+  expect(phaseLine).toContain("getSigninKey: getAppleSigninKey");
+  expect(phaseLine).toContain("getKeyring: getLoginKeyring");
+  expect(phaseLine).toContain("fetchImpl: fetchForAppLogin");
   const finalizerLine = lines.find((line) => line.startsWith("const accountDeletionCompletionFinalizer = createAccountDeletionCompletionFinalizer("));
   expect(finalizerLine).toBeDefined();
   expect(finalizerLine).toContain("getMessagingApi");

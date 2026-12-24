@@ -6,7 +6,7 @@ const {
   onDocumentWrittenWithAuthContext,
 } = require("firebase-functions/v2/firestore");
 const { onCall: rawOnCall, onRequest, HttpsError } = require("firebase-functions/v2/https");
-// 3b 審查專用登入：所有 Callable 都經審查帳號入口守門；登入類四支改用 onCall.authIndependent。
+// 3b 審查專用登入：所有 Callable 都經審查帳號入口守門；登入類七支改用 onCall.authIndependent。
 // §3.2001／§3.2002：未過期審查帳號比照一般會員放行（刪帳號仍回示範），放行前讀立即開關 reviewerLogin/config.enabled（每次讀、不快取，讀不到當關閉）。
 // db 在下方初始化；這個函式只在 Callable 執行時才被呼叫。
 const onCall = require("./reviewer-call-guard").createReviewerCallGuard({
@@ -79,6 +79,12 @@ const { createSubmitReportCallable } = require("./moderation");
 const { createListReportsCallable, createResolveReportCallable } = require("./moderation-admin");
 const { createLineLoginHandoffCallable } = require("./line-login-handoff");
 const { createIosAppConsent, CALLABLE_OPTIONS: IOS_APP_CONSENT_OPTIONS } = require("./ios-app-consent");
+// iPhone App 登入（LINE、Apple）：處理函式在各模組，這裡只接線。
+const { parseLoginKeyring } = require("./login-keyring");
+const { createIssueLoginNonceHandler, ISSUE_LOGIN_NONCE_OPTIONS } = require("./login-nonce");
+const { APP_LOGIN_OPTIONS } = require("./login-session");
+const { createLineAppCustomTokenHandler } = require("./line-app-login");
+const { createAppleCustomTokenHandler } = require("./apple-login");
 const { createSportsApiProScoreboardExports } = require("./scoreboard-sportsapipro");
 const {
   createUserAttendanceStatsExports,
@@ -163,10 +169,11 @@ exports.recordProfileView = createRecordProfileViewCallable({
   db,
 });
 
-// iPhone App 補充說明的同意紀錄：查詢、同意、撤回。
+// iPhone App 補充說明的同意紀錄：查詢、同意、撤回。App 登入寫同意紀錄也用這一個實例。
+const iosAppConsent = createIosAppConsent({ db, FieldValue, HttpsError, logger });
 exports.iosAppConsent = onCall(
   { ...IOS_APP_CONSENT_OPTIONS },
-  createIosAppConsent({ db, FieldValue, HttpsError, logger }).handler,
+  iosAppConsent.handler,
 );
 
 const LINE_CHANNEL_ACCESS_TOKEN = defineSecret("LINE_CHANNEL_ACCESS_TOKEN");
@@ -183,6 +190,13 @@ const QA_TEST_PASSWORD = defineSecret("QA_TEST_PASSWORD");
 const REVIEWER_LOGIN_PASSWORD = defineSecret("REVIEWER_LOGIN_PASSWORD");
 // 網頁推播 W2-B：VAPID 私鑰只綁 sendWebPushFromQueue（報名核心兩支與訂閱 Callable 都不宣告）
 const WEB_PUSH_VAPID_PRIVATE_KEY = defineSecret("WEB_PUSH_VAPID_PRIVATE_KEY");
+// App 登入：主金鑰只綁發票券、LINE、Apple 三支登入與刪除帳號排程；Apple 登入金鑰只綁 Apple 登入與排程。
+// 只在請求內讀值。
+const LOGIN_KEYRING = defineSecret("LOGIN_KEYRING");
+const APPLE_SIGNIN_KEY = defineSecret("APPLE_SIGNIN_KEY");
+const getLoginKeyring = () => parseLoginKeyring(LOGIN_KEYRING.value());
+const getAppleSigninKey = () => APPLE_SIGNIN_KEY.value();
+const fetchForAppLogin = (...args) => fetch(...args);
 const VALID_ROLES = new Set([
   "user",
   "coach",
@@ -20076,9 +20090,9 @@ const { ACCOUNT_DELETION_TICK_OPTIONS, createAccountDeletionTickHandler } = requ
 // 組裝批（§3.1805、§3.1818、§3.1822）：步驟 ③ 以後的處理函式一次組裝（_residual_scan、_auth 各自單獨掛），完成終結器一定注入 LINE 完成通知（是否推播由開關決定，預設關），tick 帶 LINE secret。
 // 取消未來報名走共用取消核心 cancelEventRegistrationsForAccountDeletion（遞補照常）。處理函式第一次執行步驟 ③ 才載入（account-deletion-wiring.js）。
 const { createAccountDeletionPhaseHandlers, createAccountDeletionCompletionFinalizer } = require("./account-deletion-wiring");
-const accountDeletionPhaseHandlers = createAccountDeletionPhaseHandlers({ db, FieldValue, FieldPath, Timestamp, now: () => Date.now(), logger, getFirestore, getStorage: getStorageAdmin, authAdmin, cancelRegistrationsForEvent: cancelEventRegistrationsForAccountDeletion, writeAudit: writeAuditEntryInternal, formatTime: (ms) => formatOperationLogTime(new Date(ms)) });
+const accountDeletionPhaseHandlers = createAccountDeletionPhaseHandlers({ getSigninKey: getAppleSigninKey, getKeyring: getLoginKeyring, fetchImpl: fetchForAppLogin, db, FieldValue, FieldPath, Timestamp, now: () => Date.now(), logger, getFirestore, getStorage: getStorageAdmin, authAdmin, cancelRegistrationsForEvent: cancelEventRegistrationsForAccountDeletion, writeAudit: writeAuditEntryInternal, formatTime: (ms) => formatOperationLogTime(new Date(ms)) });
 const accountDeletionCompletionFinalizer = createAccountDeletionCompletionFinalizer({ db, FieldValue, Timestamp, now: () => Date.now(), logger, getFirestore, getMessagingApi, getChannelAccessToken: () => LINE_CHANNEL_ACCESS_TOKEN.value() });
-exports.accountDeletionTick = onSchedule({ ...ACCOUNT_DELETION_TICK_OPTIONS, secrets: [LINE_CHANNEL_ACCESS_TOKEN] }, createAccountDeletionTickHandler({ db, FieldPath, FieldValue, authAdmin, logger, now: () => Date.now(), getFirestore, phaseHandlers: accountDeletionPhaseHandlers, completionFinalizer: accountDeletionCompletionFinalizer }));
+exports.accountDeletionTick = onSchedule({ ...ACCOUNT_DELETION_TICK_OPTIONS, secrets: [LINE_CHANNEL_ACCESS_TOKEN, LOGIN_KEYRING, APPLE_SIGNIN_KEY] }, createAccountDeletionTickHandler({ db, FieldPath, FieldValue, authAdmin, logger, now: () => Date.now(), getFirestore, phaseHandlers: accountDeletionPhaseHandlers, completionFinalizer: accountDeletionCompletionFinalizer }));
 exports.accountDeletionAdmin = onCall({ ...ACCOUNT_DELETION_ADMIN_OPTIONS }, createAccountDeletionAdminHandler({ db, FieldPath, FieldValue, HttpsError, logger, getStorage: getStorageAdmin, getAuth: () => authAdmin, getCallerRole: getCallerRoleWithFallback, getUserRole: getUserRoleFromFirestore, getFirestore, writeAudit: writeAuditEntryInternal }));
 
 Object.assign(exports, createSportsApiProScoreboardExports({
@@ -20143,6 +20157,53 @@ exports.lineLoginHandoff = createLineLoginHandoffCallable({
   isLocalRequest: isLocalDevelopmentCreateCustomTokenRequest,
   logger,
 });
+
+// iPhone App 登入：三支都不讀呼叫者身分，和網站的 createCustomToken 分開。
+exports.issueLoginNonce = onCall.authIndependent("issueLoginNonce",
+  { ...ISSUE_LOGIN_NONCE_OPTIONS, secrets: [LOGIN_KEYRING] },
+  createIssueLoginNonceHandler({
+    HttpsError,
+    db,
+    getKeyring: getLoginKeyring,
+    isLocalRequest: isLocalDevelopmentCreateCustomTokenRequest,
+    logger,
+  }),
+);
+
+exports.createLineAppCustomToken = onCall.authIndependent("createLineAppCustomToken",
+  { ...APP_LOGIN_OPTIONS, secrets: [LOGIN_KEYRING] },
+  createLineAppCustomTokenHandler({
+    HttpsError,
+    db,
+    authAdmin,
+    getKeyring: getLoginKeyring,
+    isLocalRequest: isLocalDevelopmentCreateCustomTokenRequest,
+    recordConsent: iosAppConsent.recordConsent,
+    ensureAuthUser,
+    findUserDocForLogin,
+    syncLineDisplayName,
+    fetchImpl: fetchForAppLogin,
+    logger,
+  }),
+);
+
+exports.createAppleCustomToken = onCall.authIndependent("createAppleCustomToken",
+  { ...APP_LOGIN_OPTIONS, secrets: [LOGIN_KEYRING, APPLE_SIGNIN_KEY] },
+  createAppleCustomTokenHandler({
+    HttpsError,
+    db,
+    FieldValue,
+    authAdmin,
+    getKeyring: getLoginKeyring,
+    getSigninKey: getAppleSigninKey,
+    isLocalRequest: isLocalDevelopmentCreateCustomTokenRequest,
+    recordConsent: iosAppConsent.recordConsent,
+    ensureAuthUser,
+    normalizeRole,
+    fetchImpl: fetchForAppLogin,
+    logger,
+  }),
+);
 
 const { createOpsRollupExports } = require("./ops-daily-rollup");
 const { checkUsageStall, createUsageRollupExports } = require("./usage-rollup");

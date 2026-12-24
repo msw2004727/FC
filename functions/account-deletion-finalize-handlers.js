@@ -18,6 +18,7 @@ const {
   clearCpRemovalRequestUid,
 } = require("./account-deletion-cleanup");
 const { CASE_ID_RE } = require("./account-deletion-config");
+const { readAppleDeletionRefs } = require("./apple-account-deletion");
 
 const RECEIPTS_COLLECTION = "accountDeletionReceipts";
 const RECEIPT_TTL_MS = 365 * 24 * 60 * 60 * 1000;
@@ -131,11 +132,13 @@ function canHandleAuth(entry) {
 }
 
 /**
- * 建立 Auth 步驟處理函式：先同批刪統計兩份文件（卡 C），再刪 Auth 並驗證。
+ * 建立 Auth 步驟處理函式：先撤銷 Apple 授權（非 Apple 會員只多一次查詢），
+ * 再同批刪統計兩份文件（卡 C），最後刪 Auth 並驗證。
+ * 撤銷還要再試時回 done:false，本輪到此為止，統計與佇列標記不動。
  */
 function createAuthStepHandler(options = {}) {
-  const { db, authAdmin } = options;
-  if (!db || !authAdmin) {
+  const { db, authAdmin, revokeApple } = options;
+  if (!db || !authAdmin || typeof revokeApple !== "function") {
     throw new TypeError("createAuthStepHandler: missing required argument");
   }
 
@@ -146,6 +149,12 @@ function createAuthStepHandler(options = {}) {
     const uid = ctx.uid;
     if (!isValidUid(uid)) {
       throw makeHandlerError("invalid_uid");
+    }
+
+    // 必須排在清統計之前：停在這裡重試時，佇列封鎖標記還在。
+    const apple = await revokeApple({ uid, caseId: ctx.caseId });
+    if (apple.done !== true) {
+      return { done: false, reads: apple.reads, writes: apple.writes, scanCursor: null };
     }
 
     // 統計兩份文件同批刪（卡 C）；文件不存在也照刪，冪等
@@ -172,7 +181,7 @@ function createAuthStepHandler(options = {}) {
       throw makeHandlerError("auth_delete_failed");
     }
 
-    return { done: true, reads: 0, writes: 2 };
+    return { done: true, reads: apple.reads, writes: apple.writes + 2 };
   };
 }
 
@@ -376,6 +385,8 @@ function createCompletionFinalizer(options = {}) {
           return { receiptExists: true };
         }
 
+        // 交易內最後一次讀取：Apple 身分對照與登入來源要和申請文件同一筆刪掉
+        const appleRefs = await readAppleDeletionRefs(tx, { db, uid, caseId, logger });
         const receipt = buildReceipt({
           caseId,
           data: fresh,
@@ -387,6 +398,7 @@ function createCompletionFinalizer(options = {}) {
         // create()：交易讀完到提交之間若有人先建了收據，提交以 ALREADY_EXISTS 失敗、刪除一併不生效
         tx.create(receiptRef, receipt);
         tx.delete(ref);
+        for (const appleRef of appleRefs) tx.delete(appleRef);
         return { completed: true };
       });
     } catch (error) {

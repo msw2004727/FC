@@ -5,6 +5,8 @@
  *
  * - B1～B3（§3.1856，草稿見 early-review/verify-a13-a16-b.md）：去識別與職務處理函式直接建，跑在真 Firestore 模擬器上。
  *   B1-b、B2-b、B3-d 是「目前已知行為」的釘子（名稱寫明已知缺口／已知轉人工），顧問若裁定要堵，改斷言。
+ * - Apple 會員（§3.2245）：撤銷成功的完整一輪（登入→申請→撤回→再申請→執行→完成→再登入是新代號），
+ *   以及撤銷一直失敗時第 5 次之後仍完成。Apple 端是假回應，金鑰與權杖當場產生。
  * - A14（§3.1860）：本人撤回後兩個旗標同交易清掉 → 當晚新活動摘要收得到、別人刪帳號時可被選為接手主辦。
  * - A1（§3.1856）：站長取消在「還原完、寫撤回前」中斷 → 排程不得照常推進，轉需人工 cancel_interrupted 並重新鎖定；
  *   站長再取消可救回，旗標清掉、摘要與接手主辦都恢復（同時驗 A14 的站長取消路徑）。
@@ -35,6 +37,11 @@ const {
   createAccountDeletionCompletionFinalizer,
 } = require("../../functions/account-deletion-wiring");
 const digest = require("../../functions/new-event-inbox-digest");
+const { cpRemovalJobId } = require("../../functions/account-deletion-cleanup");
+const { issueLoginNonce } = require("../../functions/login-nonce");
+const { createIosAppConsent } = require("../../functions/ios-app-consent");
+const { createAppleCustomTokenHandler } = require("../../functions/apple-login");
+const helpers = require("../unit/app-login-test-helpers");
 
 const PROJECT_ID = process.env.GCLOUD_PROJECT || process.env.GOOGLE_CLOUD_PROJECT || "";
 const OUT_DIR = process.env.W12_OUT || path.join(__dirname, "out", "adhoc-cases");
@@ -73,6 +80,7 @@ const logger = {
 const CASES = [
   "B1", "B1-b", "B2-a", "B2-b", "B3-a", "B3-b", "B3-c", "B3-d", "B3-e",
   "A14-本人撤回", "A1-取消中斷", "N1-舊登入送出",
+  "Apple-撤銷成功", "Apple-撤銷失敗仍完成",
 ];
 const result = { passed: false, projectId: PROJECT_ID, isolation: null, completed: [], notes: {}, loggerUidLeaks: 0 };
 
@@ -428,17 +436,25 @@ async function hostTakeoverPicks(uid) {
   return (await data("events/ev_take")).creatorUid === uid;
 }
 
-function makeHandlers() {
+// 沒有 Apple 對照的案件不該讀密鑰或連外
+const NO_APPLE_DEPS = {
+  getSigninKey: () => { throw new Error("不應讀密鑰"); },
+  getKeyring: () => { throw new Error("不應讀密鑰"); },
+  fetchImpl: async () => { throw new Error("不應連外"); },
+};
+
+function makeHandlers({ appleDeps = NO_APPLE_DEPS, getMessagingApi, getChannelAccessToken } = {}) {
   const getFirestoreFn = (id) => (id === "asia-main" ? cpDb : db);
   const phaseHandlers = createAccountDeletionPhaseHandlers({
+    ...appleDeps,
     db, FieldValue, FieldPath, Timestamp, now, getFirestore: getFirestoreFn, getStorage: () => storage, authAdmin: auth,
     cancelRegistrationsForEvent: async () => ({ cancelledCount: 0, alreadyCancelledCount: 0, promotedCount: 0, noRegistration: true }),
     writeAudit: async () => {}, formatTime: (ms) => new Date(ms).toISOString(), projectId: PROJECT_ID,
   });
   const completionFinalizer = createAccountDeletionCompletionFinalizer({
     db, FieldValue, Timestamp, now, logger, getFirestore: getFirestoreFn,
-    getMessagingApi: () => { throw new Error("LINE 不應被呼叫"); },
-    getChannelAccessToken: () => { throw new Error("LINE 不應被呼叫"); },
+    getMessagingApi: getMessagingApi || (() => { throw new Error("LINE 不應被呼叫"); }),
+    getChannelAccessToken: getChannelAccessToken || (() => { throw new Error("LINE 不應被呼叫"); }),
   });
   const tick = createAccountDeletionTickHandler({
     db, FieldPath, FieldValue, authAdmin: auth, logger, now, getFirestore: getFirestoreFn, phaseHandlers, completionFinalizer,
@@ -591,4 +607,177 @@ test("A1 站長取消在還原後中斷：排程轉需人工 cancel_interrupted�
   expect(await hostTakeoverPicks(U_SELF)).toBe(true);
   result.notes["A1-取消中斷"] = { manualCode: manual.cancelBlockedReason };
   result.completed.push("A1-取消中斷");
+});
+
+// ───────────────────────── Apple 會員（§3.2245）
+const TICK_MS = 15 * MIN;
+
+function makeAppleWorld() {
+  const keyring = helpers.makeKeyring();
+  const remote = helpers.makeRemote();
+  const sub = `001.${crypto.randomBytes(12).toString("hex")}`;
+  const refreshToken = `refresh-${crypto.randomBytes(24).toString("hex")}`;
+  const { recordConsent } = createIosAppConsent({ db, FieldValue, HttpsError, logger, now });
+  const ensureAuthUser = async (uid) => {
+    try {
+      return await auth.getUser(uid);
+    } catch (error) {
+      if (error.code !== "auth/user-not-found") throw error;
+    }
+    return auth.createUser({ uid });
+  };
+  const login = createAppleCustomTokenHandler({
+    HttpsError, db, FieldValue, authAdmin: auth, getKeyring: () => keyring,
+    getSigninKey: () => helpers.SIGNIN_SECRET, isLocalRequest: () => false, recordConsent, ensureAuthUser,
+    normalizeRole: (role) => role || "user", fetchImpl: remote.fetchImpl, logger, limiter: { hit: () => true }, now,
+  });
+
+  async function signIn(createNew) {
+    const { ticket, nonce } = issueLoginNonce({ purpose: "apple", keyring, nowMs: clock, randomBytes: crypto.randomBytes });
+    const times = { iat: Math.floor(clock / 1000), exp: Math.floor(clock / 1000) + 600 };
+    remote.token = () => helpers.response(200, {
+      id_token: helpers.appleIdentityToken({ sub, ...times }), refresh_token: refreshToken,
+    });
+    return login({
+      data: {
+        identityToken: helpers.appleIdentityToken({ sub, nonce, ...times }),
+        authorizationCode: `code-${crypto.randomBytes(8).toString("hex")}`,
+        ticket,
+        consentVersion: "ios-1",
+        ...(createNew ? { createNew: true } : {}),
+      },
+      rawRequest: { headers: {} },
+    });
+  }
+
+  const messaging = [];
+  const handlers = makeHandlers({
+    appleDeps: { getSigninKey: () => helpers.SIGNIN_SECRET, getKeyring: () => keyring, fetchImpl: remote.fetchImpl },
+    getMessagingApi: () => { messaging.push("api"); return { MessagingApiClient: class { async pushMessage() { messaging.push("push"); } } }; },
+    getChannelAccessToken: () => { messaging.push("token"); return "unused"; },
+  });
+  return { remote, refreshToken, signIn, handlers, messaging };
+}
+
+async function onlyIdentity() {
+  const snap = await db.collection("appleIdentities").get();
+  expect(snap.size).toBe(1);
+  return snap.docs[0].data();
+}
+
+async function seedAppleMember(world) {
+  await db.doc("accountDeletionConfig/runtime").set({ enabled: true, completionLineNoticeEnabled: true });
+  await db.doc("appleAuthConfig/runtime").set({ enabled: true });
+  await db.doc(`users/${OWNER}`).set({ uid: OWNER, displayName: "站長", role: "super_admin" });
+  await cpDb.doc("cpOwnerConfig/removal").set({ uids: [OWNER] });
+  await world.signIn(true);
+  const { uid } = await onlyIdentity();
+  await db.doc(`users/${uid}`).set({ uid, displayName: "蘋果本人", role: "user" });
+  await db.doc(`userAttendanceStats/${uid}`).set({ uid, expectedCount: 1 });
+  return uid;
+}
+
+const asSelf = (world, uid, payload) => world.handlers.self({
+  auth: { uid, token: { auth_time: Math.floor(clock / 1000) } }, data: payload,
+});
+const submitApple = (world, uid) => asSelf(world, uid, { action: "submit", confirm: true, noticeVersion: "v1-20261215" });
+
+async function confirmCase(world, uid) {
+  const { tick, admin } = world.handlers;
+  const reqRef = db.doc(`accountDeletionRequests/${uid}`);
+  clock += 7 * DAY + MIN;
+  await tick();
+  const request = (await reqRef.get()).data();
+  expect(request.state).toBe("awaiting_confirmation");
+  const asOwner = (payload) => admin({ auth: { uid: OWNER, token: {} }, data: payload });
+  const dry = await asOwner({ action: "dryRun", caseId: request.caseId });
+  expect(dry.issued).toBe(true);
+  clock += 5 * MIN;
+  expect((await asOwner({ action: "confirm", caseId: request.caseId, summaryHash: dry.summaryHash })).confirmed).toBe(true);
+  return request.caseId;
+}
+
+/** tick 到申請文件被終結器刪除；每一輪記下撤銷次數與撤銷當下統計佇列標記還在不在。 */
+async function driveApple(world, uid) {
+  const rounds = [];
+  let markPresent = null;
+  const reply = world.remote.revoke;
+  const marks = [];
+  world.remote.revoke = async (params) => {
+    markPresent = (await db.doc(`userAttendanceStatsQueue/${uid}`).get()).exists;
+    marks.push(markPresent);
+    return reply(params);
+  };
+  for (let i = 0; i < 400; i += 1) {
+    clock += TICK_MS;
+    const before = world.remote.count("revoke");
+    await world.handlers.tick();
+    const jobs = await cpDb.collection("cpRemovalRequests").where("status", "==", "requested").get();
+    for (const doc of jobs.docs) {
+      await cpDb.doc(`cpRemovalJobs/${cpRemovalJobId(uid)}`).set({
+        kind: "admin", reasonCode: "account_deleted", status: "done",
+        requestedAt: Timestamp.fromMillis(clock), pending: [], waiting: {}, failed: {},
+      });
+      await doc.ref.update({ status: "queued", uid: FieldValue.delete(), jobId: cpRemovalJobId(uid), round: 1 });
+    }
+    const revokes = world.remote.count("revoke") - before;
+    if (revokes > 0) rounds.push(revokes);
+    const request = await data(`accountDeletionRequests/${uid}`);
+    if (request === null) return { rounds, marks };
+    expect(request.state).toBe("executing");
+  }
+  throw new Error("未在 400 輪內完成");
+}
+
+async function expectAppleGone(world, uid, caseId) {
+  for (const collection of ["appleIdentities", "authSources", "iosAppConsents"]) {
+    expect((await db.collection(collection).get()).size).toBe(0);
+  }
+  await expectCode(auth.getUser(uid), "auth/user-not-found");
+  expect(await residualPaths(uid)).toEqual([]);
+  const receipt = await data(`accountDeletionReceipts/${caseId}`);
+  expect(receipt.lineNoticeDelivered).toBe(false);
+  expect(world.messaging).not.toContain("push");
+  const output = JSON.stringify(logs);
+  expect(output).not.toContain(uid);
+  expect(output).not.toContain(world.refreshToken);
+}
+
+test("Apple 會員：登入→申請→撤回→再申請→執行→完成；再登入是新代號", async () => {
+  const world = makeAppleWorld();
+  const uid = await seedAppleMember(world);
+
+  expect((await submitApple(world, uid)).created).toBe(true);
+  expect((await asSelf(world, uid, { action: "withdraw" })).withdrawn).toBe(true);
+  await world.signIn(false);
+  expect((await onlyIdentity()).uid).toBe(uid);
+  clock += 2 * MIN;
+  expect((await submitApple(world, uid)).created).toBe(true);
+  const caseId = await confirmCase(world, uid);
+
+  const { rounds } = await driveApple(world, uid);
+  expect(rounds).toEqual([1]);
+  expect(world.remote.calls.find((call) => call.kind === "revoke").params.token).toBe(world.refreshToken);
+  await expectAppleGone(world, uid, caseId);
+
+  clock += MIN;
+  await world.signIn(true);
+  expect((await onlyIdentity()).uid).not.toBe(uid);
+  result.notes["Apple-撤銷成功"] = { revokeRounds: rounds.length };
+  result.completed.push("Apple-撤銷成功");
+});
+
+test("Apple 撤銷一直失敗：一輪一次，第 5 次之後仍完成；撤銷當下統計佇列標記都還在", async () => {
+  const world = makeAppleWorld();
+  world.remote.revoke = () => helpers.response(500, "");
+  const uid = await seedAppleMember(world);
+  await submitApple(world, uid);
+  const caseId = await confirmCase(world, uid);
+
+  const { rounds, marks } = await driveApple(world, uid);
+  expect(rounds).toEqual([1, 1, 1, 1, 1]);
+  expect(marks).toEqual([true, true, true, true, true]);
+  await expectAppleGone(world, uid, caseId);
+  result.notes["Apple-撤銷失敗仍完成"] = { revokeRounds: rounds.length, marks: marks.length };
+  result.completed.push("Apple-撤銷失敗仍完成");
 });

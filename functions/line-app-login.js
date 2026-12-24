@@ -53,11 +53,14 @@ function createLineAppCustomTokenHandler({
     if (record.disabled === true) throw new LoginError("account_deleting");
   }
 
-  // 排在建立登入帳號之前：刪除中的人不會被重建。
+  // 排在建立登入帳號之前：刪除中的人不會被重建。會員文件和刪除申請兩份都看。
   function recordLineConsent(uid, version) {
     return asUpstream(() => db.runTransaction(async (tx) => {
-      const request = await tx.get(db.collection("accountDeletionRequests").doc(uid));
-      if (isDeletionRunning({}, request.exists ? request.data() || {} : null)) {
+      const [user, request] = await tx.getAll(
+        db.collection("users").doc(uid),
+        db.collection("accountDeletionRequests").doc(uid),
+      );
+      if (isDeletionRunning(user.exists ? user.data() || {} : {}, request.exists ? request.data() || {} : null)) {
         throw new LoginError("account_deleting");
       }
       await recordConsent(tx, { uid, version, via: "line_login" });

@@ -34,12 +34,13 @@ function requireDeps(deps, keys, name) {
 
 /**
  * deps：db、FieldValue、FieldPath、Timestamp、now、getFirestore（建 asia-main）、getStorage（延遲建 Storage）、
- *       authAdmin、cancelRegistrationsForEvent、writeAudit、formatTime；選填 loadTable、projectId、logger。
+ *       authAdmin、cancelRegistrationsForEvent、writeAudit、formatTime、getSigninKey、getKeyring、fetchImpl
+ *       （後三個給 Apple 撤銷步驟，只在 Auth 步驟遇到 Apple 會員時才呼叫）；選填 loadTable、projectId、logger。
  */
 function createAccountDeletionPhaseHandlers(deps) {
   requireDeps(deps, [
     "db", "FieldValue", "FieldPath", "Timestamp", "now", "getFirestore", "getStorage", "authAdmin",
-    "cancelRegistrationsForEvent", "writeAudit", "formatTime",
+    "cancelRegistrationsForEvent", "writeAudit", "formatTime", "getSigninKey", "getKeyring", "fetchImpl",
   ], "createAccountDeletionPhaseHandlers");
 
   let built = null;
@@ -63,6 +64,7 @@ function createAccountDeletionPhaseHandlers(deps) {
     const recomputeMod = require("./account-deletion-recompute-handlers");
     const finalizeMod = require("./account-deletion-finalize-handlers");
     const residualMod = require("./account-deletion-residual-handlers");
+    const { createAppleRevocationStep } = require("./apple-account-deletion");
 
     const table = typeof deps.loadTable === "function"
       ? deps.loadTable()
@@ -116,7 +118,18 @@ function createAccountDeletionPhaseHandlers(deps) {
     for (const step of LOCATION_STEPS) handlers[step] = dispatch;
     // 兩個虛擬位置各自單獨掛，不放進同一個分派器（canHandleAuth、canHandleResidual 都認領 entry＝null）
     handlers.residual_scan = residualMod.createResidualScanHandler({ ...common, table });
-    handlers.auth = finalizeMod.createAuthStepHandler({ db: deps.db, authAdmin: deps.authAdmin });
+    handlers.auth = finalizeMod.createAuthStepHandler({
+      db: deps.db,
+      authAdmin: deps.authAdmin,
+      revokeApple: createAppleRevocationStep({
+        db: deps.db,
+        getSigninKey: deps.getSigninKey,
+        getKeyring: deps.getKeyring,
+        fetchImpl: deps.fetchImpl,
+        logger: deps.logger,
+        now: deps.now,
+      }),
+    });
     built = Object.freeze(handlers);
     return built;
   }

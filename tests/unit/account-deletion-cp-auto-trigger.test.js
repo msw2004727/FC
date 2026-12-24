@@ -425,6 +425,9 @@ describe("接線：cp_removal 步驟經分派器寫出排入文件（Timestamp �
       cancelRegistrationsForEvent: jest.fn(),
       writeAudit: jest.fn(),
       formatTime: (ms) => `T:${ms}`,
+      getSigninKey: jest.fn(),
+      getKeyring: jest.fn(),
+      fetchImpl: jest.fn(),
       projectId: "demo",
     });
     const entry = loadLocationTable().entries.find((e) => e.id === "cp.removal-job");

@@ -12,6 +12,43 @@
  * buildControlSeed()：對照帳號 CTRL 的同形資料（不含本人），跑完每份文件都必須完全不變。
  */
 
+const crypto = require("crypto");
+const { encryptRefreshToken } = require("../../functions/apple-refresh-token-crypto");
+const { parseLoginKeyring } = require("../../functions/login-keyring");
+
+// Apple 撤銷步驟用的金鑰與權杖：每次執行當場產生，不進檔案。
+const APPLE_KEYRING = parseLoginKeyring(JSON.stringify({
+  current: 1, keys: { 1: crypto.randomBytes(32).toString("base64url") },
+}));
+const APPLE_SIGNIN_SECRET = JSON.stringify({
+  privateKey: crypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" }).privateKey
+    .export({ type: "pkcs8", format: "pem" }),
+  keyId: crypto.randomBytes(5).toString("hex").toUpperCase(),
+  teamId: crypto.randomBytes(5).toString("hex").toUpperCase(),
+});
+const appleDocId = (tag) => crypto.createHash("sha256").update(`w12-apple${tag}`).digest("hex");
+const APPLE_TOKENS = {
+  "": `w12-refresh-${crypto.randomBytes(16).toString("hex")}`,
+  _c: `w12-refresh-${crypto.randomBytes(16).toString("hex")}`,
+};
+
+/** 撤銷步驟要的三個相依；Apple 一律回指定狀態碼，送出的權杖記在 revoked。 */
+function makeAppleDeps({ revokeStatus = 200 } = {}) {
+  const revoked = [];
+  return {
+    revoked,
+    deps: {
+      getSigninKey: () => APPLE_SIGNIN_SECRET,
+      getKeyring: () => APPLE_KEYRING,
+      fetchImpl: async (url, options) => {
+        if (url !== "https://appleid.apple.com/auth/revoke") throw new Error("unexpected url");
+        revoked.push(new URLSearchParams(options.body).get("token"));
+        return { status: revokeStatus, body: [] };
+      },
+    },
+  };
+}
+
 const UID = "Uw12target00000000000000000000001";
 const NAME = "W12本人甲";
 const P1 = "Uw12peer0000000000000000000000001";
@@ -450,6 +487,14 @@ function buildSeed({ uid, name, peers, tag, withSingletons }) {
   put("main.report-targets.reported", `reportTargets/${t("rt1")}`, { reportedUid: uid, status: "open", count: 1 }, "delete");
   put("main.report-throttle", `reportThrottle/${uid}`, { n: 1 }, "delete");
   put("main.ios-app-consents", `iosAppConsents/${uid}`, { schema: 1, versions: { "ios-1": { via: "in_app" } } }, "delete");
+  put("main.apple-identities", `appleIdentities/${appleDocId(tag)}`, {
+    uid, kind: "primary", state: "active",
+    ...encryptRefreshToken({
+      refreshToken: APPLE_TOKENS[tag], identityDocId: appleDocId(tag), keyring: APPLE_KEYRING,
+      randomBytes: crypto.randomBytes,
+    }),
+  }, "delete");
+  put("main.auth-sources", `authSources/${uid}`, { provider: "apple" }, "delete");
   put("main.ops-participant-days", `opsParticipantDays/2026-11-20${tag}`, {
     events: [{ eventId: evPast, checkedInUids: [uid, B] }],
   }, "anon");
@@ -538,5 +583,5 @@ function buildControlSeed() {
 
 module.exports = {
   UID, NAME, P1, P2, P3, OWNER, CTRL, C1, C2, C3, PAST_DATE, FUTURE_DATE,
-  buildTargetSeed, buildControlSeed,
+  buildTargetSeed, buildControlSeed, makeAppleDeps, APPLE_TOKENS,
 };

@@ -1,5 +1,5 @@
 {
-  "version": "3a-loc-v10-20261224",
+  "version": "3a-loc-v11-20261224",
   "schemaVersion": 1,
   "notes": [
     "刪除帳號資料位置表單一出處（3a 接線 W1）。每一列對應 buildDeletionPlan 的一個位置；rules 為對應的 Rules match（相對路徑，去掉根），Rules 外的伺服器集合為空陣列。",
@@ -600,7 +600,7 @@
         ]
       },
       "anonScope": "record",
-      "note": "內容保留，作者改「已刪除的使用者」，名字頭像拿掉；含 3c 已軟刪除者"
+      "note": "作者改「已刪除的使用者」，名字頭像拿掉；內文依案件的處理方式：清空（生效日起確認的案件）換成「留言已刪除」，否則保留；含 3c 已軟刪除者"
     },
     {
       "id": "main.comments.deleted-by",
@@ -656,7 +656,7 @@
         ]
       },
       "anonScope": "record",
-      "note": "同留言"
+      "note": "同留言；清空時內文換成「回覆已刪除」"
     },
     {
       "id": "main.replies.deleted-by",
@@ -4152,6 +4152,32 @@
       "note": "流程自身管理：完成時改寫成收據並刪除本文件；文件 ID＝uid（A 申請制設計 2.1）；案號 caseId 格式 DR-MMDD-XXXX"
     },
     {
+      "id": "main.apple-identities",
+      "db": "main",
+      "path": "appleIdentities/{identityDocId}（uid＝本人）",
+      "action": "none",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [],
+      "query": {
+        "kind": "none"
+      },
+      "note": "Apple 身分對照與加密的更新權杖；刪除登入帳號前先撤銷授權，文件由 createCompletionFinalizer 最後一筆交易刪除"
+    },
+    {
+      "id": "main.auth-sources",
+      "db": "main",
+      "path": "authSources/{uid}",
+      "action": "none",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [],
+      "query": {
+        "kind": "none"
+      },
+      "note": "會員登入來源；由 createCompletionFinalizer 最後一筆交易刪除"
+    },
+    {
       "id": "main.account-deletion-limits",
       "db": "main",
       "path": "accountDeletionLimits/daily-YYYYMMDD",
@@ -4695,7 +4721,7 @@
     {
       "id": "main.server-misc-none",
       "db": "main",
-      "path": "eventAttendanceFlags、eventCommentNotify、eventViewCountMarkers、newEventPending、sportNewEventDaily、loginHandoffs、qaTestMode、qaTestAuthThrottle、scoreboard*、sportsApiProUsage、siteStats、webPushControl",
+      "path": "eventAttendanceFlags、eventCommentNotify、eventViewCountMarkers、newEventPending、sportNewEventDaily、loginHandoffs、qaTestMode、qaTestAuthThrottle、scoreboard*、sportsApiProUsage、siteStats、webPushControl、loginNonces、appleAuthConfig",
       "action": "none",
       "basis": "design_section5",
       "decisionRef": null,
@@ -4703,7 +4729,7 @@
       "query": {
         "kind": "none"
       },
-      "note": "Rules 外；無 uid 或只有雜湊 id／TTL（eventViewCountMarkers 雜湊可由 uid 重算但不處理，card-2 1.4）"
+      "note": "Rules 外；無 uid 或只有雜湊 id／TTL（eventViewCountMarkers 雜湊可由 uid 重算但不處理，card-2 1.4）。loginNonces：App 登入一次性票券的使用紀錄，只有用途、使用時間、到期時間，不含會員代號、IP、票券原文；使用後 24 小時到期，由 TTL 自動刪除。appleAuthConfig：Apple 登入總開關，不含個資。"
     },
     {
       "id": "main.ops-monitor",

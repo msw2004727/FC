@@ -24,6 +24,8 @@ const Timestamp = { fromMillis: (ms) => ({ __ts: ms }) };
 const UID = "U_TEST_alice001";
 const OTHER_UID = "U_TEST_alice0010";
 const CASE_ID = "DR-1214-ABCD";
+// 非 Apple 會員時撤銷步驟的結果（真的撤銷步驟另在 account-deletion-apple-executor.test.js 測）
+const NO_APPLE = async () => ({ done: true, reads: 0, writes: 0 });
 
 function createLogger() {
   const logs = [];
@@ -212,7 +214,7 @@ test("Auth：統計兩份文件被刪、別人的不動；delete + getUser not-f
       throw e;
     },
   };
-  const handler = createAuthStepHandler({ db, authAdmin });
+  const handler = createAuthStepHandler({ db, authAdmin, revokeApple: NO_APPLE });
   const result = await handler({ locationId: "_auth", uid: UID });
 
   assert.equal(result.done, true);
@@ -236,7 +238,7 @@ test("Auth：delete 後仍存在 → auth_delete_failed；統計先同批刪掉�
     async deleteUser() {},
     async getUser() { return { uid: UID }; },
   };
-  const handler = createAuthStepHandler({ db, authAdmin });
+  const handler = createAuthStepHandler({ db, authAdmin, revokeApple: NO_APPLE });
 
   let err;
   try {
@@ -811,4 +813,114 @@ test("Finalizer＋真通知器：登入來源為 Apple → 不推播、不保留
   assert.equal(`accountDeletionRequests/${APPLE_UID}` in dump, false);
   assert.equal(dump[`${RECEIPTS_COLLECTION}/${CASE_ID}`].lineNoticeDelivered, false);
   assert.equal(Object.keys(dump).some((key) => key.startsWith("accountDeletionLimits/")), false);
+});
+
+// ───────────────────────────── Apple 會員 ─────────────────────────────
+
+test("Auth：沒有給撤銷步驟就不建立", () => {
+  assert.throws(() => createAuthStepHandler({ db: createFakeFirestore({}), authAdmin: {} }), TypeError);
+});
+
+test("Auth：撤銷未完成 → done:false、不清統計、不碰登入帳號；完成時併入讀寫數", async () => {
+  const db = createFakeFirestore({
+    [`${SUMMARY_COLLECTION}/${UID}`]: { total: 1 },
+    [`${QUEUE_COLLECTION}/${UID}`]: { hold: true },
+  });
+  let authCalls = 0;
+  const authAdmin = {
+    async deleteUser() { authCalls += 1; },
+    async getUser() { throw Object.assign(new Error("x"), { code: "auth/user-not-found" }); },
+  };
+  const seen = [];
+  let done = false;
+  const handler = createAuthStepHandler({
+    db,
+    authAdmin,
+    revokeApple: async (args) => { seen.push(args); return { done, reads: 2, writes: 1 }; },
+  });
+  const ctx = { locationId: "_auth", uid: UID, caseId: CASE_ID };
+
+  assert.deepEqual(await handler(ctx), { done: false, reads: 2, writes: 1, scanCursor: null });
+  assert.equal(authCalls, 0);
+  assert.equal(`${QUEUE_COLLECTION}/${UID}` in db.dump(), true);
+  assert.equal(`${SUMMARY_COLLECTION}/${UID}` in db.dump(), true);
+
+  done = true;
+  assert.deepEqual(await handler(ctx), { done: true, reads: 2, writes: 3 });
+  assert.equal(authCalls, 1);
+  assert.deepEqual(seen, [{ uid: UID, caseId: CASE_ID }, { uid: UID, caseId: CASE_ID }]);
+});
+
+function appleSeed() {
+  return {
+    [`appleIdentities/${"a".repeat(64)}`]: { uid: UID },
+    [`appleIdentities/${"b".repeat(64)}`]: { uid: UID },
+    [`appleIdentities/${"c".repeat(64)}`]: { uid: OTHER_UID },
+    [`authSources/${UID}`]: { provider: "apple" },
+    [`authSources/${OTHER_UID}`]: { provider: "apple" },
+  };
+}
+
+function appleFinalizer(extra = {}) {
+  const db = createFakeFirestore({
+    [`accountDeletionRequests/${UID}`]: makeRequest({ leaseUntil: 555 }),
+    ...appleSeed(),
+    ...extra,
+  });
+  const logger = createLogger();
+  const finalize = createCompletionFinalizer({
+    db, cpDb: null, FieldValue, Timestamp, now: () => 1700000000000, logger,
+    notifyCompletion: async () => ({ delivered: false }),
+  });
+  const run = () => finalize({ ref: db.collection("accountDeletionRequests").doc(UID), uid: UID, caseId: CASE_ID, myLease: 555 });
+  return { db, run };
+}
+
+const appleKeys = (db) => Object.keys(db.dump()).filter((key) => /^(appleIdentities|authSources)\//.test(key)).sort();
+
+test("Finalizer：本人的 Apple 對照全部與登入來源和申請文件一起刪，別人的不動", async () => {
+  const { db, run } = appleFinalizer();
+  assert.deepEqual(await run(), { outcome: "completed" });
+  assert.deepEqual(appleKeys(db), [`appleIdentities/${"c".repeat(64)}`, `authSources/${OTHER_UID}`]);
+  assert.equal(`accountDeletionRequests/${UID}` in db.dump(), false);
+});
+
+test("Finalizer：收據已存在 → 整筆不寫，Apple 對照與登入來源留著", async () => {
+  const { db, run } = appleFinalizer({ [`${RECEIPTS_COLLECTION}/${CASE_ID}`]: { caseId: CASE_ID } });
+  await assert.rejects(run(), (error) => error.code === "finalize_receipt_exists");
+  assert.equal(appleKeys(db).length, 5);
+  assert.equal(`accountDeletionRequests/${UID}` in db.dump(), true);
+});
+
+test("Finalizer：查 Apple 對照失敗 → 整筆不寫", async () => {
+  const { db, run } = appleFinalizer();
+  const original = db.collection.bind(db);
+  db.collection = (name) => (name === "appleIdentities"
+    ? { where: () => ({ get: async () => { throw new Error("query failed"); } }) }
+    : original(name));
+  await assert.rejects(run(), (error) => error.code === "finalize_transaction_failed");
+  assert.equal(`accountDeletionRequests/${UID}` in db.dump(), true);
+  assert.equal(`${RECEIPTS_COLLECTION}/${CASE_ID}` in db.dump(), false);
+  assert.equal(appleKeys(db).length, 5);
+});
+
+test("Finalizer：最後一筆交易沒有提交成功 → Apple 對照與登入來源和申請文件都還在", async () => {
+  const { db, run } = appleFinalizer();
+  const original = db.runTransaction.bind(db);
+  db.runTransaction = (fn) => original(async (tx) => {
+    let removingRequest = false;
+    const wrapped = {};
+    for (const name of ["get", "getAll", "create", "set", "update", "delete"]) {
+      wrapped[name] = (...args) => {
+        if (name === "delete" && args[0].path === `accountDeletionRequests/${UID}`) removingRequest = true;
+        return tx[name](...args);
+      };
+    }
+    const value = await fn(wrapped);
+    if (removingRequest) throw new Error("commit failed");
+    return value;
+  });
+  await assert.rejects(run(), (error) => error.code === "finalize_transaction_failed");
+  assert.equal(appleKeys(db).length, 5);
+  assert.equal(`accountDeletionRequests/${UID}` in db.dump(), true);
 });

@@ -149,6 +149,8 @@ test("W12 賽事庫真觸發器：主庫寫排入文件 → cpOnRemovalRequest �
     getStorage: () => getStorage(app), authAdmin: getAuth(app),
     cancelRegistrationsForEvent: async () => { throw new Error("不應被呼叫"); },
     writeAudit: async () => {}, formatTime: (ms) => new Date(ms).toISOString(), projectId: PROJECT_ID,
+    getSigninKey: () => { throw new Error("不應讀密鑰"); }, getKeyring: () => { throw new Error("不應讀密鑰"); },
+    fetchImpl: async () => { throw new Error("不應連外"); },
   });
   const entry = loadLocationTable().entries.find((row) => row.id === "cp.removal-job");
   expect(entry).toBeTruthy();

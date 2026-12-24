@@ -134,6 +134,8 @@ function build(wrapPhaseHandlers, adminDb = db) {
     db, FieldValue, FieldPath, Timestamp, now, getFirestore: getFirestoreFn, getStorage: () => storage, authAdmin: auth,
     cancelRegistrationsForEvent: async () => { throw new Error("不應被呼叫"); }, writeAudit: async () => {},
     formatTime: (ms) => new Date(ms).toISOString(), projectId: PROJECT_ID,
+    getSigninKey: () => { throw new Error("不應讀密鑰"); }, getKeyring: () => { throw new Error("不應讀密鑰"); },
+    fetchImpl: async () => { throw new Error("不應連外"); },
   });
   const phaseHandlers = wrapPhaseHandlers ? wrapPhaseHandlers(base) : base;
   const completionFinalizer = createAccountDeletionCompletionFinalizer({

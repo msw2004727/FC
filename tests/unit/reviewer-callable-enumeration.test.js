@@ -4,7 +4,7 @@
  * 釘住：
  *   1. functions/index.js 匯出的每一支 Callable 都經過 reviewer-call-guard 的包裝，且包裝種類與期望表一致；
  *      多一支、少一支、包裝種類不同都紅。
- *   2. 免守門（authIndependent）恰好是登入類四支，而且它們的 handler 不讀 request.auth。
+ *   2. 免守門（authIndependent）恰好是登入類七支，而且它們的 handler 不讀 request.auth。
  *   3. 守門自己丟例外時：token 帶 reviewer key 的一律拒絕；沒帶的一般使用者照常放行。
  *   4. onRequest 端點逐支列為例外並寫明理由；多一支、少一支都紅。
  *   5. 過期、旗標型別錯的審查帳號打任何預設版 Callable 都被拒，handler 不執行。
@@ -59,9 +59,10 @@ const EXPECTED_DENY = [
   'withdrawFriendlyTournamentTeam', 'writeAuditLog',
 ];
 
-// ── 免守門：恰好登入類四支（T4）──
+// ── 免守門：恰好登入類七支（T4；App 登入三支 §3.2245）──
 const EXPECTED_AUTH_INDEPENDENT = [
   'createCustomToken', 'issueQaTestToken', 'issueReviewerToken', 'lineLoginHandoff',
+  'createAppleCustomToken', 'createLineAppCustomToken', 'issueLoginNonce',
 ];
 // ── named 包裝：報名兩支（§3.2002 起沒有 DENYLIST 條目，與預設包裝同結果）；刪除帳號本人那支 DENYLIST 為 demo（§3.1924）──
 const EXPECTED_NAMED = {
@@ -144,7 +145,7 @@ describe('全 Callable 列舉：每一支都經守門包裝', () => {
     expect(unknown.map(([k]) => k)).toEqual([]);
   });
 
-  test('Callable 集合恰好等於期望表（預設包裝＋登入類四支＋named 三支，扣掉尚未落地的）', () => {
+  test('Callable 集合恰好等於期望表（預設包裝＋登入類七支＋named 三支，扣掉尚未落地的）', () => {
     const namedKeys = Object.keys(EXPECTED_NAMED);
     const expected = [...EXPECTED_DENY, ...EXPECTED_AUTH_INDEPENDENT, ...namedKeys]
       .filter((name) => !PENDING_EXPORTS.includes(name) || callables[name])
@@ -178,12 +179,12 @@ describe('全 Callable 列舉：每一支都經守門包裝', () => {
   });
 });
 
-describe('登入類四支免守門（T4）', () => {
-  test('authIndependent 名單恰好四支，且與期望表一致', () => {
+describe('登入類七支免守門（T4）', () => {
+  test('authIndependent 名單恰好七支，且與期望表一致', () => {
     expect([...AUTH_INDEPENDENT_CALLABLES].sort()).toEqual([...EXPECTED_AUTH_INDEPENDENT].sort());
   });
 
-  test('實際使用 authIndependent 的匯出恰好是四支（扣掉尚未落地的）', () => {
+  test('實際使用 authIndependent 的匯出恰好是七支（扣掉尚未落地的）', () => {
     const actual = Object.keys(callables).filter((n) => modeOf(n) && modeOf(n).mode === MODES.AUTH_INDEPENDENT);
     const expected = EXPECTED_AUTH_INDEPENDENT.filter((n) => !PENDING_EXPORTS.includes(n) || callables[n]);
     expect(actual.sort()).toEqual(expected.sort());
@@ -200,7 +201,7 @@ describe('登入類四支免守門（T4）', () => {
     expect(() => guard.authIndependentFor('registerForEvent')).toThrow();
   });
 
-  test('四支的 handler 原始碼不讀 request.auth（靜態）', () => {
+  test('七支的 handler 原始碼不讀 request.auth（靜態）', () => {
     const indexSource = fs.readFileSync(path.join(FUNCTIONS_DIR, 'index.js'), 'utf8');
     const start = indexSource.indexOf('exports.createCustomToken = onCall.authIndependent("createCustomToken",');
     const end = indexSource.indexOf('exports.issueQaTestToken = ');
@@ -223,6 +224,17 @@ describe('登入類四支免守門（T4）', () => {
       pieces.push(fs.readFileSync(path.join(FUNCTIONS_DIR, file), 'utf8')
         .split('\n').filter((line) => !line.trim().startsWith('//')).join('\n'));
     }
+    // App 登入三支：接線段與處理函式模組（先去掉區塊與整行註解）
+    const appStart = indexSource.indexOf('exports.issueLoginNonce = onCall.authIndependent("issueLoginNonce",');
+    const appEnd = indexSource.indexOf('const { createOpsRollupExports }');
+    expect(appStart).toBeGreaterThanOrEqual(0);
+    expect(appEnd).toBeGreaterThan(appStart);
+    pieces.push(indexSource.slice(appStart, appEnd));
+    for (const file of ['login-nonce.js', 'login-session.js', 'line-app-login.js', 'apple-login.js']) {
+      pieces.push(fs.readFileSync(path.join(FUNCTIONS_DIR, file), 'utf8')
+        .replace(/\/\*[\s\S]*?\*\//g, '')
+        .split('\n').filter((line) => !line.trim().startsWith('//')).join('\n'));
+    }
     // 接線處：issueQaTestToken、lineLoginHandoff、issueReviewerToken 的工廠呼叫只注入 authIndependentFor
     expect(indexSource).toContain('onCall: onCall.authIndependentFor("issueQaTestToken"),');
     expect(indexSource).toContain('onCall: onCall.authIndependentFor("lineLoginHandoff"),');
@@ -237,6 +249,11 @@ describe('登入類四支免守門（T4）', () => {
     ['lineLoginHandoff', 'https://toosterx.com', [{}, { op: 'create' }, { op: 'consume', code: 'x' }]],
     ['issueQaTestToken', 'https://toosterx.com', [{}, { password: 'x' }, { password: 'x', persona: 'player' }]],
     ['issueReviewerToken', 'https://toosterx.com', [{}, { agentId: 'reviewer' }, { agentId: 'reviewer', password: 'x' }]],
+    ['issueLoginNonce', 'https://toosterx.com', [{}, { purpose: 'line' }, { purpose: 'apple' }]],
+    ['createLineAppCustomToken', 'https://toosterx.com',
+      [{}, { consentVersion: 'ios-1' }, { idToken: 'x', ticket: 'x', consentVersion: 'ios-1' }]],
+    ['createAppleCustomToken', 'https://toosterx.com', [{}, { consentVersion: 'ios-1' },
+      { identityToken: 'x', authorizationCode: 'x', ticket: 'x', consentVersion: 'ios-1' }]],
   ])('%s 執行時不碰 request.auth（動態）', async (name, origin, payloads) => {
     harness.current = createFakeFirestore({});
     let touched = 0;

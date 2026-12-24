@@ -1101,16 +1101,18 @@ describe("刪除帳號本人 Callable", () => {
     const loaded = loadFunctionsIndex({
       stubs: {
         "firebase-functions/v2/scheduler": { onSchedule: (options, handler) => Object.assign(handler, { __options: options }) },
+        "firebase-functions/params": { defineSecret: (name) => ({ name, value: () => "" }) },
       },
     });
     // §3.1886 第一點起本人 Callable 另帶 LINE secret（送出申請通知），其餘選項不變
     const { secrets: selfSecrets, ...selfOptions } = loaded.exports.accountDeletionSelf.__options;
     expect(selfOptions).toEqual(ACCOUNT_DELETION_SELF_OPTIONS);
     expect(selfSecrets).toHaveLength(1);
-    // 組裝批起 tick 另帶 LINE secret（完成通知），其餘選項不變
+    // 組裝批起 tick 另帶 LINE secret（完成通知）；App 登入批再帶兩把給 Apple 撤銷步驟，其餘選項不變
     const { secrets: tickSecrets, ...tickOptions } = loaded.exports.accountDeletionTick.__options;
     expect(tickOptions).toEqual(ACCOUNT_DELETION_TICK_OPTIONS);
-    expect(tickSecrets).toHaveLength(1);
+    expect(tickSecrets.map((secret) => secret.name))
+      .toEqual(["LINE_CHANNEL_ACCESS_TOKEN", "LOGIN_KEYRING", "APPLE_SIGNIN_KEY"]);
     const src = fs.readFileSync(path.join(__dirname, "..", "..", "functions", "index.js"), "utf8");
     const fnStart = src.indexOf("async function resolveLineNotificationRecipient(");
     const fnBody = src.slice(fnStart, src.indexOf("\n}\n", fnStart));

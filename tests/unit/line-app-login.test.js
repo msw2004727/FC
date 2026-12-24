@@ -49,6 +49,15 @@ test.each([
   expect(h.auth.users.has(uid)).toBe(false);
 });
 
+test("會員文件標了刪除執行中、沒有申請文件 → 拒絕，不寫同意、不重建", async () => {
+  const uid = newSub();
+  const h = setup({ seed: { [`users/${uid}`]: { role: "user", accountDeletionExecuting: true } } });
+  await expect(h.line(h.lineRequest(uid))).rejects.toMatchObject(deleting);
+  expect(consentOf(h, uid)).toBeUndefined();
+  expect(h.events).toEqual([]);
+  expect(h.auth.users.has(uid)).toBe(false);
+});
+
 test("停用的帳號拒絕，不寫同意", async () => {
   const uid = newSub();
   const h = setup();

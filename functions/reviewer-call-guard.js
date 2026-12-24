@@ -13,7 +13,7 @@
  *   2. onCall.named(name, opts, handler)：以匯出名評估；allow 執行、demo 回 { reviewerDemo: true }、其餘拒絕。
  *      目前只有 accountDeletionSelf 有 DENYLIST 條目（demo，§3.1924）；registerForEvent、cancelRegistration
  *      仍用 named 包裝但沒有條目，結果與預設包裝相同。
- *   3. onCall.authIndependent(name, opts, handler)：只給登入類（AUTH_INDEPENDENT_CALLABLES 恰好四支）。
+ *   3. onCall.authIndependent(name, opts, handler)：只給登入類（AUTH_INDEPENDENT_CALLABLES 恰好七支）。
  *      不評估、不讀 request.auth，handler 原樣交給 firebase。理由：用戶端 SDK 會自動附上目前登入者的憑證，
  *      審查帳號 12 小時到期後重新登入時帶的是過期憑證，走預設版本會永遠登不回來。
  *
@@ -36,12 +36,15 @@ const MODES = Object.freeze({
   NAMED: "named",
   AUTH_INDEPENDENT: "auth_independent",
 });
-// 不經守門的登入類 Callable：恰好這四支，名單以外一律不得使用 authIndependent。
+// 不經守門的登入類 Callable：恰好這七支，名單以外一律不得使用 authIndependent。
 const AUTH_INDEPENDENT_CALLABLES = Object.freeze([
   "createCustomToken",
   "lineLoginHandoff",
   "issueQaTestToken",
   "issueReviewerToken",
+  "issueLoginNonce",
+  "createLineAppCustomToken",
+  "createAppleCustomToken",
 ]);
 
 function hasReviewerKey(request) {

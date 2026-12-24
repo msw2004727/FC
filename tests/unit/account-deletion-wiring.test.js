@@ -61,6 +61,9 @@ function baseDeps(db, overrides = {}) {
     cancelRegistrationsForEvent: jest.fn(async () => ({ cancelledCount: 0 })),
     writeAudit: jest.fn(async () => {}),
     formatTime: (ms) => `T:${ms}`,
+    getSigninKey: jest.fn(() => { throw new Error("LINE 會員不該讀密鑰"); }),
+    getKeyring: jest.fn(() => { throw new Error("LINE 會員不該讀密鑰"); }),
+    fetchImpl: jest.fn(async () => { throw new Error("LINE 會員不該連外"); }),
     projectId: "demo-wiring",
     ...overrides,
   };
@@ -85,7 +88,7 @@ test("phaseHandlers 一次組裝：鍵剛好是 EXEC_STEPS；建立時不載入�
   expect(deps.getFirestore).not.toHaveBeenCalled();
   expect(deps.getStorage).not.toHaveBeenCalled();
   for (const key of ["db", "FieldValue", "FieldPath", "Timestamp", "now", "getFirestore", "getStorage", "authAdmin",
-    "cancelRegistrationsForEvent", "writeAudit", "formatTime"]) {
+    "cancelRegistrationsForEvent", "writeAudit", "formatTime", "getSigninKey", "getKeyring", "fetchImpl"]) {
     expect(() => createAccountDeletionPhaseHandlers({ ...deps, [key]: undefined })).toThrow(TypeError);
   }
 });
@@ -120,7 +123,7 @@ test("_residual_scan、_auth 各自單獨掛（entry＝null 不經分派器）",
   });
   expect(residual.done).toBe(true);
   const auth = await handlers.auth({ uid: UID, caseId: CASE_ID, step: "auth", locationId: "_auth", entry: null });
-  expect(auth).toEqual({ done: true, reads: 0, writes: 2 });
+  expect(auth).toEqual({ done: true, reads: 1, writes: 2 });
   expect(authAdmin.deleted()).toBe(true);
   expect(db.dump()[`userAttendanceStats/${UID}`]).toBeUndefined();
 });

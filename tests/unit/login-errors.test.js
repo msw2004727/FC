@@ -165,9 +165,14 @@ describe("紀錄與錯誤不含敏感內容", () => {
 });
 
 describe("範圍", () => {
-  test("index.js 沒有引用新模組", () => {
+  test("index.js 只透過處理函式接線", () => {
     const index = fs.readFileSync(path.join(FUNCTIONS_DIR, "index.js"), "utf8");
-    for (const file of NEW_MODULES) expect(index).not.toContain(`./${file.replace(/\.js$/, "")}`);
+    const required = [...index.matchAll(/require\("\.\/((?:login|apple|line-app|line-id)[^"]*)"\)/g)].map(m => m[1]);
+    expect(required.sort()).toEqual(["apple-login", "line-app-login", "login-keyring", "login-nonce", "login-session"]);
+    expect(index).toContain('const { parseLoginKeyring } = require("./login-keyring");');
+    expect(index).toContain('const { createIssueLoginNonceHandler, ISSUE_LOGIN_NONCE_OPTIONS } = require("./login-nonce");');
+    expect(index).toContain('const { APP_LOGIN_OPTIONS } = require("./login-session");');
+    for (const direct of ["apple-refresh-token-crypto", "apple-member-uid"]) expect(index).not.toContain(`./${direct}`);
   });
 
   test("新模組只引用內建 crypto 與本地檔案", () => {

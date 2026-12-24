@@ -426,7 +426,9 @@ test("W12 刪除帳號全流程（申請 → 站長核准 → finalize 完成）
 
   // ── 組裝（與 functions/index.js 相同的兩個組裝函式）
   const getFirestoreFn = (id) => (id === "asia-main" ? cpDb : db);
+  const apple = seedMod.makeAppleDeps();
   const phaseHandlers = createAccountDeletionPhaseHandlers({
+    ...apple.deps,
     db, FieldValue, FieldPath, Timestamp, now, getFirestore: getFirestoreFn, getStorage: () => storage, authAdmin: auth,
     cancelRegistrationsForEvent: cancelRegistrationsForEventStandIn, writeAudit: writeAuditStandIn,
     formatTime: taipeiTime, projectId: PROJECT_ID,
@@ -573,6 +575,10 @@ test("W12 刪除帳號全流程（申請 → 站長核准 → finalize 完成）
     docVerdicts.set(`${doc.row}|${doc.path}`, verdict);
     if (doc.row && !verdict.ok) fail(`${doc.row} ${doc.expect} 不符：${doc.path}（exists=${verdict.exists} residual=${verdict.residual}）`);
   }
+  // Apple 授權只撤銷本人那一份、剛好一次
+  result.appleRevokes = apple.revoked.length;
+  if (apple.revoked.length !== 1 || apple.revoked[0] !== seedMod.APPLE_TOKENS[""]) fail("Apple 撤銷次數或對象不符");
+
   // 特定設計檢查
   const peerThread = afterMain[`users/${P1}/pmThreads/${UID}__${P1}`];
   if (!peerThread || peerThread.peerDeleted !== true) fail("對方會話未標 peerDeleted");
