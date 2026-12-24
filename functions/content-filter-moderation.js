@@ -186,9 +186,11 @@ function createContentModerator({
       }
       const current = contentSnap.exists ? contentSnap.data() : null;
       // 作者已自刪、內容已不同，或現在的文件不是觸發的那一份：不寫回、不建項目。
-      if (!current || current.deleted === true || current.body !== body
-        || (createTime && !sameCreateTime(contentSnap.createTime, createTime))) {
+      if (!current || current.deleted === true || current.body !== body) {
         return { status: "stale", level, targetId };
+      }
+      if (createTime && !sameCreateTime(contentSnap.createTime, createTime)) {
+        return { status: "stale", level, targetId, reason: "create_time_mismatch" };
       }
       let targetSnap = null;
       let dailySnap = null;
@@ -304,6 +306,8 @@ function createContentModerator({
       const outcome = await apply({
         type, ids, body, masked, level, category, authorUid: data.authorUid, createTime, nowMs,
       });
+      // 內文相同只有建立時間對不上：留下紀錄（只放原因代碼與內容類型）。
+      if (outcome.reason) logger.warn(`${LABEL} skipped`, { reason: outcome.reason, type });
       // 已還原：不寫、不改、不通知；回 level 1 讓呼叫端不發新留言通知。
       if (outcome.status === "restored") return { level: 1 };
       if (outcome.level === 1) {

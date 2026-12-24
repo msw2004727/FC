@@ -663,6 +663,21 @@ describe("同代號、同內文重建的文件", () => {
     const before = t.store();
     await t.run(`前${L1}後`);
     expect(t.store()).toEqual(before);
+    // 只記固定原因代碼與內容類型。
+    expect(t.logger.warn.mock.calls).toEqual([
+      ["[contentModeration] skipped", { reason: "create_time_mismatch", type: "comment" }],
+    ]);
+  });
+
+  test.each([
+    ["內文已不同", { body: "別的內容" }],
+    ["已刪除", { deleted: true, body: "" }],
+  ])("%s 造成的略過不記警告", async (_label, patch) => {
+    const t = setup();
+    t.db.store.set(COMMENT_PATH, { ...t.db.store.get(COMMENT_PATH), ...patch });
+    t.db.createTimes.set(COMMENT_PATH, CT2);
+    await t.run(`前${L1}後`);
+    expect(t.logger.warn).not.toHaveBeenCalled();
   });
 
   test.each([`前${L2}後`, `前${L1}後`])("%s：重建成系統留下的樣子，不能用前一份原文還原", async (body) => {
