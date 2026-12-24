@@ -59,14 +59,25 @@ function inTurn<T>(deps: CpDeps, key: string, run: () => Promise<T>): Promise<T>
 /** 交易重試用完仍搶不到鎖（gRPC ABORTED）。排隊只在單一執行個體內有效，正式環境有多個時仍會發生。 */
 const isContention = (e: unknown): boolean => (e as { code?: unknown } | null)?.code === 10;
 
-/** 搶不到鎖回 FAN_LIVE_BUSY（可重試），不回 INTERNAL。rounds：整筆交易再重來幾輪。 */
+/**
+ * 兩筆交易互撞時，伺服器有時直接把其中一筆關掉（gRPC INVALID_ARGUMENT），套件只重試一部分的訊息。
+ * 這時什麼都沒寫入，可以整筆重來。其他的 INVALID_ARGUMENT 是程式錯誤，不在此列。
+ */
+const isClosedTx = (e: unknown): boolean => {
+  const x = e as { code?: unknown; message?: unknown } | null;
+  return x?.code === 3 && /transaction (is invalid or closed|has expired)/i.test(String(x.message));
+};
+const CLOSED_TX_ROUNDS = 3;
+
+/** 搶不到鎖回 FAN_LIVE_BUSY（可重試），不回 INTERNAL。rounds：搶不到鎖時整筆交易再重來幾輪；交易被關掉至少重來到 3 輪。 */
 export async function orBusy<T>(run: () => Promise<T>, rounds = 1): Promise<T> {
   for (let round = 1; ; round += 1) {
     try {
       return await run();
     } catch (e) {
-      if (!isContention(e)) throw e;
-      if (round >= rounds) throw unavailable('FAN_LIVE_BUSY');
+      const closed = isClosedTx(e);
+      if (!closed && !isContention(e)) throw e;
+      if (round >= (closed ? Math.max(rounds, CLOSED_TX_ROUNDS) : rounds)) throw unavailable('FAN_LIVE_BUSY');
     }
   }
 }
