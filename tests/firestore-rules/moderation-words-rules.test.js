@@ -27,8 +27,9 @@ beforeAll(async () => {
 beforeEach(async () => {
   await testEnv.clearFirestore();
   await testEnv.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
     for (const id of ['level1', 'level2', 'other']) {
-      await setDoc(doc(context.firestore(), 'moderationWords', id), { version: 1, zh: [], en: [], except: [] });
+      await setDoc(doc(db, 'moderationWords', id), { version: 1, zh: [], en: [], except: [] });
     }
   });
 });
