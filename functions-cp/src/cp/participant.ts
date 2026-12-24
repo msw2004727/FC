@@ -42,6 +42,9 @@ import {
 import { optionalText } from './text.js';
 import { asRecord, onlyKeys, requireEnum } from './validate.js';
 import { requestMyDataRemoval } from './removal-actions.js';
+import {
+  FAN_F_RE, FAN_MTID_RE, fanItemsOf, fanListRef, fanMatchRef, fanOwnerRef, sameMatch, shareFanLive, withdrawFanLive
+} from './fan-live.js';
 
 export const REPORT_REASONS = ['impersonation', 'fake', 'inappropriate', 'privacy', 'other'] as const;
 /** 每人每賽事每 24 小時 1 次 */
@@ -52,6 +55,48 @@ export const REPORT_LINE_COOLDOWN_MS = 6 * 3600 * 1000;
 export const REPORT_LINE_DAILY_MAX = 5;
 export const REPORT_LINE_PER_REPORTER_DAILY_MAX = 2;
 const taipeiDay = (ms: number) => new Date(ms + 8 * 3600_000).toISOString().slice(0, 10);
+
+/**
+ * 檢舉通知（賽事檢舉與觀眾直播檢舉共用）。先在交易內讀完節流計數，回傳寫入函式，呼叫端讀完其他文件後再呼叫。
+ * 通知（站長 11-18：管理員與總管收官方 LINE 推播＋站內信）。賽事 codebase 只寫外送匣 cpOutbox，
+ * 由主 codebase 的 cpOutboxRelay 走既有站內信投遞與 LINE 推播佇列（T-062 授權強化後的路徑）實際發送（G5／主站 Functions 交界，另送裁）。
+ * 去重與上限（同一交易內判斷）：同一檢舉者同賽事 24 小時 1 次（上方）；同一賽事 6 小時內只推一次 LINE；
+ * 全站每日 ≤ REPORT_LINE_DAILY_MAX、每位檢舉者每日跨賽事 ≤ REPORT_LINE_PER_REPORTER_DAILY_MAX；超過只發站內信。
+ * 冷卻與計數放 cpLineThrottle（與外送匣 cpOutbox 分開；relay 只處理 cpOutbox 裡有 kind 的文件）。
+ */
+async function prepareReportNotice(
+  deps: CpDeps, tx: Transaction, caller: Caller,
+  args: { cid: string; rid: string; reason: string; compName: string; nowMs: number }
+): Promise<() => void> {
+  const { cid, rid, reason, nowMs } = args;
+  const day = taipeiDay(nowMs);
+  const compRef = deps.db.doc(`cpLineThrottle/c_${cid}`);
+  const globalRef = deps.db.doc('cpLineThrottle/global');
+  const userRef = deps.db.doc(`cpLineThrottle/u_${actorHash('line', caller.uid)}`);
+  const [compSnap, globalSnap, userSnap] = [
+    await readDoc(deps, tx, compRef), await readDoc(deps, tx, globalRef), await readDoc(deps, tx, userRef)
+  ];
+  const lastLine = compSnap.exists ? compSnap.get('lastLineAt') : null;
+  const compOk = !(lastLine && typeof lastLine.toMillis === 'function' && nowMs - lastLine.toMillis() < REPORT_LINE_COOLDOWN_MS);
+  const countOf = (snap: typeof globalSnap) => (snap.exists && snap.get('day') === day ? Number(snap.get('count')) || 0 : 0);
+  const globalCount = countOf(globalSnap);
+  const userCount = countOf(userSnap);
+  const lineOk = compOk && globalCount < REPORT_LINE_DAILY_MAX && userCount < REPORT_LINE_PER_REPORTER_DAILY_MAX;
+  return () => {
+    if (lineOk) {
+      tx.set(compRef, { lastLineAt: FieldValue.serverTimestamp() });
+      tx.set(globalRef, { day, count: globalCount + 1 });
+      tx.set(userRef, { day, count: userCount + 1 });
+    }
+    tx.create(deps.db.collection('cpOutbox').doc(), {
+      kind: 'cpReportFiled', audienceRoles: ['admin', 'super_admin'],
+      channels: lineOk ? ['inbox', 'line'] : ['inbox'],
+      // compName 截 60 字、relay 當純文字使用（不得當 HTML）
+      cid, reportId: rid, reason, compName: [...args.compName].slice(0, 60).join(''),
+      status: 'pending', createdAt: FieldValue.serverTimestamp()
+    });
+  };
+}
 
 export async function reportCompetition(deps: CpDeps, caller: Caller, gate: GateResult, input: Record<string, unknown>) {
   onlyKeys(input, ['action', 'cid', 'reason', 'detail']);
@@ -76,36 +121,8 @@ export async function reportCompetition(deps: CpDeps, caller: Caller, gate: Gate
     if (last && typeof last.toMillis === 'function' && nowMs - last.toMillis() < REPORT_WINDOW_MS) {
       throw new CpError('resource-exhausted', 'REPORT_RATE_LIMITED');
     }
-    // 通知（站長 11-18：管理員與總管收官方 LINE 推播＋站內信）。賽事 codebase 只寫外送匣 cpOutbox，
-    // 由主 codebase 的 cpOutboxRelay 走既有站內信投遞與 LINE 推播佇列（T-062 授權強化後的路徑）實際發送（G5／主站 Functions 交界，另送裁）。
-    // 去重與上限（同一交易內判斷）：同一檢舉者同賽事 24 小時 1 次（上方）；同一賽事 6 小時內只推一次 LINE；
-    // 全站每日 ≤ REPORT_LINE_DAILY_MAX、每位檢舉者每日跨賽事 ≤ REPORT_LINE_PER_REPORTER_DAILY_MAX；超過只發站內信。
-    // 冷卻與計數放 cpLineThrottle（與外送匣 cpOutbox 分開；relay 只處理 cpOutbox 裡有 kind 的文件）。
-    const day = taipeiDay(nowMs);
-    const compRef = deps.db.doc(`cpLineThrottle/c_${cid}`);
-    const globalRef = deps.db.doc('cpLineThrottle/global');
-    const userRef = deps.db.doc(`cpLineThrottle/u_${actorHash('line', caller.uid)}`);
-    const [compSnap, globalSnap, userSnap] = [
-      await readDoc(deps, tx, compRef), await readDoc(deps, tx, globalRef), await readDoc(deps, tx, userRef)
-    ];
-    const lastLine = compSnap.exists ? compSnap.get('lastLineAt') : null;
-    const compOk = !(lastLine && typeof lastLine.toMillis === 'function' && nowMs - lastLine.toMillis() < REPORT_LINE_COOLDOWN_MS);
-    const countOf = (snap: typeof globalSnap) => (snap.exists && snap.get('day') === day ? Number(snap.get('count')) || 0 : 0);
-    const globalCount = countOf(globalSnap);
-    const userCount = countOf(userSnap);
-    const lineOk = compOk && globalCount < REPORT_LINE_DAILY_MAX && userCount < REPORT_LINE_PER_REPORTER_DAILY_MAX;
-    if (lineOk) {
-      tx.set(compRef, { lastLineAt: FieldValue.serverTimestamp() });
-      tx.set(globalRef, { day, count: globalCount + 1 });
-      tx.set(userRef, { day, count: userCount + 1 });
-    }
-    tx.create(deps.db.collection('cpOutbox').doc(), {
-      kind: 'cpReportFiled', audienceRoles: ['admin', 'super_admin'],
-      channels: lineOk ? ['inbox', 'line'] : ['inbox'],
-      // compName 截 60 字、relay 當純文字使用（不得當 HTML）
-      cid, reportId: rid, reason, compName: [...comp.name].slice(0, 60).join(''),
-      status: 'pending', createdAt: FieldValue.serverTimestamp()
-    });
+    const queueNotice = await prepareReportNotice(deps, tx, caller, { cid, rid, reason, compName: comp.name, nowMs });
+    queueNotice();
     tx.set(ref, {
       reporterUid: caller.uid, // 只有管理員可讀（Rules reports: isAdmin）；處理檢舉需要回查
       reason, detail, count: FieldValue.increment(1),
@@ -120,6 +137,56 @@ export async function reportCompetition(deps: CpDeps, caller: Caller, gate: Gate
     }
   });
   return { cid, reported: true };
+}
+
+/**
+ * 檢舉一筆觀眾直播。沿用賽事檢舉的文件欄位、通知節流、後台清單與到期清除；另記 kind、場次、代號、影片代號與當時暱稱。
+ * 檢舉文件不寫被檢舉人的帳號。同一人對同一筆 24 小時 1 次，不能檢舉自己。停用或主辦關閉分享時仍可檢舉。
+ */
+export async function reportFanLive(deps: CpDeps, caller: Caller, gate: GateResult, input: Record<string, unknown>) {
+  onlyKeys(input, ['action', 'cid', 'mtId', 'f', 'reason', 'detail']);
+  const cid = requireId(input.cid, CID_RE, 'cid');
+  const mtId = requireId(input.mtId, FAN_MTID_RE, 'mtId');
+  const f = requireId(input.f, FAN_F_RE, 'f');
+  const reason = requireEnum(input.reason, REPORT_REASONS, 'reason');
+  const detail = optionalText(input.detail, 'detail', 300);
+  if (reason === 'other' && !detail) throw bad('FIELD_REQUIRED', { field: 'detail' });
+  const nowMs = deps.now().getTime();
+  const rid = `rp_${actorHash(cid, `${caller.uid}:fan:${mtId}:${f}`)}`;
+  const matchRef = fanMatchRef(deps, cid, mtId);
+
+  await deps.db.runTransaction(async tx => {
+    const comp = await loadComp(deps, tx, cid);
+    assertCompVisible(comp, gate);
+    if (comp.status === 'draft' || comp.hidden === true || comp.deletingAt) throw notFound('COMPETITION_NOT_FOUND');
+    const match = await readDoc(deps, tx, matchRef);
+    if (!match.exists) throw notFound('MATCH_NOT_FOUND');
+    const item = fanItemsOf(await readDoc(deps, tx, fanListRef(matchRef)), match).find(x => x.f === f);
+    if (!item) throw notFound('FAN_LIVE_NOT_FOUND');
+    const own = await readDoc(deps, tx, fanOwnerRef(matchRef, caller.uid));
+    if (sameMatch(own, match) && own.get('lf') === f) throw pre('FAN_LIVE_SELF_REPORT');
+    const ref = deps.db.doc(`competitions/${cid}/reports/${rid}`);
+    const prev = await readDoc(deps, tx, ref);
+    const last = prev.exists ? prev.get('lastAt') : null;
+    if (last && typeof last.toMillis === 'function' && nowMs - last.toMillis() < REPORT_WINDOW_MS) {
+      throw new CpError('resource-exhausted', 'REPORT_RATE_LIMITED');
+    }
+    const queueNotice = await prepareReportNotice(deps, tx, caller, { cid, rid, reason, compName: comp.name, nowMs });
+    queueNotice();
+    tx.set(ref, {
+      reporterUid: caller.uid,
+      reason, detail, count: FieldValue.increment(1),
+      lastAt: FieldValue.serverTimestamp(),
+      kind: 'fanLive', mtId, f, vid: item.id, nick: item.n,
+      ...(prev.exists
+        ? (prev.get('status') !== 'open' ? { reopened: true } : {})
+        : { status: 'open', firstAt: FieldValue.serverTimestamp() })
+    }, { merge: true });
+    if (prev.exists && prev.get('status') !== 'open') {
+      tx.delete(deps.db.doc(`cpReportPurge/${cid}_${rid}`));
+    }
+  });
+  return { cid, mtId, f, reported: true };
 }
 
 /**
@@ -321,7 +388,9 @@ export async function recordView(deps: CpDeps, caller: Caller, gate: GateResult,
   return { cid, counted: true };
 }
 
-export const PARTICIPANT_ACTIONS = { reportCompetition, acceptInvite, recordView } as const;
+export const PARTICIPANT_ACTIONS = {
+  reportCompetition, acceptInvite, recordView, shareFanLive, withdrawFanLive, reportFanLive
+} as const;
 
 export async function handleCpParticipant(deps: CpDeps, caller: Caller, data: unknown) {
   const input = asRecord(data);

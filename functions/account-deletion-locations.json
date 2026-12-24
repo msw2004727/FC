@@ -1,5 +1,5 @@
 {
-  "version": "3a-loc-v8-20261216",
+  "version": "3a-loc-v9-20261224",
   "schemaVersion": 1,
   "notes": [
     "刪除帳號資料位置表單一出處（3a 接線 W1）。每一列對應 buildDeletionPlan 的一個位置；rules 為對應的 Rules match（相對路徑，去掉根），Rules 外的伺服器集合為空陣列。",
@@ -5110,6 +5110,42 @@
         {
           "file": "cp",
           "match": "competitions/{cid}/cheerers/{cheererUid}"
+        }
+      ],
+      "query": {
+        "kind": "cp_delegated"
+      },
+      "note": "刪除"
+    },
+    {
+      "id": "cp.fan_live_list",
+      "db": "cp",
+      "path": "competitions/{cid}/matches/{mt}/media/fans",
+      "action": "cp_removal",
+      "basis": "existing_cp_removal",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "cp",
+          "match": "competitions/{cid}/matches/{mt}/media/{docId}"
+        }
+      ],
+      "query": {
+        "kind": "cp_delegated"
+      },
+      "note": "刪除"
+    },
+    {
+      "id": "cp.fan_owners",
+      "db": "cp",
+      "path": "competitions/{cid}/matches/{mt}/fanOwners/{ownerUid}",
+      "action": "cp_removal",
+      "basis": "existing_cp_removal",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "cp",
+          "match": "competitions/{cid}/matches/{mt}/fanOwners/{ownerUid}"
         }
       ],
       "query": {

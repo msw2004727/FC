@@ -70,6 +70,8 @@ export const LIVE_PLATFORMS: readonly LivePlatform[] = Object.freeze([
 export const LIVE_LINKS_MAX = 10;
 export const HIGHLIGHTS_MAX = 12;
 export const LIVE_URL_MAX = 300;
+/** 觀眾直播：每場最多幾筆。 */
+export const FAN_LIVE_MAX = 20;
 export const LINK_NAME_MAX = 20;
 /** 沒帶 expected 的舊前端畫面最多放 3 筆（每平台一筆、沒有名稱）。 */
 const PLAIN_LINKS_MAX = 3;
@@ -172,6 +174,11 @@ export function storedHighlights(raw: unknown): Highlight[] {
     if (typeof id === 'string' && YT_ID.test(id) && !out.some(o => o.id === id)) out.push({ id, ...storedName(n) });
   }
   return out;
+}
+
+/** 場次文件上的觀眾直播數量（matches/{mt}.fan）；不合格當 0。 */
+export function storedFanCount(raw: unknown): number {
+  return typeof raw === 'number' && Number.isInteger(raw) && raw > 0 && raw <= FAN_LIVE_MAX ? raw : 0;
 }
 
 /** 前端讀到時的清單（expected）是否和現值逐筆、依序相同。 */

@@ -5,7 +5,7 @@
  */
 
 import { matchDayOf } from '../engine/index.js';
-import { storedHighlights, storedLiveLinks, type LiveLink, type LivePlatformKey } from './live-platforms.js';
+import { storedFanCount, storedHighlights, storedLiveLinks, type LiveLink, type LivePlatformKey } from './live-platforms.js';
 
 export interface SummaryEntry {
   dv: string;
@@ -31,6 +31,8 @@ export interface SummaryEntry {
   lv?: Array<{ p: LivePlatformKey; id: string; c?: number }>;
   /** 精華數量。0 就省略。 */
   hn?: number;
+  /** 觀眾直播數量。0 就省略。 */
+  fn?: number;
 }
 
 const OFFSET_RE = /^([+-])(\d{2}):(\d{2})$/;
@@ -136,9 +138,10 @@ export function summaryEntryOf(match: Record<string, unknown>, kickoffMs: number
   const no = typeof match.matchNo === 'number' && Number.isFinite(match.matchNo) ? match.matchNo : null;
   const penalty = penaltyPair(match.penaltyScore);
   const cx = correctedAtMs(match.scoreCorrectedAt);
-  // 已取消的場次不帶直播連結與精華（取消不清場次的 live／hl，觀眾端一律不顯示）
+  // 已取消的場次不帶直播連結、精華與觀眾直播數（取消不清場次的 live／hl／fan，觀眾端一律不顯示）
   const lv = match.status === 'cancelled' ? [] : summaryLinks(storedLiveLinks(match.live));
   const hn = match.status === 'cancelled' ? 0 : storedHighlights(match.hl).length;
+  const fn = match.status === 'cancelled' ? 0 : storedFanCount(match.fan);
   return {
     dv: typeof match.divisionId === 'string' ? match.divisionId : '',
     r: round,
@@ -155,7 +158,8 @@ export function summaryEntryOf(match: Record<string, unknown>, kickoffMs: number
     ...(cx != null ? { cx } : {}),
     ...(penalty ? { p: penalty } : {}),
     ...(lv.length ? { lv } : {}),
-    ...(hn ? { hn } : {})
+    ...(hn ? { hn } : {}),
+    ...(fn ? { fn } : {})
   };
 }
 

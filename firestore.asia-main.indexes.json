@@ -45,6 +45,14 @@
       ]
     },
     {
+      "collectionGroup": "fanOwners",
+      "fieldPath": "u",
+      "indexes": [
+        { "order": "ASCENDING", "queryScope": "COLLECTION" },
+        { "order": "ASCENDING", "queryScope": "COLLECTION_GROUP" }
+      ]
+    },
+    {
       "collectionGroup": "control",
       "fieldPath": "uid",
       "indexes": [

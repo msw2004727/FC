@@ -5,7 +5,7 @@
  * USAGE_START_DATE：正式統計打開的台北日（YYYY-MM-DD）。空字串＝未打開：彙總只更新 lastRunAt、不寫統計、不發資料警示。
  * 有值時 index.js 必須同時匯出 usageBatch，並一起部署 usageBatch、usageRollup、opsDailyRollup（起始日寫在程式裡）。
  */
-const USAGE_START_DATE = "";
+const USAGE_START_DATE = "2026-12-24";
 
 const USAGE_COLLECTIONS = Object.freeze({
   shards: "usageShards",

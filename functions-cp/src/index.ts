@@ -11,7 +11,7 @@ import { getFirestore } from 'firebase-admin/firestore';
 import { logger } from 'firebase-functions/v2';
 import { HttpsError, onCall, type CallableOptions, type CallableRequest } from 'firebase-functions/v2/https';
 import { onDocumentWritten } from 'firebase-functions/v2/firestore';
-import { handleMatchWritten } from './cp/match-trigger.js';
+import { handleMatchWritten, matchEventHints } from './cp/match-trigger.js';
 import { handleScorerWritten } from './cp/scorer-trigger.js';
 import { handleClubMirrorWritten, handleRosterPrivateWritten, handleStaffWritten } from './cp/roster-roles.js';
 import { runCallable, type Handler } from './cp/callable.js';
@@ -104,8 +104,7 @@ export const cpOnMatchWritten = onDocumentWritten({
   maxInstances: 10,
   retry: true
 }, async event => {
-  const before = event.data?.before?.exists ? event.data.before.data() ?? null : null;
-  const after = event.data?.after?.exists ? event.data.after.data() ?? null : null;
+  const { before, after } = matchEventHints(event.data, code => logger.warn(code));
   try {
     await handleMatchWritten(getDeps(), event.params.cid, event.params.mtId, before, after);
   } catch (e) {

@@ -43,6 +43,7 @@ import {
   type CompResult
 } from './removal.js';
 import { GLOBAL_KEY, purgeGlobals } from './removal-globals.js';
+import { purgeFanLive } from './fan-live.js';
 import {
   ANON_PLAYER,
   CALLABLE_BUDGET_MS,
@@ -348,7 +349,7 @@ async function applyCompFailure(
  * 只有 leaseHolder 仍是自己才釋放租約。
  */
 async function finalizeJob(
-  deps: CpDeps, jobId: string, holder: string, processed: number
+  deps: CpDeps, jobId: string, holder: string, processed: number, fanFailed: boolean
 ): Promise<{ status: 'done' | 'partial' | 'waiting'; processed: number; waiting: Array<{ cid: string; reason: WaitReason }> }> {
   let result: { status: 'done' | 'partial' | 'waiting'; processed: number; waiting: Array<{ cid: string; reason: WaitReason }> } =
     { status: 'partial', processed, waiting: [] };
@@ -370,7 +371,16 @@ async function finalizeJob(
         : [];
       const waitList = waitingListOf(waitingNow);
 
-      if (pendingNow.length === 0 && Object.keys(waitingNow).length === 0) {
+      if (fanFailed) {
+        tx.update(ref, {
+          status: 'queued',
+          leaseUntil: null,
+          leaseHolder: FieldValue.delete(),
+          lastError: 'FAN_PURGE_FAILED',
+          lastRunAt: FieldValue.serverTimestamp()
+        });
+        result = { status: 'partial', processed, waiting: waitList };
+      } else if (pendingNow.length === 0 && Object.keys(waitingNow).length === 0) {
         if (failedKeys.length === 0) {
           tx.update(ref, {
             status: 'done',
@@ -446,6 +456,7 @@ export async function runRemovalJob(
   if (!holder) return { status: 'partial', processed: 0, waiting: [], busy: true };
 
   let processed = 0;
+  let fanFailed = false;
 
   try {
     const startSnap = await readDoc(deps, null, jobRef);
@@ -464,6 +475,13 @@ export async function runRemovalJob(
     try {
       await purgeCheers(deps, uid, { dryRun: false });
     } catch { /* 盡力而為，下一輪排程會再清 */ }
+
+    // 觀眾直播同樣每次續跑都清。暱稱是公開的，清不掉就不能把工作標成完成或只剩等待（finalizeJob 留在 queued 再跑）
+    try {
+      await purgeFanLive(deps, uid, { dryRun: false, keepBlocked: startData.reasonCode !== 'account_deleted' });
+    } catch {
+      fanFailed = true;
+    }
 
     const startPending = parsePending(startData.pending);
     const startWaiting = parseWaitingMap(startData.waiting);
@@ -525,7 +543,7 @@ export async function runRemovalJob(
     return { status: 'partial', processed, waiting: [] };
   }
 
-  return finalizeJob(deps, jobId, holder, processed);
+  return finalizeJob(deps, jobId, holder, processed, fanFailed);
 }
 
 // ── 4. requestMyDataRemoval ─────────────────────────────────────────
@@ -748,6 +766,10 @@ export async function buildDryRunSummary(
   try {
     addColl('competitions/*/cheerers', 'delete', await purgeCheers(deps, uid, { dryRun: true }));
   } catch { warnings.push('CHEERS_COUNT_FAILED'); }
+  // 觀眾直播歸屬（只算一頁，最多 200）
+  try {
+    addColl('competitions/*/matches/*/fanOwners', 'delete', await purgeFanLive(deps, uid, { dryRun: true }));
+  } catch { warnings.push('FAN_LIVE_COUNT_FAILED'); }
 
   for (const cid of targets.cids) {
     if (deps.now().getTime() >= deadline) {

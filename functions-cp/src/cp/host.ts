@@ -63,6 +63,7 @@ import {
 import { cleanLine, findBannedWord } from './text.js';
 import { collectMineHolders, patchMineHolders, patchMineUids, prepareMine } from './mine.js';
 import { MATCH_HOST_ACTIONS } from './match-host.js';
+import { removeFanLive, setFanLiveOpen } from './fan-live.js';
 import { setDivisionRules } from './rules-host.js';
 import { setRulesText } from './rules-text-host.js';
 import { addRulesFile, removeRulesFile } from './rules-file-host.js';
@@ -1062,6 +1063,8 @@ export const HOST_ACTIONS = {
   unpublish: unpublishCompetition,
   continueWithdrawJob,
   ...MATCH_HOST_ACTIONS,
+  setFanLiveOpen,
+  removeFanLive,
   setDivisionRules,
   setRulesText,
   addRulesFile,

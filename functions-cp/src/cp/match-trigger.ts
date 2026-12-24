@@ -8,7 +8,8 @@
  *   已解決場次回到未解決（含取消恢復成未賽）就清掉這次確認結束。手動結束（host）與自動結束（auto）不在這裡清。
  * - K3：進入或離開 confirmed 時更新射手榜。確認結束的同一筆寫入冠軍名，解除時刪除。
  *   進行中的進球、牌、換人、改期只寫摘要（afterHint 有值且兩邊都未計分、未解決時不重讀）。
- *   只改直播連結／精華（linksOnlyChange）不論場次狀態都只寫摘要。
+ *   只改直播連結／精華／觀眾直播數（linksOnlyChange）不論場次狀態都只寫摘要。
+ * - 場次被刪除時清掉它的觀眾直播清單與歸屬（fan-live.ts cleanupFanLive）。
  *   確認結束後的同分裁定與撤銷由 match-host 呼叫 loadChampions 重算冠軍名。
  */
 import { LIMITS } from './validate.js';
@@ -18,6 +19,7 @@ import { championsFromStandings, type Champion, type ChampionStanding } from './
 import { DVID_RE, FieldValue, readCount, readDoc, readQuery, type CpDeps } from './context.js';
 import { RESOLVED_STATUSES, countedForStanding, resolvedForEnd, standingMatchesOf } from './schedule-plan.js';
 import { syncMatchStats } from './stats.js';
+import { cleanupFanLive } from './fan-live.js';
 import { sameEntry, summaryEntryOf, summaryShardIdOf, type SummaryEntry } from './summary.js';
 
 const UTC_OFFSET = '+08:00';
@@ -312,7 +314,8 @@ async function syncEnded(deps: CpDeps, cid: string, wasResolved: boolean, isReso
 }
 
 // live、hl：直播連結與精華（setMatchLive、setMatchHighlights 不動 rev，要單獨監看才會更新摘要 lv、hn）
-const WATCHED = ['status', 'score', 'penaltyScore', 'rev', 'kickoffAt', 'venueName', 'home', 'away', 'walkoverSide', 'matchNo', 'round', 'live', 'hl'] as const;
+// fan：觀眾直播數量（分享、撤回、移除不動 rev，同上，對應摘要 fn）
+const WATCHED = ['status', 'score', 'penaltyScore', 'rev', 'kickoffAt', 'venueName', 'home', 'away', 'walkoverSide', 'matchNo', 'round', 'live', 'hl', 'fan'] as const;
 
 /** §6.4：只在這些欄位變動時處理（時鐘、其他欄位變動直接返回）。penaltyScore 變了要重寫摘要的 p。 */
 export function watchedChanged(before: DocumentData | null, after: DocumentData | null): boolean {
@@ -320,8 +323,26 @@ export function watchedChanged(before: DocumentData | null, after: DocumentData 
   return WATCHED.some(k => JSON.stringify(before[k] ?? null) !== JSON.stringify(after[k] ?? null));
 }
 
-/** 連結欄位，加上寫它時一起更新的時間戳。 */
-const LINK_ONLY_FIELDS: ReadonlySet<string> = new Set(['live', 'hl', 'updatedAt']);
+type EventSnap = { exists: boolean; data(): DocumentData | undefined };
+export const MATCH_EVENT_INCOMPLETE = 'CP_MATCH_EVENT_INCOMPLETE';
+
+/**
+ * 觸發器事件 → handleMatchWritten 的前後內容。after 只有「刪除前有文件、刪除後沒有」才是 null（明確刪除）；
+ * 事件內容缺漏時是 undefined（不知道，只重讀不清理），並以固定代碼警示（不帶任何代號與內容）。
+ */
+export function matchEventHints(
+  change: { before?: EventSnap; after?: EventSnap } | undefined, warn: (code: string) => void
+): { before: DocumentData | null; after: DocumentData | null | undefined } {
+  const b = change?.before;
+  const a = change?.after;
+  const before = b?.exists ? b.data() ?? null : null;
+  const after = !b || !a ? undefined : a.exists ? a.data() : b.exists ? null : undefined;
+  if (after === undefined || (b?.exists === true && before === null)) warn(MATCH_EVENT_INCOMPLETE);
+  return { before, after };
+}
+
+/** 連結欄位與觀眾直播數量，加上寫它們時一起更新的時間戳。 */
+const LINK_ONLY_FIELDS: ReadonlySet<string> = new Set(['live', 'hl', 'fan', 'updatedAt']);
 
 /**
  * 這次寫入是否只動直播連結／精華：前後都存在，且其他欄位（不限 WATCHED）全部相同。
@@ -359,6 +380,9 @@ export async function handleMatchWritten(
 ): Promise<MatchWrittenResult> {
   if (afterHint !== undefined && !watchedChanged(before, afterHint)) return { summary: false, standing: false, ended: null };
   const summary = await syncSummary(deps, cid, mtId, before);
+  // 場次被刪掉（清除賽程、重排）時，子文件不會自己消失。afterHint 為 null＝事件明確表示已刪除；沒傳＝不知道，只重讀、不清理。
+  // 同代號可能已重建，所以不能只看場次在不在；由 cleanupFanLive 逐份比對目前的場次，重送或亂序都安全。
+  if (before && afterHint === null) await cleanupFanLive(deps, cid, mtId);
   // afterHint 為 null 或未傳：維持重讀目前文件（測試用 null 表示不信事件內容）。
   // 只改連結：摘要寫完就好，不重算積分（重算會讓版本加一）。同時發生的確認等事件由它自己那次觸發重算。
   if (afterHint != null && (linksOnlyChange(before, afterHint) || !matchNeedsServerFollowUp(before, afterHint))) {

@@ -98,13 +98,13 @@ describe('§12.4 第 3 步最小驗收劇本', () => {
       await ok(call(handleCpHost, ADMIN, { action: 'recordResult', cid: c.cid, mtId: m.id, expectedRev: 0, score, confirm }, makeDeps(LATER, meter)));
       server.push({ action: 'recordResult', reads: meter.reads });
       const tm = new ReadMeter();
-      await handleMatchWritten(makeDeps(LATER, tm), c.cid, m.id, before, null);
+      await handleMatchWritten(makeDeps(LATER, tm), c.cid, m.id, before);
       server.push({ action: 'trigger', reads: tm.reads });
       if (!confirm) {
         const cm = new ReadMeter();
         await ok(call(handleCpHost, ADMIN, { action: 'confirmMatchResult', cid: c.cid, mtId: m.id, expectedRev: 1 }, makeDeps(LATER, cm)));
         server.push({ action: 'confirmMatchResult', reads: cm.reads });
-        await handleMatchWritten(makeDeps(LATER), c.cid, m.id, { ...before, status: 'finished' }, null);
+        await handleMatchWritten(makeDeps(LATER), c.cid, m.id, { ...before, status: 'finished' });
       }
     }
   });

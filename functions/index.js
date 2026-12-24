@@ -20146,10 +20146,10 @@ Object.assign(exports, createOpsRollupExports({
   beforeDaily: () => checkUsageStall({ db, FieldValue }),
 }));
 
-// 使用次數統計。正式收集端點 usageBatch 在打開當天才匯出（見 usage-config.js 的 USAGE_START_DATE）；目前只有 staging 端點。
+// 使用次數統計。正式收集端點 usageBatch 與 usage-config.js 的 USAGE_START_DATE 要一起開或關。
 Object.assign(exports, createUsageRollupExports({ db, FieldValue, Timestamp, onSchedule }));
 const { createUsageBatchExports } = require("./usage-collect");
-Object.assign(exports, createUsageBatchExports({ db, FieldValue, Timestamp, onRequest, targets: ["usageBatchStg"] }));
+Object.assign(exports, createUsageBatchExports({ db, FieldValue, Timestamp, onRequest, targets: ["usageBatch", "usageBatchStg"] }));
 
 // G4 賽事俱樂部鏡像（顧問 §3.372 方案 a）：主站 teams 代表 → asia-main cpClubs；獨立新函式，不碰 onTeamUpdate／watchUsersChanges。
 const { createCpClubMirrorExports } = require("./cp-club-mirror");
