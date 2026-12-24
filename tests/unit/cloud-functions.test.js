@@ -634,6 +634,7 @@ function loadPrivateMessageCallables(db, consoleImpl = console) {
     db,
     crypto: require('crypto'),
     HttpsError: TestHttpsError,
+    contentGate: { screen: async () => null },
     onCall: (options, handler) => ({ options, handler }),
     FieldValue: { delete: () => ({ __pmFieldDelete: true }) },
     Timestamp: {
@@ -2779,6 +2780,7 @@ describe('sendPrivateMessage clientMsgId idempotency (2026-12-11)', () => {
       db,
       crypto: require('crypto'),
       HttpsError: TestHttpsError,
+      contentGate: { screen: async () => null },
       onCall: (options, handler) => ({ options, handler }),
       FieldValue: {
         increment: n => ({ __pmIncrement: n }),

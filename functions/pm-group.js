@@ -6,6 +6,7 @@
  * 本檔只匯出契約指定的 API；onCall／HttpsError／db／FieldValue／Timestamp 等
  * 全部由 deps 注入，不 require index.js，也不 require firebase-functions。
  * 結構仿 social-graph.js：解析請求 → 讀取計畫 → 交易內先讀後寫 → 去識別化錯誤。
+ * deps.contentGate（選用，content-filter-gate.js）：群組名稱與訊息在寫入前檢查用字。
  */
 
 const crypto = require("crypto");
@@ -39,6 +40,13 @@ const PM_GROUP_AUDIT_HISTORY_MAX = 5;
 
 const PM_UID_RE = /^U[0-9a-f]{32}$/i;
 const PM_GROUP_ID_RE = /^pmg_[0-9a-f]{20}$/;
+// 寫入前文字檢查：動作 → 欄位與是否連二級也擋（群組名稱擋、訊息不擋）。
+const PM_GROUP_CONTENT_CHECKS = Object.freeze({
+  create: Object.freeze({ field: "name", rejectLevel2: true }),
+  rename: Object.freeze({ field: "name", rejectLevel2: true }),
+  send: Object.freeze({ field: "body", rejectLevel2: false }),
+  edit: Object.freeze({ field: "body", rejectLevel2: false }),
+});
 const PM_CLIENT_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 
 function isPlainObject(value) {
@@ -279,6 +287,15 @@ function createPmGroupActionHandler(deps) {
       rejectDateKey = dateKey;
       rejectNowTs = nowTs;
 
+      // 詞庫在交易外先比對；是否擋下放在交易內、既有檢查之後與第一筆寫入之前。
+      const check = PM_GROUP_CONTENT_CHECKS[parsedAction];
+      const blocked = check && deps.contentGate
+        ? await deps.contentGate.screen([data[check.field]], { rejectLevel2: check.rejectLevel2 })
+        : null;
+      const assertContent = () => {
+        if (blocked) throw toHttpsError(deps, blocked.code, blocked.message, blocked.details);
+      };
+
       const result = await db.runTransaction(async (tx) => {
         const get = (ref) => tx.get(ref);
         const audits = [];
@@ -360,6 +377,7 @@ function createPmGroupActionHandler(deps) {
           }
           // 受邀者彼此之間有封鎖就整筆拒絕（建立者與各受邀者已在上面逐一檢查）。
           if (await isBlockedPair.anyAmong(allowedMembers, [])) throw cannotJoinError(deps);
+          assertContent();
 
           const memberColors = {};
           const freedColors = [];
@@ -522,6 +540,7 @@ function createPmGroupActionHandler(deps) {
           if (Number(callerRate.groupSent || 0) >= PM_GROUP_DAILY_SEND) {
             throw toHttpsError(deps, "resource-exhausted", "今天群組訊息次數已達上限", { code: "RATE_SEND" });
           }
+          assertContent();
 
           const seq = Number(group.seq || 0) + 1;
           const callerName = deps.pmDisplayName(callerUser, callerUid);
@@ -648,6 +667,8 @@ function createPmGroupActionHandler(deps) {
               throw toHttpsError(deps, "failed-precondition", "已有其他成員讀取，無法編輯", { code: "ALREADY_READ" });
             }
           }
+
+          assertContent();
 
           const auditSnap = await get(auditMessageRef(db, gid, mid));
           const audit = getData(auditSnap);
@@ -778,6 +799,7 @@ function createPmGroupActionHandler(deps) {
           if (Number(callerRate.groupRenamed || 0) >= PM_GROUP_DAILY_RENAME) {
             throw toHttpsError(deps, "resource-exhausted", "今天改名次數已達上限", { code: "RATE_RENAME" });
           }
+          assertContent();
           const seq = Number(group.seq || 0) + 1;
           const mid = `pmgm_sys_${gid}_${seq}`;
           const callerName = deps.pmDisplayName(callerUser, callerUid);

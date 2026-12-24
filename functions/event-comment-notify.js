@@ -644,6 +644,8 @@ function countBy(list, keyOf) {
 
 /**
  * onEventCommentCreated（events/{eventId}/comments/{commentId}）的 handler。
+ * deps.moderateContent（選用，content-filter-moderation.js）最先執行：一級已隱藏就不通知，二級改用遮過的內文；
+ * 它出錯時照原樣通知。
  * 順序（計畫 v3 §3.1～§3.5）：_config → 留言前置過濾 → 活動前置過濾 → 收件人（含 Q6）→ 狀態 transaction（視窗）
  * → LINE 資格預篩 → _daily_ transaction（站內信上限＋LINE 額度）→ 投遞（allSettled）。
  * 每次觸發只寫一行結構化 log（uid 一律遮罩、不印內文）；投遞失敗只記錄不拋（R-CF-003），
@@ -656,7 +658,7 @@ function createOnEventCommentCreatedHandler(deps) {
   ]);
   const {
     db, FieldValue, logger, enqueueLineFromServer, resolveLineNotificationRecipient,
-    parseEventEndDateInTaipei, getAuthUidFromUserDoc, maskUid,
+    parseEventEndDateInTaipei, getAuthUidFromUserDoc, maskUid, moderateContent = null,
   } = deps;
   const now = typeof deps.now === "function" ? deps.now : Date.now;
   const configCache = {};
@@ -681,6 +683,17 @@ function createOnEventCommentCreatedHandler(deps) {
     try {
       const snap = event?.data;
       if (!snap || typeof snap.data !== "function") return finish("skip", { skipReason: "no_snapshot" });
+
+      // 放在通知開關與收件人判斷之前：關閉通知或管理者自己留言時也要處理。
+      let filtered = null;
+      if (moderateContent) {
+        try {
+          filtered = await moderateContent({ type: "comment", eventDocId, commentId, data: snap.data() });
+        } catch (error) {
+          logger.warn(LOG_LABEL, { commentId: log.commentId, contentFilterError: String(error?.code ?? "unknown") });
+        }
+      }
+      if (filtered?.level === 1) return finish("skip", { skipReason: "content_hidden" });
 
       const config = await readConfigWithFallback({
         readConfigDoc: async () => {
@@ -815,7 +828,7 @@ function createOnEventCommentCreatedHandler(deps) {
       const messages = buildCommentNotifyMessages({
         eventTitle: eventData.title,
         authorName: comment.authorName,
-        body: comment.body,
+        body: filtered?.maskedBody ?? comment.body,
         isPrivate,
         batchCount: decision.batchCount,
       });

@@ -2,7 +2,8 @@
 
 /**
  * 文字過濾的開關與詞庫讀取，含記憶體暫存。
- * 讀不到或格式壞掉時沿用記憶體裡上一份好的；沒有就回 null／off（放行），不可擋住原有功能。
+ * 詞庫讀不到或格式壞掉時沿用記憶體裡上一份好的；沒有就回 null（放行），不可擋住原有功能。
+ * 開關（contentFilterClientCheck、contentFilterMode）讀不到或格式壞掉一律當關，不沿用上一份。
  */
 
 const { LEVEL_DOC_IDS, validateWordLists, compileWordLists } = require("./content-filter-core");
@@ -12,14 +13,15 @@ const WORDS_COLLECTION = "moderationWords";
 const CACHE_TTL_MS = 5 * 60 * 1000;
 const RETRY_TTL_MS = 30 * 1000;
 const FILTER_MODES = Object.freeze(["off", "observe", "enforce"]);
+const SETTINGS_OFF = Object.freeze({ sendCheck: false, mode: "off" });
 
 function wordsRef(db, level) {
   return db.collection(WORDS_COLLECTION).doc(LEVEL_DOC_IDS[level]);
 }
 
 function createContentFilterSource({ db, logger = console, now = () => Date.now() }) {
-  // load 回傳 undefined 代表這次讀不到可用的值：保留上一份，較短時間後重試。
-  function cached(fallback, load) {
+  // load 回傳 undefined 代表這次讀不到可用的值：較短時間後重試；keepLast 為 false 時退回 fallback。
+  function cached(fallback, load, { keepLast = true } = {}) {
     let value = fallback;
     let expiresAtMs = null;
     let pending = null;
@@ -28,6 +30,7 @@ function createContentFilterSource({ db, logger = console, now = () => Date.now(
       if (!pending) {
         pending = load().then((next) => {
           if (next !== undefined) value = next;
+          else if (!keepLast) value = fallback;
           expiresAtMs = now() + (next !== undefined ? CACHE_TTL_MS : RETRY_TTL_MS);
           pending = null;
           return value;
@@ -45,27 +48,32 @@ function createContentFilterSource({ db, logger = console, now = () => Date.now(
     });
   }
 
-  const getMode = cached("off", async () => {
+  // 兩個開關各自獨立：sendCheck＝送出前擋下（不留紀錄）；mode＝事後處理（observe／enforce）。
+  const getSettings = cached(SETTINGS_OFF, async () => {
     try {
       const snap = await moderationConfigRef(db).get();
       if (!snap.exists) {
-        warn("mode", "missing");
+        warn("settings", "missing");
         return undefined;
       }
       const data = snap.data();
-      const mode = data ? data.contentFilterMode : null;
-      // 沒有這個欄位是預設狀態；有欄位但值不對才算壞掉。
-      if (data && mode === undefined) return "off";
-      if (!FILTER_MODES.includes(mode)) {
-        warn("mode", "invalid");
+      if (!data) {
+        warn("settings", "invalid");
         return undefined;
       }
-      return mode;
+      // 沒有欄位是預設狀態；有欄位但值不對才算壞掉。
+      const check = data.contentFilterClientCheck;
+      const mode = data.contentFilterMode;
+      if (check !== undefined && typeof check !== "boolean") warn("sendCheck", "invalid");
+      if (mode !== undefined && !FILTER_MODES.includes(mode)) warn("mode", "invalid");
+      return Object.freeze({ sendCheck: check === true, mode: FILTER_MODES.includes(mode) ? mode : "off" });
     } catch (err) {
-      warn("mode", "error", err);
+      warn("settings", "error", err);
       return undefined;
     }
-  });
+  }, { keepLast: false });
+
+  const getMode = async () => (await getSettings()).mode;
 
   function levelGetter(level) {
     return cached(null, async () => {
@@ -97,7 +105,7 @@ function createContentFilterSource({ db, logger = console, now = () => Date.now(
     return { level1, level2 };
   }
 
-  return { getMode, getLists };
+  return { getSettings, getMode, getLists };
 }
 
 module.exports = {

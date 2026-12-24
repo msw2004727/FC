@@ -16,6 +16,7 @@
  * T-090d（P2-1）：教學功能（B2）對自建俱樂部一律不開放，故拒絕 type==='education'、任何 eduSettings 與
  * teachingEnabled:true（固定回 invalid-argument／CREATE_USER_TEAM_TYPE_NOT_ALLOWED），teachingEnabled 一律寫 false；
  * 取代原「education 可建、teachingEnabled 由分類推導」，避免出現「教學俱樂部卻無課程」的半套狀態。
+ * contentGate（選用，content-filter-gate.js）：名稱、英文名、簡介在寫入前檢查用字；擋下時不寫入也不記 log。
  * 2026-12-07 俱樂部統一（站長 Q1 拆題）：取代上段的「拒絕 education 分類」——教學分類標籤對所有俱樂部開放，
  * 但 teachingEnabled 仍一律寫 false、eduSettings 仍不收（課程資料寫入在課程重做前維持只限管理員）。
  */
@@ -152,11 +153,12 @@ function readCapabilityDecision(capSnap) {
 }
 
 function createUserTeamHandler({
-  db, HttpsError, FieldValue, logger = console, now = Date.now, randomSuffix = defaultRandomSuffix,
+  db, HttpsError, FieldValue, logger = console, now = Date.now, randomSuffix = defaultRandomSuffix, contentGate = null,
 }) {
   return async function createUserTeamHandlerImpl(request) {
     let stage = "input";
     let attempts = 0;
+    let contentBlocked = null;
     // 只有本模組固定的原因碼可以回給前端；SDK／底層錯誤一律不外洩。
     const safeErrors = new Set();
     const fail = (code, reason, details) => {
@@ -182,6 +184,10 @@ function createUserTeamHandler({
       if (!basic) fail("invalid-argument", "CREATE_USER_TEAM_INVALID_FIELD");
 
       const teams = db.collection("teams");
+      // 詞庫在交易外先比對；是否擋下放在交易內、資格與上限檢查之後（重送已成功的請求照舊回原結果）。
+      const blocked = contentGate
+        ? await contentGate.screen([basic.name, basic.nameEn, basic.bio], { rejectLevel2: true })
+        : null;
       // 保留 SDK retry：交易內不得把 ABORTED 轉成 HttpsError。
       return await db.runTransaction(async tx => {
         attempts += 1;
@@ -254,6 +260,12 @@ function createUserTeamHandler({
           fail("resource-exhausted", "TEAM_MEMBERSHIP_LIMIT");
         }
 
+        if (blocked) {
+          stage = "content";
+          contentBlocked = blocked;
+          fail(blocked.code, blocked.message, blocked.details);
+        }
+
         stage = "id";
         let teamId = "";
         for (let i = 0; i < MAX_ID_ATTEMPTS && !teamId; i++) {
@@ -303,7 +315,10 @@ function createUserTeamHandler({
       const code = known ? error.code : (aborted ? "aborted" : "internal");
       const reason = known ? error.message : (aborted ? "CREATE_USER_TEAM_RETRY" : "CREATE_USER_TEAM_FAILED");
       // 結構化 log 只留固定欄位，不寫 UID、teamId、requestId 或底層錯誤訊息。
-      logger.error("[createUserTeam] failed", { function: "createUserTeam", stage, attempts, code, reason });
+      // 用字擋下不記 log（不留比對紀錄）。
+      if (!(contentBlocked && known && stage === "content")) {
+        logger.error("[createUserTeam] failed", { function: "createUserTeam", stage, attempts, code, reason });
+      }
       throw new HttpsError(code, reason, known ? error.details : undefined);
     }
   };

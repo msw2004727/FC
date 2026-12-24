@@ -123,19 +123,31 @@ describe("開關", () => {
   test.each([
     ["讀取失敗", (t) => t.failing.add(CONFIG)],
     ["文件不見", (t) => { delete t.docs[CONFIG]; }],
-    ["值不對", (t) => { t.docs[CONFIG] = { contentFilterMode: "of" }; }],
-  ])("%s：沿用上一份，30 秒後重試", async (_label, breakIt) => {
-    const t = setup({ [CONFIG]: { contentFilterMode: "enforce" } });
-    expect(await t.source.getMode()).toBe("enforce");
+  ])("%s：兩個開關都當關（不沿用上一份），30 秒後重試", async (_label, breakIt) => {
+    const t = setup({ [CONFIG]: { contentFilterMode: "enforce", contentFilterClientCheck: true } });
+    expect(await t.source.getSettings()).toEqual({ mode: "enforce", sendCheck: true });
     breakIt(t);
     t.tick();
-    expect(await t.source.getMode()).toBe("enforce");
+    expect(await t.source.getSettings()).toEqual({ mode: "off", sendCheck: false });
     t.failing.clear();
     t.docs[CONFIG] = { contentFilterMode: "observe" };
     t.tick(RETRY_TTL_MS - 1);
-    expect(await t.source.getMode()).toBe("enforce");
+    expect(await t.source.getMode()).toBe("off");
     t.tick(1);
     expect(await t.source.getMode()).toBe("observe");
+  });
+
+  test.each([
+    [undefined, false],
+    [{}, false],
+    [{ contentFilterClientCheck: false }, false],
+    [{ contentFilterClientCheck: "true" }, false],
+    [{ contentFilterClientCheck: 1 }, false],
+    [{ contentFilterMode: "enforce" }, false],
+    [{ contentFilterClientCheck: true }, true],
+  ])("送出前擋下開關 %j → %s，與 mode 分開", async (data, expected) => {
+    const t = setup(data === undefined ? {} : { [CONFIG]: data });
+    expect((await t.source.getSettings()).sendCheck).toBe(expected);
   });
 
   test("沒有上一份且讀不到為 off，30 秒後重試；關閉最慢 5 分鐘生效", async () => {
