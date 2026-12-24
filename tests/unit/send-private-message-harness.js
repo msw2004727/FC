@@ -245,7 +245,7 @@ function readSourceBetween(startNeedle, endNeedle) {
   return source.slice(start, end === -1 ? source.length : end);
 }
 
-function loadSendPrivateMessage(db, { now } = {}) {
+function loadSendPrivateMessage(db, { now, contentGate } = {}) {
   const helperSource = readSourceBetween("const PM_UID_RE", "async function pmGetUserByUid");
   const sendSource = readSourceBetween("async function pmGetUserByUid", "const PM_GROUP_DEPS");
   const nowFn = typeof now === "function" ? now : () => FIXED_NOW;
@@ -295,6 +295,7 @@ function loadSendPrivateMessage(db, { now } = {}) {
     edgeRefs,
     moderationConfigRef,
     evaluateBlock,
+    contentGate: contentGate || { screen: async () => null },
     Date: FixedDate,
     Math: math,
     exports: {},

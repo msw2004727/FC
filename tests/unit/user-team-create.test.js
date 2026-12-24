@@ -344,7 +344,7 @@ describe("createUserTeam error sanitizing and export", () => {
     const callable = createUserTeamCallable({ onCall, ...h.dependencies });
     expect(callable.options).toEqual({ region: "asia-east1" });
     expect(indexSource).toContain('const { createUserTeamCallable } = require("./user-team-create");');
-    const scope = { exports: {}, createUserTeamCallable: jest.fn(() => "callable"), onCall, ...h.dependencies };
+    const scope = { exports: {}, createUserTeamCallable: jest.fn(() => "callable"), onCall, contentGate: null, ...h.dependencies };
     const start = indexSource.indexOf("exports.createUserTeam =");
     vm.runInNewContext(indexSource.slice(start, indexSource.indexOf(");", start) + 2), scope);
     expect(scope.exports.createUserTeam).toBe("callable");

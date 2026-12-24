@@ -4304,6 +4304,12 @@ service cloud.firestore {
       allow write: if false;
     }
 
+    // 文字過濾詞庫：二級供登入者送出前檢查，一級只有管理員可讀；只單筆讀取。寫入只走 Functions（Admin SDK）。
+    match /moderationWords/{docId} {
+      allow get: if reviewOk() && ((docId == 'level2' && isAuth()) || (docId == 'level1' && isAdmin()));
+      allow list, create, update, delete: if false;
+    }
+
     // ═══════════════════════════════════════════
     //  Catch-all：未列出的集合一律拒絕
     // ═══════════════════════════════════════════

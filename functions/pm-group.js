@@ -6,6 +6,7 @@
  * 本檔只匯出契約指定的 API；onCall／HttpsError／db／FieldValue／Timestamp 等
  * 全部由 deps 注入，不 require index.js，也不 require firebase-functions。
  * 結構仿 social-graph.js：解析請求 → 讀取計畫 → 交易內先讀後寫 → 去識別化錯誤。
+ * deps.contentGate（選用，content-filter-gate.js）：群組名稱與訊息在寫入前檢查用字。
  */
 
 const crypto = require("crypto");
@@ -93,6 +94,27 @@ function normalizeGroupName(raw) {
   if (len < 1 || len > PM_GROUP_NAME_MAX) throw makeInvalidError("invalid group name");
   return cleaned;
 }
+
+function normalizeMessageBody(raw) {
+  return typeof raw === "string" ? raw.trim() : "";
+}
+
+// 寫入前文字檢查用：格式不合回 null，錯誤由交易內的既有流程回報。
+function groupNameOrNull(raw) {
+  try {
+    return normalizeGroupName(raw);
+  } catch (_) {
+    return null;
+  }
+}
+
+// 寫入前文字檢查：比對的是整理後、將要寫入的值；群組名稱連二級也擋、訊息不擋。
+const PM_GROUP_CONTENT_CHECKS = Object.freeze({
+  create: Object.freeze({ read: (data) => groupNameOrNull(data.name), rejectLevel2: true }),
+  rename: Object.freeze({ read: (data) => groupNameOrNull(data.name), rejectLevel2: true }),
+  send: Object.freeze({ read: (data) => normalizeMessageBody(data.body), rejectLevel2: false }),
+  edit: Object.freeze({ read: (data) => normalizeMessageBody(data.body), rejectLevel2: false }),
+});
 
 function pickMemberColor({ memberColors, freedColors, role, randomInt } = {}) {
   const colors = isPlainObject(memberColors) ? memberColors : {};
@@ -279,6 +301,15 @@ function createPmGroupActionHandler(deps) {
       rejectDateKey = dateKey;
       rejectNowTs = nowTs;
 
+      // 詞庫在交易外先比對；是否擋下放在交易內、既有檢查之後與第一筆寫入之前。
+      const check = PM_GROUP_CONTENT_CHECKS[parsedAction];
+      const blocked = check && deps.contentGate
+        ? await deps.contentGate.screen([check.read(data)], { rejectLevel2: check.rejectLevel2 })
+        : null;
+      const assertContent = () => {
+        if (blocked) throw toHttpsError(deps, blocked.code, blocked.message, blocked.details);
+      };
+
       const result = await db.runTransaction(async (tx) => {
         const get = (ref) => tx.get(ref);
         const audits = [];
@@ -360,6 +391,7 @@ function createPmGroupActionHandler(deps) {
           }
           // 受邀者彼此之間有封鎖就整筆拒絕（建立者與各受邀者已在上面逐一檢查）。
           if (await isBlockedPair.anyAmong(allowedMembers, [])) throw cannotJoinError(deps);
+          assertContent();
 
           const memberColors = {};
           const freedColors = [];
@@ -481,7 +513,7 @@ function createPmGroupActionHandler(deps) {
           const gid = typeof data.groupId === "string" ? data.groupId : "";
           if (!PM_GROUP_ID_RE.test(gid)) throw toHttpsError(deps, "invalid-argument", "invalid groupId", { code: "INVALID_GROUP_ID" });
           gidHash = idHash(gid);
-          const body = typeof data.body === "string" ? data.body.trim() : "";
+          const body = normalizeMessageBody(data.body);
           if (!body || Array.from(body).length > PM_MAX_BODY_LENGTH) {
             throw toHttpsError(deps, "invalid-argument", "訊息內容無效", { code: "INVALID_BODY" });
           }
@@ -522,6 +554,7 @@ function createPmGroupActionHandler(deps) {
           if (Number(callerRate.groupSent || 0) >= PM_GROUP_DAILY_SEND) {
             throw toHttpsError(deps, "resource-exhausted", "今天群組訊息次數已達上限", { code: "RATE_SEND" });
           }
+          assertContent();
 
           const seq = Number(group.seq || 0) + 1;
           const callerName = deps.pmDisplayName(callerUser, callerUid);
@@ -595,7 +628,7 @@ function createPmGroupActionHandler(deps) {
           gidHash = idHash(gid);
           const mid = typeof data.messageId === "string" ? data.messageId : "";
           if (!/^[A-Za-z0-9_-]{1,80}$/.test(mid)) throw toHttpsError(deps, "invalid-argument", "invalid messageId", { code: "INVALID_MESSAGE_ID" });
-          const nextBody = parsedAction === "edit" ? (typeof data.body === "string" ? data.body.trim() : "") : "";
+          const nextBody = parsedAction === "edit" ? normalizeMessageBody(data.body) : "";
           if (parsedAction === "edit" && (!nextBody || Array.from(nextBody).length > PM_MAX_BODY_LENGTH)) {
             throw toHttpsError(deps, "invalid-argument", "訊息內容無效", { code: "INVALID_BODY" });
           }
@@ -648,6 +681,8 @@ function createPmGroupActionHandler(deps) {
               throw toHttpsError(deps, "failed-precondition", "已有其他成員讀取，無法編輯", { code: "ALREADY_READ" });
             }
           }
+
+          assertContent();
 
           const auditSnap = await get(auditMessageRef(db, gid, mid));
           const audit = getData(auditSnap);
@@ -778,6 +813,7 @@ function createPmGroupActionHandler(deps) {
           if (Number(callerRate.groupRenamed || 0) >= PM_GROUP_DAILY_RENAME) {
             throw toHttpsError(deps, "resource-exhausted", "今天改名次數已達上限", { code: "RATE_RENAME" });
           }
+          assertContent();
           const seq = Number(group.seq || 0) + 1;
           const mid = `pmgm_sys_${gid}_${seq}`;
           const callerName = deps.pmDisplayName(callerUser, callerUid);
