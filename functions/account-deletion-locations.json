@@ -1,5 +1,5 @@
 {
-  "version": "3a-loc-v11-20261224",
+  "version": "3a-loc-v12-20261224",
   "schemaVersion": 1,
   "notes": [
     "刪除帳號資料位置表單一出處（3a 接線 W1）。每一列對應 buildDeletionPlan 的一個位置；rules 為對應的 Rules match（相對路徑，去掉根），Rules 外的伺服器集合為空陣列。",
@@ -4202,6 +4202,19 @@
         "kind": "none"
       },
       "note": "舉證最小紀錄（無 uid、名字）；保留 365 天後 TTL 自動刪（站長已定），TTL 政策屬正式設定、另行放行"
+    },
+    {
+      "id": "main.account-deletion-status-lookups",
+      "db": "main",
+      "path": "accountDeletionStatusLookups/{codeHash}",
+      "action": "none",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [],
+      "query": {
+        "kind": "none"
+      },
+      "note": "刪除完成查詢紀錄（顧問 §3.2215 Q8、§3.2217）：只有查詢碼雜湊（文件 ID）、完成日、到期時間，無 uid 與案號；由 createCompletionFinalizer 最後一筆交易寫入；90 天後 TTL 自動刪"
     },
     {
       "id": "main.account-deletion-config",

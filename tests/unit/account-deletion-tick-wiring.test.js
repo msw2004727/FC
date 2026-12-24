@@ -348,6 +348,8 @@ test("組裝批（§3.1805、§3.1822）：index.js tick 注入 getFirestore、p
   expect(Array.from(names).sort()).toEqual([
     "accountDeletionAdmin",
     "accountDeletionSelf",
+    // §3.2217：刪除完成查詢（免登入唯讀）
+    "accountDeletionStatusLookup",
     "accountDeletionTick",
   ]);
 });

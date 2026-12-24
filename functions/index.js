@@ -20094,6 +20094,9 @@ const accountDeletionPhaseHandlers = createAccountDeletionPhaseHandlers({ getSig
 const accountDeletionCompletionFinalizer = createAccountDeletionCompletionFinalizer({ db, FieldValue, Timestamp, now: () => Date.now(), logger, getFirestore, getMessagingApi, getChannelAccessToken: () => LINE_CHANNEL_ACCESS_TOKEN.value() });
 exports.accountDeletionTick = onSchedule({ ...ACCOUNT_DELETION_TICK_OPTIONS, secrets: [LINE_CHANNEL_ACCESS_TOKEN, LOGIN_KEYRING, APPLE_SIGNIN_KEY] }, createAccountDeletionTickHandler({ db, FieldPath, FieldValue, authAdmin, logger, now: () => Date.now(), getFirestore, phaseHandlers: accountDeletionPhaseHandlers, completionFinalizer: accountDeletionCompletionFinalizer }));
 exports.accountDeletionAdmin = onCall({ ...ACCOUNT_DELETION_ADMIN_OPTIONS }, createAccountDeletionAdminHandler({ db, FieldPath, FieldValue, HttpsError, logger, getStorage: getStorageAdmin, getAuth: () => authAdmin, getCallerRole: getCallerRoleWithFallback, getUserRole: getUserRoleFromFirestore, getFirestore, writeAudit: writeAuditEntryInternal }));
+// 刪除完成查詢（免登入、唯讀，§3.2215 Q8）：預設包裝，未登入可呼叫，審查帳號比照一般會員；不綁密鑰。
+const { ACCOUNT_DELETION_STATUS_LOOKUP_OPTIONS, createAccountDeletionStatusLookupHandler } = require("./account-deletion-status-lookup");
+exports.accountDeletionStatusLookup = onCall({ ...ACCOUNT_DELETION_STATUS_LOOKUP_OPTIONS }, createAccountDeletionStatusLookupHandler({ db, HttpsError, logger, now: () => Date.now() }));
 
 Object.assign(exports, createSportsApiProScoreboardExports({
   db,

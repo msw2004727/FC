@@ -802,3 +802,19 @@ describe("list 的 restoreStuck（A6，顧問 §3.1856）", () => {
     });
   });
 });
+describe("後台清單不帶查詢碼（§3.2217）", () => {
+  test("申請文件有 statusCode：清單欄位、回應與紀錄都沒有", async () => {
+    const code = "K7QM3XRP9TDH";
+    const { db, logger, handler } = makeHarness({
+      data: { "accountDeletionRequests/U_TC_code001": baseRecord({ caseId: "DR-1214-ABCD", statusCode: code }) },
+    });
+    const { result, error } = await call(handler, { auth: { uid: "U_TEST_owner001" }, data: { action: "list" } });
+    expect(error).toBeNull();
+    expect(result.items).toHaveLength(1);
+    expect(JSON.stringify(result)).not.toContain(code);
+    expect(JSON.stringify(result)).not.toContain("statusCode");
+    expect(JSON.stringify(logger.records)).not.toContain(code);
+    for (const query of db.calls.filter((c) => c.type === "query_get")) expect(query.selects).not.toContain("statusCode");
+    expect(LIST_ROW_KEYS).not.toContain("statusCode");
+  });
+});

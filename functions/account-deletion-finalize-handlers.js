@@ -19,6 +19,12 @@ const {
 } = require("./account-deletion-cleanup");
 const { CASE_ID_RE } = require("./account-deletion-config");
 const { readAppleDeletionRefs } = require("./apple-account-deletion");
+const {
+  STATUS_LOOKUPS_COLLECTION,
+  isStatusCode,
+  hashStatusCode,
+  buildStatusLookup,
+} = require("./account-deletion-status-lookup");
 
 const RECEIPTS_COLLECTION = "accountDeletionReceipts";
 const RECEIPT_TTL_MS = 365 * 24 * 60 * 60 * 1000;
@@ -397,9 +403,19 @@ function createCompletionFinalizer(options = {}) {
         });
         // create()：交易讀完到提交之間若有人先建了收據，提交以 ALREADY_EXISTS 失敗、刪除一併不生效
         tx.create(receiptRef, receipt);
+        // 完成紀錄和收據、刪申請同一筆；查詢碼缺少或格式錯只略過這筆，不擋刪除
+        let statusSkip = null;
+        if (isStatusCode(fresh.statusCode)) {
+          tx.set(
+            db.collection(STATUS_LOOKUPS_COLLECTION).doc(hashStatusCode(fresh.statusCode)),
+            buildStatusLookup({ completedAt: tr.record.completedAt, Timestamp }),
+          );
+        } else {
+          statusSkip = fresh.statusCode === undefined ? "status_code_missing" : "status_code_invalid";
+        }
         tx.delete(ref);
         for (const appleRef of appleRefs) tx.delete(appleRef);
-        return { completed: true };
+        return { completed: true, statusSkip };
       });
     } catch (error) {
       const code = error && error.code;
@@ -422,6 +438,9 @@ function createCompletionFinalizer(options = {}) {
       await clearCpRemovalRequestUid({ cpDb, uid, caseId, FieldValue });
     }
 
+    if (txCResult.statusSkip) {
+      logger.warn("[accountDeletionFinalize] status lookup skipped", { caseId, code: txCResult.statusSkip });
+    }
     logger.info("[accountDeletionFinalize] completed", { caseId });
     return { outcome: "completed" };
   };

@@ -405,7 +405,8 @@ describe("檔案格式與純模組", () => {
     // W9（§3.1836 C）：本卡改了多列處理方式，版號升 v6；自動觸發（§3.1840）改 cp.removal-job 備註，升 v7
     // §3.1930：新增 main.admin-reports（action none），升 v8；新增 main.ios-app-consents，升 v10
     // §3.2245：新增 main.apple-identities、main.auth-sources（由收尾交易刪除），升 v11
-    expect(table.version).toBe("3a-loc-v11-20261224");
+    // §3.2217：新增 main.account-deletion-status-lookups（action none），升 v12
+    expect(table.version).toBe("3a-loc-v12-20261224");
     const get = (id) => table.entries.find((item) => item.id === id);
     const expected = [
       ["main.comments.recent-likers", "remove_reference", { kind: "derived", from: "main.likes" }],

@@ -31,6 +31,8 @@ const FUNCTIONS_DIR = path.join(__dirname, '..', '..', 'functions');
 const EXPECTED_DENY = [
   // 3a 刪除帳號後台用預設包裝；本人那支 accountDeletionSelf 用 named 回示範值（§3.1740 第 8 點、§3.1924，見 EXPECTED_NAMED）
   'accountDeletionAdmin',
+  // 刪除完成查詢：免登入唯讀，審查帳號比照一般會員
+  'accountDeletionStatusLookup',
   'adjustEventCapacity', 'adjustExp', 'adjustTeamReservation', 'adminManageUser',
   'applyFriendlyTournament', 'approveCourseEnrollment', 'autoPromoteTeamRole', 'backfillAuditActorNames',
   'backfillRoleClaims', 'calcNoShowCountsManual', 'cancelCourseEnrollment',

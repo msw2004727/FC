@@ -1056,6 +1056,21 @@
    "c": "action",
    "s": false
   },
+  "ac_delstatus_lookup_ok": {
+   "n": "查詢刪除完成結果：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_delstatus_lookup_rej": {
+   "n": "查詢刪除完成結果：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_delstatus_lookup_err": {
+   "n": "查詢刪除完成結果：系統錯誤",
+   "c": "action",
+   "s": false
+  },
   "ac_delself_submit_ok": {
    "n": "送出刪除帳號申請：成功",
    "c": "action",
@@ -4541,6 +4556,7 @@
   "accountDeletionSelf.status": "delself_status",
   "accountDeletionSelf.submit": "delself_submit",
   "accountDeletionSelf.withdraw": "delself_withdraw",
+  "accountDeletionStatusLookup": "delstatus_lookup",
   "adjustEventCapacity": "adjust_event_capacity",
   "adjustExp": "adjust_exp",
   "adjustTeamReservation": "adjust_team_reservation",

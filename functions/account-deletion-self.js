@@ -166,6 +166,8 @@ function caseView(record, data) {
     withdrawableUntil: record.requestedAt + 7 * DAY_MS,
     dueAt: record.requestedAt + 30 * DAY_MS,
     holdReason,
+    // 查詢碼只回給本人；撤回後走上面的分支不回，舊申請沒有這一欄
+    ...(data && loadModules().isStatusCode(data.statusCode) ? { statusCode: data.statusCode } : {}),
   };
 }
 
@@ -200,6 +202,8 @@ function loadModules() {
   const locations = require("./account-deletion-locations");
   const inbox = require("./inbox-message-doc");
   const push = require("./web-push-config");
+  const statusLookup = require("./account-deletion-status-lookup");
+  const authSource = require("./auth-source");
   lazyModules = {
     RECORD_KEYS: state.RECORD_KEYS,
     COOLING_OFF_DAYS: state.COOLING_OFF_DAYS,
@@ -210,6 +214,9 @@ function loadModules() {
     loadLocationTable: locations.loadLocationTable,
     buildInboxMessageDoc: inbox.buildInboxMessageDoc,
     WEB_PUSH_COLLECTIONS: push.WEB_PUSH_COLLECTIONS,
+    generateStatusCode: statusLookup.generateStatusCode,
+    isStatusCode: statusLookup.isStatusCode,
+    shouldSkipLineForAppleMember: authSource.shouldSkipLineForAppleMember,
   };
   return lazyModules;
 }
@@ -287,6 +294,12 @@ function createAccountDeletionSelfHandler(deps = {}) {
       caseId: caseId !== undefined ? caseId : null,
       code: error && error.code !== undefined ? error.code : null,
     });
+  }
+
+  // Apple 會員沒有 LINE，畫面不寫 LINE 通知；讀不到來源時照 true，不影響查詢與送出
+  async function withLineNotice(uid, view, mods) {
+    const apple = await mods.shouldSkipLineForAppleMember({ db, uid, logger, entry: "accountDeletionSelf" });
+    return { ...view, lineNotice: !apple };
   }
 
   async function writeInbox(uid, caseId, suffix, title, body, nowMs, mods) {
@@ -383,6 +396,7 @@ function createAccountDeletionSelfHandler(deps = {}) {
           withdrawnBy: newRecord.withdrawnBy,
           completedAt: newRecord.completedAt,
           caseId,
+          statusCode: mods.generateStatusCode(randomInt),
           seed,
           seedCommitment,
           noticeVersion: data.noticeVersion,
@@ -474,7 +488,7 @@ function createAccountDeletionSelfHandler(deps = {}) {
       caseId,
       created: outcome.created,
     });
-    return { created: outcome.created, case: outcome.case };
+    return { created: outcome.created, case: await withLineNotice(uid, outcome.case, mods) };
   }
 
   async function handleWithdraw(uid, nowMs, mods) {
@@ -651,14 +665,14 @@ function createAccountDeletionSelfHandler(deps = {}) {
     if (action === "status") {
       const snap = await db.collection(ACCOUNT_DELETION_REQUESTS).doc(uid).get();
       if (!snap || snap.exists !== true) {
-        return caseView(null, null);
+        return withLineNotice(uid, caseView(null, null), mods);
       }
       const docData = snap.data() || {};
       const record = pickRecord(docData, mods.RECORD_KEYS);
       if (mods.validateRecord(record) !== null) {
         throw httpsError("internal", ERROR_CODES.RECORD_INVALID);
       }
-      return caseView(record, docData);
+      return withLineNotice(uid, caseView(record, docData), mods);
     }
 
     if (action === "submit") {
@@ -674,6 +688,7 @@ function createAccountDeletionSelfHandler(deps = {}) {
 module.exports = {
   ACCOUNT_DELETION_SELF_OPTIONS,
   SELF_ACTIONS,
+  ACTIVE_STATES,
   SUBMIT_LIMITS,
   NOTICE_VERSION_RE,
   ACCEPTED_NOTICE_VERSIONS,

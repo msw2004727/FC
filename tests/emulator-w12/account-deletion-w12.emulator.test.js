@@ -461,6 +461,8 @@ test("W12 刪除帳號全流程（申請 → 站長核准 → finalize 完成）
     data: { action: "submit", confirm: true, noticeVersion: "v1-20261215" },
   });
   const caseId = (await reqData()).caseId;
+  const statusCode = (await reqData()).statusCode;
+  const codeHash = crypto.createHash("sha256").update(String(statusCode)).digest("hex");
   mark("本人送出申請", { state: (await reqData()).state, created: submitted && submitted.created });
   expect((await reqData()).state).toBe("cooling_off");
 
@@ -542,6 +544,15 @@ test("W12 刪除帳號全流程（申請 → 站長核准 → finalize 完成）
   const receipt = afterMain[`${RECEIPTS_COLLECTION}/${caseId}`];
   if (!receipt) fail("缺完成收據");
   if (receipt && containsNeedle(receipt, UID)) fail("收據含本人 uid");
+
+  // 刪除完成查詢（§3.2217）：完成紀錄只有三欄；稽核與紀錄不含查詢碼或雜湊
+  expect(statusCode).toMatch(/^[2-9A-HJ-NP-Z]{12}$/);
+  const lookupDoc = afterMain[`accountDeletionStatusLookups/${codeHash}`] || {};
+  expect(Object.keys(lookupDoc).sort()).toEqual(["completedAt", "expireAt", "schemaVersion"]);
+  for (const text of [JSON.stringify(logs), JSON.stringify(auditCalls)]) {
+    expect(text).not.toContain(statusCode);
+    expect(text).not.toContain(codeHash);
+  }
 
   // 期望的人工處理位置都有停到
   const expectedManual = Object.keys(MANUAL_FIXES).sort();
