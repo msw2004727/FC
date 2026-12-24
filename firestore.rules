@@ -4304,9 +4304,9 @@ service cloud.firestore {
       allow write: if false;
     }
 
-    // 文字過濾詞庫：二級供登入者送出前檢查，一級只有管理員可讀；只單筆讀取。寫入只走 Functions（Admin SDK）。
+    // 文字過濾詞庫：只有管理員可單筆讀取；會員送出前檢查走 Functions（checkPublicText），不讀詞庫。寫入只走 Functions（Admin SDK）。
     match /moderationWords/{docId} {
-      allow get: if reviewOk() && ((docId == 'level2' && isAuth()) || (docId == 'level1' && isAdmin()));
+      allow get: if reviewOk() && docId in ['level1', 'level2'] && isAdmin();
       allow list, create, update, delete: if false;
     }
 
