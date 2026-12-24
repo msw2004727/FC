@@ -22,7 +22,10 @@ const VERSION_PATTERN = /^ios-[1-9][0-9]{0,2}$/;
 
 // 各版全文的 SHA-256。文字尚未定稿時放佔位值；上線前以 scripts/check-ios-app-consent-text.js 檢查。
 const TEXT_PENDING = "PENDING_FINAL_TEXT";
-const TEXT_SHA256 = Object.freeze({ "ios-1": TEXT_PENDING });
+const TEXT_SHA256 = Object.freeze({
+  // FC-B public/ios-app-notice-1.html 整檔（LF）
+  "ios-1": "758b35c9bfb91c9224d533e04ab5db97d7869c607e6bac7f1461f2a39ed44fa5",
+});
 
 const COLLECTION = "iosAppConsents";
 const VIA = Object.freeze(["line_login", "apple_login", "in_app"]);
