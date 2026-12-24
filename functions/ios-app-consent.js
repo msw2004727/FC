@@ -229,5 +229,6 @@ module.exports = {
   isConsentValid,
   isDeletionRunning,
   buildAcceptedDoc,
+  isDeletionRunning,
   createIosAppConsent,
 };
