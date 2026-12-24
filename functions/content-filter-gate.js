@@ -6,6 +6,7 @@
  */
 
 const { checkText } = require("./content-filter-core");
+const { SETTINGS_OFF } = require("./content-filter-words");
 
 // 超過這個長度的字串本來就過不了各欄位的長度檢查，不逐字展開。
 const SCREEN_MAX_LENGTH = 2000;
@@ -27,12 +28,17 @@ function createContentGate({ source, logger = console }) {
   /**
    * @returns {Promise<null|{code: string, message: string, details: {code: string}}>}
    *   null＝放行。一級一律擋；二級只在 rejectLevel2 時擋。各段文字分開比對。
+   *   onError（選填）：設定或詞庫讀不到、或比對出錯時呼叫，代表這次檢查沒做完（仍照常放行）。
    */
-  async function screen(texts, { rejectLevel2 = false } = {}) {
+  async function screen(texts, { rejectLevel2 = false, onError } = {}) {
     try {
-      const { sendCheck } = await source.getSettings();
-      if (!sendCheck) return null;
+      const settings = await source.getSettings();
+      if (!settings.sendCheck) {
+        if (settings === SETTINGS_OFF && onError) onError();
+        return null;
+      }
       const lists = await source.getLists();
+      if (onError && (!lists.level1 || !lists.level2)) onError();
       let found = 0;
       for (const text of texts) {
         if (typeof text !== "string" || text.length > SCREEN_MAX_LENGTH) continue;
@@ -43,6 +49,7 @@ function createContentGate({ source, logger = console }) {
       return found ? BLOCKED[found] : null;
     } catch (err) {
       logger.warn("[contentFilter] screen failed", { code: err && err.code != null ? err.code : null });
+      if (onError) onError();
       return null;
     }
   }

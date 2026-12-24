@@ -35,7 +35,7 @@ const EXPECTED_DENY = [
   'accountDeletionStatusLookup',
   'adjustEventCapacity', 'adjustExp', 'adjustTeamReservation', 'adminManageUser',
   'applyFriendlyTournament', 'approveCourseEnrollment', 'autoPromoteTeamRole', 'backfillAuditActorNames',
-  'backfillRoleClaims', 'calcNoShowCountsManual', 'cancelCourseEnrollment',
+  'backfillRoleClaims', 'calcNoShowCountsManual', 'cancelCourseEnrollment', 'checkPublicText',
   'clearLateCancelRed', 'commitIdentitySettings', 'commitSecondaryIdentityAvatar', 'confirmEventAttendance',
   'createEventFromCourseLesson', 'createFriendlyTournament', 'createUserTeam', 'deleteEvent',
   'deleteTeam', 'deleteTournament', 'deliverToInbox', 'editPrivateMessage',

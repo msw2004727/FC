@@ -116,6 +116,7 @@ module.exports = {
   CACHE_TTL_MS,
   RETRY_TTL_MS,
   FILTER_MODES,
+  SETTINGS_OFF,
   wordsRef,
   createContentFilterSource,
 };

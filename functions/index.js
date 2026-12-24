@@ -48,6 +48,7 @@ const { createReleaseTeamReservationsHandler } = require("./team-reservation-rel
 const { createOnEventCommentCreatedHandler } = require("./event-comment-notify");
 const { createContentFilterSource } = require("./content-filter-words");
 const { createContentGate } = require("./content-filter-gate");
+const { createCheckPublicTextCallable } = require("./public-text-check");
 const { createSaveModerationWordsCallable } = require("./content-filter-admin");
 const {
   createContentModerator,
@@ -20245,6 +20246,7 @@ exports.resolveReport = createResolveReportCallable({ onCall, ...moderationAdmin
 const contentFilterAdminDeps = { db, HttpsError, FieldValue, logger, getCallerAccessContext, writeAuditEntry };
 exports.saveModerationWords = createSaveModerationWordsCallable({ onCall, ...contentFilterAdminDeps });
 exports.restoreModeratedContent = createRestoreModeratedContentCallable({ onCall, ...contentFilterAdminDeps });
+exports.checkPublicText = createCheckPublicTextCallable({ onCall, HttpsError, logger, contentGate, source: contentFilterSource });
 
 // LINE 登入交接：瀏覽器暫存授權碼，主畫面 App 憑密鑰取回。
 exports.lineLoginHandoff = createLineLoginHandoffCallable({
