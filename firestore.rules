@@ -3885,13 +3885,14 @@ service cloud.firestore {
       }
       function commentManagerUpdateIsSafe() {
         let changed = request.resource.data.diff(resource.data).affectedKeys();
-        return changed.hasOnly(['replyLocked', 'deleted', 'deletedAt', 'deletedByUid', 'updatedAt'])
+        return changed.hasOnly(['replyLocked', 'deleted', 'deletedAt', 'deletedByUid', 'updatedAt', 'body'])
           && request.resource.data.eventId == resource.data.eventId
           && request.resource.data.authorUid == resource.data.authorUid
           && request.resource.data.authorName == resource.data.authorName
           && request.resource.data.authorPhoto == resource.data.authorPhoto
           && identitySnapshotImmutable()
-          && request.resource.data.body == resource.data.body
+          && (request.resource.data.body == resource.data.body
+            || (request.resource.data.body == '' && request.resource.data.deleted == true))
           && request.resource.data.visibility == resource.data.visibility
           && request.resource.data.createdAt == resource.data.createdAt
           && request.resource.data.updatedAt == request.time
@@ -4016,14 +4017,15 @@ service cloud.firestore {
         }
         function replyManagerUpdateIsSafe() {
           let changed = request.resource.data.diff(resource.data).affectedKeys();
-          return changed.hasOnly(['deleted', 'deletedAt', 'deletedByUid', 'updatedAt'])
+          return changed.hasOnly(['deleted', 'deletedAt', 'deletedByUid', 'updatedAt', 'body'])
             && request.resource.data.eventId == resource.data.eventId
             && request.resource.data.commentId == resource.data.commentId
             && request.resource.data.authorUid == resource.data.authorUid
             && request.resource.data.authorName == resource.data.authorName
             && request.resource.data.authorPhoto == resource.data.authorPhoto
             && identitySnapshotImmutable()
-            && request.resource.data.body == resource.data.body
+            && (request.resource.data.body == resource.data.body
+              || (request.resource.data.body == '' && request.resource.data.deleted == true))
             && request.resource.data.createdAt == resource.data.createdAt
             && request.resource.data.updatedAt == request.time
             && (!changed.hasAny(['deleted']) || request.resource.data.deleted == true)
