@@ -136,6 +136,24 @@ test("各 kind 的實際位置案例：doc", async () => {
   expect(dump[`reportThrottle/${ALICE2}`]).toBeDefined();
 });
 
+test("iOS App 同意紀錄：只刪本人那份，執行後文件不存在", async () => {
+  const db = createFakeFirestore({
+    [`iosAppConsents/${UID}`]: { schema: 1 },
+    [`iosAppConsents/${BOB}`]: { schema: 1 },
+  });
+
+  const handler = makeHandler(db);
+  const { result } = await runToDone(
+    handler,
+    makeCtx(getEntry("main.ios-app-consents"))
+  );
+
+  expect(result.done).toBe(true);
+  const dump = db.dump();
+  expect(dump[`iosAppConsents/${UID}`]).toBeUndefined();
+  expect(dump[`iosAppConsents/${BOB}`]).toBeDefined();
+});
+
 test("各 kind 的實際位置案例：collection", async () => {
   const db = createFakeFirestore({
     [`users/${UID}/inbox/a1`]: { text: "a1" },

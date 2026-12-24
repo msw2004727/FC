@@ -403,8 +403,8 @@ describe("檔案格式與純模組", () => {
   test("W7-5 補列（§3.1792 漏列 14 處＋私訊每日額度 perPeer）：位置與處理方式釘住", () => {
     const table = loadLocationTable();
     // W9（§3.1836 C）：本卡改了多列處理方式，版號升 v6；自動觸發（§3.1840）改 cp.removal-job 備註，升 v7
-    // §3.1930：新增 main.admin-reports（action none），升 v8
-    expect(table.version).toBe("3a-loc-v9-20261224");
+    // §3.1930：新增 main.admin-reports（action none），升 v8；新增 main.ios-app-consents，升 v10
+    expect(table.version).toBe("3a-loc-v10-20261224");
     const get = (id) => table.entries.find((item) => item.id === id);
     const expected = [
       ["main.comments.recent-likers", "remove_reference", { kind: "derived", from: "main.likes" }],
@@ -462,5 +462,16 @@ describe("§3.1930：adminReports 列", () => {
     expect(row.rules).toEqual([{ file: "main", match: "adminReports/{docId}" }]);
     const users = table.entries.filter((item) => item.rules.some((r) => r.file === "main" && r.match === "adminReports/{docId}"));
     expect(users.map((item) => item.id)).toEqual(["main.admin-reports"]);
+  });
+});
+
+describe("iOS App 同意紀錄列", () => {
+  test("main.ios-app-consents 以會員代號為文件名整份刪、Rules 外", () => {
+    const row = loadLocationTable().entries.find((item) => item.id === "main.ios-app-consents");
+    expect(row).toBeDefined();
+    expect(row).toMatchObject({
+      db: "main", path: "iosAppConsents/{uid}", action: "delete_uid_keyed", basis: "own_data",
+      rules: [], query: { kind: "doc", path: "iosAppConsents/{uid}" },
+    });
   });
 });

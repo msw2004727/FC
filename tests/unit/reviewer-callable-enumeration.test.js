@@ -40,7 +40,7 @@ const EXPECTED_DENY = [
   'eduCheckin', 'enqueuePrivilegedLineNotification', 'ensureNotificationTemplates', 'fetchSportsApiProMatchDetail',
   'fetchUsageMetricsManual', 'forceDemoteToWaitlist', 'forcePromoteWaitlist', 'getEduStudentAttendanceOverview',
   'getOpsLtvReport', 'getPmAuditConversation', 'getPmAuditLogs', 'getPrivateMessageSettings',
-  'incrementEventViewCount', 'joinFriendlyTournamentRoster', 'leaveFriendlyTournamentRoster',
+  'incrementEventViewCount', 'iosAppConsent', 'joinFriendlyTournamentRoster', 'leaveFriendlyTournamentRoster',
   'listEduCourseEnrollmentSummaries', 'listEduCourseEnrollments', 'listEduCoursePublicRoster', 'listPmAuditThreads', 'listReports',
   'listUserDirectory', 'manageCourseLinkedRegistrationStatus', 'markPrivateConversationRead',
   // migrateToSubcollections 已由 3a 5e5a241c3 下架，自期望表移除

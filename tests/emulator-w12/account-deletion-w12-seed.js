@@ -449,6 +449,7 @@ function buildSeed({ uid, name, peers, tag, withSingletons }) {
   put("main.reports.reported", `reports/${t("rp2")}`, { reporterUid: B, reportedUid: uid, reason: "y" }, "delete");
   put("main.report-targets.reported", `reportTargets/${t("rt1")}`, { reportedUid: uid, status: "open", count: 1 }, "delete");
   put("main.report-throttle", `reportThrottle/${uid}`, { n: 1 }, "delete");
+  put("main.ios-app-consents", `iosAppConsents/${uid}`, { schema: 1, versions: { "ios-1": { via: "in_app" } } }, "delete");
   put("main.ops-participant-days", `opsParticipantDays/2026-11-20${tag}`, {
     events: [{ eventId: evPast, checkedInUids: [uid, B] }],
   }, "anon");

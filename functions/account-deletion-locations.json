@@ -1,5 +1,5 @@
 {
-  "version": "3a-loc-v9-20261224",
+  "version": "3a-loc-v10-20261224",
   "schemaVersion": 1,
   "notes": [
     "刪除帳號資料位置表單一出處（3a 接線 W1）。每一列對應 buildDeletionPlan 的一個位置；rules 為對應的 Rules match（相對路徑，去掉根），Rules 外的伺服器集合為空陣列。",
@@ -4110,6 +4110,20 @@
         "path": "reportThrottle/{uid}"
       },
       "note": "3c 頻率文件"
+    },
+    {
+      "id": "main.ios-app-consents",
+      "db": "main",
+      "path": "iosAppConsents/{uid}",
+      "action": "delete_uid_keyed",
+      "basis": "own_data",
+      "decisionRef": null,
+      "rules": [],
+      "query": {
+        "kind": "doc",
+        "path": "iosAppConsents/{uid}"
+      },
+      "note": "iPhone App 補充說明同意紀錄"
     },
     {
       "id": "main.moderation-config",

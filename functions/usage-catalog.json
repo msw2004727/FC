@@ -1086,6 +1086,51 @@
    "c": "action",
    "s": false
   },
+  "ac_ios_consent_status_ok": {
+   "n": "［系統自動］查詢 App 補充說明同意狀態：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_ios_consent_status_rej": {
+   "n": "［系統自動］查詢 App 補充說明同意狀態：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_ios_consent_status_err": {
+   "n": "［系統自動］查詢 App 補充說明同意狀態：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_ios_consent_accept_ok": {
+   "n": "同意 App 補充說明：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_ios_consent_accept_rej": {
+   "n": "同意 App 補充說明：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_ios_consent_accept_err": {
+   "n": "同意 App 補充說明：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_ios_consent_withdraw_ok": {
+   "n": "撤回 App 補充說明同意：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_ios_consent_withdraw_rej": {
+   "n": "撤回 App 補充說明同意：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_ios_consent_withdraw_err": {
+   "n": "撤回 App 補充說明同意：系統錯誤",
+   "c": "action",
+   "s": false
+  },
   "ac_adjust_event_capacity_ok": {
    "n": "調整活動名額：成功",
    "c": "action",
@@ -4593,6 +4638,9 @@
   "getPmAuditLogs": "get_pm_audit_logs",
   "getPrivateMessageSettings": "get_private_message_settings",
   "incrementEventViewCount": "increment_event_view_count",
+  "iosAppConsent.accept": "ios_consent_accept",
+  "iosAppConsent.status": "ios_consent_status",
+  "iosAppConsent.withdraw": "ios_consent_withdraw",
   "lineLoginHandoff.claim": "handoff_claim",
   "lineLoginHandoff.relay": "handoff_relay",
   "listPmAuditThreads": "list_pm_audit_threads",

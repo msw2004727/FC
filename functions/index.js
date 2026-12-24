@@ -78,6 +78,7 @@ const { createSubmitContactMessageCallable } = require("./contact-message");
 const { createSubmitReportCallable } = require("./moderation");
 const { createListReportsCallable, createResolveReportCallable } = require("./moderation-admin");
 const { createLineLoginHandoffCallable } = require("./line-login-handoff");
+const { createIosAppConsent, CALLABLE_OPTIONS: IOS_APP_CONSENT_OPTIONS } = require("./ios-app-consent");
 const { createSportsApiProScoreboardExports } = require("./scoreboard-sportsapipro");
 const {
   createUserAttendanceStatsExports,
@@ -161,6 +162,12 @@ exports.recordProfileView = createRecordProfileViewCallable({
   HttpsError,
   db,
 });
+
+// iPhone App 補充說明的同意紀錄：查詢、同意、撤回。
+exports.iosAppConsent = onCall(
+  { ...IOS_APP_CONSENT_OPTIONS },
+  createIosAppConsent({ db, FieldValue, HttpsError, logger }).handler,
+);
 
 const LINE_CHANNEL_ACCESS_TOKEN = defineSecret("LINE_CHANNEL_ACCESS_TOKEN");
 const NEWS_API_KEY = defineSecret("NEWS_API_KEY");
