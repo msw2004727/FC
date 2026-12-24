@@ -73,7 +73,7 @@ const EXPECTED_NAMED = {
 const PENDING_EXPORTS = [];
 
 // ── onRequest 例外（§3.1740 第 2 點）：不經 onCall，逐支寫明審查帳號的憑證打得到什麼 ──
-// 四支都不讀 Authorization 標頭、不驗 ID token，審查帳號打到的結果與未登入訪客完全相同。
+// 都不讀 Authorization 標頭、不驗 ID token，審查帳號打到的結果與未登入訪客完全相同。
 const ON_REQUEST_EXCEPTIONS = {
   eventShareOg: '活動分享預覽頁（GET/HEAD）：只讀活動公開欄位組 OG HTML，不讀憑證、不寫資料；審查帳號＝訪客',
   teamShareOg: '俱樂部分享預覽頁（GET/HEAD）：只讀俱樂部公開欄位組 OG HTML，不讀憑證、不寫資料；審查帳號＝訪客',
@@ -81,6 +81,8 @@ const ON_REQUEST_EXCEPTIONS = {
   trackPageView: '公開頁面瀏覽計數（GET/POST）：把任一符合 ^[a-z0-9_-]{1,32}$ 的頁面 id 計數 +1'
     + '（siteStats/pageView_<id>，不存在就新建），沒有限流、不讀憑證；審查帳號＝未登入訪客，任何人本來就打得到，'
     + '不涉及使用者資料（既有行為，非本卡範圍）',
+  usageBatch: '使用次數統計收集（POST，只收 toosterx.com）：只收目錄內的鍵與次數、有限流，寫入 usageShards；'
+    + '不讀憑證、不含使用者代號；審查帳號＝訪客，前端本來就不送',
   usageBatchStg: '使用次數統計收集（POST，只收 next.toosterx.com）：只收目錄內的鍵與次數、有限流，寫入 usageShardsStg 測試集合；'
     + '不讀憑證、不含使用者代號；審查帳號＝訪客，前端本來就不送（顧問 §3.2047）',
 };
