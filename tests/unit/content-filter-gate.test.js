@@ -181,7 +181,7 @@ describe("群組：擋下時沒有任何寫入與稽核", () => {
 
   // 比對的是整理後、將要寫入的值：群組名稱去控制字元與前後空白，訊息去前後空白。
   const PAD = " ".repeat(2100);
-  const CTRL = "甲\u0001乙丙";
+  const CTRL = "甲\t乙丙";
   test.each([
     ["建立（名稱前後大量空白）", () => createData(`${L1}${PAD}`, "op_000002"), BLOCKED_1],
     ["建立（名稱含控制字元）", () => createData(CTRL, "op_000002"), BLOCKED_1],

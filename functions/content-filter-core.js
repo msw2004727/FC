@@ -17,6 +17,8 @@ const MASK_CHAR = "＊";
 const CLUSTER_RE = /\P{M}\p{M}*|\p{M}+/gu;
 const INVISIBLE_RE = /\p{Default_Ignorable_Code_Point}/gu;
 const MARK_RE = /\p{M}/u;
+// 比對時略過的控制字元；定位、換行、垂直定位、換頁、U+0085 不在內，仍算間隔。
+const SKIPPED_CONTROL_RE = /[\u0000-\u0008\u000E-\u001F\u007F-\u0084\u0086-\u009F]/;
 const CONTENT_RE = /[\p{L}\p{N}]/u;
 const WORD_RE = /^[\p{L}\p{N}]+$/u;
 const ASCII_WORD_RE = /^[a-z0-9]+$/;
@@ -54,7 +56,7 @@ function tokenize(text) {
     const start = match.index;
     const end = start + match[0].length;
     for (const ch of normalizeText(match[0])) {
-      if (MARK_RE.test(ch)) continue;
+      if (MARK_RE.test(ch) || SKIPPED_CONTROL_RE.test(ch)) continue;
       if (!CONTENT_RE.test(ch)) {
         const kind = gapKind(ch);
         if (!pendingGap || GAP_RANK[kind] > GAP_RANK[pendingGap]) pendingGap = kind;

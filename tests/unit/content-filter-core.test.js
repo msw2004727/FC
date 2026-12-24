@@ -203,6 +203,32 @@ describe("分級與遮字", () => {
   });
 });
 
+describe("控制字元", () => {
+  const range = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
+  const SKIPPED = [...range(0x00, 0x08), ...range(0x0e, 0x1f), ...range(0x7f, 0x84), ...range(0x86, 0x9f)];
+  const KEPT = [0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x85];
+  const chr = (code) => String.fromCharCode(code);
+  const hex = (codes) => codes.map((code) => [code.toString(16).padStart(4, "0"), chr(code)]);
+
+  test.each(hex(SKIPPED))("U+%s 略過：三字詞一級、兩字詞二級、遮字只換詞的字", (_code, c) => {
+    expect(level(`前甲${c}乙丙後`)).toBe(1);
+    expect(level(`甲${c}乙${c}丙`)).toBe(1);
+    expect(checkText(`前戊${c}己後`, lists)).toEqual({ level: 2, masked: `前＊${c}＊後` });
+    expect(checkText(`${c}戊己${c}，好`, lists)).toEqual({ level: 2, masked: `${c}＊＊${c}，好` });
+  });
+
+  test.each(hex(KEPT))("U+%s 仍是間隔", (_code, c) => {
+    expect(level(`前甲${c}乙丙後`)).toBe(0);
+    expect(level(`甲${c}乙${c}丙`)).toBe(1);
+    expect(level(`前戊${c}己後`)).toBe(0);
+  });
+
+  test.each(hex([...SKIPPED, ...KEPT]))("詞裡夾 U+%s：詞庫驗證拒絕", (_code, c) => {
+    expect(validateWordLists({ zh: [`戊${c}己`], en: [], except: [] }, 2))
+      .toEqual({ ok: false, reason: "characters", field: "zh", index: 0 });
+  });
+});
+
 describe("詞庫格式", () => {
   const doc = (patch) => ({ zh: [], en: [], except: [], ...patch });
 
