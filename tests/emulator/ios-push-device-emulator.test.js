@@ -135,8 +135,8 @@ test.each(RUNS)("登記與申請刪除同時：之後不留可用裝置 第 %i �
   const results = await race(
     run,
     () => register(UID_A, token, fakeHex()),
-    // 之後的接線：申請成立後呼叫 farewell
-    () => ops.submitDeletion(UID_A).then(() => ops.farewell(UID_A)),
+    // 申請送出時直接刪除本人裝置；之後改成最後一則通知時，這裡要跟著改
+    () => ops.submitDeletion(UID_A),
   );
   expect(results[1].status).toBe("fulfilled");
   const rows = await devices();
@@ -145,8 +145,8 @@ test.each(RUNS)("登記與申請刪除同時：之後不留可用裝置 第 %i �
     expect(results[0].reason.message).toBe("ACCOUNT_NOT_ELIGIBLE");
     expect(rows).toHaveLength(0);
   } else {
-    count("刪除:登記先成功、改 farewell");
-    expect(rows.map((row) => row.mode)).toEqual(["farewell"]);
+    count("刪除:登記先成功、隨申請刪除");
+    expect(rows).toHaveLength(0);
   }
   await expect(register(UID_A, fakeHex(), fakeHex())).rejects.toMatchObject({ message: "ACCOUNT_NOT_ELIGIBLE" });
 });
