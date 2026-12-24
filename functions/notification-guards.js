@@ -15,6 +15,7 @@ const {
 const { selectEnqueuePool, resolveSendPool } = require("./notification-pool");
 const { createRelationLogger } = require("./notification-relation-log");
 const { REVIEWER_RESERVED_UID_RE } = require("./qa-test-mode-core");
+const { shouldSkipLineForAppleMember } = require("./auth-source");
 
 const LOG = "[notificationGuards]";
 const hashId = (value) => crypto.createHash("sha256").update(String(value)).digest("hex").slice(0, 32);
@@ -211,6 +212,9 @@ function createNotificationGuards({
     }
   }
 
+  // 由 Apple 建立的會員沒有 LINE；讀不到來源時照發（entry 只用固定字串）
+  const shouldSkipLineForApple = (uid, entry) => shouldSkipLineForAppleMember({ db, uid, logger, entry });
+
   /**
    * processLinePushQueue 發送前檢查：回傳 { skip, reason }。
    * 入列端已先把關，這裡計數或去重的基礎設施失敗時一律放行並結構化記錄，不因故障漏發通知。
@@ -221,6 +225,7 @@ function createNotificationGuards({
     if (typeof requestedByUid === "string" && REVIEWER_RESERVED_UID_RE.test(requestedByUid)) {
       return { skip: true, reason: "reviewer_actor" };
     }
+    if (await shouldSkipLineForApple(uid, "push_queue")) return { skip: true, reason: "apple_member" };
     const key = typeof dedupeKey === "string" ? dedupeKey : "";
     const pool = resolveSendPool({ pool: queuePool, requestedByUid, limits: LIMITS });
     const ctx = { kind: "send", callerUid: requestedByUid, source, staff: pool === "staff", failOpen: true };
@@ -274,6 +279,7 @@ function createNotificationGuards({
     isStaffRole,
     enforceCallerLimit,
     enforceDailyLimits,
+    shouldSkipLineForApple,
     checkBeforePush,
     releaseDedupe,
     logUnknownSource,

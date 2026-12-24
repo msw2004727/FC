@@ -454,6 +454,34 @@ describe('enqueuePrivilegedLineNotification 防護', () => {
       expect(data).toMatchObject({ staff: true, failOpen: true, code: 14 });
     });
   });
+  // 登入來源為 Apple 的會員沒有 LINE（authSources）
+  const APPLE = `U${'a'.repeat(32)}`;
+  const LINE_MEMBER = `U${'b'.repeat(32)}`;
+  const sourceUsers = () => ({
+    [APPLE]: boundUser({ uid: APPLE, lineUserId: APPLE }),
+    [LINE_MEMBER]: boundUser({ uid: LINE_MEMBER, lineUserId: LINE_MEMBER }),
+  });
+  const appleSeed = { [`authSources/${APPLE}`]: { provider: 'apple' } };
+
+  test('Apple 收件人：回 not_bound、不入列、不扣每日額度，回傳不透露登入方式；LINE 收件人照常入列', async () => {
+    const env = load({ users: sourceUsers(), extraSeed: appleSeed });
+    const result = await env.call(payload({ uid: APPLE }));
+    expect(result).toEqual({ queued: false, skipped: true, reason: 'not_bound' });
+    expect(JSON.stringify(result).toLowerCase()).not.toContain('apple');
+    expect(queued(env.db)).toHaveLength(0);
+    expect(counterPaths(env.db).filter((p) => p.includes(DAY))).toHaveLength(0);
+    await expect(env.call(payload({ uid: LINE_MEMBER }))).resolves.toMatchObject({ queued: true });
+    expect(queued(env.db).map((docPath) => env.db.read(docPath).uid)).toEqual([LINE_MEMBER]);
+  });
+
+  test('登入來源讀取失敗：照常入列並記警示', async () => {
+    const faults = { read: ({ path: docPath }) => (docPath.startsWith('authSources/') ? new FakeError(14, 'UNAVAILABLE') : null) };
+    const env = load({ users: sourceUsers(), extraSeed: appleSeed, faults });
+    await expect(env.call(payload({ uid: APPLE }))).resolves.toMatchObject({ queued: true });
+    expect(env.consoleImpl.out.warns).toContainEqual(['[authSource] read failed, LINE allowed',
+      { entry: 'resolve_recipient', uid: fields.maskUid(APPLE), code: 14 }]);
+  });
+
   describe('關係檢查', () => {
     const eventSeed = (eventExtra = {}, regExtra = {}) => ({
       'events/e1': { id: 'e1', creatorUid: CALLER, ...eventExtra },
@@ -683,6 +711,50 @@ describe('processLinePushQueue 防護', () => {
 
   const KEY = { dedupeKey: 'event_changed:e1:u1:h' };
   const TEN_MIN = 10 * 60 * 1000;
+
+  // 登入來源為 Apple 的會員沒有 LINE：各直接寫佇列的入口由發送端擋下（文件形狀照各入口實際寫入）
+  const APPLE = `U${'a'.repeat(32)}`;
+  const LINE_MEMBER = `U${'b'.repeat(32)}`;
+  const queueShapes = [
+    ['聯絡客服', (uid) => ({
+      uid, targetDocId: uid, title: '聯繫站長', body: '內容', category: 'system', source: 'contact_owner',
+      requestedByUid: CALLER, requestedByRole: 'user', pool: 'user',
+    })],
+    ['賽事通知', (uid) => ({
+      uid, targetDocId: uid, title: '賽事檢舉', body: '內容', category: 'system', source: 'cp_report',
+      requestedByUid: 'system', requestedByRole: 'system', pool: 'staff', dedupeKey: `cpo_o1_${uid}`,
+    })],
+    ['翻譯額度警示', (uid) => ({
+      uid, targetDocId: uid, title: '翻譯用量警告', body: '內容', category: 'system', source: 'target:admin',
+      requestedByUid: 'system', requestedByRole: 'system',
+    })],
+  ];
+  const seedAppleSource = (env) => env.db.collection('authSources').doc(APPLE).set({ provider: 'apple' });
+
+  test.each(queueShapes)('%s：Apple 收件人標記 skipped／apple_member，不呼叫 LINE、不寫去重與全域計數', async (_name, shape) => {
+    const env = load();
+    await seedAppleSource(env);
+    const doc = await env.run('apple', shape(APPLE));
+    expect(doc).toMatchObject({ status: 'skipped', reason: 'apple_member' });
+    expect(env.pushed).toHaveLength(0);
+    expect(env.db.paths(`${DEDUPE_COLLECTION}/`)).toHaveLength(0);
+    expect(counterPaths(env.db)).toHaveLength(0);
+  });
+
+  test.each(queueShapes)('%s：LINE 收件人照常發送', async (_name, shape) => {
+    const env = load();
+    await seedAppleSource(env);
+    await expect(env.run('line', shape(LINE_MEMBER))).resolves.toMatchObject({ status: 'sent' });
+    expect(env.pushed.map((item) => item.to)).toEqual([LINE_MEMBER]);
+  });
+
+  test.each(queueShapes)('%s：登入來源讀取失敗時照發並記警示', async (_name, shape) => {
+    const faults = { read: ({ path: docPath }) => (docPath.startsWith('authSources/') ? new FakeError(14, 'UNAVAILABLE') : null) };
+    const env = load({ faults });
+    await expect(env.run('fail', shape(APPLE))).resolves.toMatchObject({ status: 'sent' });
+    expect(env.consoleImpl.out.warns).toContainEqual(['[authSource] read failed, LINE allowed',
+      { entry: 'push_queue', uid: fields.maskUid(APPLE), code: 14 }]);
+  });
 
   test('沒有 dedupeKey：行為不變（發送並標記 sent，不建立去重文件）', async () => {
     const env = load();
