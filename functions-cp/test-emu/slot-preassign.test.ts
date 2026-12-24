@@ -55,7 +55,8 @@ const asComp = (s: S2, dvId: string): Comp => ({ cid: s.cid, dvId, enIdOf: {}, n
 const gen = (s: S2, dvId: string, over: Record<string, unknown> = {}, who: Who = ADMIN, deps?: CpDeps) =>
   call(handleCpHost, who, scheduleInput(asComp(s, dvId), over), deps);
 // 名單人數下限不是這裡的主題：鎖定前把已核准報隊的人數補到下限（_cp.ts meetRosterMin）
-const lock = async (s: S2, deps?: CpDeps, who: Who = ADMIN) => { await meetRosterMin(s.cid); return call(handleCpEntry, who, { action: 'lockRosters', cid: s.cid }, deps); };
+const lockOnly = (s: S2, deps?: CpDeps, who: Who = ADMIN) => call(handleCpEntry, who, { action: 'lockRosters', cid: s.cid }, deps);
+const lock = async (s: S2, deps?: CpDeps, who: Who = ADMIN) => { await meetRosterMin(s.cid); return lockOnly(s, deps, who); };
 const unlock = (s: S2, over: Record<string, unknown> = {}, deps?: CpDeps) =>
   call(handleCpEntry, ADMIN, { action: 'unlockRosters', cid: s.cid, reason: REASON, ...over }, deps);
 
@@ -680,9 +681,12 @@ describe('預貼籤位：並行', () => {
       await ok(gen(s, dvId));
       await ok(assign(s, dvId, A, 1, 0));
       await ok(assign(s, dvId, B, 2, 1));
+      // 補名單人數要在並行之前做完：它是交易外的批次寫入，一起送會和 assign 的讀取互鎖，
+      // 模擬器回 ABORTED 後 SDK 對已關閉的交易重送讀取，最後變成 INVALID_ARGUMENT → INTERNAL
+      await meetRosterMin(s.cid);
       const [assignR, lockR] = await Promise.all([
         assign(s, dvId, A, 2, 2),
-        lock(s)
+        lockOnly(s)
       ]);
       if (!assignR.ok) expect(assignR.error.reason).toBe('ROSTERS_LOCKED');
       expect(lockR.ok).toBe(true);

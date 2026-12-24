@@ -66,6 +66,28 @@ export async function readMainProfileForAge(deps: CpDeps, uid: string): Promise<
   };
 }
 
+/** 觀眾直播分享用：帳號能不能用＋暱稱原料。不讀 realName。 */
+export interface MainMemberForFan {
+  exists: boolean;
+  restricted: boolean;
+  /** 刪除帳號執行中 */
+  deleting: boolean;
+  lineDisplayName: unknown;
+  displayName: unknown;
+}
+
+export async function readMainMemberForFan(deps: CpDeps, uid: string): Promise<MainMemberForFan> {
+  const user = await readDoc(deps, null, deps.mainDb.doc(`users/${uid}`));
+  if (!user.exists) return { exists: false, restricted: false, deleting: false, lineDisplayName: null, displayName: null };
+  return {
+    exists: true,
+    restricted: user.get('isRestricted') === true || user.get('restricted') === true,
+    deleting: user.get('accountDeletionExecuting') === true,
+    lineDisplayName: user.get('lineDisplayName') ?? null,
+    displayName: user.get('displayName') ?? null
+  };
+}
+
 /** 一鍵報名預讀：每人只取登錄需要的欄位（不讀 realName）。 */
 export interface MainProfileForBulk {
   exists: boolean;

@@ -729,6 +729,18 @@ service cloud.firestore {
         // 改了 clockBase（且沒改 penaltyScore／score）才進入。進球的閘門是 false。
         allow update: if clockChangeGate(cid, mt) ? clockChangeUpdateOk(cid, mt) : false;
 
+        // 觀眾直播公開清單（暱稱＋影片代號，不含帳號）：只有 'fans' 這份可讀；主辦關閉分享（fanLive: false）時不可讀。伺服器寫。
+        match /media/{docId} {
+          allow get: if docId == 'fans' && canReadComp(cid) && get(compPath(cid)).data.get('fanLive', true) != false;
+          allow list, write: if false;
+        }
+
+        // 觀眾直播歸屬（一人一份）：只有本人可讀自己的。伺服器寫。
+        match /fanOwners/{ownerUid} {
+          allow get: if signedIn() && ownerUid == uid();
+          allow list, write: if false;
+        }
+
         // 公開事件：只能 create，沒有任何 update／delete 路徑
         match /timeline/{eventId} {
           allow get: if canReadComp(cid);

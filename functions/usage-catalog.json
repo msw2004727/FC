@@ -1866,6 +1866,21 @@
    "c": "action",
    "s": false
   },
+  "ac_cp_remove_fan_live_ok": {
+   "n": "賽事移除觀眾直播：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_remove_fan_live_rej": {
+   "n": "賽事移除觀眾直播：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_remove_fan_live_err": {
+   "n": "賽事移除觀眾直播：系統錯誤",
+   "c": "action",
+   "s": false
+  },
   "ac_cp_remove_rules_file_ok": {
    "n": "賽事移除規則檔：成功",
    "c": "action",
@@ -2028,6 +2043,21 @@
   },
   "ac_cp_set_division_rules_err": {
    "n": "賽事設定組別規則：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_set_fan_live_open_ok": {
+   "n": "賽事開關觀眾直播：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_set_fan_live_open_rej": {
+   "n": "賽事開關觀眾直播：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_set_fan_live_open_err": {
+   "n": "賽事開關觀眾直播：系統錯誤",
    "c": "action",
    "s": false
   },
@@ -2256,6 +2286,21 @@
    "c": "action",
    "s": false
   },
+  "ac_cp_report_fan_live_ok": {
+   "n": "賽事檢舉觀眾直播：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_report_fan_live_rej": {
+   "n": "賽事檢舉觀眾直播：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_report_fan_live_err": {
+   "n": "賽事檢舉觀眾直播：系統錯誤",
+   "c": "action",
+   "s": false
+  },
   "ac_cp_remove_my_data_ok": {
    "n": "移除自己的賽事資料：成功",
    "c": "action",
@@ -2268,6 +2313,36 @@
   },
   "ac_cp_remove_my_data_err": {
    "n": "移除自己的賽事資料：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_share_fan_live_ok": {
+   "n": "賽事分享觀眾直播：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_share_fan_live_rej": {
+   "n": "賽事分享觀眾直播：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_share_fan_live_err": {
+   "n": "賽事分享觀眾直播：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_withdraw_fan_live_ok": {
+   "n": "賽事撤回觀眾直播：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_withdraw_fan_live_rej": {
+   "n": "賽事撤回觀眾直播：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_cp_withdraw_fan_live_err": {
+   "n": "賽事撤回觀眾直播：系統錯誤",
    "c": "action",
    "s": false
   },
@@ -4473,6 +4548,7 @@
   "cpHost.publish": "cp_publish",
   "cpHost.recordResult": "cp_record_result",
   "cpHost.removeDivision": "cp_remove_division",
+  "cpHost.removeFanLive": "cp_remove_fan_live",
   "cpHost.removeRulesFile": "cp_remove_rules_file",
   "cpHost.removeStaff": "cp_remove_staff",
   "cpHost.rescheduleMatch": "cp_reschedule_match",
@@ -4484,6 +4560,7 @@
   "cpHost.revokeInvite": "cp_revoke_invite",
   "cpHost.rotateInvite": "cp_rotate_invite",
   "cpHost.setDivisionRules": "cp_set_division_rules",
+  "cpHost.setFanLiveOpen": "cp_set_fan_live_open",
   "cpHost.setMatchHighlights": "cp_set_match_highlights",
   "cpHost.setMatchLive": "cp_set_match_live",
   "cpHost.setRulesText": "cp_set_rules_text",
@@ -4499,7 +4576,10 @@
   "cpParticipant.acceptInvite": "cp_accept_invite",
   "cpParticipant.recordView": "cp_record_view",
   "cpParticipant.reportCompetition": "cp_report_competition",
+  "cpParticipant.reportFanLive": "cp_report_fan_live",
   "cpParticipant.requestMyDataRemoval": "cp_remove_my_data",
+  "cpParticipant.shareFanLive": "cp_share_fan_live",
+  "cpParticipant.withdrawFanLive": "cp_withdraw_fan_live",
   "createCustomToken": "create_custom_token",
   "createUserTeam": "create_user_team",
   "deleteEvent": "delete_event",

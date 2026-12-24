@@ -47,6 +47,14 @@ export interface CpDeps {
     lockFill?: (dvId: string) => Promise<void>;
     /** withdraw-job 每批交易開始前呼叫；丟錯＝模擬該批失敗 */
     withdrawBatch?: (batchNo: number) => Promise<void>;
+    /** 覆蓋 fan-live.ts 的 FAN_LIVE_ENABLED（停用演練用） */
+    fanLiveEnabled?: boolean;
+    /** fan-live.ts 不做同場排隊（模擬多個執行個體同時寫） */
+    fanNoQueue?: boolean;
+    /** shareFanLive：分享交易已寫入、還沒複核會員狀態時呼叫 */
+    fanAfterShare?: () => Promise<void>;
+    /** purgeFanLive：每一筆歸屬的交易開始前呼叫；丟錯＝模擬做到一半中斷 */
+    fanPurge?: (index: number) => Promise<void>;
   };
 }
 
