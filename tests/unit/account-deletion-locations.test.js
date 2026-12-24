@@ -404,7 +404,8 @@ describe("檔案格式與純模組", () => {
     const table = loadLocationTable();
     // W9（§3.1836 C）：本卡改了多列處理方式，版號升 v6；自動觸發（§3.1840）改 cp.removal-job 備註，升 v7
     // §3.1930：新增 main.admin-reports（action none），升 v8
-    expect(table.version).toBe("3a-loc-v8-20261216");
+    // 新增 main.moderation-words（action none），升 v9
+    expect(table.version).toBe("3a-loc-v9-20261224");
     const get = (id) => table.entries.find((item) => item.id === id);
     const expected = [
       ["main.comments.recent-likers", "remove_reference", { kind: "derived", from: "main.likes" }],

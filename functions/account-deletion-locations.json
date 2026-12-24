@@ -1,5 +1,5 @@
 {
-  "version": "3a-loc-v8-20261216",
+  "version": "3a-loc-v9-20261224",
   "schemaVersion": 1,
   "notes": [
     "刪除帳號資料位置表單一出處（3a 接線 W1）。每一列對應 buildDeletionPlan 的一個位置；rules 為對應的 Rules match（相對路徑，去掉根），Rules 外的伺服器集合為空陣列。",
@@ -4123,6 +4123,24 @@
         "kind": "none"
       },
       "note": "3c 開關，無 uid"
+    },
+    {
+      "id": "main.moderation-words",
+      "db": "main",
+      "path": "moderationWords/{level}",
+      "action": "none",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "moderationWords/{docId}"
+        }
+      ],
+      "query": {
+        "kind": "none"
+      },
+      "note": "文字過濾詞庫，無 uid"
     },
     {
       "id": "main.account-deletion-requests",

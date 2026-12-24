@@ -293,6 +293,7 @@ const EXPECTED = [
   ["/clubCompMembers/{teamId}", "get", "gated"],
   ["/clubCompMembers/{teamId}", "list", "gated"],
   ["/searchIndex/{docId}", "read", "public"],
+  ["/moderationWords/{docId}", "get", "gated"],
 ];
 
 // 沒有審查條件、只靠角色擋的寫入（HYB）：活動主文件、使用者主文件 update（本人三分支另有 reviewOk()）。
