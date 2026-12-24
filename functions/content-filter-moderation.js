@@ -5,6 +5,8 @@
  * 一級：保存原文、清空並標為系統刪除、建立後台待處理項目、通知作者。二級：保存原文、命中處換成＊。
  * 原文只存在 moderationOriginals/{目標代號}（伺服器專用）。任何錯誤都放行，不讓留言或通知失敗。
  * 紀錄一定要有分類（categorize）；取不到分類就什麼都不做。
+ * ENFORCE_NOT_BEFORE_MS 之前一律不動作。
+ * 還原後原文文件換成不含內文的標記（restored: true），同一事件重送時視為處理過。
  * onCall 以外的依賴全部注入；index.js 只接線。
  */
 
@@ -25,6 +27,8 @@ const { maskUid, taipeiDayKey, formatTaipeiDateTime } = require("./notification-
 const ORIGINALS_COLLECTION = "moderationOriginals";
 const ORIGINAL_RETENTION_MS = REPORT_RETENTION_MS;
 const SYSTEM_ACTOR = "system";
+// 條款生效日（台灣時間）：之前即使開關是 enforce 也不處理、不保存原文。
+const ENFORCE_NOT_BEFORE_MS = Date.parse("2027-01-15T00:00:00+08:00");
 // 自動項目的管理員通知每日上限，和使用者檢舉分開計。
 const FILTER_DAILY_NOTIFY_LIMIT = 10;
 const FILTER_DAILY_PREFIX = "_filter-";
@@ -152,6 +156,7 @@ function createContentModerator({
       const originalSnap = await tx.get(originalRef);
       // 同一事件重送：已處理過，不再寫。
       if (originalSnap.exists && originalSnap.data().contentHash === hash) {
+        if (originalSnap.data().restored === true) return { status: "restored", targetId };
         return { status: "done", level: originalSnap.data().level, targetId };
       }
       const current = contentSnap.exists ? contentSnap.data() : null;
@@ -241,6 +246,7 @@ function createContentModerator({
     try {
       const body = data?.body;
       if (typeof body !== "string" || !body || data.deleted === true || !isDocId(data.authorUid)) return null;
+      if (now() < ENFORCE_NOT_BEFORE_MS) return null;
       const { mode } = await source.getSettings();
       if (mode !== "enforce") return null;
       const ids = targetIds(type, { eventDocId, commentId, replyId });
@@ -255,6 +261,8 @@ function createContentModerator({
 
       const nowMs = now();
       const outcome = await apply({ type, ids, body, masked, level, category, authorUid: data.authorUid, nowMs });
+      // 已還原：不寫、不改、不通知；回 level 1 讓呼叫端不發新留言通知。
+      if (outcome.status === "restored") return { level: 1 };
       if (outcome.level === 1) {
         if (outcome.status !== "stale") {
           await notifyAuthor({ authorUid: data.authorUid, eventDocId, targetId: outcome.targetId, nowMs });
@@ -286,7 +294,7 @@ function createOnEventReplyCreatedHandler({ moderate }) {
 }
 
 /**
- * 留言與回覆的更新觸發：作者自己刪除時，二級保存的原文一起刪；一級保留到期滿。
+ * 留言與回覆的更新觸發：作者自己刪除時，二級保存的原文與還原標記一起刪；一級原文保留到期滿。
  * 其他更新（按讚、管理者操作）不讀不寫。
  */
 function createOnModeratedContentUpdatedHandler({ db, logger = console }) {
@@ -305,7 +313,7 @@ function createOnModeratedContentUpdatedHandler({ db, logger = console }) {
       const ref = db.collection(ORIGINALS_COLLECTION).doc(reportTargetId(buildTargetKey(type, ids)));
       await db.runTransaction(async (tx) => {
         const snap = await tx.get(ref);
-        if (snap.exists && snap.data().level === 2) tx.delete(ref);
+        if (snap.exists && (snap.data().level === 2 || snap.data().restored === true)) tx.delete(ref);
       });
     } catch (error) {
       logger.error(`${LABEL} original cleanup failed`, { type, code: errorCode(error) });
@@ -316,6 +324,7 @@ function createOnModeratedContentUpdatedHandler({ db, logger = console }) {
 module.exports = {
   ORIGINALS_COLLECTION,
   ORIGINAL_RETENTION_MS,
+  ENFORCE_NOT_BEFORE_MS,
   SYSTEM_ACTOR,
   FILTER_DAILY_NOTIFY_LIMIT,
   contentHash,

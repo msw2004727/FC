@@ -40,13 +40,6 @@ const PM_GROUP_AUDIT_HISTORY_MAX = 5;
 
 const PM_UID_RE = /^U[0-9a-f]{32}$/i;
 const PM_GROUP_ID_RE = /^pmg_[0-9a-f]{20}$/;
-// 寫入前文字檢查：動作 → 欄位與是否連二級也擋（群組名稱擋、訊息不擋）。
-const PM_GROUP_CONTENT_CHECKS = Object.freeze({
-  create: Object.freeze({ field: "name", rejectLevel2: true }),
-  rename: Object.freeze({ field: "name", rejectLevel2: true }),
-  send: Object.freeze({ field: "body", rejectLevel2: false }),
-  edit: Object.freeze({ field: "body", rejectLevel2: false }),
-});
 const PM_CLIENT_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 
 function isPlainObject(value) {
@@ -101,6 +94,27 @@ function normalizeGroupName(raw) {
   if (len < 1 || len > PM_GROUP_NAME_MAX) throw makeInvalidError("invalid group name");
   return cleaned;
 }
+
+function normalizeMessageBody(raw) {
+  return typeof raw === "string" ? raw.trim() : "";
+}
+
+// 寫入前文字檢查用：格式不合回 null，錯誤由交易內的既有流程回報。
+function groupNameOrNull(raw) {
+  try {
+    return normalizeGroupName(raw);
+  } catch (_) {
+    return null;
+  }
+}
+
+// 寫入前文字檢查：比對的是整理後、將要寫入的值；群組名稱連二級也擋、訊息不擋。
+const PM_GROUP_CONTENT_CHECKS = Object.freeze({
+  create: Object.freeze({ read: (data) => groupNameOrNull(data.name), rejectLevel2: true }),
+  rename: Object.freeze({ read: (data) => groupNameOrNull(data.name), rejectLevel2: true }),
+  send: Object.freeze({ read: (data) => normalizeMessageBody(data.body), rejectLevel2: false }),
+  edit: Object.freeze({ read: (data) => normalizeMessageBody(data.body), rejectLevel2: false }),
+});
 
 function pickMemberColor({ memberColors, freedColors, role, randomInt } = {}) {
   const colors = isPlainObject(memberColors) ? memberColors : {};
@@ -290,7 +304,7 @@ function createPmGroupActionHandler(deps) {
       // 詞庫在交易外先比對；是否擋下放在交易內、既有檢查之後與第一筆寫入之前。
       const check = PM_GROUP_CONTENT_CHECKS[parsedAction];
       const blocked = check && deps.contentGate
-        ? await deps.contentGate.screen([data[check.field]], { rejectLevel2: check.rejectLevel2 })
+        ? await deps.contentGate.screen([check.read(data)], { rejectLevel2: check.rejectLevel2 })
         : null;
       const assertContent = () => {
         if (blocked) throw toHttpsError(deps, blocked.code, blocked.message, blocked.details);
@@ -499,7 +513,7 @@ function createPmGroupActionHandler(deps) {
           const gid = typeof data.groupId === "string" ? data.groupId : "";
           if (!PM_GROUP_ID_RE.test(gid)) throw toHttpsError(deps, "invalid-argument", "invalid groupId", { code: "INVALID_GROUP_ID" });
           gidHash = idHash(gid);
-          const body = typeof data.body === "string" ? data.body.trim() : "";
+          const body = normalizeMessageBody(data.body);
           if (!body || Array.from(body).length > PM_MAX_BODY_LENGTH) {
             throw toHttpsError(deps, "invalid-argument", "訊息內容無效", { code: "INVALID_BODY" });
           }
@@ -614,7 +628,7 @@ function createPmGroupActionHandler(deps) {
           gidHash = idHash(gid);
           const mid = typeof data.messageId === "string" ? data.messageId : "";
           if (!/^[A-Za-z0-9_-]{1,80}$/.test(mid)) throw toHttpsError(deps, "invalid-argument", "invalid messageId", { code: "INVALID_MESSAGE_ID" });
-          const nextBody = parsedAction === "edit" ? (typeof data.body === "string" ? data.body.trim() : "") : "";
+          const nextBody = parsedAction === "edit" ? normalizeMessageBody(data.body) : "";
           if (parsedAction === "edit" && (!nextBody || Array.from(nextBody).length > PM_MAX_BODY_LENGTH)) {
             throw toHttpsError(deps, "invalid-argument", "訊息內容無效", { code: "INVALID_BODY" });
           }

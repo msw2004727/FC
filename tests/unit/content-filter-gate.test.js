@@ -179,6 +179,36 @@ describe("群組：擋下時沒有任何寫入與稽核", () => {
     await expect(call(handler, data(base.groupId, base.messageId))).resolves.toMatchObject({ ok: true });
   });
 
+  // 比對的是整理後、將要寫入的值：群組名稱去控制字元與前後空白，訊息去前後空白。
+  const PAD = " ".repeat(2100);
+  const CTRL = "甲\u0001乙丙";
+  test.each([
+    ["建立（名稱前後大量空白）", () => createData(`${L1}${PAD}`, "op_000002"), BLOCKED_1],
+    ["建立（名稱含控制字元）", () => createData(CTRL, "op_000002"), BLOCKED_1],
+    ["改名（名稱前後大量空白）", (g) => ({ action: "rename", groupId: g, name: `${PAD}${L2}` }), BLOCKED_2],
+    ["改名（名稱含控制字元）", (g) => ({ action: "rename", groupId: g, name: CTRL }), BLOCKED_1],
+    ["傳訊（內文前後大量空白）", (g) => ({ action: "send", groupId: g, body: `${L1}${PAD}`, clientMsgId: "msg_000002" }), BLOCKED_1],
+    ["編輯（內文前後大量空白）", (g, m) => ({ action: "edit", groupId: g, messageId: m, body: `${PAD}${L1}` }), BLOCKED_1],
+  ])("%s：擋下且零寫入", async (_label, data, expected) => {
+    const base = await seededGroup();
+    const db = new FakeDb(base.seed);
+    const { handler } = groupDeps(db, filterSetup().gate);
+    const before = Object.fromEntries(db.store);
+    await expect(call(handler, data(base.groupId, base.messageId))).rejects.toMatchObject(expected);
+    expect(Object.fromEntries(db.store)).toEqual(before);
+  });
+
+  test.each([
+    ["建立（名稱過長）", () => createData(`${L1}${"字".repeat(30)}`, "op_000002"), { message: "invalid group name" }],
+    ["改名（名稱非字串）", (g) => ({ action: "rename", groupId: g, name: [L1] }), { message: "invalid group name" }],
+    ["傳訊（內文過長）", (g) => ({ action: "send", groupId: g, body: `${L1}${"字".repeat(300)}`, clientMsgId: "msg_000002" }), { details: { code: "INVALID_BODY" } }],
+    ["編輯（內文過長）", (g, m) => ({ action: "edit", groupId: g, messageId: m, body: `${L1}${"字".repeat(300)}` }), { details: { code: "INVALID_BODY" } }],
+  ])("%s：回既有的格式錯誤", async (_label, data, expected) => {
+    const base = await seededGroup();
+    const { handler } = groupDeps(new FakeDb(base.seed), filterSetup().gate);
+    await expect(call(handler, data(base.groupId, base.messageId))).rejects.toMatchObject({ code: "invalid-argument", ...expected });
+  });
+
   test("同時 12 次傳訊與 12 次建立都擋下，零寫入", async () => {
     const base = await seededGroup();
     const db = new FakeDb(base.seed);
@@ -274,6 +304,13 @@ describe("建立俱樂部", () => {
     expect(Object.fromEntries(t.db.store)).toEqual(before);
     expect(writeStats(t.db)).toEqual({ txSets: 0, txUpdates: 0, txDeletes: 0, txCreates: 0 });
     expect(t.logger.error).not.toHaveBeenCalled();
+  });
+
+  test("比對的是整理後的值：欄位前後大量空白一樣擋下", async () => {
+    const t = teamSetup(filterSetup().gate);
+    const before = Object.fromEntries(t.db.store);
+    await expect(t.create({ bio: `${L1}${" ".repeat(2100)}` })).rejects.toMatchObject(BLOCKED_1);
+    expect(Object.fromEntries(t.db.store)).toEqual(before);
   });
 
   test("同時 12 次都擋下，零寫入", async () => {

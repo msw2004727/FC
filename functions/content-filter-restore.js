@@ -1,7 +1,8 @@
 "use strict";
 
 /**
- * restoreModeratedContent：限最高管理員，把系統隱藏或遮字的留言／回覆從保存的原文寫回，並刪除原文文件。
+ * restoreModeratedContent：限最高管理員，把系統隱藏或遮字的留言／回覆從保存的原文寫回；
+ * 原文文件換成不含內文的標記（保存期限不變），再次還原回 RESTORE_NO_ORIGINAL。
  * 只在內容仍是系統留下的樣子時寫回；作者已自刪、帳號刪除清掉內容或其他人改過的一律不寫。
  * 回應、log 與稽核不含原文。
  */
@@ -54,8 +55,9 @@ function createRestoreModeratedContentHandler({
         const originalSnap = await tx.get(originalRef);
         if (!originalSnap.exists) return { reject: ["not-found", "RESTORE_NO_ORIGINAL"] };
         const original = originalSnap.data();
-        // TTL 清除可能晚到：過期的原文視為不存在。
-        if (original.expireAt?.toMillis && original.expireAt.toMillis() <= now()) {
+        // 已還原的標記沒有內文；TTL 清除可能晚到：過期的原文視為不存在。
+        if (original.restored === true
+          || (original.expireAt?.toMillis && original.expireAt.toMillis() <= now())) {
           return { reject: ["not-found", "RESTORE_NO_ORIGINAL"] };
         }
         const contentRef = db.doc(contentPath(original.ids));
@@ -75,7 +77,12 @@ function createRestoreModeratedContentHandler({
         } else {
           tx.update(contentRef, { body: original.body });
         }
-        tx.delete(originalRef);
+        // 整份覆寫：內文與遮字雜湊不留。
+        const { targetKey, targetType, ids, authorUid, level, contentHash: hash, createdAt, expireAt } = original;
+        tx.set(originalRef, {
+          restored: true, targetKey, targetType, ids, authorUid, level, contentHash: hash, createdAt, expireAt,
+          restoredAt: FieldValue.serverTimestamp(),
+        });
         return { level: original.level };
       });
       if (outcome.reject) throw fail(...outcome.reject);

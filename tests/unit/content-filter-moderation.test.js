@@ -47,13 +47,16 @@ function seed({ config = { contentFilterMode: "enforce" }, body = `前${L1}後`,
   };
 }
 
+// 事後處理的日期下限（台灣時間）。
+const ENFORCE_FROM = Date.parse("2027-01-15T00:00:00+08:00");
+
 function setup(options = {}) {
   const db = new FakeDb(seed(options));
   const logger = { info: jest.fn(), warn: jest.fn(), error: jest.fn() };
   const source = createContentFilterSource({ db, logger });
   const categorize = options.categorize === null ? undefined : (options.categorize || (() => "test"));
   const moderator = createContentModerator({
-    db, FieldValue, Timestamp, source, logger, now: () => NOW, ...(categorize ? { categorize } : {}),
+    db, FieldValue, Timestamp, source, logger, now: () => options.nowMs ?? NOW, ...(categorize ? { categorize } : {}),
   });
   const run = (body, overrides = {}) => moderator.moderate({
     type: "comment", eventDocId: EVENT, commentId: "c1", data: commentData(body), ...overrides,
@@ -223,6 +226,20 @@ describe("不動作的情況", () => {
     const before = t.store();
     expect(await t.run(`前${L1}後`)).toBeNull();
     expect(t.store()).toEqual(before);
+  });
+
+  test.each([`前${L1}後`, `前${L2}後`])("日期下限前 1 毫秒（%s）：enforce 也不動作、不存原文", async (body) => {
+    const t = setup({ body, nowMs: ENFORCE_FROM - 1 });
+    const before = t.store();
+    expect(await t.run(body)).toBeNull();
+    expect(t.store()).toEqual(before);
+    expect(t.db.stats.transactions).toBe(0);
+  });
+
+  test.each([[`前${L1}後`, 1], [`前${L2}後`, 2]])("剛好到日期下限（%s）：照常處理", async (body, level) => {
+    const t = setup({ body, nowMs: ENFORCE_FROM });
+    expect(await t.run(body)).toMatchObject({ level });
+    expect(t.db.data(ORIGINAL)).toMatchObject({ level, body });
   });
 
   test("交易失敗：回 null、內容不動、log 不含原文", async () => {
@@ -396,7 +413,7 @@ describe("還原", () => {
     return { ...t, before };
   }
 
-  test.each([`前${L1}後`, `前${L2}後`])("%s：內文與原本相同、原文文件消失", async (body) => {
+  test.each([`前${L1}後`, `前${L2}後`])("%s：內文與原本相同、原文換成不含內文的標記", async (body) => {
     const t = await moderated(body);
     const r = restoreSetup(t);
     await expect(r.restore()).resolves.toEqual({ ok: true });
@@ -405,9 +422,51 @@ describe("還原", () => {
     expect(after.deleted).toBe(false);
     for (const key of ["deletedByUid", "deletedAt", "moderationHidden"]) expect(after).not.toHaveProperty(key);
     expect(Object.keys(after).sort()).toEqual(Object.keys(t.before).sort());
-    expect(t.db.data(ORIGINAL)).toBeUndefined();
+    const marker = t.db.data(ORIGINAL);
+    expect(Object.keys(marker).sort()).toEqual([
+      "authorUid", "contentHash", "createdAt", "expireAt", "ids", "level", "restored", "restoredAt", "targetKey", "targetType",
+    ]);
+    expect(marker).toMatchObject({ restored: true, authorUid: AUTHOR, contentHash: contentHash(body) });
+    expect(marker.expireAt.toMillis()).toBe(NOW + ORIGINAL_RETENTION_MS);
+    expect(JSON.stringify(marker)).not.toContain(body);
     expect(r.writeAuditEntry).toHaveBeenCalledWith(expect.objectContaining({ action: "moderation_content_restore" }));
     expect(JSON.stringify(r.writeAuditEntry.mock.calls)).not.toContain(body);
+  });
+
+  test.each([`前${L1}後`, `前${L2}後`])("%s：還原後建立事件重送，不寫入、不改內容、不發通知", async (body) => {
+    const t = await moderated(body);
+    await restoreSetup(t).restore();
+    // 即使先前的通知已不在，也不補發。
+    for (const path of [...inbox(t.db, AUTHOR), ...inbox(t.db, SUPER)]) t.db.store.delete(path);
+    const before = t.store();
+    const results = await Promise.all(Array.from({ length: 12 }, () => t.run(body)));
+    // level 1 代表呼叫端不發新留言通知。
+    expect(results).toEqual(Array(12).fill({ level: 1 }));
+    expect(t.store()).toEqual(before);
+    expect(t.db.data(COMMENT_PATH).body).toBe(body);
+  });
+
+  test.each([`前${L1}後`, `前${L2}後`])("%s：還原過的再還原回沒有原文", async (body) => {
+    const t = await moderated(body);
+    const r = restoreSetup(t);
+    await r.restore();
+    const before = t.store();
+    await expect(r.restore()).rejects.toMatchObject({ message: "RESTORE_NO_ORIGINAL" });
+    expect(t.store()).toEqual(before);
+  });
+
+  test.each([`前${L1}後`, `前${L2}後`])("%s：還原後作者自刪，標記一起刪", async (body) => {
+    const t = await moderated(body);
+    await restoreSetup(t).restore();
+    const handler = createOnModeratedContentUpdatedHandler({ db: t.db, logger: t.logger });
+    await handler({
+      params: { eventId: EVENT, commentId: "c1" },
+      data: {
+        before: { data: () => commentData(body) },
+        after: { data: () => commentData("", { deleted: true, deletedByUid: AUTHOR }) },
+      },
+    });
+    expect(t.db.data(ORIGINAL)).toBeUndefined();
   });
 
   test("同時 12 次只成功一次", async () => {

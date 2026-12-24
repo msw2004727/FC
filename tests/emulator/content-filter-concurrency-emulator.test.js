@@ -56,6 +56,8 @@ const moderator = () => createContentModerator({
   logger: quiet,
   source: createContentFilterSource({ db, logger: quiet }),
   categorize: () => "test",
+  // 固定在事後處理的日期下限之後。
+  now: () => Date.parse("2027-02-01T10:00:00+08:00"),
 });
 const comment = (body) => ({ authorUid: "authorUid", authorName: "A", body, deleted: false, visibility: "public" });
 const run = (m, id, body) => m.moderate({ type: "comment", eventDocId: "ev1", commentId: id, data: comment(body) });
@@ -104,5 +106,13 @@ test.each(RUNS)("第 %i 次：還原同時送多次只成功一次，內文與�
   })));
   expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
   expect((await db.doc("events/ev1/comments/c1").get()).data()).toEqual(comment("前戊己後"));
-  expect(await size("moderationOriginals")).toBe(0);
+  const originals = (await db.collection("moderationOriginals").get()).docs.map((d) => d.data());
+  expect(originals).toEqual([expect.objectContaining({ restored: true })]);
+  expect(originals[0]).not.toHaveProperty("body");
+  // 建立事件重送：內容不再被改。
+  const m = moderator();
+  const resent = await Promise.all(Array.from({ length: PARALLEL }, () => run(m, "c1", "前戊己後")));
+  expect(resent).toEqual(Array(PARALLEL).fill({ level: 1 }));
+  expect((await db.doc("events/ev1/comments/c1").get()).data()).toEqual(comment("前戊己後"));
+  expect(await size("moderationOriginals")).toBe(1);
 });
