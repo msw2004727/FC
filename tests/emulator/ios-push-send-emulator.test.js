@@ -127,3 +127,25 @@ test.each(RUNS)("App 全部沒收下時補送網頁只補一次 第 %i 次", asy
   expect(ops.counters.web).toBe(1);
   expect(await dailyCount()).toBe(1);
 });
+
+const seedEvent = (eventId) => ops.db.collection("events").doc(eventId)
+  .set({ title: "假活動", date: "2030/01/02 19:00", location: "假球場", status: "cancelled" });
+
+test.each(RUNS)("取消通知同時呼叫三次只成立一筆、計一次 第 %i 次", async () => {
+  await seedEvent("e1");
+  const outcomes = await Promise.all([1, 2, 3].map(() => ops.notifyCancelled(uid, "e1")));
+  expect(outcomes.sort()).toEqual(["duplicate", "duplicate", "queued"]);
+  expect(await ids("iosPushQueue")).toHaveLength(1);
+  const counts = (await ops.db.collection("webPushDaily").get()).docs.map((doc) => doc.data().count);
+  expect(counts).toEqual([1, 1]);
+});
+
+test.each(RUNS)("多場活動同時取消不超過每人每日上限 第 %i 次", async () => {
+  const events = Array.from({ length: 12 }, (_, index) => `e${index}`);
+  await Promise.all(events.map(seedEvent));
+  const outcomes = await Promise.all(events.map((eventId) => ops.notifyCancelled(uid, eventId)));
+  const queued = outcomes.filter((outcome) => outcome === "queued").length;
+  expect(queued).toBeLessThanOrEqual(10);
+  expect(await ids("iosPushQueue")).toHaveLength(queued);
+  expect(queued).toBeGreaterThan(0);
+});

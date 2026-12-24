@@ -59,7 +59,12 @@ async function setup({
   user = { role: "user" }, key = keyText, extra = {},
 } = {}) {
   server = await startFakeApns(respond);
-  const seed = { [IOS_PATH]: doc, [WEB_ORIGINAL]: webDoc(), ...extra };
+  const seed = {
+    [IOS_PATH]: doc,
+    [WEB_ORIGINAL]: webDoc(),
+    [`iosAppConsents/${uid}`]: { schema: 1, versions: { "ios-1": { acceptedAt: 1, via: "in_app" } } },
+    ...extra,
+  };
   if (control) seed["webPushControl/sender"] = control;
   if (user) seed[`users/${uid}`] = user;
   devices.forEach((d, i) => { seed[devicePath(i)] = d; });
@@ -85,6 +90,19 @@ async function setup({
 }
 
 const fallbackOf = (fake) => fake.get(WEB_FALLBACK);
+
+describe("補充說明同意", () => {
+  test.each([
+    ["撤回同意", { schema: 1, versions: { "ios-1": {} }, withdrawnAt: 2 }],
+    ["同意的是別的版本", { schema: 1, versions: { "ios-0": {} } }],
+  ])("%s：不送 App，改補網頁推播", async (_label, consent) => {
+    const { fake, run, processed } = await setup({ extra: { [`iosAppConsents/${uid}`]: consent } });
+    await run();
+    expect(server.requests).toHaveLength(0);
+    expect(fallbackOf(fake)).toBeDefined();
+    expect(processed()[0]).toMatchObject({ outcome: "skipped", reason: "no_consent" });
+  });
+});
 
 describe("送出", () => {
   test("兩台都收下：內容、紀錄、佇列結果", async () => {

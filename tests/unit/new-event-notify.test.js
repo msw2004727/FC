@@ -562,6 +562,72 @@ describe("F3b 收件人過濾", () => {
   });
 });
 
+describe("iPhone App 裝置也算收件人", () => {
+  const appDevice = (uid, extra = {}) => ({
+    uid, token: "ab".repeat(32), mode: "normal", expireAt: new FakeTimestamp(T0 + DAY), ...extra,
+  });
+  const seedWith = (control, devices) => {
+    const seed = {
+      "webPushControl/sender": { ...controlSeed(), ...control },
+      "newEventPending/ce_1": pending("ce_1"),
+      "events/ce_1": ev("ce_1"),
+      [`users/${U1}`]: user(U1),
+      [`users/${U2}`]: user(U2),
+      "webPushSubscriptions/s1": sub(U1, 1),
+    };
+    devices.forEach((device, index) => { seed[`iosPushDevices/d${index}`] = device; });
+    return createFakeFirestore(seed);
+  };
+  const recipients = (fake) => queueDocs(fake).map((d) => d.data.recipientUid).sort();
+  const deviceReads = (fake) => fake.state.readLog.filter((r) => String(r.query || r.path).startsWith("iosPush"));
+
+  test("開著時：只有 App 的人也收得到", async () => {
+    const fake = seedWith({ iosMode: "on" }, [appDevice(U2)]);
+    await runDispatch(fake);
+    expect(recipients(fake)).toEqual([U1, U2].sort());
+  });
+
+  test.each([["沒設定", {}], ["off", { iosMode: "off" }]])("%s：完全不查裝置，收件人和原本一樣", async (_name, control) => {
+    const fake = seedWith(control, [appDevice(U2)]);
+    await runDispatch(fake);
+    expect(recipients(fake)).toEqual([U1]);
+    expect(deviceReads(fake)).toEqual([]);
+  });
+
+  test("測試階段只看測試者的裝置", async () => {
+    const other = seedWith({ iosMode: "test", iosTestUid: U1 }, [appDevice(U2)]);
+    await runDispatch(other);
+    expect(recipients(other)).toEqual([U1]);
+    const tester = seedWith({ iosMode: "test", iosTestUid: U2 }, [appDevice(U2)]);
+    await runDispatch(tester);
+    expect(recipients(tester)).toEqual([U1, U2].sort());
+  });
+
+  test.each([
+    ["過期", { expireAt: new FakeTimestamp(T0) }],
+    ["只留最後一則", { mode: "farewell" }],
+  ])("裝置%s不算", async (_name, extra) => {
+    const fake = seedWith({ iosMode: "on" }, [appDevice(U2, extra)]);
+    await runDispatch(fake);
+    expect(recipients(fake)).toEqual([U1]);
+  });
+
+  test("查裝置失敗：網頁推播的收件人照發", async () => {
+    const fake = seedWith({ iosMode: "on" }, [appDevice(U2)]);
+    const collection = fake.db.collection.bind(fake.db);
+    const db = {
+      ...fake.db,
+      collection: (name) => {
+        if (name === "iosPushDevices") throw Object.assign(new Error("x"), { code: 14 });
+        return collection(name);
+      },
+    };
+    const { logs } = await runDispatch(fake, { db });
+    expect(recipients(fake)).toEqual([U1]);
+    expect(logs.some((entry) => entry.fields.stage === "ios_devices_query")).toBe(true);
+  });
+});
+
 describe("F3b 當日記號與去重", () => {
   test("T-NE-40 同運動同縣市當天第二場不發", async () => {
     const seed = {

@@ -81,6 +81,7 @@ const { createLineLoginHandoffCallable } = require("./line-login-handoff");
 const { createIosAppConsent, CALLABLE_OPTIONS: IOS_APP_CONSENT_OPTIONS } = require("./ios-app-consent");
 const { createIosPushDevice, createListIosPushDeviceRefs } = require("./ios-push-device");
 const { IOS_PUSH_CALLABLE_OPTIONS } = require("./ios-push-config");
+const { createIosPushEventNotice } = require("./ios-push-event-notice");
 // iPhone App 登入（LINE、Apple）：處理函式在各模組，這裡只接線。
 const { parseLoginKeyring } = require("./login-keyring");
 const { createIssueLoginNonceHandler, ISSUE_LOGIN_NONCE_OPTIONS } = require("./login-nonce");
@@ -265,28 +266,29 @@ const ROLE_LEVELS = Object.freeze({
 // 通知發送授權強化：節流／上限／去重（見 notification-guards.js；教練以上判斷沿用 ROLE_LEVELS）
 const notificationGuards = createNotificationGuards({ db, FieldValue, HttpsError, roleLevels: ROLE_LEVELS });
 // 通知發送授權強化：關係檢查（決策、查詢與強制常數都在伺服器；既有 helper 以參數注入，不改其簽章）
+const notificationRelationQueries = createRelationQueries({
+  db,
+  helpers: {
+    isTeamStaffForData,
+    isTournamentTeamOfficerForData,
+    isEventDelegateForUid,
+    isActiveRegistration,
+    getEventDocByPublicId,
+    canOperatePrivateEventForAccess,
+    legacyHasPermission: async (role, code) => (await getRolePermissionsFromFirestore(role)).includes(code),
+    // R4 通知對齊審核 Callable（2026-11-16 顧問 §3.180）：同一支 getCallerAccessContext。
+    callableAccess: (ctx) => getCallerAccessContext({
+      auth: {
+        uid: typeof ctx?.callerUid === "string" ? ctx.callerUid.trim() : "",
+        token: { role: typeof ctx?.callerRole === "string" ? ctx.callerRole : "" },
+      },
+    }),
+  },
+});
 const notificationRelation = createRelationChecker({
   decide: decideRelation,
   log: notificationGuards.logRelationOutcome,
-  queries: createRelationQueries({
-    db,
-    helpers: {
-      isTeamStaffForData,
-      isTournamentTeamOfficerForData,
-      isEventDelegateForUid,
-      isActiveRegistration,
-      getEventDocByPublicId,
-      canOperatePrivateEventForAccess,
-      legacyHasPermission: async (role, code) => (await getRolePermissionsFromFirestore(role)).includes(code),
-      // R4 通知對齊審核 Callable（2026-11-16 顧問 §3.180）：同一支 getCallerAccessContext。
-      callableAccess: (ctx) => getCallerAccessContext({
-        auth: {
-          uid: typeof ctx?.callerUid === "string" ? ctx.callerUid.trim() : "",
-          token: { role: typeof ctx?.callerRole === "string" ? ctx.callerRole : "" },
-        },
-      }),
-    },
-  }),
+  queries: notificationRelationQueries,
 });
 // ⚠️ 同步規則：修改此常數時必須同步更新 js/config.js 中的同名常數 INHERENT_ROLE_PERMISSIONS
 // Staff role defaults are removable; only super_admin keeps non-removable safeguards here.
@@ -4637,6 +4639,18 @@ exports.backfillRoleClaims = onCall(
   }
 );
 
+// 活動取消、時間地點改變的 iPhone App 推播：跟著下面這支 Callable 的每位收件人走，和 LINE 互不影響。
+const iosPushEventNotice = createIosPushEventNotice({
+  db,
+  FieldValue,
+  logger,
+  decide: decideRelation,
+  queries: notificationRelationQueries,
+  findRecipient: findUserDocByUidOrLineUserId,
+  authUidOf: getAuthUidFromUserDoc,
+  getEvent: getEventDocByPublicId,
+});
+
 exports.enqueuePrivilegedLineNotification = onCall(
   { region: "asia-east1", timeoutSeconds: 15 },
   async (request) => {
@@ -4664,6 +4678,11 @@ exports.enqueuePrivilegedLineNotification = onCall(
       throw new HttpsError("invalid-argument", "invalid source");
     }
     notificationGuards.logUnknownSource({ callerUid: request.auth.uid, source, category });
+
+    // App 推播要放在「沒綁 LINE 就提早結束」之前；它自己查關係與資格，不丟錯、不改本 Callable 的回傳
+    await iosPushEventNotice.notify({
+      source, data: request.data, callerUid: request.auth.uid, callerRole, recipientUid: uid,
+    });
 
     // 找收件者、綁定與個人設定、通知開關（與伺服器內部路徑 enqueueLineFromServer 共用，見下方）
     const recipient = await resolveLineNotificationRecipient({ uid, category, source });

@@ -26,6 +26,18 @@ const IOS_PUSH_TEST_NOTICE = Object.freeze({
   body: "收到這則代表 App 推播可以使用。",
   path: "/inbox",
 });
+// 活動取消、時間地點改變（只有 App 推播；不屬於網頁推播種類，沒收下也不補送網頁）
+const IOS_PUSH_EVENT_SOURCE = "eventNotice";
+const IOS_PUSH_EVENT_NOTICES = Object.freeze({
+  event_cancelled: Object.freeze({ title: "活動取消通知", lead: "很抱歉通知您，以下活動因故取消：" }),
+  event_changed: Object.freeze({ title: "活動變更通知", lead: "您報名的活動資訊有所變更，請留意：" }),
+});
+const IOS_PUSH_EVENT_PER_UID_PER_EVENT_PER_DAY = 3;
+const IOS_PUSH_EVENT_PER_UID_PER_DAY = 10;
+// 兩個每日計數沿用 webPushDaily，和報名通知分開計
+const IOS_PUSH_EVENT_COUNTER_PREFIX = "iosev_";
+const IOS_PUSH_PER_EVENT_COUNTER_PREFIX = "iosevt_";
+const IOS_PUSH_SWITCH_CACHE_MS = 60 * 1000;
 // 佇列保存期限（和網頁推播佇列相同；同一文件 id 在期限內只成立一次）
 const IOS_PUSH_QUEUE_RETENTION_MS = webPush.WEB_PUSH_QUEUE_RETENTION_MS;
 // 每日寫入計數沿用 webPushDaily（已列入刪除帳號位置表的自動過期項），以前綴區分
@@ -92,6 +104,13 @@ module.exports = {
   IOS_PUSH_TEST_PER_UID_PER_DAY,
   IOS_PUSH_TEST_COUNTER_PREFIX,
   IOS_PUSH_TEST_NOTICE,
+  IOS_PUSH_EVENT_SOURCE,
+  IOS_PUSH_EVENT_NOTICES,
+  IOS_PUSH_EVENT_PER_UID_PER_EVENT_PER_DAY,
+  IOS_PUSH_EVENT_PER_UID_PER_DAY,
+  IOS_PUSH_EVENT_COUNTER_PREFIX,
+  IOS_PUSH_PER_EVENT_COUNTER_PREFIX,
+  IOS_PUSH_SWITCH_CACHE_MS,
   IOS_PUSH_QUEUE_RETENTION_MS,
   IOS_PUSH_CALLABLE_OPTIONS,
   buildIosPushQueueDoc,

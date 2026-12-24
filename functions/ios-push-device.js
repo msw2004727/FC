@@ -19,7 +19,7 @@
 const crypto = require("crypto");
 const config = require("./ios-push-config");
 const validate = require("./ios-push-validate");
-const { isDeletionRunning } = require("./ios-app-consent");
+const { isDeletionRunning, isConsentValid, CURRENT, COLLECTION: CONSENT_COLLECTION } = require("./ios-app-consent");
 const { publicStatusOf } = require("./account-deletion-self");
 const { uidHashOf } = require("./web-push-validate");
 const webPushConfig = require("./web-push-config");
@@ -64,6 +64,12 @@ function isDeletionOpenOrRunning(user, request) {
 function isUsableIosPushDevice(data, nowMs) {
   return data?.mode === "normal" && typeof data.token === "string" && data.token.length > 0
     && toMillis(data.expireAt) > nowMs;
+}
+
+// 送出端用（交易外）：本人是否已同意目前版本的補充說明且沒有撤回。讀取失敗往外丟。
+async function hasIosPushConsent(db, uid) {
+  const snap = await db.collection(CONSENT_COLLECTION).doc(uid).get();
+  return snap.exists ? isConsentValid(snap.data(), CURRENT) : false;
 }
 
 // 撤回補充說明時用：回傳要在同一筆交易刪除的本人裝置參照
@@ -295,4 +301,6 @@ module.exports = {
   createListIosPushDeviceRefs,
   markIosPushDevicesFarewell,
   isUsableIosPushDevice,
+  hasIosPushConsent,
+  runTx,
 };

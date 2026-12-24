@@ -74,6 +74,8 @@ function createRelationSandbox({ db, guards }) {
   });
   return {
     notificationRelation: checker,
+    // App 推播那段另有測試（ios-push-event-notice.test.js）；這裡的沙盒只測 LINE
+    iosPushEventNotice: { notify: async () => null },
     selectEnqueuePool,
     relationMode,
     NOTIFICATION_GUARD_LIMITS,

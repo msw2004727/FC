@@ -9,7 +9,7 @@
 
 const config = require("./ios-push-config");
 const webPush = require("./web-push-config");
-const { isUsableIosPushDevice } = require("./ios-push-device");
+const { isUsableIosPushDevice, hasIosPushConsent } = require("./ios-push-device");
 
 const ANY_EVENT_PATH = /^\/events\/[A-Za-z0-9_-]{1,64}$/;
 const FALLBACK_BODY = "打開 ToosterX 查看詳情";
@@ -35,6 +35,8 @@ async function handOffToIosPush({
     const uid = data.recipientUid;
     const devices = await db.collection(config.IOS_PUSH_COLLECTIONS.devices).where("uid", "==", uid).get();
     if (!devices.docs.some((doc) => isUsableIosPushDevice(doc.data(), nowMs))) return null;
+    // 沒同意目前版本的補充說明：不轉交，照原本流程送網頁推播
+    if (!(await hasIosPushConsent(db, uid))) return null;
 
     const iosRef = db.collection(config.IOS_PUSH_COLLECTIONS.queue).doc(queueRef.id);
     const isNewEvent = data.kind === webPush.WEB_PUSH_NEW_EVENT_KIND;

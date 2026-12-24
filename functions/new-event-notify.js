@@ -14,6 +14,8 @@ const config = require("./web-push-config");
 const core = require("./new-event-notify-core");
 const audience = require("./new-event-audience");
 const { taipeiDayKey } = require("./notification-fields");
+const { IOS_PUSH_COLLECTIONS, parseIosPushSwitch, isRegistrationOpenFor } = require("./ios-push-config");
+const { isUsableIosPushDevice } = require("./ios-push-device");
 
 const LOG_PENDING = "[newEventPending]";
 const LOG_RUN = "[newEventDispatch] run";
@@ -126,6 +128,8 @@ function createDispatchNewEventNoticesHandler({ db, FieldValue, logger, now = ()
       }
 
       let enabled = false;
+      // 沿用同一份控制文件，不多讀；沒開時下面完全不查 App 裝置
+      let iosSwitch = parseIosPushSwitch(null);
       try {
         const controlSnap = await db.collection(settings.WEB_PUSH_COLLECTIONS.control)
           .doc(settings.WEB_PUSH_CONTROL_DOC_ID).get();
@@ -134,6 +138,7 @@ function createDispatchNewEventNoticesHandler({ db, FieldValue, logger, now = ()
           && controlSnap.exists
           && controlData.sendEnabled === true
           && controlData.newEventEnabled === true;
+        iosSwitch = parseIosPushSwitch(controlData);
       } catch (error) {
         logError("control_read", error);
         enabled = false;
@@ -314,6 +319,23 @@ function createDispatchNewEventNoticesHandler({ db, FieldValue, logger, now = ()
             for (const subDoc of subSnap.docs) {
               const subData = subDoc.data() || {};
               if (subData.vapidKeyId === settings.WEB_PUSH_VAPID_KEY_ID) matched.add(subData.uid);
+            }
+            // 沒有網頁推播訂閱的人，再查有沒有可用的 iPhone App 裝置
+            const appIds = iosSwitch.mode === "off" ? []
+              : queryIds.filter((uid) => !matched.has(uid) && isRegistrationOpenFor(iosSwitch, uid));
+            if (appIds.length > 0) {
+              try {
+                const deviceSnap = await db.collection(IOS_PUSH_COLLECTIONS.devices)
+                  .where("uid", "in", appIds)
+                  .select("uid", "mode", "token", "expireAt").get();
+                for (const deviceDoc of deviceSnap.docs) {
+                  const device = deviceDoc.data() || {};
+                  if (isUsableIosPushDevice(device, nowMs)) matched.add(device.uid);
+                }
+              } catch (error) {
+                // 查不到裝置不影響網頁推播的收件人
+                logError("ios_devices_query", error);
+              }
             }
             for (const uid of queryIds) hasSubByUid.set(uid, matched.has(uid));
             found += chunk.filter((uid) => hasSubByUid.get(uid) === true).length;

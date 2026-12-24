@@ -19,6 +19,7 @@ function createOps(projectId) {
   const { createSendWebPushFromQueueHandler } = require("../../functions/web-push-sender");
   const { createSendIosPushFromQueueHandler } = require("../../functions/ios-push-sender");
   const { enqueueWebFallback } = require("../../functions/ios-push-route");
+  const { createIosPushEventNotice } = require("../../functions/ios-push-event-notice");
 
   const app = adminApp.initializeApp({ projectId }, "ios-push-send");
   const db = adminFirestore.getFirestore(app);
@@ -75,6 +76,18 @@ function createOps(projectId) {
     }),
   });
 
+  // 關係檢查另有單元測試；這裡固定放行，只看寫入端的去重與上限
+  const eventNotice = createIosPushEventNotice({
+    db,
+    FieldValue,
+    logger,
+    decide: async () => ({ outcome: "allow" }),
+    queries: {},
+    findRecipient: async (uid) => ({ docId: uid, data: { uid } }),
+    authUidOf: (found) => found.docId,
+    getEvent: (eventId) => db.collection("events").doc(eventId).get(),
+  });
+
   const trigger = async (handler, collection, id) => {
     const snap = await db.collection(collection).doc(id).get();
     return () => handler({ data: snap });
@@ -96,6 +109,9 @@ function createOps(projectId) {
     iosTrigger: (id) => trigger(iosHandler, "iosPushQueue", id),
     webTrigger: (id) => trigger(webHandler, "webPushQueue", id),
     enqueueWebFallback: (queueId) => enqueueWebFallback({ db, queueId }),
+    notifyCancelled: (recipientUid, eventId) => eventNotice.notify({
+      source: "template:event_cancelled", data: { eventId }, callerUid: "host", callerRole: "user", recipientUid,
+    }),
     close: () => adminApp.deleteApp(app),
   };
 }

@@ -36,6 +36,7 @@ const device = (extra = {}) => ({
   uid, token: crypto.randomBytes(32).toString("hex"), releaseHash: "c".repeat(64), mode: "normal",
   expireAt: FakeTimestamp.fromMillis(NOW + DAY), ...extra,
 });
+const consentDoc = () => ({ schema: 1, versions: { "ios-1": { acceptedAt: 1, via: "in_app" } } });
 const sub = () => ({
   uid, endpoint: "https://fcm.googleapis.com/fcm/send/seed", keys: { p256dh: "p", auth: "a" },
   vapidKeyId: SETTINGS.WEB_PUSH_VAPID_KEY_ID,
@@ -48,6 +49,7 @@ function setup({
   const seed = {
     [`webPushQueue/${queueId}`]: queue,
     "webPushControl/sender": control,
+    [`iosAppConsents/${uid}`]: consentDoc(),
     "webPushSubscriptions/s1": sub(),
     ...extra,
   };
@@ -185,6 +187,18 @@ describe("轉交", () => {
     ["只有過期", [device({ expireAt: FakeTimestamp.fromMillis(NOW) })]], ["別人的", [device({ uid: "U_TEST_x" })]],
   ])("%s：照舊送網頁推播", async (_label, devices) => {
     const { fake, run, sent } = setup({ devices });
+    await run();
+    expect(sent).toHaveLength(1);
+    expect(fake.has(`iosPushQueue/${QUEUE_ID}`)).toBe(false);
+  });
+
+  test.each([
+    ["沒有同意紀錄", undefined],
+    ["撤回同意", { ...consentDoc(), withdrawnAt: 2 }],
+    ["同意的是別的版本", { schema: 1, versions: { "ios-0": {} } }],
+  ])("%s：有裝置也不轉交，照舊送網頁推播", async (_label, consent) => {
+    const { fake, run, sent } = setup({ extra: { [`iosAppConsents/${uid}`]: consent } });
+    if (!consent) await fake.db.collection("iosAppConsents").doc(uid).delete();
     await run();
     expect(sent).toHaveLength(1);
     expect(fake.has(`iosPushQueue/${QUEUE_ID}`)).toBe(false);

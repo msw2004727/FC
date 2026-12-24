@@ -4,7 +4,8 @@
  * iPhone App 推播發送函式 sendIosPushFromQueue 的處理器（iosPushQueue/{queueId} onCreate）。
  * - 全專案只有它綁 APNS_AUTH_KEY；沒有金鑰或格式不對就不送。
  * - 交易內 pending → claimed 才送（同一份文件第二次觸發不再送）。超過 30 分鐘不送。
- * - 送前再查總開關、本人可用裝置、是否申請刪除帳號。
+ * - 送前再查總開關、本人可用裝置、是否申請刪除帳號、是否同意目前版本的補充說明。
+ * - 活動取消、時間地點改變（source eventNotice）只有 App 推播，不補網頁推播。
  * - 現有五種通知且所有裝置「確定沒收下」，改補一筆網頁推播。
  * - 紀錄與佇列結果只有：成敗、固定原因、狀態碼、台數。
  */
@@ -12,7 +13,7 @@
 const config = require("./ios-push-config");
 const webPush = require("./web-push-config");
 const apns = require("./ios-push-apns-client");
-const { isUsableIosPushDevice } = require("./ios-push-device");
+const { isUsableIosPushDevice, hasIosPushConsent } = require("./ios-push-device");
 const { safeIosPushPath, enqueueWebFallback } = require("./ios-push-route");
 
 const LOG_PROCESSED = "[iosPush] processed";
@@ -125,6 +126,7 @@ function createSendIosPushFromQueueHandler({
     if (!user || user.accountDeletionPending === true || user.accountDeletionExecuting === true) {
       return { reason: "account_unavailable" };
     }
+    if (!(await hasIosPushConsent(db, data.recipientUid))) return { reason: "no_consent", fallback: true };
 
     report.devices = devices.length;
     const deadlineMs = now() + SEND_BUDGET_MS;
@@ -159,12 +161,15 @@ function createSendIosPushFromQueueHandler({
     const isWebKind = webPush.WEB_PUSH_KINDS.includes(data.kind)
       && !!webPush.WEB_PUSH_SOURCE_KINDS[data.source]?.includes(data.kind);
     const isTest = data.kind === "test" && data.source === "test";
+    const isEventNotice = data.source === config.IOS_PUSH_EVENT_SOURCE
+      && Object.prototype.hasOwnProperty.call(config.IOS_PUSH_EVENT_NOTICES, data.kind);
+    const isKnownKind = isWebKind || isTest || isEventNotice;
     const createdAtMs = toMillis(data.createdAt);
     const report = {
       devices: 0, accepted: 0, rejected: 0, unknown: 0, codes: {}, sendStarted: false,
     };
     const log = (outcome, reason, fallback) => logger.info(LOG_PROCESSED, {
-      kind: isWebKind || isTest ? data.kind : "",
+      kind: isKnownKind ? data.kind : "",
       outcome,
       reason,
       devices: report.devices,
@@ -177,7 +182,7 @@ function createSendIosPushFromQueueHandler({
     });
 
     if (
-      !snap || data.schema !== 1 || !(isWebKind || isTest)
+      !snap || data.schema !== 1 || !isKnownKind
       || typeof data.recipientUid !== "string" || !data.recipientUid
       || typeof data.title !== "string" || !data.title || typeof data.body !== "string" || !data.body
       || !Number.isFinite(createdAtMs)
