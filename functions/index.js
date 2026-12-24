@@ -46,6 +46,15 @@ const { decideAdminManageUser } = require("./admin-user-authz");
 const { createAdjustEventCapacityCallable } = require("./event-capacity");
 const { createReleaseTeamReservationsHandler } = require("./team-reservation-release");
 const { createOnEventCommentCreatedHandler } = require("./event-comment-notify");
+const { createContentFilterSource } = require("./content-filter-words");
+const { createContentGate } = require("./content-filter-gate");
+const { createSaveModerationWordsCallable } = require("./content-filter-admin");
+const {
+  createContentModerator,
+  createOnEventReplyCreatedHandler,
+  createOnModeratedContentUpdatedHandler,
+} = require("./content-filter-moderation");
+const { createRestoreModeratedContentCallable } = require("./content-filter-restore");
 const {
   createForceDemoteCallable, createForcePromoteCallable, createRosterRequestClaim,
 } = require("./event-roster-status");
@@ -122,6 +131,10 @@ const crypto = require("crypto");
 
 initializeApp();
 const db = getFirestore();
+// 文字過濾：開關預設全關。事後處理另有生效日期下限；送出前檢查（contentFilterClientCheck）沒有。
+const contentFilterSource = createContentFilterSource({ db, logger });
+const contentGate = createContentGate({ source: contentFilterSource, logger });
+const contentModerator = createContentModerator({ db, FieldValue, Timestamp, source: contentFilterSource, logger });
 const authAdmin = getAuth();
 const markLateCancelForOperator = lateCancel.createLateCancelMarker({ db, FieldValue, Timestamp, logger });
 // 2026-11-12 冷啟動批 1(a)：取代原本模組載入時就建立 Storage 實例（頂層 storageAdmin 常數）的寫法。
@@ -408,7 +421,13 @@ const ALLOWED_AUDIT_ACTIONS = new Set([
   "report_resolve",
 ]);
 // 只由伺服器內部寫入，writeAuditLog 不收
-const SERVER_ONLY_AUDIT_ACTIONS = new Set(["event_host_transfer", "event_cancel", "pm_group_owner_transfer"]);
+const SERVER_ONLY_AUDIT_ACTIONS = new Set([
+  "event_host_transfer",
+  "event_cancel",
+  "pm_group_owner_transfer",
+  "moderation_words_update",
+  "moderation_content_restore",
+]);
 const ALLOWED_AUDIT_TARGET_TYPES = new Set([
   "system",
   "user",
@@ -446,6 +465,11 @@ const ALLOWED_AUDIT_META_KEYS = new Set([
   "reviewerAgentId",
   // 3c 檢舉處理稽核：只記對象雜湊 id 與處理結果
   "reportTargetId",
+  // 文字過濾：詞庫更新與還原只記級別、版本與數量
+  "level",
+  "version",
+  "addedCount",
+  "removedCount",
   "outcome",
   // 刪除帳號站長取消（卡 F，顧問 §3.1765）：稽核 meta 記操作者與取消時間
   "actorUid",
@@ -4516,7 +4540,7 @@ exports.reviewTeamJoin = createReviewTeamJoinCallable({
 });
 
 // T-090i：一般用戶建立俱樂部的唯一寫入路徑（見 user-team-create.js）。
-exports.createUserTeam = createUserTeamCallable({ onCall, HttpsError, db, FieldValue, logger });
+exports.createUserTeam = createUserTeamCallable({ onCall, HttpsError, db, FieldValue, logger, contentGate });
 
 // T-090h：自建俱樂部轉移主席（見 team-transfer.js）；交易後站內信通知新舊主席。
 exports.transferUserTeam = createTransferUserTeamCallable({
@@ -10687,7 +10711,23 @@ exports.onEventCommentCreated = onDocumentCreated(
     parseEventEndDateInTaipei,
     getAuthUidFromUserDoc,
     maskUid,
+    moderateContent: contentModerator.moderate,
   }),
+);
+// 文字過濾：回覆建立時檢查；留言／回覆由作者自刪時，清掉保存的二級原文。
+const CONTENT_FILTER_TRIGGER_OPTIONS = { region: "asia-east1", memory: "256MiB", timeoutSeconds: 60, retry: false };
+exports.onEventReplyCreated = onDocumentCreated(
+  { ...CONTENT_FILTER_TRIGGER_OPTIONS, document: "events/{eventId}/comments/{commentId}/replies/{replyId}" },
+  createOnEventReplyCreatedHandler({ moderate: contentModerator.moderate }),
+);
+// 用 onDocumentWritten（各測試替身已有）；建立與刪除事件沒有前後兩份，handler 直接結束。
+exports.onEventCommentWritten = onDocumentWritten(
+  { ...CONTENT_FILTER_TRIGGER_OPTIONS, document: "events/{eventId}/comments/{commentId}" },
+  createOnModeratedContentUpdatedHandler({ db, logger }),
+);
+exports.onEventReplyWritten = onDocumentWritten(
+  { ...CONTENT_FILTER_TRIGGER_OPTIONS, document: "events/{eventId}/comments/{commentId}/replies/{replyId}" },
+  createOnModeratedContentUpdatedHandler({ db, logger }),
 );
 // 會員資料讀取強化第二版：四欄只存 profilePrivate，根文件不再有四欄，已停用根→私密鏡像。
 
@@ -19529,6 +19569,8 @@ exports.sendPrivateMessage = onCall(
       ? pmClientMessageId(fromUid, cId, clientMsgId)
       : `pmmsg_${now.getTime()}_${Math.random().toString(36).slice(2, 10)}`;
     const dateKey = pmTaipeiDateKey(now);
+    // 私訊只擋一級；擋下時不寫入、不扣額度、不留紀錄。
+    const blocked = await contentGate.screen([body]);
     const result = await db.runTransaction(async (tx) => {
       const sender = await pmGetUserByUid(tx, fromUid);
       const recipient = await pmGetUserByUid(tx, toUid);
@@ -19579,6 +19621,7 @@ exports.sendPrivateMessage = onCall(
       if (totalSent >= PM_DAILY_LIMIT_PER_UID || peerSent >= PM_DAILY_LIMIT_PER_PEER) {
         throw new HttpsError("resource-exhausted", "pm rate limit exceeded");
       }
+      if (blocked) throw new HttpsError(blocked.code, blocked.message, blocked.details);
 
       const recipientMsgRef = recipientThreadRef.collection("messages").doc(messageId);
       const auditThreadRef = db.collection("pmAuditConversations").doc(cId);
@@ -19714,6 +19757,7 @@ const PM_GROUP_DEPS = {
   pmMessagePreview,
   pmWriteAuditLog,
   pmRetentionTimestamp,
+  contentGate,
 };
 exports.pmGroupAction = createPmGroupActionCallable(PM_GROUP_DEPS);
 exports.reactPrivateMessage = createReactPrivateMessageCallable(PM_GROUP_DEPS);
@@ -19819,6 +19863,7 @@ async function pmUpdateOwnMessage(request, mode) {
   const ownMsgRef = ownThreadRef.collection("messages").doc(messageId);
   const peerMsgRef = peerThreadRef.collection("messages").doc(messageId);
   const auditMsgRef = db.collection("pmAuditConversations").doc(cId).collection("messages").doc(messageId);
+  const blocked = mode === "edit" ? await contentGate.screen([nextBody]) : null;
   const updateInTransaction = async (tx) => {
     const ownMsgSnap = await tx.get(ownMsgRef);
     const peerMsgSnap = await tx.get(peerMsgRef);
@@ -19837,6 +19882,7 @@ async function pmUpdateOwnMessage(request, mode) {
     if (peerHasRead) {
       throw new HttpsError("failed-precondition", "message already read");
     }
+    if (blocked) throw new HttpsError(blocked.code, blocked.message, blocked.details);
     const editHistory = Array.isArray(auditData.editHistory) ? auditData.editHistory.slice(-4) : [];
     const commonUpdate = mode === "edit"
       ? {
@@ -20186,6 +20232,9 @@ const moderationAdminDeps = {
 };
 exports.listReports = createListReportsCallable({ onCall, ...moderationAdminDeps });
 exports.resolveReport = createResolveReportCallable({ onCall, ...moderationAdminDeps });
+const contentFilterAdminDeps = { db, HttpsError, FieldValue, logger, getCallerAccessContext, writeAuditEntry };
+exports.saveModerationWords = createSaveModerationWordsCallable({ onCall, ...contentFilterAdminDeps });
+exports.restoreModeratedContent = createRestoreModeratedContentCallable({ onCall, ...contentFilterAdminDeps });
 
 // LINE 登入交接：瀏覽器暫存授權碼，主畫面 App 憑密鑰取回。
 exports.lineLoginHandoff = createLineLoginHandoffCallable({

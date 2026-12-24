@@ -149,3 +149,14 @@ test("稽核失敗不影響結果；error log 只有遮罩代號、級別、版�
   const logged = JSON.stringify(t.logger.error.mock.calls);
   for (const secret of ["戊己", "zzqx", "audit down", "uidSuper"]) expect(logged).not.toContain(secret);
 });
+
+test("分類：存檔保留；沒帶就清掉；格式不對整份不寫", async () => {
+  const t = setup();
+  await t.call(input({ categories: { insult: ["戊己"] } }));
+  expect(t.db.data("moderationWords/level2").categories).toEqual({ insult: ["戊己"] });
+  await expect(t.call(input({ expectedVersion: 1, categories: { nope: ["戊己"] } })))
+    .rejects.toMatchObject({ code: "invalid-argument" });
+  expect(t.db.data("moderationWords/level2").version).toBe(1);
+  await t.call(input({ expectedVersion: 1 }));
+  expect(t.db.data("moderationWords/level2")).not.toHaveProperty("categories");
+});

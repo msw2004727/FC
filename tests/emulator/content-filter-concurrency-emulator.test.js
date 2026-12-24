@@ -18,6 +18,7 @@ const { HttpsError } = fromFunctions("firebase-functions/v2/https");
 const { createContentFilterSource } = require("../../functions/content-filter-words");
 const { createContentModerator } = require("../../functions/content-filter-moderation");
 const { createRestoreModeratedContentHandler } = require("../../functions/content-filter-restore");
+const { createSubmitReportHandler } = require("../../functions/moderation");
 
 const EMULATOR_HOST = process.env.FIRESTORE_EMULATOR_HOST || "";
 const PROJECT_ID = process.env.GCLOUD_PROJECT || process.env.GOOGLE_CLOUD_PROJECT || "demo-delete-event";
@@ -55,7 +56,6 @@ const moderator = () => createContentModerator({
   Timestamp,
   logger: quiet,
   source: createContentFilterSource({ db, logger: quiet }),
-  categorize: () => "test",
   // 固定在事後處理的日期下限之後。
   now: () => Date.parse("2027-02-01T10:00:00+08:00"),
 });
@@ -115,4 +115,22 @@ test.each(RUNS)("第 %i 次：還原同時送多次只成功一次，內文與�
   expect(resent).toEqual(Array(PARALLEL).fill({ level: 1 }));
   expect((await db.doc("events/ev1/comments/c1").get()).data()).toEqual(comment("前戊己後"));
   expect(await size("moderationOriginals")).toBe(1);
+});
+
+test.each(RUNS)("第 %i 次：系統項目上多人同時檢舉、同一人重送，管理員只通知一次", async () => {
+  await reset();
+  for (const name of ["reports", "reportTargets", "reportThrottle"]) await db.recursiveDelete(db.collection(name));
+  await db.doc("events/ev1/comments/c1").set(comment("甲乙丙"));
+  await run(moderator(), "c1", "甲乙丙");
+  for (const doc of (await db.collection("users/superUid/inbox").get()).docs) await doc.ref.delete();
+  const submit = createSubmitReportHandler({
+    db, HttpsError, FieldValue, Timestamp, logger: quiet, pmBuildConversationId: () => "c",
+  });
+  const uids = Array.from({ length: PARALLEL }, (_, i) => `reporter${i % (PARALLEL / 2)}`);
+  const results = await Promise.all(uids.map((uid) => submit({
+    auth: { uid }, data: { targetType: "comment", eventId: "ev1", commentId: "c1", reason: "spam" },
+  })));
+  expect(results).toEqual(Array(PARALLEL).fill({ ok: true }));
+  expect((await db.collection("reportTargets").get()).docs[0].data()).toMatchObject({ count: PARALLEL / 2, cycle: 1 });
+  expect(await size("users/superUid/inbox")).toBe(1);
 });

@@ -54,7 +54,7 @@ function setup(options = {}) {
   const db = new FakeDb(seed(options));
   const logger = { info: jest.fn(), warn: jest.fn(), error: jest.fn() };
   const source = createContentFilterSource({ db, logger });
-  const categorize = options.categorize === null ? undefined : (options.categorize || (() => "test"));
+  const categorize = options.categorize === null ? undefined : (options.categorize || (() => "threat"));
   const moderator = createContentModerator({
     db, FieldValue, Timestamp, source, logger, now: () => options.nowMs ?? NOW, ...(categorize ? { categorize } : {}),
   });
@@ -77,7 +77,7 @@ describe("一級", () => {
     const original = t.db.data(ORIGINAL);
     expect(original).toMatchObject({
       targetType: "comment", ids: { eventId: EVENT, commentId: "c1" }, authorUid: AUTHOR,
-      level: 1, category: "test", body: `前${L1}後`,
+      level: 1, category: "threat", body: `前${L1}後`,
     });
     expect(original.expireAt.toMillis()).toBe(NOW + ORIGINAL_RETENTION_MS);
     expect(ORIGINAL_RETENTION_MS).toBe(180 * 24 * 60 * 60 * 1000);
@@ -85,7 +85,7 @@ describe("一級", () => {
     const item = t.db.data(ITEM);
     expect(item).toMatchObject({
       status: "open", count: 0, cycle: 1, targetType: "comment", reportedUid: AUTHOR,
-      autoFilter: { level: 1, category: "test", contentHash: contentHash(`前${L1}後`) },
+      autoFilter: { level: 1, category: "threat", contentHash: contentHash(`前${L1}後`) },
     });
     expect(item.expireAt.toMillis()).toBe(NOW + 180 * 24 * 60 * 60 * 1000);
     // 待處理項目與通知都不帶原文或命中的詞。
@@ -128,7 +128,7 @@ describe("一級", () => {
     t.db.store.set("moderationWords/level1", { zh: [], en: [], except: [] });
     t.db.store.set("moderationWords/level2", { zh: [L1], en: [], except: [] });
     const later = createContentModerator({
-      db: t.db, FieldValue, Timestamp, logger: t.logger, now: () => NOW, categorize: () => "test",
+      db: t.db, FieldValue, Timestamp, logger: t.logger, now: () => NOW, categorize: () => "threat",
       source: createContentFilterSource({ db: t.db, logger: t.logger }),
     });
     expect(await later.moderate({ type: "comment", eventDocId: EVENT, commentId: "c1", data: commentData(`前${L1}後`) }))
@@ -204,18 +204,6 @@ describe("不動作的情況", () => {
     expect(t.store()).toEqual(before);
     expect(t.db.stats.transactions).toBe(0);
     expect(spy).not.toHaveBeenCalled();
-  });
-
-  test.each([
-    ["沒有提供分類", null],
-    ["分類回空值", () => ""],
-  ])("%s：不寫任何紀錄、內容不動", async (_label, categorize) => {
-    for (const body of [`前${L1}後`, `前${L2}後`]) {
-      const t = setup({ body, categorize });
-      const before = t.store();
-      expect(await t.run(body)).toBeNull();
-      expect(t.store()).toEqual(before);
-    }
   });
 
   test.each([
@@ -518,5 +506,76 @@ describe("還原", () => {
       getCallerAccessContext: async () => ({ role: "super_admin" }), writeAuditEntry: async () => {},
     });
     await expect(handler({ auth: { uid: SUPER }, data })).rejects.toMatchObject({ message: "RESTORE_INVALID" });
+  });
+});
+
+// ─── 分類 ───
+
+describe("分類", () => {
+  const words = (extra1 = {}, extra2 = {}) => ({
+    "moderationWords/level1": { version: 1, zh: [L1], en: [], except: [], ...extra1 },
+    "moderationWords/level2": { version: 1, zh: [L2], en: [], except: [], ...extra2 },
+  });
+
+  test.each([
+    ["一級", `前${L1}後`, words({ categories: { drugs: [L1] } }), "drugs"],
+    ["二級", `前${L2}後`, words({}, { categories: { insult: [L2] } }), "insult"],
+  ])("%s：用詞庫的分類", async (_label, body, extra, expected) => {
+    const t = setup({ body, extra, categorize: null });
+    await t.run(body);
+    expect(t.db.data(ORIGINAL).category).toBe(expected);
+  });
+
+  test.each([
+    ["沒有分類欄位", undefined],
+    ["認不得的分類鍵", { not_a_key: [L1] }],
+    ["分類欄位格式不對", "drugs"],
+    ["分類內容格式不對", { drugs: "x" }],
+    ["詞沒被分到類", { drugs: ["別的詞"] }],
+  ])("%s：照常處理，記 uncategorized", async (_label, categories) => {
+    const t = setup({ extra: words(categories === undefined ? {} : { categories }), categorize: null });
+    expect(await t.run(`前${L1}後`)).toEqual({ level: 1 });
+    expect(t.db.data(ORIGINAL).category).toBe("uncategorized");
+    expect(t.db.data(ITEM).autoFilter.category).toBe("uncategorized");
+    expect(t.db.data(COMMENT_PATH)).toMatchObject({ deleted: true, body: "" });
+  });
+
+  test.each([
+    ["丟例外", () => { throw new Error("boom"); }],
+    ["回空值", () => null],
+    ["回不認得的值", () => "test"],
+  ])("categorize %s：照常處理，記 uncategorized", async (_label, categorize) => {
+    for (const [body, level] of [[`前${L1}後`, 1], [`前${L2}後`, 2]]) {
+      const t = setup({ body, categorize });
+      expect(await t.run(body)).toMatchObject({ level });
+      expect(t.db.data(ORIGINAL).category).toBe("uncategorized");
+    }
+  });
+});
+
+// ─── 還原後的待處理項目 ───
+
+describe("還原後的待處理項目", () => {
+  const restore = (t) => createRestoreModeratedContentHandler({
+    db: t.db, HttpsError: FakeHttpsError, FieldValue, logger: t.logger, now: () => NOW,
+    getCallerAccessContext: async () => ({ role: "super_admin" }), writeAuditEntry: async () => {},
+  })({ auth: { uid: SUPER }, data: { reportTargetId: TARGET } });
+
+  test("項目維持 open，只記還原時間與輪次", async () => {
+    const t = setup();
+    await t.run(`前${L1}後`);
+    const before = t.db.data(ITEM);
+    await restore(t);
+    const after = t.db.data(ITEM);
+    expect(after).toMatchObject({ status: "open", cycle: 1, count: before.count, contentRestoredCycle: 1 });
+    expect(after.contentRestoredAt).toBeDefined();
+    expect(after.autoFilter).toEqual(before.autoFilter);
+  });
+
+  test("沒有待處理項目的遮字還原：不建立項目", async () => {
+    const t = setup({ body: `前${L2}後` });
+    await t.run(`前${L2}後`);
+    await restore(t);
+    expect(t.db.paths("reportTargets/")).toEqual([]);
   });
 });

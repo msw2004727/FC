@@ -7,6 +7,8 @@ const {
   validateWordLists,
   compileWordLists,
   checkText,
+  validateCategories,
+  categorizeText,
 } = require("../../functions/content-filter-core");
 
 const compile = (zh = [], en = [], except = []) => compileWordLists({ zh, en, except });
@@ -268,5 +270,52 @@ describe("詞庫格式", () => {
   test("失敗結果不帶詞", () => {
     const result = validateWordLists(doc({ zh: ["戊己", "庚 辛"] }), 2);
     expect(result).toEqual({ ok: false, reason: "characters", field: "zh", index: 1 });
+  });
+});
+
+describe("分類", () => {
+  const sets = {
+    level1: compileWordLists({ zh: ["甲乙丙", "丁戊己"], en: ["qzvk"], except: ["甲乙丙丁"] }, {
+      drugs: ["丁戊己"], threat: ["甲乙丙"],
+    }),
+    level2: compileWordLists({ zh: ["庚辛"], en: [], except: [] }, { insult: ["庚辛"] }),
+  };
+
+  test.each([
+    ["取位置最前面的", "前甲乙丙中丁戊己", 1, "threat"],
+    ["順序相反", "前丁戊己中甲乙丙", 1, "drugs"],
+    ["最前面的沒分類就往後找", "qzvk 然後丁戊己", 1, "drugs"],
+    ["例外詞蓋掉的不算", "甲乙丙丁，丁戊己", 1, "drugs"],
+    ["二級看二級", "丁戊己庚辛", 2, "insult"],
+    ["沒命中", "一般文字", 1, "uncategorized"],
+  ])("%s", (_label, text, level, expected) => {
+    expect(categorizeText(text, level, sets)).toBe(expected);
+  });
+
+  test("沒有詞庫不丟例外", () => {
+    expect(categorizeText("甲乙丙", 1, {})).toBe("uncategorized");
+    expect(categorizeText(undefined, 1, sets)).toBe("uncategorized");
+  });
+
+  test.each([null, "x", [], { bad: ["甲乙丙"] }, { drugs: 1 }, { drugs: [1, null] }])("壞的分類 %j 不影響比對", (categories) => {
+    const compiled = compileWordLists({ zh: ["甲乙丙"], en: [], except: [] }, categories);
+    expect(checkText("甲乙丙", { level1: compiled }).level).toBe(1);
+    expect(categorizeText("甲乙丙", 1, { level1: compiled })).toBe("uncategorized");
+  });
+
+  test.each([
+    [null, "shape"],
+    [{ other: [] }, "unknown_category"],
+    [{ drugs: "甲乙丙" }, "shape"],
+    [{ drugs: [1] }, "type"],
+    [{ drugs: ["沒在清單"] }, "not_listed"],
+  ])("寫入檢查拒絕 %j", (raw, reason) => {
+    expect(validateCategories(raw, { zh: ["甲乙丙"], en: [] })).toEqual({ ok: false, reason, field: "categories" });
+  });
+
+  test("寫入檢查：可省略；詞會正規化", () => {
+    expect(validateCategories(undefined, { zh: [], en: [] })).toEqual({ ok: true, value: undefined });
+    expect(validateCategories({ profanity: [" QZVK ", "qzvk"] }, { zh: [], en: ["qzvk"] }))
+      .toEqual({ ok: true, value: { profanity: ["qzvk"] } });
   });
 });

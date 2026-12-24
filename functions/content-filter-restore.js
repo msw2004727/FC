@@ -62,6 +62,8 @@ function createRestoreModeratedContentHandler({
         }
         const contentRef = db.doc(contentPath(original.ids));
         const contentSnap = await tx.get(contentRef);
+        const targetRef = db.collection("reportTargets").doc(targetId);
+        const targetSnap = await tx.get(targetRef);
         if (!contentSnap.exists || !isUnchangedSinceFilter(contentSnap.data(), original)) {
           return { reject: ["failed-precondition", "RESTORE_CONTENT_CHANGED"] };
         }
@@ -83,6 +85,13 @@ function createRestoreModeratedContentHandler({
           restored: true, targetKey, targetType, ids, authorUid, level, contentHash: hash, createdAt, expireAt,
           restoredAt: FieldValue.serverTimestamp(),
         });
+        // 待處理項目不自動結案，只記「哪一輪已還原」，由管理員手動結案。
+        if (targetSnap.exists) {
+          tx.update(targetRef, {
+            contentRestoredAt: FieldValue.serverTimestamp(),
+            contentRestoredCycle: targetSnap.data().cycle ?? null,
+          });
+        }
         return { level: original.level };
       });
       if (outcome.reject) throw fail(...outcome.reject);

@@ -49,6 +49,8 @@ function createContentFilterSource({ db, logger = console, now = () => Date.now(
   }
 
   // 兩個開關各自獨立：sendCheck＝送出前擋下（不留紀錄）；mode＝事後處理（observe／enforce）。
+  // 事後處理另有生效日期下限（content-filter-moderation.js 的 ENFORCE_NOT_BEFORE_MS）；
+  // sendCheck（contentFilterClientCheck）沒有日期下限，打開即生效，開啟需另行裁定。
   const getSettings = cached(SETTINGS_OFF, async () => {
     try {
       const snap = await moderationConfigRef(db).get();
@@ -89,7 +91,8 @@ function createContentFilterSource({ db, logger = console, now = () => Date.now(
           warn(target, "invalid");
           return undefined;
         }
-        return compileWordLists(checked.value);
+        // 分類另外讀：壞掉只影響分類，不影響詞庫是否可用。
+        return compileWordLists(checked.value, snap.data().categories);
       } catch (err) {
         warn(target, "error", err);
         return undefined;

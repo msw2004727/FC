@@ -27,6 +27,19 @@ function millisOrNull(value) {
   return null;
 }
 
+// 系統過濾與還原欄位：有才回傳。不回內容雜湊。
+function filterFields(data) {
+  const auto = data.autoFilter;
+  const restoredAtMs = millisOrNull(data.contentRestoredAt);
+  return {
+    ...(auto ? { autoFilter: { level: auto.level ?? null, category: auto.category ?? null, atMs: millisOrNull(auto.at) } } : {}),
+    ...(restoredAtMs === null ? {} : {
+      contentRestoredAtMs: restoredAtMs,
+      restoredPendingClose: data.status === "open" && data.contentRestoredCycle === data.cycle,
+    }),
+  };
+}
+
 function firstNonEmptyString(...values) {
   for (const value of values) {
     if (typeof value === "string" && value.length > 0) return value;
@@ -319,6 +332,7 @@ function createListReportsHandler({
             note: data.note ?? null,
             display,
             targetGone,
+            ...filterFields(data),
           };
         });
 
@@ -374,6 +388,7 @@ function createListReportsHandler({
         currentCycle: targetData.cycle ?? null,
         items,
         nextCursor,
+        ...filterFields(targetData),
       };
     } catch (err) {
       if (err instanceof HttpsError) {

@@ -13,6 +13,11 @@ const WORDS_PER_DOC_MAX = 300;
 // 正規化前的原始長度上限，避免超長字串被逐字展開。
 const WORD_RAW_MAX_LENGTH = 80;
 const MASK_CHAR = "＊";
+// 詞的分類只供後台顯示與紀錄，不影響比對結果。
+const CATEGORY_KEYS = Object.freeze([
+  "child_safety", "solicitation", "drugs", "threat", "hate", "profanity", "insult", "sexual",
+]);
+const UNCATEGORIZED = "uncategorized";
 
 const CLUSTER_RE = /\P{M}\p{M}*|\p{M}+/gu;
 const INVISIBLE_RE = /\p{Default_Ignorable_Code_Point}/gu;
@@ -152,12 +157,53 @@ function validateWordLists(raw, level) {
   return { ok: true, value };
 }
 
-function compileWordLists(lists) {
+/**
+ * 寫入時的分類檢查：{ 分類鍵: [詞] }，可省略；詞必須在同一份的 zh 或 en。失敗只回欄位與原因。
+ */
+function validateCategories(raw, lists) {
+  if (raw === undefined) return { ok: true, value: undefined };
+  const fail = (reason) => ({ ok: false, reason, field: "categories" });
+  if (!isPlainObject(raw)) return fail("shape");
+  const listed = new Set([...lists.zh, ...lists.en]);
+  const value = {};
+  for (const [key, words] of Object.entries(raw)) {
+    if (!CATEGORY_KEYS.includes(key)) return fail("unknown_category");
+    if (!Array.isArray(words)) return fail("shape");
+    if (words.length > WORDS_PER_DOC_MAX) return fail("too_many");
+    const seen = new Set();
+    for (const entry of words) {
+      if (typeof entry !== "string" || entry.length > WORD_RAW_MAX_LENGTH) return fail("type");
+      const word = normalizeText(entry.trim());
+      if (!listed.has(word)) return fail("not_listed");
+      seen.add(word);
+    }
+    value[key] = Array.from(seen);
+  }
+  return { ok: true, value };
+}
+
+// 讀取時寬鬆：認不得的鍵與格式不對的部分略過，不影響詞庫本身。
+function compileCategories(raw) {
+  const byWord = new Map();
+  if (!isPlainObject(raw)) return byWord;
+  for (const key of CATEGORY_KEYS) {
+    const words = Array.isArray(raw[key]) ? raw[key] : [];
+    for (const entry of words) {
+      if (typeof entry !== "string" || entry.length > WORD_RAW_MAX_LENGTH) continue;
+      const word = normalizeText(entry.trim());
+      if (!byWord.has(word)) byWord.set(word, key);
+    }
+  }
+  return byWord;
+}
+
+function compileWordLists(lists, categories) {
   const split = (words) => words.map((word) => Array.from(word));
   return Object.freeze({
     zh: split(lists.zh),
     en: split(lists.en),
     except: split(lists.except),
+    categoryByWord: compileCategories(categories),
   });
 }
 
@@ -168,7 +214,7 @@ function findHits(tokens, compiled) {
   const collect = (words, wholeLatinWord) => {
     for (const chars of words) {
       for (const start of findOccurrences(tokens, chars, wholeLatinWord)) {
-        hits.push([start, start + chars.length]);
+        hits.push([start, start + chars.length, chars.join("")]);
       }
     }
   };
@@ -212,7 +258,23 @@ function checkText(text, { level1 = null, level2 = null } = {}) {
   return { level: 0, masked: null };
 }
 
+/** 指定級別命中詞的分類：取位置最前面、有分類的那一個；都沒有回 uncategorized。 */
+function categorizeText(text, level, { level1 = null, level2 = null } = {}) {
+  if (typeof text !== "string") return UNCATEGORIZED;
+  const compiled = level === 1 ? level1 : level2;
+  const hits = findHits(tokenize(text), compiled).sort((a, b) => a[0] - b[0]);
+  for (const [, , word] of hits) {
+    const category = compiled.categoryByWord?.get(word);
+    if (category) return category;
+  }
+  return UNCATEGORIZED;
+}
+
 module.exports = {
+  CATEGORY_KEYS,
+  UNCATEGORIZED,
+  validateCategories,
+  categorizeText,
   LEVEL_DOC_IDS,
   LIST_KEYS,
   WORD_MAX_LENGTH,

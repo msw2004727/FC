@@ -302,7 +302,10 @@ function createSubmitReportHandler({
         }
 
         const targetState = nextTargetState(existingTarget, { nowMs, reason });
-        const notifyEval = evaluateDailyNotify(dailyData, targetState.notify);
+        // 系統過濾先開的項目還沒有檢舉人（count 0）：第一位會員檢舉仍通知一次。
+        const firstReporter = existingTarget?.status === "open" && !!existingTarget.autoFilter
+          && !(existingTarget.count > 0);
+        const notifyEval = evaluateDailyNotify(dailyData, targetState.notify || firstReporter);
 
         const targetData = { ...targetState.data };
         const lastReportAtMs = targetData.lastReportAtMs;

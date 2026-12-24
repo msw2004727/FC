@@ -4,13 +4,13 @@
  * 活動留言與回覆建立後的處理（只在 contentFilterMode === "enforce" 時動作）。
  * 一級：保存原文、清空並標為系統刪除、建立後台待處理項目、通知作者。二級：保存原文、命中處換成＊。
  * 原文只存在 moderationOriginals/{目標代號}（伺服器專用）。任何錯誤都放行，不讓留言或通知失敗。
- * 紀錄一定要有分類（categorize）；取不到分類就什麼都不做。
+ * 紀錄一定帶分類；詞庫沒給或認不得的分類記 uncategorized，不影響是否處理。
  * ENFORCE_NOT_BEFORE_MS 之前一律不動作。
  * 還原後原文文件換成不含內文的標記（restored: true），同一事件重送時視為處理過。
  * onCall 以外的依賴全部注入；index.js 只接線。
  */
 
-const { checkText } = require("./content-filter-core");
+const { checkText, categorizeText, CATEGORY_KEYS, UNCATEGORIZED } = require("./content-filter-core");
 const {
   buildTargetKey,
   reportTargetId,
@@ -75,8 +75,18 @@ function createContentModerator({
   source,
   logger = console,
   now = () => Date.now(),
-  categorize = () => null,
+  categorize = categorizeText,
 }) {
+  function categoryOf(body, level, lists) {
+    try {
+      const category = categorize(body, level, lists);
+      return CATEGORY_KEYS.includes(category) ? category : UNCATEGORIZED;
+    } catch (error) {
+      logger.warn(`${LABEL} categorize failed`, { code: errorCode(error), level });
+      return UNCATEGORIZED;
+    }
+  }
+
   async function createInbox(uid, doc) {
     try {
       await db.collection("users").doc(uid).collection("inbox").doc(doc.id).create(doc);
@@ -251,13 +261,10 @@ function createContentModerator({
       if (mode !== "enforce") return null;
       const ids = targetIds(type, { eventDocId, commentId, replyId });
       if (!ids) return null;
-      const { level, masked } = checkText(body, await source.getLists());
+      const lists = await source.getLists();
+      const { level, masked } = checkText(body, lists);
       if (!level) return null;
-      const category = categorize(body, level);
-      if (typeof category !== "string" || !category) {
-        logger.warn(`${LABEL} skipped`, { reason: "category_unavailable", level });
-        return null;
-      }
+      const category = categoryOf(body, level, lists);
 
       const nowMs = now();
       const outcome = await apply({ type, ids, body, masked, level, category, authorUid: data.authorUid, nowMs });

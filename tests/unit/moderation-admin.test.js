@@ -985,3 +985,43 @@ describe("檢舉權限碼不進預設規則與個別授權", () => {
     expect(block(startMarker, endMarker)).not.toMatch(/admin\.reports\./);
   });
 });
+describe("系統過濾與還原欄位", () => {
+  const at = { toMillis: () => 111 };
+  const restoredAt = { toMillis: () => 222 };
+  const KEYS = ["autoFilter", "contentRestoredAtMs", "restoredPendingClose"];
+
+  async function listed(extra, status = "open") {
+    const targetId = tid("a");
+    const db = new FakeDb({
+      "users/admin-1": { role: "super_admin" },
+      [`reportTargets/${targetId}`]: baseTarget({ status, cycle: 2, ...extra }),
+    });
+    const list = makeList(db);
+    const rows = await list.handler(req("admin-1", { mode: "targets", status, limit: 20 }));
+    const detail = await list.handler(req("admin-1", { mode: "reports", reportTargetId: targetId, limit: 20 }));
+    return [rows.items[0], detail];
+  }
+
+  it("沒有這些欄位的項目，回應不多任何鍵", async () => {
+    for (const result of await listed({})) {
+      for (const key of KEYS) expect(result).not.toHaveProperty(key);
+    }
+  });
+
+  it("系統項目只回級別、分類、時間", async () => {
+    for (const result of await listed({ autoFilter: { level: 1, category: "drugs", at, contentHash: "h" } })) {
+      expect(result.autoFilter).toEqual({ level: 1, category: "drugs", atMs: 111 });
+      expect(result).not.toHaveProperty("contentRestoredAtMs");
+    }
+  });
+
+  it.each([
+    ["同一輪還沒結案", "open", 2, true],
+    ["上一輪的還原", "open", 1, false],
+    ["已結案", "resolved", 2, false],
+  ])("還原：%s", async (_label, status, contentRestoredCycle, pending) => {
+    for (const result of await listed({ contentRestoredAt: restoredAt, contentRestoredCycle }, status)) {
+      expect(result).toMatchObject({ contentRestoredAtMs: 222, restoredPendingClose: pending });
+    }
+  });
+});

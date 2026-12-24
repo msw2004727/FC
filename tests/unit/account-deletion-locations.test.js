@@ -407,7 +407,8 @@ describe("檔案格式與純模組", () => {
     // §3.2245：新增 main.apple-identities、main.auth-sources（由收尾交易刪除），升 v11
     // §3.2217：新增 main.account-deletion-status-lookups（action none），升 v12
     // §3.2215 附加條件 7：新增 main.ios-push-devices、main.ios-push-queue，升 v13
-    expect(table.version).toBe("3a-loc-v13-20261224");
+    // 文字過濾接線：新增 main.moderation-originals、main.moderation-observations、main.moderation-words，升 v14
+    expect(table.version).toBe("3a-loc-v14-20261225");
     const get = (id) => table.entries.find((item) => item.id === id);
     const expected = [
       ["main.comments.recent-likers", "remove_reference", { kind: "derived", from: "main.likes" }],
@@ -491,4 +492,32 @@ test("App 登入資料：Apple 對照與登入來源由收尾交易刪、票券�
   expect(misc.note).toContain("24 小時");
   expect(mustEntry(json, "main.comments.author").note).toContain("留言已刪除");
   expect(mustEntry(json, "main.replies.author").note).toContain("回覆已刪除");
+});
+
+describe("文字過濾的位置列", () => {
+  const row = (id) => loadLocationTable().entries.find((item) => item.id === id);
+
+  test.each([
+    ["main.moderation-originals", "moderationOriginals", "authorUid"],
+    ["main.moderation-observations", "moderationObservations", "subjectUid"],
+  ])("%s 依會員代號整筆刪、Rules 外", (id, collection, field) => {
+    expect(row(id)).toMatchObject({
+      action: "delete_owned_docs",
+      rules: [],
+      query: { kind: "query", collection, group: false, where: [{ field, op: "==", value: "{uid}" }] },
+    });
+  });
+
+  test("main.moderation-words 為 action none、對應詞庫 match", () => {
+    expect(row("main.moderation-words")).toMatchObject({
+      action: "none", rules: [{ file: "main", match: "moderationWords/{docId}" }], query: { kind: "none" },
+    });
+  });
+
+  test.each(["moderationOriginals", "moderationObservations"])("%s.expireAt 有 TTL 設定", (name) => {
+    const indexes = JSON.parse(fs.readFileSync(path.join(__dirname, "../../firestore.indexes.json"), "utf8"));
+    const found = indexes.fieldOverrides.filter((item) => item.collectionGroup === name && item.fieldPath === "expireAt");
+    expect(found).toHaveLength(1);
+    expect(found[0].ttl).toBe(true);
+  });
 });

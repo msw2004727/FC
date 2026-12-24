@@ -1,5 +1,5 @@
 {
-  "version": "3a-loc-v13-20261224",
+  "version": "3a-loc-v14-20261225",
   "schemaVersion": 1,
   "notes": [
     "刪除帳號資料位置表單一出處（3a 接線 W1）。每一列對應 buildDeletionPlan 的一個位置；rules 為對應的 Rules match（相對路徑，去掉根），Rules 外的伺服器集合為空陣列。",
@@ -4194,6 +4194,68 @@
         "kind": "none"
       },
       "note": "流程自身管理：完成時改寫成收據並刪除本文件；文件 ID＝uid（A 申請制設計 2.1）；案號 caseId 格式 DR-MMDD-XXXX"
+    },
+    {
+      "id": "main.moderation-originals",
+      "db": "main",
+      "path": "moderationOriginals.authorUid",
+      "action": "delete_owned_docs",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [],
+      "query": {
+        "kind": "query",
+        "collection": "moderationOriginals",
+        "group": false,
+        "where": [
+          {
+            "field": "authorUid",
+            "op": "==",
+            "value": "{uid}"
+          }
+        ]
+      },
+      "note": "文字過濾保存的原文與已還原標記（兩級都刪）；Rules 外"
+    },
+    {
+      "id": "main.moderation-observations",
+      "db": "main",
+      "path": "moderationObservations.subjectUid",
+      "action": "delete_owned_docs",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [],
+      "query": {
+        "kind": "query",
+        "collection": "moderationObservations",
+        "group": false,
+        "where": [
+          {
+            "field": "subjectUid",
+            "op": "==",
+            "value": "{uid}"
+          }
+        ]
+      },
+      "note": "文字過濾比對紀錄（尚未寫入）：內容路徑含會員代號的列要帶 subjectUid；其他列 30 天到期"
+    },
+    {
+      "id": "main.moderation-words",
+      "db": "main",
+      "path": "moderationWords/{docId}",
+      "action": "none",
+      "basis": "design_section5",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "moderationWords/{docId}"
+        }
+      ],
+      "query": {
+        "kind": "none"
+      },
+      "note": "過濾詞庫設定，無會員代號"
     },
     {
       "id": "main.apple-identities",

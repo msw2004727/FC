@@ -584,3 +584,38 @@ describe("submitReport 通知與交易", () => {
     expect(serialized).not.toContain("documents/");
   });
 });
+
+describe("系統過濾先開的項目", () => {
+  const targetPath = "reportTargets/" + reportTargetId("comment:e1:c1");
+  const data = { targetType: "comment", eventId: "e1", commentId: "c1", reason: "spam" };
+  const harness = (target) => makeHarness({
+    seed: { "events/e1/comments/c1": { authorUid: TARGET }, [targetPath]: target },
+  });
+  const systemItem = { status: "open", count: 0, cycle: 1, autoFilter: { level: 1 } };
+  const notices = (db) => db.paths("users/" + SA + "/inbox/");
+
+  test("第一位檢舉人通知一次，重送與第二位不再通知", async () => {
+    const { db, handler } = harness(systemItem);
+    await invoke(handler, REPORTER, data);
+    expect(notices(db)).toHaveLength(1);
+    db.store.delete(notices(db)[0]);
+    await invoke(handler, REPORTER, data);
+    await invoke(handler, R2, data);
+    expect(notices(db)).toEqual([]);
+    expect(db.data(targetPath)).toMatchObject({ count: 2, cycle: 1, autoFilter: { level: 1 } });
+    expect(db.data("reportThrottle/" + dailyThrottleDocId(NOW)).notified).toBe(1);
+  });
+
+  test("多人同時送與重複送，只通知一次", async () => {
+    const { db, handler } = harness(systemItem);
+    await Promise.all([REPORTER, R2, R3, REPORTER, R2].map((uid) => invoke(handler, uid, data)));
+    expect(db.data("reportThrottle/" + dailyThrottleDocId(NOW)).notified).toBe(1);
+    expect(notices(db)).toHaveLength(1);
+  });
+
+  test("非系統的 open 項目維持原行為", async () => {
+    const { db, handler } = harness({ status: "open", count: 0, cycle: 1 });
+    await invoke(handler, REPORTER, data);
+    expect(notices(db)).toEqual([]);
+  });
+});

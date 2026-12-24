@@ -7,11 +7,11 @@
  */
 
 const { maskUid } = require("./notification-fields");
-const { LIST_KEYS, validateWordLists } = require("./content-filter-core");
+const { LIST_KEYS, validateWordLists, validateCategories } = require("./content-filter-core");
 const { wordsRef } = require("./content-filter-words");
 
 const AUDIT_ACTION = "moderation_words_update";
-const INPUT_KEYS = Object.freeze(["level", "expectedVersion", ...LIST_KEYS]);
+const INPUT_KEYS = Object.freeze(["level", "expectedVersion", "categories", ...LIST_KEYS]);
 
 function entryKeys(data) {
   const keys = new Set();
@@ -63,6 +63,12 @@ function createSaveModerationWordsHandler({
         throw invalid(detail);
       }
 
+      const categories = validateCategories(data.categories, checked.value);
+      if (!categories.ok) {
+        const { ok, ...detail } = categories;
+        throw invalid(detail);
+      }
+
       const { level, expectedVersion } = data;
       if (!Number.isSafeInteger(expectedVersion) || expectedVersion < 0) {
         throw invalid({ reason: "type", field: "expectedVersion" });
@@ -82,6 +88,8 @@ function createSaveModerationWordsHandler({
         tx.set(ref, {
           version,
           ...checked.value,
+          // 整份覆蓋：沒帶分類就不保留舊分類。
+          ...(categories.value ? { categories: categories.value } : {}),
           updatedAt: FieldValue.serverTimestamp(),
         });
         return { version, added: countMissing(after, before), removed: countMissing(before, after) };
