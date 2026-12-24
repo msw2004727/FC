@@ -20333,3 +20333,27 @@ exports.sendWebPushFromQueue = onDocumentCreated(
     getPrivateKey: () => WEB_PUSH_VAPID_PRIVATE_KEY.value(),
   })
 );
+
+// iPhone App 推播發送：全專案只有這支綁 APNS_AUTH_KEY。
+// secrets 刻意用文字名稱、不用 defineSecret：部署別的函式時部署工具才不會要求這把金鑰。
+const { createSendIosPushFromQueueHandler } = require("./ios-push-sender");
+exports.sendIosPushFromQueue = onDocumentCreated(
+  {
+    document: "iosPushQueue/{queueId}",
+    region: "asia-east1",
+    secrets: ["APNS_AUTH_KEY"],
+    minInstances: 0,
+    maxInstances: 2,
+    cpu: 1,
+    concurrency: 20,
+    timeoutSeconds: 60,
+    memory: "256MiB",
+    retry: false,
+  },
+  createSendIosPushFromQueueHandler({
+    db,
+    FieldValue,
+    logger,
+    getKeyText: () => process.env.APNS_AUTH_KEY,
+  })
+);

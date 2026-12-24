@@ -1,0 +1,235 @@
+"use strict";
+
+/**
+ * sendWebPushFromQueue 的 iPhone 分流：關閉時讀寫不變、轉交、每日上限、失敗照舊、補送。
+ */
+
+const crypto = require("crypto");
+const config = require("../../functions/web-push-config");
+const validate = require("../../functions/web-push-validate");
+const { createSendWebPushFromQueueHandler } = require("../../functions/web-push-sender");
+const { createSendIosPushFromQueueHandler } = require("../../functions/ios-push-sender");
+const { iosBodyOf } = require("../../functions/ios-push-route");
+const { taipeiDayKey } = require("../../functions/notification-fields");
+const { createFakeFirestore, FakeTimestamp, FieldValue } = require("./registration-callable-harness");
+
+const vapid = require("../../functions/node_modules/web-push").generateVAPIDKeys();
+const SETTINGS = {
+  ...config,
+  WEB_PUSH_VAPID_PUBLIC_KEY: vapid.publicKey,
+  WEB_PUSH_VAPID_KEY_ID: validate.computeVapidKeyId(vapid.publicKey),
+};
+const uid = `U${"5".repeat(32)}`;
+const QUEUE_ID = "a".repeat(32);
+const DAY = 24 * 60 * 60 * 1000;
+const NOW = Date.now();
+const dayPath = (prefix = "") => `webPushDaily/${prefix}${taipeiDayKey(NOW)}_${validate.uidHashOf(uid)}`;
+const DEVICES_QUERY = "iosPushDevices";
+const PRIVATE = "活動名稱：甲\n活動時間：乙\n活動地點：不可出現";
+
+const queueDoc = (extra = {}) => ({
+  schema: 1, source: "registration", kind: "signup", recipientUid: uid, title: "報名成功通知", body: PRIVATE,
+  appBody: "報名結果：正取\n甲\n乙", url: "/inbox", status: "pending",
+  createdAt: new FakeTimestamp(NOW), expireAt: new Date(NOW + 7 * DAY), ...extra,
+});
+const device = (extra = {}) => ({
+  uid, token: crypto.randomBytes(32).toString("hex"), releaseHash: "c".repeat(64), mode: "normal",
+  expireAt: FakeTimestamp.fromMillis(NOW + DAY), ...extra,
+});
+const sub = () => ({
+  uid, endpoint: "https://fcm.googleapis.com/fcm/send/seed", keys: { p256dh: "p", auth: "a" },
+  vapidKeyId: SETTINGS.WEB_PUSH_VAPID_KEY_ID,
+});
+
+function setup({
+  control = { sendEnabled: true, iosMode: "on" }, queue = queueDoc(), devices = [device()], extra = {},
+  privateKey = vapid.privateKey, queueId = QUEUE_ID, fake: given,
+} = {}) {
+  const seed = {
+    [`webPushQueue/${queueId}`]: queue,
+    "webPushControl/sender": control,
+    "webPushSubscriptions/s1": sub(),
+    ...extra,
+  };
+  devices.forEach((d, i) => { seed[`iosPushDevices/d${i}`] = d; });
+  const fake = given || createFakeFirestore(seed);
+  const logs = [];
+  const sent = [];
+  const logger = { info: (...a) => logs.push(a), warn: (...a) => logs.push(a), error: (...a) => logs.push(a) };
+  const handler = createSendWebPushFromQueueHandler({
+    db: fake.db,
+    FieldValue,
+    logger,
+    now: () => NOW,
+    getPrivateKey: () => privateKey,
+    settings: SETTINGS,
+    loadWebPush: () => ({
+      generateRequestDetails: (subscription) => ({ endpoint: subscription.endpoint, headers: {}, body: null }),
+    }),
+    requestImpl: (url, _options, onResponse) => ({
+      on() {},
+      write() {},
+      end() {
+        sent.push(url);
+        onResponse({ statusCode: 201, on() {}, resume() {} });
+      },
+    }),
+  });
+  const run = async (id = queueId) => handler({ data: await fake.db.collection("webPushQueue").doc(id).get() });
+  const reasons = () => logs.filter((l) => l[0] === "[webPush] processed").map((l) => l[1].reason || l[1].outcome);
+  return { fake, logs, sent, run, reasons, handler };
+}
+
+const targets = (fake) => fake.state.readLog.map((r) => r.path || r.query);
+const writes = (fake) => fake.state.writes.map((w) => `${w.op} ${w.path}`);
+
+describe("分流關閉：讀寫和沒有分流時相同", () => {
+  // 沒有分流時的讀取順序（run 本身先讀一次佇列文件）與寫入
+  const READS = [`webPushQueue/${QUEUE_ID}`, "webPushControl/sender", "webPushSubscriptions",
+    `webPushQueue/${QUEUE_ID}`, dayPath()];
+  const WRITES = [`update webPushQueue/${QUEUE_ID}`, `set ${dayPath()}`];
+
+  test.each([
+    ["沒設 iosMode", {}], ["off", { iosMode: "off" }], ["大寫", { iosMode: "ON" }], ["布林", { iosMode: true }],
+    ["test 但收件人是別人", { iosMode: "test", iosTestUid: "U_TEST_x" }], ["test 沒設收件人", { iosMode: "test" }],
+  ])("%s", async (_label, ios) => {
+    const { fake, run, sent } = setup({ control: { sendEnabled: true, ...ios } });
+    await run();
+    expect(targets(fake)).toEqual(READS);
+    expect(writes(fake)).toEqual(WRITES);
+    expect(sent).toHaveLength(1);
+  });
+
+  test("sendEnabled 不是 true：iosMode 開著也什麼都不做", async () => {
+    const { fake, run, sent } = setup({ control: { sendEnabled: false, iosMode: "on" } });
+    await run();
+    expect(writes(fake)).toEqual([]);
+    expect(targets(fake)).toEqual(READS.slice(0, 2));
+    expect(sent).toEqual([]);
+  });
+});
+
+describe("轉交", () => {
+  test("有可用裝置：認領、計數、寫 iOS 佇列，不送網頁推播", async () => {
+    const { fake, run, sent, reasons, logs } = setup();
+    await run();
+    expect(sent).toEqual([]);
+    expect(reasons()).toEqual(["ios_handoff"]);
+    expect(writes(fake)).toEqual([
+      `update webPushQueue/${QUEUE_ID}`, `set ${dayPath()}`, `create iosPushQueue/${QUEUE_ID}`,
+    ]);
+    expect(new Set(fake.state.writes.map((w) => w.commit)).size).toBe(1);
+    const ios = fake.get(`iosPushQueue/${QUEUE_ID}`);
+    expect(Object.keys(ios).sort()).toEqual([
+      "body", "createdAt", "expireAt", "kind", "path", "recipientUid", "schema", "source", "status", "title",
+    ]);
+    expect(ios).toMatchObject({ body: "報名結果：正取\n甲\n乙", path: "/inbox", status: "pending", kind: "signup" });
+    expect(JSON.stringify(ios)).not.toContain("不可出現");
+    expect(JSON.stringify(logs)).not.toContain(uid);
+  });
+
+  test("不需要網頁推播金鑰", async () => {
+    const { fake, run } = setup({ privateKey: "" });
+    await run();
+    expect(fake.has(`iosPushQueue/${QUEUE_ID}`)).toBe(true);
+  });
+
+  test("沒有短內文：不拿長內文", () => {
+    expect(iosBodyOf({ kind: "signup", body: PRIVATE })).toBe("打開 ToosterX 查看詳情");
+    expect(iosBodyOf({ kind: "new_event", body: "12/25 10:00，點開看看" })).toBe("12/25 10:00，點開看看");
+  });
+
+  const newEventQueue = (url) => {
+    const queue = queueDoc({ source: "newEvent", kind: "new_event", url });
+    delete queue.appBody;
+    return queue;
+  };
+
+  test("新活動：帶活動頁路徑、獨立計數", async () => {
+    const { fake, run } = setup({ queue: newEventQueue("/events/ce_1") });
+    await run();
+    expect(fake.get(`iosPushQueue/${QUEUE_ID}`).path).toBe("/events/ce_1");
+    expect(fake.has(dayPath("ne_"))).toBe(true);
+  });
+
+  test.each(["/admin", "https://evil.example/x"])("新活動網址 %s：分流前就擋掉", async (url) => {
+    const { fake, run, sent, reasons } = setup({ queue: newEventQueue(url) });
+    await run();
+    expect(reasons()).toEqual(["bad_url"]);
+    expect(sent).toEqual([]);
+    expect(fake.state.writes).toEqual([]);
+  });
+
+  test("佇列已被認領（晚到的重複觸發，手上還是舊快照）：不再轉交、不計數", async () => {
+    const { fake, handler, reasons, sent } = setup();
+    const ref = fake.db.collection("webPushQueue").doc(QUEUE_ID);
+    const stale = await ref.get();
+    await ref.update({ status: "claimed" });
+    const before = fake.state.writes.length;
+    await handler({ data: stale });
+    expect(reasons()).toEqual(["already_claimed"]);
+    expect(fake.state.writes.slice(before)).toEqual([]);
+    expect(sent).toEqual([]);
+  });
+
+  test("到每日上限：兩邊都不送", async () => {
+    const { fake, run, sent, reasons } = setup({ extra: { [dayPath()]: { count: config.WEB_PUSH_DAILY_LIMIT_PER_UID } } });
+    await run();
+    expect(reasons()).toEqual(["daily_limit"]);
+    expect(sent).toEqual([]);
+    expect(fake.has(`iosPushQueue/${QUEUE_ID}`)).toBe(false);
+  });
+
+  test.each([
+    ["沒有裝置", []], ["只有 farewell", [device({ mode: "farewell" })]],
+    ["只有過期", [device({ expireAt: FakeTimestamp.fromMillis(NOW) })]], ["別人的", [device({ uid: "U_TEST_x" })]],
+  ])("%s：照舊送網頁推播", async (_label, devices) => {
+    const { fake, run, sent } = setup({ devices });
+    await run();
+    expect(sent).toHaveLength(1);
+    expect(fake.has(`iosPushQueue/${QUEUE_ID}`)).toBe(false);
+  });
+
+  test("查裝置失敗：照舊送網頁推播", async () => {
+    const { fake, run, sent } = setup();
+    const collection = fake.db.collection.bind(fake.db);
+    fake.db.collection = (name) => (name === DEVICES_QUERY
+      ? { where: () => ({ get: async () => { throw Object.assign(new Error("x"), { code: 14 }); } }) }
+      : collection(name));
+    await run();
+    expect(sent).toHaveLength(1);
+  });
+
+  test("轉交交易失敗：照舊送網頁推播", async () => {
+    // iOS 佇列已有同名文件 → create 失敗、整筆不成立
+    const { fake, run, sent } = setup({ extra: { [`iosPushQueue/${QUEUE_ID}`]: { status: "done" } } });
+    await run();
+    expect(sent).toHaveLength(1);
+    expect(fake.get(dayPath()).count).toBe(1);
+  });
+
+  test("同一份文件同時觸發兩次（連跑 10 次）：只轉交一次、計一次", async () => {
+    for (let round = 0; round < 10; round += 1) {
+      const { fake, run, sent } = setup();
+      await Promise.all([run(), run()]);
+      expect(fake.state.writes.filter((w) => w.path.startsWith("iosPushQueue/"))).toHaveLength(1);
+      expect(fake.get(dayPath()).count).toBe(1);
+      expect(sent).toEqual([]);
+    }
+  });
+
+  test("App 全部沒收下 → 補送的那筆走網頁推播：不再轉交、不再計數", async () => {
+    const { fake, run, sent } = setup({ extra: { [`users/${uid}`]: { role: "user" } } });
+    await run();
+    const ios = createSendIosPushFromQueueHandler({
+      db: fake.db, FieldValue, logger: { info() {}, error() {} }, now: () => NOW, getKeyText: () => "",
+    });
+    await ios({ data: await fake.db.collection("iosPushQueue").doc(QUEUE_ID).get() });
+    const before = fake.state.writes.length;
+    await run(`${QUEUE_ID}_web`);
+    expect(sent).toHaveLength(1);
+    expect(writes(fake).slice(before)).toEqual([`update webPushQueue/${QUEUE_ID}_web`]);
+    expect(fake.get(dayPath()).count).toBe(1);
+    expect(fake.has(`iosPushQueue/${QUEUE_ID}_web`)).toBe(false);
+  });
+});

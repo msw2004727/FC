@@ -19,6 +19,9 @@ const FOURTH = "Ufourth000000000000000000000000000";
 const EVENT_DATA = { title: "通知測試活動", date: "2099/06/15 10:00~12:00", location: "河濱球場", type: "play" };
 const TAIL = `活動名稱：${EVENT_DATA.title}\n活動時間：${EVENT_DATA.date}\n活動地點：${EVENT_DATA.location}`;
 const PROMOTED_BODY = `恭喜！您已從候補升為正取：\n\n${TAIL}`;
+// App 短內文：第一句（有的話）、活動名稱、時間，不含地點
+const SHORT = `${EVENT_DATA.title}\n${EVENT_DATA.date}`;
+const PROMOTED_SHORT = `恭喜！您已從候補升為正取：\n${SHORT}`;
 
 // 計數 log 欄位白名單（顧問 §3.637 c；審查 P2-2 加 cancelledRegs／promotedRegs）：函式名、各類人數、報名筆數、失敗數、通道標籤
 const LOG_FIELD_WHITELIST = [
@@ -92,7 +95,7 @@ describe("通道常數（Q2）", () => {
 describe("buildRegistrationNotices：registerForEvent", () => {
   test("本人正取：收件人是 callerUid，文字逐字", () => {
     expect(buildRegistrationNotices({ fn: "registerForEvent", result: registerResult(), callerUid: CALLER })).toEqual([
-      { kind: "signup", recipientUid: CALLER, title: "報名成功通知", body: `報名結果：正取\n\n${TAIL}` },
+      { kind: "signup", recipientUid: CALLER, title: "報名成功通知", body: `報名結果：正取\n\n${TAIL}`, appBody: `報名結果：正取\n${SHORT}` },
     ]);
   });
 
@@ -121,8 +124,8 @@ describe("buildRegistrationNotices：registerForEvent", () => {
     });
     const notices = buildRegistrationNotices({ fn: "registerForEvent", result, callerUid: CALLER });
     expect(notices.filter((x) => x.kind === "promoted")).toEqual([
-      { kind: "promoted", recipientUid: OTHER, title: "候補遞補通知", body: PROMOTED_BODY },
-      { kind: "promoted", recipientUid: FOURTH, title: "候補遞補通知", body: PROMOTED_BODY },
+      { kind: "promoted", recipientUid: OTHER, title: "候補遞補通知", body: PROMOTED_BODY, appBody: PROMOTED_SHORT },
+      { kind: "promoted", recipientUid: FOURTH, title: "候補遞補通知", body: PROMOTED_BODY, appBody: PROMOTED_SHORT },
     ]);
   });
 });
@@ -131,15 +134,15 @@ describe("buildRegistrationNotices：cancelRegistration", () => {
   test("user_cancel：取消者與升補者，文字逐字", () => {
     const result = cancelResult({ promoted: [{ userId: OTHER }] });
     expect(buildRegistrationNotices({ fn: "cancelRegistration", result, callerUid: CALLER, cancelReason: "user_cancel" })).toEqual([
-      { kind: "cancelled", recipientUid: CALLER, title: "取消報名通知", body: TAIL },
-      { kind: "promoted", recipientUid: OTHER, title: "候補遞補通知", body: PROMOTED_BODY },
+      { kind: "cancelled", recipientUid: CALLER, title: "取消報名通知", body: TAIL, appBody: SHORT },
+      { kind: "promoted", recipientUid: OTHER, title: "候補遞補通知", body: PROMOTED_BODY, appBody: PROMOTED_SHORT },
     ]);
   });
 
   test("manager_remove：被移除者標題「報名已被管理員移除」，不發給呼叫者", () => {
     const result = cancelResult({ cancelled: [{ docId: "r1", userId: OTHER }] });
     expect(buildRegistrationNotices({ fn: "cancelRegistration", result, callerUid: CALLER, cancelReason: "manager_remove" })).toEqual([
-      { kind: "removed", recipientUid: OTHER, title: "報名已被管理員移除", body: TAIL },
+      { kind: "removed", recipientUid: OTHER, title: "報名已被管理員移除", body: TAIL, appBody: SHORT },
     ]);
   });
 

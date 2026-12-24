@@ -78,21 +78,8 @@ exports[`cancelRegistration 一般使用者行為快照 取消候補 1`] = `
     },
     {
       "data": {
-        "body": "活動名稱：W5 取消快照活動
-活動時間：2099/06/15 10:00~12:00
-活動地點：河濱球場",
-        "category": "activity",
-        "categoryLabel": "活動",
-        "createdAt": "<ts>",
-        "read": false,
-        "recipientUid": "U11111111111111111111111111111111",
-        "senderName": "系統",
-        "title": "取消報名通知",
-      },
-      "path": "messages/auto00001",
-    },
-    {
-      "data": {
+        "appBody": "W5 取消快照活動
+2099/06/15 10:00~12:00",
         "body": "活動名稱：W5 取消快照活動
 活動時間：2099/06/15 10:00~12:00
 活動地點：河濱球場",
@@ -107,6 +94,21 @@ exports[`cancelRegistration 一般使用者行為快照 取消候補 1`] = `
         "url": "/inbox",
       },
       "path": "webPushQueue/<hex32>",
+    },
+    {
+      "data": {
+        "body": "活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "category": "activity",
+        "categoryLabel": "活動",
+        "createdAt": "<ts>",
+        "read": false,
+        "recipientUid": "U11111111111111111111111111111111",
+        "senderName": "系統",
+        "title": "取消報名通知",
+      },
+      "path": "messages/auto00001",
     },
     {
       "data": {
@@ -426,6 +428,47 @@ exports[`cancelRegistration 一般使用者行為快照 取消正取帶遞補 1`
     },
     {
       "data": {
+        "appBody": "W5 取消快照活動
+2099/06/15 10:00~12:00",
+        "body": "活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "expireAt": "<date>",
+        "kind": "cancelled",
+        "recipientUid": "U11111111111111111111111111111111",
+        "schema": 1,
+        "source": "registration",
+        "status": "pending",
+        "title": "取消報名通知",
+        "url": "/inbox",
+      },
+      "path": "webPushQueue/<hex32>",
+    },
+    {
+      "data": {
+        "appBody": "恭喜！您已從候補升為正取：
+W5 取消快照活動
+2099/06/15 10:00~12:00",
+        "body": "恭喜！您已從候補升為正取：
+
+活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "expireAt": "<date>",
+        "kind": "promoted",
+        "recipientUid": "U22222222222222222222222222222222",
+        "schema": 1,
+        "source": "registration",
+        "status": "pending",
+        "title": "候補遞補通知",
+        "url": "/inbox",
+      },
+      "path": "webPushQueue/<hex32>",
+    },
+    {
+      "data": {
         "birthday": "<ymd>",
         "displayName": "user-11",
         "exp": 90,
@@ -479,25 +522,6 @@ exports[`cancelRegistration 一般使用者行為快照 取消正取帶遞補 1`
 活動時間：2099/06/15 10:00~12:00
 活動地點：河濱球場",
         "createdAt": "<ts>",
-        "expireAt": "<date>",
-        "kind": "promoted",
-        "recipientUid": "U22222222222222222222222222222222",
-        "schema": 1,
-        "source": "registration",
-        "status": "pending",
-        "title": "候補遞補通知",
-        "url": "/inbox",
-      },
-      "path": "webPushQueue/<hex32>",
-    },
-    {
-      "data": {
-        "body": "恭喜！您已從候補升為正取：
-
-活動名稱：W5 取消快照活動
-活動時間：2099/06/15 10:00~12:00
-活動地點：河濱球場",
-        "createdAt": "<ts>",
         "fromUid": "system",
         "id": "<msgId>",
         "preview": "恭喜！您已從候補升為正取：
@@ -527,23 +551,6 @@ exports[`cancelRegistration 一般使用者行為快照 取消正取帶遞補 1`
         "title": "取消報名通知",
       },
       "path": "messages/auto00001",
-    },
-    {
-      "data": {
-        "body": "活動名稱：W5 取消快照活動
-活動時間：2099/06/15 10:00~12:00
-活動地點：河濱球場",
-        "createdAt": "<ts>",
-        "expireAt": "<date>",
-        "kind": "cancelled",
-        "recipientUid": "U11111111111111111111111111111111",
-        "schema": 1,
-        "source": "registration",
-        "status": "pending",
-        "title": "取消報名通知",
-        "url": "/inbox",
-      },
-      "path": "webPushQueue/<hex32>",
     },
     {
       "data": {
@@ -971,6 +978,25 @@ exports[`cancelRegistration 一般使用者行為快照 取消臨時取消記點
     },
     {
       "data": {
+        "appBody": "W5 取消快照活動
+<eventDate>",
+        "body": "活動名稱：W5 取消快照活動
+活動時間：<eventDate>
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "expireAt": "<date>",
+        "kind": "cancelled",
+        "recipientUid": "U11111111111111111111111111111111",
+        "schema": 1,
+        "source": "registration",
+        "status": "pending",
+        "title": "取消報名通知",
+        "url": "/inbox",
+      },
+      "path": "webPushQueue/<hex32>",
+    },
+    {
+      "data": {
         "birthday": "<ymd>",
         "displayName": "user-11",
         "exp": 90,
@@ -1005,23 +1031,6 @@ exports[`cancelRegistration 一般使用者行為快照 取消臨時取消記點
         "title": "取消報名通知",
       },
       "path": "messages/auto00001",
-    },
-    {
-      "data": {
-        "body": "活動名稱：W5 取消快照活動
-活動時間：<eventDate>
-活動地點：河濱球場",
-        "createdAt": "<ts>",
-        "expireAt": "<date>",
-        "kind": "cancelled",
-        "recipientUid": "U11111111111111111111111111111111",
-        "schema": 1,
-        "source": "registration",
-        "status": "pending",
-        "title": "取消報名通知",
-        "url": "/inbox",
-      },
-      "path": "webPushQueue/<hex32>",
     },
     {
       "data": {
@@ -1376,6 +1385,47 @@ exports[`cancelRegistration 一般使用者行為快照 只取消同行者 1`] =
     },
     {
       "data": {
+        "appBody": "W5 取消快照活動
+2099/06/15 10:00~12:00",
+        "body": "活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "expireAt": "<date>",
+        "kind": "cancelled",
+        "recipientUid": "U11111111111111111111111111111111",
+        "schema": 1,
+        "source": "registration",
+        "status": "pending",
+        "title": "取消報名通知",
+        "url": "/inbox",
+      },
+      "path": "webPushQueue/<hex32>",
+    },
+    {
+      "data": {
+        "appBody": "恭喜！您已從候補升為正取：
+W5 取消快照活動
+2099/06/15 10:00~12:00",
+        "body": "恭喜！您已從候補升為正取：
+
+活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "expireAt": "<date>",
+        "kind": "promoted",
+        "recipientUid": "U22222222222222222222222222222222",
+        "schema": 1,
+        "source": "registration",
+        "status": "pending",
+        "title": "候補遞補通知",
+        "url": "/inbox",
+      },
+      "path": "webPushQueue/<hex32>",
+    },
+    {
+      "data": {
         "birthday": "<ymd>",
         "displayName": "user-22",
         "exp": 110,
@@ -1414,25 +1464,6 @@ exports[`cancelRegistration 一般使用者行為快照 只取消同行者 1`] =
 活動時間：2099/06/15 10:00~12:00
 活動地點：河濱球場",
         "createdAt": "<ts>",
-        "expireAt": "<date>",
-        "kind": "promoted",
-        "recipientUid": "U22222222222222222222222222222222",
-        "schema": 1,
-        "source": "registration",
-        "status": "pending",
-        "title": "候補遞補通知",
-        "url": "/inbox",
-      },
-      "path": "webPushQueue/<hex32>",
-    },
-    {
-      "data": {
-        "body": "恭喜！您已從候補升為正取：
-
-活動名稱：W5 取消快照活動
-活動時間：2099/06/15 10:00~12:00
-活動地點：河濱球場",
-        "createdAt": "<ts>",
         "fromUid": "system",
         "id": "<msgId>",
         "preview": "恭喜！您已從候補升為正取：
@@ -1462,23 +1493,6 @@ exports[`cancelRegistration 一般使用者行為快照 只取消同行者 1`] =
         "title": "取消報名通知",
       },
       "path": "messages/auto00001",
-    },
-    {
-      "data": {
-        "body": "活動名稱：W5 取消快照活動
-活動時間：2099/06/15 10:00~12:00
-活動地點：河濱球場",
-        "createdAt": "<ts>",
-        "expireAt": "<date>",
-        "kind": "cancelled",
-        "recipientUid": "U11111111111111111111111111111111",
-        "schema": 1,
-        "source": "registration",
-        "status": "pending",
-        "title": "取消報名通知",
-        "url": "/inbox",
-      },
-      "path": "webPushQueue/<hex32>",
     },
     {
       "data": {
@@ -1908,6 +1922,47 @@ exports[`cancelRegistration 一般使用者行為快照 同 requestId 重送命�
     },
     {
       "data": {
+        "appBody": "W5 取消快照活動
+2099/06/15 10:00~12:00",
+        "body": "活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "expireAt": "<date>",
+        "kind": "cancelled",
+        "recipientUid": "U11111111111111111111111111111111",
+        "schema": 1,
+        "source": "registration",
+        "status": "pending",
+        "title": "取消報名通知",
+        "url": "/inbox",
+      },
+      "path": "webPushQueue/<hex32>",
+    },
+    {
+      "data": {
+        "appBody": "恭喜！您已從候補升為正取：
+W5 取消快照活動
+2099/06/15 10:00~12:00",
+        "body": "恭喜！您已從候補升為正取：
+
+活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "expireAt": "<date>",
+        "kind": "promoted",
+        "recipientUid": "U22222222222222222222222222222222",
+        "schema": 1,
+        "source": "registration",
+        "status": "pending",
+        "title": "候補遞補通知",
+        "url": "/inbox",
+      },
+      "path": "webPushQueue/<hex32>",
+    },
+    {
+      "data": {
         "birthday": "<ymd>",
         "displayName": "user-11",
         "exp": 90,
@@ -1961,25 +2016,6 @@ exports[`cancelRegistration 一般使用者行為快照 同 requestId 重送命�
 活動時間：2099/06/15 10:00~12:00
 活動地點：河濱球場",
         "createdAt": "<ts>",
-        "expireAt": "<date>",
-        "kind": "promoted",
-        "recipientUid": "U22222222222222222222222222222222",
-        "schema": 1,
-        "source": "registration",
-        "status": "pending",
-        "title": "候補遞補通知",
-        "url": "/inbox",
-      },
-      "path": "webPushQueue/<hex32>",
-    },
-    {
-      "data": {
-        "body": "恭喜！您已從候補升為正取：
-
-活動名稱：W5 取消快照活動
-活動時間：2099/06/15 10:00~12:00
-活動地點：河濱球場",
-        "createdAt": "<ts>",
         "fromUid": "system",
         "id": "<msgId>",
         "preview": "恭喜！您已從候補升為正取：
@@ -2009,23 +2045,6 @@ exports[`cancelRegistration 一般使用者行為快照 同 requestId 重送命�
         "title": "取消報名通知",
       },
       "path": "messages/auto00001",
-    },
-    {
-      "data": {
-        "body": "活動名稱：W5 取消快照活動
-活動時間：2099/06/15 10:00~12:00
-活動地點：河濱球場",
-        "createdAt": "<ts>",
-        "expireAt": "<date>",
-        "kind": "cancelled",
-        "recipientUid": "U11111111111111111111111111111111",
-        "schema": 1,
-        "source": "registration",
-        "status": "pending",
-        "title": "取消報名通知",
-        "url": "/inbox",
-      },
-      "path": "webPushQueue/<hex32>",
     },
     {
       "data": {
@@ -2461,6 +2480,47 @@ exports[`cancelRegistration 一般使用者行為快照 容量調整取消 1`] =
     },
     {
       "data": {
+        "appBody": "W5 取消快照活動
+2099/06/15 10:00~12:00",
+        "body": "活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "expireAt": "<date>",
+        "kind": "cancelled",
+        "recipientUid": "U11111111111111111111111111111111",
+        "schema": 1,
+        "source": "registration",
+        "status": "pending",
+        "title": "取消報名通知",
+        "url": "/inbox",
+      },
+      "path": "webPushQueue/<hex32>",
+    },
+    {
+      "data": {
+        "appBody": "恭喜！您已從候補升為正取：
+W5 取消快照活動
+2099/06/15 10:00~12:00",
+        "body": "恭喜！您已從候補升為正取：
+
+活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "expireAt": "<date>",
+        "kind": "promoted",
+        "recipientUid": "U22222222222222222222222222222222",
+        "schema": 1,
+        "source": "registration",
+        "status": "pending",
+        "title": "候補遞補通知",
+        "url": "/inbox",
+      },
+      "path": "webPushQueue/<hex32>",
+    },
+    {
+      "data": {
         "birthday": "<ymd>",
         "displayName": "user-22",
         "exp": 110,
@@ -2499,25 +2559,6 @@ exports[`cancelRegistration 一般使用者行為快照 容量調整取消 1`] =
 活動時間：2099/06/15 10:00~12:00
 活動地點：河濱球場",
         "createdAt": "<ts>",
-        "expireAt": "<date>",
-        "kind": "promoted",
-        "recipientUid": "U22222222222222222222222222222222",
-        "schema": 1,
-        "source": "registration",
-        "status": "pending",
-        "title": "候補遞補通知",
-        "url": "/inbox",
-      },
-      "path": "webPushQueue/<hex32>",
-    },
-    {
-      "data": {
-        "body": "恭喜！您已從候補升為正取：
-
-活動名稱：W5 取消快照活動
-活動時間：2099/06/15 10:00~12:00
-活動地點：河濱球場",
-        "createdAt": "<ts>",
         "fromUid": "system",
         "id": "<msgId>",
         "preview": "恭喜！您已從候補升為正取：
@@ -2547,23 +2588,6 @@ exports[`cancelRegistration 一般使用者行為快照 容量調整取消 1`] =
         "title": "取消報名通知",
       },
       "path": "messages/auto00001",
-    },
-    {
-      "data": {
-        "body": "活動名稱：W5 取消快照活動
-活動時間：2099/06/15 10:00~12:00
-活動地點：河濱球場",
-        "createdAt": "<ts>",
-        "expireAt": "<date>",
-        "kind": "cancelled",
-        "recipientUid": "U11111111111111111111111111111111",
-        "schema": 1,
-        "source": "registration",
-        "status": "pending",
-        "title": "取消報名通知",
-        "url": "/inbox",
-      },
-      "path": "webPushQueue/<hex32>",
     },
     {
       "data": {
@@ -3098,21 +3122,8 @@ exports[`cancelRegistration 一般使用者行為快照 早鳥正取取消不扣
     },
     {
       "data": {
-        "body": "活動名稱：W5 取消快照活動
-活動時間：2099/06/15 10:00~12:00
-活動地點：河濱球場",
-        "category": "activity",
-        "categoryLabel": "活動",
-        "createdAt": "<ts>",
-        "read": false,
-        "recipientUid": "U11111111111111111111111111111111",
-        "senderName": "系統",
-        "title": "取消報名通知",
-      },
-      "path": "messages/auto00001",
-    },
-    {
-      "data": {
+        "appBody": "W5 取消快照活動
+2099/06/15 10:00~12:00",
         "body": "活動名稱：W5 取消快照活動
 活動時間：2099/06/15 10:00~12:00
 活動地點：河濱球場",
@@ -3127,6 +3138,21 @@ exports[`cancelRegistration 一般使用者行為快照 早鳥正取取消不扣
         "url": "/inbox",
       },
       "path": "webPushQueue/<hex32>",
+    },
+    {
+      "data": {
+        "body": "活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "category": "activity",
+        "categoryLabel": "活動",
+        "createdAt": "<ts>",
+        "read": false,
+        "recipientUid": "U11111111111111111111111111111111",
+        "senderName": "系統",
+        "title": "取消報名通知",
+      },
+      "path": "messages/auto00001",
     },
     {
       "data": {
@@ -3452,6 +3478,69 @@ exports[`cancelRegistration 一般使用者行為快照 本人與同行者一起
     },
     {
       "data": {
+        "appBody": "W5 取消快照活動
+2099/06/15 10:00~12:00",
+        "body": "活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "expireAt": "<date>",
+        "kind": "cancelled",
+        "recipientUid": "U11111111111111111111111111111111",
+        "schema": 1,
+        "source": "registration",
+        "status": "pending",
+        "title": "取消報名通知",
+        "url": "/inbox",
+      },
+      "path": "webPushQueue/<hex32>",
+    },
+    {
+      "data": {
+        "appBody": "恭喜！您已從候補升為正取：
+W5 取消快照活動
+2099/06/15 10:00~12:00",
+        "body": "恭喜！您已從候補升為正取：
+
+活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "expireAt": "<date>",
+        "kind": "promoted",
+        "recipientUid": "U22222222222222222222222222222222",
+        "schema": 1,
+        "source": "registration",
+        "status": "pending",
+        "title": "候補遞補通知",
+        "url": "/inbox",
+      },
+      "path": "webPushQueue/<hex32>",
+    },
+    {
+      "data": {
+        "appBody": "恭喜！您已從候補升為正取：
+W5 取消快照活動
+2099/06/15 10:00~12:00",
+        "body": "恭喜！您已從候補升為正取：
+
+活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "expireAt": "<date>",
+        "kind": "promoted",
+        "recipientUid": "U33333333333333333333333333333333",
+        "schema": 1,
+        "source": "registration",
+        "status": "pending",
+        "title": "候補遞補通知",
+        "url": "/inbox",
+      },
+      "path": "webPushQueue/<hex32>",
+    },
+    {
+      "data": {
         "birthday": "<ymd>",
         "displayName": "user-11",
         "exp": 90,
@@ -3537,44 +3626,6 @@ exports[`cancelRegistration 一般使用者行為快照 本人與同行者一起
 活動時間：2099/06/15 10:00~12:00
 活動地點：河濱球場",
         "createdAt": "<ts>",
-        "expireAt": "<date>",
-        "kind": "promoted",
-        "recipientUid": "U22222222222222222222222222222222",
-        "schema": 1,
-        "source": "registration",
-        "status": "pending",
-        "title": "候補遞補通知",
-        "url": "/inbox",
-      },
-      "path": "webPushQueue/<hex32>",
-    },
-    {
-      "data": {
-        "body": "恭喜！您已從候補升為正取：
-
-活動名稱：W5 取消快照活動
-活動時間：2099/06/15 10:00~12:00
-活動地點：河濱球場",
-        "createdAt": "<ts>",
-        "expireAt": "<date>",
-        "kind": "promoted",
-        "recipientUid": "U33333333333333333333333333333333",
-        "schema": 1,
-        "source": "registration",
-        "status": "pending",
-        "title": "候補遞補通知",
-        "url": "/inbox",
-      },
-      "path": "webPushQueue/<hex32>",
-    },
-    {
-      "data": {
-        "body": "恭喜！您已從候補升為正取：
-
-活動名稱：W5 取消快照活動
-活動時間：2099/06/15 10:00~12:00
-活動地點：河濱球場",
-        "createdAt": "<ts>",
         "fromUid": "system",
         "id": "<msgId>",
         "preview": "恭喜！您已從候補升為正取：
@@ -3627,23 +3678,6 @@ exports[`cancelRegistration 一般使用者行為快照 本人與同行者一起
         "title": "取消報名通知",
       },
       "path": "messages/auto00001",
-    },
-    {
-      "data": {
-        "body": "活動名稱：W5 取消快照活動
-活動時間：2099/06/15 10:00~12:00
-活動地點：河濱球場",
-        "createdAt": "<ts>",
-        "expireAt": "<date>",
-        "kind": "cancelled",
-        "recipientUid": "U11111111111111111111111111111111",
-        "schema": 1,
-        "source": "registration",
-        "status": "pending",
-        "title": "取消報名通知",
-        "url": "/inbox",
-      },
-      "path": "webPushQueue/<hex32>",
     },
     {
       "data": {
@@ -4261,6 +4295,47 @@ exports[`cancelRegistration 一般使用者行為快照 無上限活動取消並
     },
     {
       "data": {
+        "appBody": "W5 取消快照活動
+2099/06/15 10:00~12:00",
+        "body": "活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "expireAt": "<date>",
+        "kind": "cancelled",
+        "recipientUid": "U11111111111111111111111111111111",
+        "schema": 1,
+        "source": "registration",
+        "status": "pending",
+        "title": "取消報名通知",
+        "url": "/inbox",
+      },
+      "path": "webPushQueue/<hex32>",
+    },
+    {
+      "data": {
+        "appBody": "恭喜！您已從候補升為正取：
+W5 取消快照活動
+2099/06/15 10:00~12:00",
+        "body": "恭喜！您已從候補升為正取：
+
+活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "expireAt": "<date>",
+        "kind": "promoted",
+        "recipientUid": "U22222222222222222222222222222222",
+        "schema": 1,
+        "source": "registration",
+        "status": "pending",
+        "title": "候補遞補通知",
+        "url": "/inbox",
+      },
+      "path": "webPushQueue/<hex32>",
+    },
+    {
+      "data": {
         "birthday": "<ymd>",
         "displayName": "user-11",
         "exp": 90,
@@ -4314,25 +4389,6 @@ exports[`cancelRegistration 一般使用者行為快照 無上限活動取消並
 活動時間：2099/06/15 10:00~12:00
 活動地點：河濱球場",
         "createdAt": "<ts>",
-        "expireAt": "<date>",
-        "kind": "promoted",
-        "recipientUid": "U22222222222222222222222222222222",
-        "schema": 1,
-        "source": "registration",
-        "status": "pending",
-        "title": "候補遞補通知",
-        "url": "/inbox",
-      },
-      "path": "webPushQueue/<hex32>",
-    },
-    {
-      "data": {
-        "body": "恭喜！您已從候補升為正取：
-
-活動名稱：W5 取消快照活動
-活動時間：2099/06/15 10:00~12:00
-活動地點：河濱球場",
-        "createdAt": "<ts>",
         "fromUid": "system",
         "id": "<msgId>",
         "preview": "恭喜！您已從候補升為正取：
@@ -4362,23 +4418,6 @@ exports[`cancelRegistration 一般使用者行為快照 無上限活動取消並
         "title": "取消報名通知",
       },
       "path": "messages/auto00001",
-    },
-    {
-      "data": {
-        "body": "活動名稱：W5 取消快照活動
-活動時間：2099/06/15 10:00~12:00
-活動地點：河濱球場",
-        "createdAt": "<ts>",
-        "expireAt": "<date>",
-        "kind": "cancelled",
-        "recipientUid": "U11111111111111111111111111111111",
-        "schema": 1,
-        "source": "registration",
-        "status": "pending",
-        "title": "取消報名通知",
-        "url": "/inbox",
-      },
-      "path": "webPushQueue/<hex32>",
     },
     {
       "data": {
@@ -4819,6 +4858,47 @@ exports[`cancelRegistration 一般使用者行為快照 管理員移除 1`] = `
     },
     {
       "data": {
+        "appBody": "W5 取消快照活動
+2099/06/15 10:00~12:00",
+        "body": "活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "expireAt": "<date>",
+        "kind": "removed",
+        "recipientUid": "U11111111111111111111111111111111",
+        "schema": 1,
+        "source": "registration",
+        "status": "pending",
+        "title": "報名已被管理員移除",
+        "url": "/inbox",
+      },
+      "path": "webPushQueue/<hex32>",
+    },
+    {
+      "data": {
+        "appBody": "恭喜！您已從候補升為正取：
+W5 取消快照活動
+2099/06/15 10:00~12:00",
+        "body": "恭喜！您已從候補升為正取：
+
+活動名稱：W5 取消快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "expireAt": "<date>",
+        "kind": "promoted",
+        "recipientUid": "U22222222222222222222222222222222",
+        "schema": 1,
+        "source": "registration",
+        "status": "pending",
+        "title": "候補遞補通知",
+        "url": "/inbox",
+      },
+      "path": "webPushQueue/<hex32>",
+    },
+    {
+      "data": {
         "birthday": "<ymd>",
         "displayName": "user-22",
         "exp": 110,
@@ -4857,25 +4937,6 @@ exports[`cancelRegistration 一般使用者行為快照 管理員移除 1`] = `
 活動時間：2099/06/15 10:00~12:00
 活動地點：河濱球場",
         "createdAt": "<ts>",
-        "expireAt": "<date>",
-        "kind": "promoted",
-        "recipientUid": "U22222222222222222222222222222222",
-        "schema": 1,
-        "source": "registration",
-        "status": "pending",
-        "title": "候補遞補通知",
-        "url": "/inbox",
-      },
-      "path": "webPushQueue/<hex32>",
-    },
-    {
-      "data": {
-        "body": "恭喜！您已從候補升為正取：
-
-活動名稱：W5 取消快照活動
-活動時間：2099/06/15 10:00~12:00
-活動地點：河濱球場",
-        "createdAt": "<ts>",
         "fromUid": "system",
         "id": "<msgId>",
         "preview": "恭喜！您已從候補升為正取：
@@ -4905,23 +4966,6 @@ exports[`cancelRegistration 一般使用者行為快照 管理員移除 1`] = `
         "title": "報名已被管理員移除",
       },
       "path": "messages/auto00001",
-    },
-    {
-      "data": {
-        "body": "活動名稱：W5 取消快照活動
-活動時間：2099/06/15 10:00~12:00
-活動地點：河濱球場",
-        "createdAt": "<ts>",
-        "expireAt": "<date>",
-        "kind": "removed",
-        "recipientUid": "U11111111111111111111111111111111",
-        "schema": 1,
-        "source": "registration",
-        "status": "pending",
-        "title": "報名已被管理員移除",
-        "url": "/inbox",
-      },
-      "path": "webPushQueue/<hex32>",
     },
     {
       "data": {

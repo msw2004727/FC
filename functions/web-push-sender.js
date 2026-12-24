@@ -10,12 +10,16 @@
  * - log 欄位白名單（每則一行 [webPush] processed）：kind、outcome、reason、subs、sent、gone、failed、keyMismatch、codes、services、latencyMs；
  *   錯誤 log [webPush] error 只帶 stage 與錯誤 code／name。不含 uid、endpoint、活動代號、標題、內文。
  * - LINE 增量 0：本檔沒有任何 LINE 呼叫。
+ * - iPhone App 分流：控制文件 iosMode 對這位收件人開著且本人有可用裝置時，轉交 iosPushQueue、不送網頁推播；
+ *   iosMode 是 off（含沒設定、值不對）時讀寫與沒有分流時相同。iosFallback 佇列（App 沒收下的補送）不再轉交、不計每日上限。
  * - source 白名單 WEB_PUSH_SOURCE_KINDS；new_event 讀佇列 url（格式不合 bad_url）、獨立每日計數 ne_ 前綴上限 5。
  */
 
 const config = require("./web-push-config");
 const validate = require("./web-push-validate");
 const { taipeiDayKey } = require("./notification-fields");
+const { parseIosPushSwitch, isRegistrationOpenFor } = require("./ios-push-config");
+const { handOffToIosPush } = require("./ios-push-route");
 
 const LOG_PROCESSED = "[webPush] processed";
 const LOG_ERROR = "[webPush] error";
@@ -124,13 +128,15 @@ function createSendWebPushFromQueueHandler({
     logger.error(LOG_ERROR, { stage, code: safeToken(error?.code), name: safeToken(error?.name) });
   }
 
-  async function readSendEnabled() {
+  // 回控制文件內容；缺文件、讀失敗、sendEnabled 不是 true 都回 null（停發）
+  async function readEnabledControl() {
     try {
       const snap = await db.collection(collections.control).doc(settings.WEB_PUSH_CONTROL_DOC_ID).get();
-      return snap.exists === true && (snap.data() || {}).sendEnabled === true;
+      const data = snap.exists === true ? snap.data() || {} : {};
+      return data.sendEnabled === true ? data : null;
     } catch (error) {
       logError("control_read", error);
-      return false;
+      return null;
     }
   }
 
@@ -168,9 +174,27 @@ function createSendWebPushFromQueueHandler({
       return;
     }
     // 3. 兩把鑰匙：程式常數（E3）＋控制文件（E1，缺文件或讀失敗＝停發）
-    if (settings.WEB_PUSH_SENDER_ENABLED !== true || !(await readSendEnabled())) {
+    const control = settings.WEB_PUSH_SENDER_ENABLED === true ? await readEnabledControl() : null;
+    if (!control) {
       skip("disabled");
       return;
+    }
+    // 3b. 轉交 iPhone App（不需要 VAPID 金鑰）
+    const isFallback = data.iosFallback === true;
+    const dailyPrefix = isNewEvent ? settings.WEB_PUSH_NEW_EVENT_DAILY_PREFIX : "";
+    const dailyLimit = isNewEvent ? settings.WEB_PUSH_NEW_EVENT_DAILY_LIMIT_PER_UID : settings.WEB_PUSH_DAILY_LIMIT_PER_UID;
+    const dailyRefOf = (nowMs) => db.collection(collections.daily)
+      .doc(`${dailyPrefix}${taipeiDayKey(nowMs)}_${validate.uidHashOf(data.recipientUid)}`);
+    if (!isFallback && isRegistrationOpenFor(parseIosPushSwitch(control), data.recipientUid)) {
+      const nowMs = now();
+      const handoff = await handOffToIosPush({
+        db, FieldValue, queueRef: snap.ref, data, dailyRef: dailyRefOf(nowMs), dailyLimit, nowMs,
+        onError: (error) => logError("ios_handoff", error),
+      });
+      if (handoff) {
+        skip(handoff);
+        return;
+      }
     }
     const privateKey = typeof getPrivateKey === "function" ? String(getPrivateKey() || "") : "";
     if (!privateKey || !settings.WEB_PUSH_VAPID_PUBLIC_KEY || !settings.WEB_PUSH_VAPID_KEY_ID) {
@@ -206,14 +230,14 @@ function createSendWebPushFromQueueHandler({
     // 5. 交易：認領＋每日計數
     const queueRef = snap.ref;
     const nowMs = now();
-    const dailyPrefix = isNewEvent ? settings.WEB_PUSH_NEW_EVENT_DAILY_PREFIX : "";
-    const dailyLimit = isNewEvent ? settings.WEB_PUSH_NEW_EVENT_DAILY_LIMIT_PER_UID : settings.WEB_PUSH_DAILY_LIMIT_PER_UID;
-    const dailyRef = db.collection(collections.daily).doc(`${dailyPrefix}${taipeiDayKey(nowMs)}_${validate.uidHashOf(data.recipientUid)}`);
+    // App 沒收下的補送：轉交時已計過每日上限
+    const dailyRef = isFallback ? null : dailyRefOf(nowMs);
     const claim = await db.runTransaction(async (tx) => {
-      const [queueSnap, dailySnap] = await tx.getAll(queueRef, dailyRef);
+      const [queueSnap, dailySnap] = await tx.getAll(...[queueRef, dailyRef].filter(Boolean));
       if (!queueSnap.exists || (queueSnap.data() || {}).status !== "pending") return "already_claimed";
-      const count = dailySnap.exists ? Number(dailySnap.data()?.count) || 0 : 0;
+      const count = dailySnap?.exists ? Number(dailySnap.data()?.count) || 0 : 0;
       tx.update(queueRef, { status: "claimed", claimedAt: FieldValue.serverTimestamp() });
+      if (isFallback) return "claimed";
       if (count >= dailyLimit) return "daily_limit";
       tx.set(dailyRef, {
         count: FieldValue.increment(1),

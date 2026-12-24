@@ -35,12 +35,18 @@ function eventLines(eventData) {
     `活動地點：${eventData.location}`;
 }
 
+// iPhone App 鎖定畫面用的短內文：第一句（有的話）、活動名稱、時間；不放地點
+function appBodyOf(eventData, lead = "") {
+  return [lead, eventData.title, eventData.date].filter(Boolean).join("\n");
+}
+
 function promotedNotice(recipientUid, eventData) {
   return {
     kind: "promoted",
     recipientUid,
     title: PROMOTED_TITLE,
     body: `恭喜！您已從候補升為正取：\n\n` + eventLines(eventData),
+    appBody: appBodyOf(eventData, "恭喜！您已從候補升為正取："),
   };
 }
 
@@ -64,6 +70,7 @@ function buildRegistrationNotices({ fn, result, callerUid, cancelReason }) {
           `報名結果：${statusLabel}\n\n` +
           (result.earlyBirdCharged ? `早鳥報名扣除：${result.earlyBirdCost} 積分\n\n` : "") +
           eventLines(result.eventData),
+        appBody: appBodyOf(result.eventData, `報名結果：${statusLabel}`),
       });
     }
     // F1 空洞遞補：同組同行者只通知主報名者一次
@@ -77,7 +84,9 @@ function buildRegistrationNotices({ fn, result, callerUid, cancelReason }) {
     const title = cancelReason === "manager_remove" ? "報名已被管理員移除" : "取消報名通知";
     // 顧問 §3.637 Q3：本人＋同行者多筆取消或一組被遞補時每人一則，對齊 F1（取代收斂前的逐筆發送）
     for (const uid of uniqueUserIds(result.cancelled)) {
-      notices.push({ kind, recipientUid: uid, title, body: eventLines(result.eventData) });
+      notices.push({
+        kind, recipientUid: uid, title, body: eventLines(result.eventData), appBody: appBodyOf(result.eventData),
+      });
     }
     for (const uid of uniqueUserIds(result.promoted)) {
       notices.push(promotedNotice(uid, result.eventData));
@@ -101,7 +110,7 @@ const truncate = (value, max) => Array.from(String(value)).slice(0, max).join(""
 /**
  * 網頁推播入列：push 為 false 時第一行就 return（不建立任何 Firestore 參照）。
  * 為 true 時每則 notice create 一筆 webPushQueue/{queueId}；同鍵 ALREADY_EXISTS 只計 deduped，其他錯誤計 failed，不往外丟。
- * 佇列欄位白名單：schema、source、kind、recipientUid、title、body、url、status、createdAt、expireAt（不存 eventId、callerUid、requestId）。
+ * 佇列欄位白名單：schema、source、kind、recipientUid、title、body、appBody、url、status、createdAt、expireAt（不存 eventId、callerUid、requestId）。
  */
 async function enqueueWebPushNotices(notices, { eventId, requestId }, { createQueueDoc, serverTimestamp, now }) {
   if (REGISTRATION_NOTIFY_CHANNELS.push !== true) return null;
@@ -115,6 +124,7 @@ async function enqueueWebPushNotices(notices, { eventId, requestId }, { createQu
       recipientUid: notice.recipientUid,
       title: truncate(notice.title, WEB_PUSH_TITLE_MAX),
       body: truncate(notice.body, WEB_PUSH_BODY_MAX),
+      appBody: truncate(notice.appBody, WEB_PUSH_BODY_MAX),
       url: WEB_PUSH_CLICK_URL,
       status: "pending",
       createdAt: serverTimestamp(),

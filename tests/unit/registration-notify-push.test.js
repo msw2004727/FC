@@ -25,7 +25,7 @@ const TITLE = "通知測試活動";
 const LOCATION = "河濱球場";
 const S4_LOG_KEYS = ["cancelled", "cancelledRegs", "channels", "fn", "inboxFailed", "promoted", "promotedRegs", "removed", "signup"];
 const PUSH_LOG_KEYS = [...S4_LOG_KEYS, "pushDeduped", "pushFailed", "pushQueued"].sort();
-const QUEUE_KEYS = ["body", "createdAt", "expireAt", "kind", "recipientUid", "schema", "source", "status", "title", "url"];
+const QUEUE_KEYS = ["appBody", "body", "createdAt", "expireAt", "kind", "recipientUid", "schema", "source", "status", "title", "url"];
 
 function user(uid, extra = {}) {
   return {

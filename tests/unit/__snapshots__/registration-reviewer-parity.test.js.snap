@@ -44,6 +44,28 @@ exports[`一般使用者行為快照 俱樂部限定 1`] = `
     },
     {
       "data": {
+        "appBody": "報名結果：正取
+D1 行為快照活動
+2099/06/15 10:00~12:00",
+        "body": "報名結果：正取
+
+活動名稱：D1 行為快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "expireAt": "<date>",
+        "kind": "signup",
+        "recipientUid": "U11111111111111111111111111111111",
+        "schema": 1,
+        "source": "registration",
+        "status": "pending",
+        "title": "報名成功通知",
+        "url": "/inbox",
+      },
+      "path": "webPushQueue/<hex32>",
+    },
+    {
+      "data": {
         "birthday": "<ymd>",
         "displayName": "user-11",
         "exp": 110,
@@ -76,25 +98,6 @@ exports[`一般使用者行為快照 俱樂部限定 1`] = `
         "title": "報名成功通知",
       },
       "path": "messages/auto00004",
-    },
-    {
-      "data": {
-        "body": "報名結果：正取
-
-活動名稱：D1 行為快照活動
-活動時間：2099/06/15 10:00~12:00
-活動地點：河濱球場",
-        "createdAt": "<ts>",
-        "expireAt": "<date>",
-        "kind": "signup",
-        "recipientUid": "U11111111111111111111111111111111",
-        "schema": 1,
-        "source": "registration",
-        "status": "pending",
-        "title": "報名成功通知",
-        "url": "/inbox",
-      },
-      "path": "webPushQueue/<hex32>",
     },
     {
       "data": {
@@ -430,23 +433,9 @@ exports[`一般使用者行為快照 候補 1`] = `
     },
     {
       "data": {
-        "body": "報名結果：候補
-
-活動名稱：D1 行為快照活動
-活動時間：2099/06/15 10:00~12:00
-活動地點：河濱球場",
-        "category": "activity",
-        "categoryLabel": "活動",
-        "createdAt": "<ts>",
-        "read": false,
-        "recipientUid": "U11111111111111111111111111111111",
-        "senderName": "系統",
-        "title": "報名成功通知",
-      },
-      "path": "messages/auto00004",
-    },
-    {
-      "data": {
+        "appBody": "報名結果：候補
+D1 行為快照活動
+2099/06/15 10:00~12:00",
         "body": "報名結果：候補
 
 活動名稱：D1 行為快照活動
@@ -463,6 +452,23 @@ exports[`一般使用者行為快照 候補 1`] = `
         "url": "/inbox",
       },
       "path": "webPushQueue/<hex32>",
+    },
+    {
+      "data": {
+        "body": "報名結果：候補
+
+活動名稱：D1 行為快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "category": "activity",
+        "categoryLabel": "活動",
+        "createdAt": "<ts>",
+        "read": false,
+        "recipientUid": "U11111111111111111111111111111111",
+        "senderName": "系統",
+        "title": "報名成功通知",
+      },
+      "path": "messages/auto00004",
     },
     {
       "data": {
@@ -790,21 +796,8 @@ exports[`一般使用者行為快照 取消候補 1`] = `
     },
     {
       "data": {
-        "body": "活動名稱：D1 行為快照活動
-活動時間：2099/06/15 10:00~12:00
-活動地點：河濱球場",
-        "category": "activity",
-        "categoryLabel": "活動",
-        "createdAt": "<ts>",
-        "read": false,
-        "recipientUid": "U11111111111111111111111111111111",
-        "senderName": "系統",
-        "title": "取消報名通知",
-      },
-      "path": "messages/auto00001",
-    },
-    {
-      "data": {
+        "appBody": "D1 行為快照活動
+2099/06/15 10:00~12:00",
         "body": "活動名稱：D1 行為快照活動
 活動時間：2099/06/15 10:00~12:00
 活動地點：河濱球場",
@@ -819,6 +812,21 @@ exports[`一般使用者行為快照 取消候補 1`] = `
         "url": "/inbox",
       },
       "path": "webPushQueue/<hex32>",
+    },
+    {
+      "data": {
+        "body": "活動名稱：D1 行為快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "category": "activity",
+        "categoryLabel": "活動",
+        "createdAt": "<ts>",
+        "read": false,
+        "recipientUid": "U11111111111111111111111111111111",
+        "senderName": "系統",
+        "title": "取消報名通知",
+      },
+      "path": "messages/auto00001",
     },
     {
       "data": {
@@ -1111,6 +1119,47 @@ exports[`一般使用者行為快照 取消正取帶遞補 1`] = `
     },
     {
       "data": {
+        "appBody": "D1 行為快照活動
+2099/06/15 10:00~12:00",
+        "body": "活動名稱：D1 行為快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "expireAt": "<date>",
+        "kind": "cancelled",
+        "recipientUid": "U11111111111111111111111111111111",
+        "schema": 1,
+        "source": "registration",
+        "status": "pending",
+        "title": "取消報名通知",
+        "url": "/inbox",
+      },
+      "path": "webPushQueue/<hex32>",
+    },
+    {
+      "data": {
+        "appBody": "恭喜！您已從候補升為正取：
+D1 行為快照活動
+2099/06/15 10:00~12:00",
+        "body": "恭喜！您已從候補升為正取：
+
+活動名稱：D1 行為快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "expireAt": "<date>",
+        "kind": "promoted",
+        "recipientUid": "U22222222222222222222222222222222",
+        "schema": 1,
+        "source": "registration",
+        "status": "pending",
+        "title": "候補遞補通知",
+        "url": "/inbox",
+      },
+      "path": "webPushQueue/<hex32>",
+    },
+    {
+      "data": {
         "birthday": "<ymd>",
         "displayName": "user-11",
         "exp": 90,
@@ -1164,25 +1213,6 @@ exports[`一般使用者行為快照 取消正取帶遞補 1`] = `
 活動時間：2099/06/15 10:00~12:00
 活動地點：河濱球場",
         "createdAt": "<ts>",
-        "expireAt": "<date>",
-        "kind": "promoted",
-        "recipientUid": "U22222222222222222222222222222222",
-        "schema": 1,
-        "source": "registration",
-        "status": "pending",
-        "title": "候補遞補通知",
-        "url": "/inbox",
-      },
-      "path": "webPushQueue/<hex32>",
-    },
-    {
-      "data": {
-        "body": "恭喜！您已從候補升為正取：
-
-活動名稱：D1 行為快照活動
-活動時間：2099/06/15 10:00~12:00
-活動地點：河濱球場",
-        "createdAt": "<ts>",
         "fromUid": "system",
         "id": "<msgId>",
         "preview": "恭喜！您已從候補升為正取：
@@ -1212,23 +1242,6 @@ exports[`一般使用者行為快照 取消正取帶遞補 1`] = `
         "title": "取消報名通知",
       },
       "path": "messages/auto00001",
-    },
-    {
-      "data": {
-        "body": "活動名稱：D1 行為快照活動
-活動時間：2099/06/15 10:00~12:00
-活動地點：河濱球場",
-        "createdAt": "<ts>",
-        "expireAt": "<date>",
-        "kind": "cancelled",
-        "recipientUid": "U11111111111111111111111111111111",
-        "schema": 1,
-        "source": "registration",
-        "status": "pending",
-        "title": "取消報名通知",
-        "url": "/inbox",
-      },
-      "path": "webPushQueue/<hex32>",
     },
     {
       "data": {
@@ -1629,6 +1642,25 @@ exports[`一般使用者行為快照 取消臨時取消記點 1`] = `
     },
     {
       "data": {
+        "appBody": "D1 行為快照活動
+<eventDate>",
+        "body": "活動名稱：D1 行為快照活動
+活動時間：<eventDate>
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "expireAt": "<date>",
+        "kind": "cancelled",
+        "recipientUid": "U11111111111111111111111111111111",
+        "schema": 1,
+        "source": "registration",
+        "status": "pending",
+        "title": "取消報名通知",
+        "url": "/inbox",
+      },
+      "path": "webPushQueue/<hex32>",
+    },
+    {
+      "data": {
         "birthday": "<ymd>",
         "displayName": "user-11",
         "exp": 90,
@@ -1663,23 +1695,6 @@ exports[`一般使用者行為快照 取消臨時取消記點 1`] = `
         "title": "取消報名通知",
       },
       "path": "messages/auto00001",
-    },
-    {
-      "data": {
-        "body": "活動名稱：D1 行為快照活動
-活動時間：<eventDate>
-活動地點：河濱球場",
-        "createdAt": "<ts>",
-        "expireAt": "<date>",
-        "kind": "cancelled",
-        "recipientUid": "U11111111111111111111111111111111",
-        "schema": 1,
-        "source": "registration",
-        "status": "pending",
-        "title": "取消報名通知",
-        "url": "/inbox",
-      },
-      "path": "webPushQueue/<hex32>",
     },
     {
       "data": {
@@ -1995,6 +2010,28 @@ exports[`一般使用者行為快照 同行者 1`] = `
     },
     {
       "data": {
+        "appBody": "報名結果：正取
+D1 行為快照活動
+2099/06/15 10:00~12:00",
+        "body": "報名結果：正取
+
+活動名稱：D1 行為快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "expireAt": "<date>",
+        "kind": "signup",
+        "recipientUid": "U11111111111111111111111111111111",
+        "schema": 1,
+        "source": "registration",
+        "status": "pending",
+        "title": "報名成功通知",
+        "url": "/inbox",
+      },
+      "path": "webPushQueue/<hex32>",
+    },
+    {
+      "data": {
         "birthday": "<ymd>",
         "displayName": "user-11",
         "exp": 110,
@@ -2024,25 +2061,6 @@ exports[`一般使用者行為快照 同行者 1`] = `
         "title": "報名成功通知",
       },
       "path": "messages/auto00005",
-    },
-    {
-      "data": {
-        "body": "報名結果：正取
-
-活動名稱：D1 行為快照活動
-活動時間：2099/06/15 10:00~12:00
-活動地點：河濱球場",
-        "createdAt": "<ts>",
-        "expireAt": "<date>",
-        "kind": "signup",
-        "recipientUid": "U11111111111111111111111111111111",
-        "schema": 1,
-        "source": "registration",
-        "status": "pending",
-        "title": "報名成功通知",
-        "url": "/inbox",
-      },
-      "path": "webPushQueue/<hex32>",
     },
     {
       "data": {
@@ -2482,6 +2500,30 @@ exports[`一般使用者行為快照 早鳥 1`] = `
     },
     {
       "data": {
+        "appBody": "報名結果：正取
+D1 行為快照活動
+2099/06/15 10:00~12:00",
+        "body": "報名結果：正取
+
+早鳥報名扣除：20 積分
+
+活動名稱：D1 行為快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "expireAt": "<date>",
+        "kind": "signup",
+        "recipientUid": "U11111111111111111111111111111111",
+        "schema": 1,
+        "source": "registration",
+        "status": "pending",
+        "title": "報名成功通知",
+        "url": "/inbox",
+      },
+      "path": "webPushQueue/<hex32>",
+    },
+    {
+      "data": {
         "birthday": "<ymd>",
         "displayName": "user-11",
         "exp": 80,
@@ -2513,27 +2555,6 @@ exports[`一般使用者行為快照 早鳥 1`] = `
         "title": "報名成功通知",
       },
       "path": "messages/auto00006",
-    },
-    {
-      "data": {
-        "body": "報名結果：正取
-
-早鳥報名扣除：20 積分
-
-活動名稱：D1 行為快照活動
-活動時間：2099/06/15 10:00~12:00
-活動地點：河濱球場",
-        "createdAt": "<ts>",
-        "expireAt": "<date>",
-        "kind": "signup",
-        "recipientUid": "U11111111111111111111111111111111",
-        "schema": 1,
-        "source": "registration",
-        "status": "pending",
-        "title": "報名成功通知",
-        "url": "/inbox",
-      },
-      "path": "webPushQueue/<hex32>",
     },
     {
       "data": {
@@ -2900,6 +2921,28 @@ exports[`一般使用者行為快照 正取 1`] = `
     },
     {
       "data": {
+        "appBody": "報名結果：正取
+D1 行為快照活動
+2099/06/15 10:00~12:00",
+        "body": "報名結果：正取
+
+活動名稱：D1 行為快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "expireAt": "<date>",
+        "kind": "signup",
+        "recipientUid": "U11111111111111111111111111111111",
+        "schema": 1,
+        "source": "registration",
+        "status": "pending",
+        "title": "報名成功通知",
+        "url": "/inbox",
+      },
+      "path": "webPushQueue/<hex32>",
+    },
+    {
+      "data": {
         "birthday": "<ymd>",
         "displayName": "user-11",
         "exp": 110,
@@ -2929,25 +2972,6 @@ exports[`一般使用者行為快照 正取 1`] = `
         "title": "報名成功通知",
       },
       "path": "messages/auto00004",
-    },
-    {
-      "data": {
-        "body": "報名結果：正取
-
-活動名稱：D1 行為快照活動
-活動時間：2099/06/15 10:00~12:00
-活動地點：河濱球場",
-        "createdAt": "<ts>",
-        "expireAt": "<date>",
-        "kind": "signup",
-        "recipientUid": "U11111111111111111111111111111111",
-        "schema": 1,
-        "source": "registration",
-        "status": "pending",
-        "title": "報名成功通知",
-        "url": "/inbox",
-      },
-      "path": "webPushQueue/<hex32>",
     },
     {
       "data": {
@@ -3320,6 +3344,50 @@ exports[`一般使用者行為快照 空洞遞補 1`] = `
     },
     {
       "data": {
+        "appBody": "報名結果：正取
+D1 行為快照活動
+2099/06/15 10:00~12:00",
+        "body": "報名結果：正取
+
+活動名稱：D1 行為快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "expireAt": "<date>",
+        "kind": "signup",
+        "recipientUid": "U11111111111111111111111111111111",
+        "schema": 1,
+        "source": "registration",
+        "status": "pending",
+        "title": "報名成功通知",
+        "url": "/inbox",
+      },
+      "path": "webPushQueue/<hex32>",
+    },
+    {
+      "data": {
+        "appBody": "恭喜！您已從候補升為正取：
+D1 行為快照活動
+2099/06/15 10:00~12:00",
+        "body": "恭喜！您已從候補升為正取：
+
+活動名稱：D1 行為快照活動
+活動時間：2099/06/15 10:00~12:00
+活動地點：河濱球場",
+        "createdAt": "<ts>",
+        "expireAt": "<date>",
+        "kind": "promoted",
+        "recipientUid": "U33333333333333333333333333333333",
+        "schema": 1,
+        "source": "registration",
+        "status": "pending",
+        "title": "候補遞補通知",
+        "url": "/inbox",
+      },
+      "path": "webPushQueue/<hex32>",
+    },
+    {
+      "data": {
         "birthday": "<ymd>",
         "displayName": "user-11",
         "exp": 110,
@@ -3373,25 +3441,6 @@ exports[`一般使用者行為快照 空洞遞補 1`] = `
 活動時間：2099/06/15 10:00~12:00
 活動地點：河濱球場",
         "createdAt": "<ts>",
-        "expireAt": "<date>",
-        "kind": "signup",
-        "recipientUid": "U11111111111111111111111111111111",
-        "schema": 1,
-        "source": "registration",
-        "status": "pending",
-        "title": "報名成功通知",
-        "url": "/inbox",
-      },
-      "path": "webPushQueue/<hex32>",
-    },
-    {
-      "data": {
-        "body": "報名結果：正取
-
-活動名稱：D1 行為快照活動
-活動時間：2099/06/15 10:00~12:00
-活動地點：河濱球場",
-        "createdAt": "<ts>",
         "fromUid": "system",
         "id": "<msgId>",
         "preview": "報名結果：正取
@@ -3423,25 +3472,6 @@ exports[`一般使用者行為快照 空洞遞補 1`] = `
         "title": "候補遞補通知",
       },
       "path": "messages/auto00005",
-    },
-    {
-      "data": {
-        "body": "恭喜！您已從候補升為正取：
-
-活動名稱：D1 行為快照活動
-活動時間：2099/06/15 10:00~12:00
-活動地點：河濱球場",
-        "createdAt": "<ts>",
-        "expireAt": "<date>",
-        "kind": "promoted",
-        "recipientUid": "U33333333333333333333333333333333",
-        "schema": 1,
-        "source": "registration",
-        "status": "pending",
-        "title": "候補遞補通知",
-        "url": "/inbox",
-      },
-      "path": "webPushQueue/<hex32>",
     },
     {
       "data": {

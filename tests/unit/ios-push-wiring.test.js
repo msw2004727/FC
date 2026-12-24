@@ -72,3 +72,15 @@ test("test 動作的角色取自會員文件", async () => {
   harness.current = createFakeFirestore(seed("super_admin"));
   await expect(call("iosPushDevice", { action: "test" })).resolves.toEqual({ ok: true });
 });
+
+test("APNS_AUTH_KEY 只綁 sendIosPushFromQueue，用文字名稱、不經 defineSecret", () => {
+  const holders = Object.keys(fnExports).filter((name) => (fnExports[name].__options?.secrets || [])
+    .some((secret) => (typeof secret === "string" ? secret : secret.name) === "APNS_AUTH_KEY"));
+  expect(holders).toEqual(["sendIosPushFromQueue"]);
+  expect(fnExports.sendIosPushFromQueue.__options).toEqual({
+    document: "iosPushQueue/{queueId}", region: "asia-east1", secrets: ["APNS_AUTH_KEY"], minInstances: 0,
+    maxInstances: 2, cpu: 1, concurrency: 20, timeoutSeconds: 60, memory: "256MiB", retry: false,
+  });
+  const source = require("fs").readFileSync(require.resolve("../../functions/index.js"), "utf8");
+  expect(source).not.toMatch(/defineSecret\(\s*["']APNS_AUTH_KEY/);
+});
