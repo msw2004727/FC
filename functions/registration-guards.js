@@ -214,6 +214,40 @@ function evaluateMinAgeRestriction({ minAge, userData, eventStart, now }) {
   return null;
 }
 
+// ── 報名資料門檻（活動需要才問）──
+
+// 同 index.js#normalizeBinaryGenderForRegistration（兩者一致性由 signup-profile-gate.test.js 檢查）。
+function normalizeSignupGender(value) {
+  const raw = typeof value === "string" ? value.trim().slice(0, 20) : "";
+  const lower = raw.toLowerCase();
+  if (raw === "男" || lower === "male" || lower === "m") return "male";
+  if (raw === "女" || lower === "female" || lower === "f") return "female";
+  return "";
+}
+
+const isNonEmptyString = (value) => typeof value === "string" && value.length > 0;
+
+/**
+ * 回傳 { missing }：'base'／'gender'／'birthday'（依此順序），空陣列＝通過。
+ * base：有條款與隱私權同意時間，或性別、生日、地區三欄齊全。
+ * gender／birthday：只在包含本人、且活動有該項限制而欄位沒填時列出；填了但不合仍由性別／年齡限制判斷。
+ * userData 為 null（沒有會員文件）一律通過，後面照原本判斷。
+ */
+function evaluateSignupProfile({ userData, event, includesSelf }) {
+  const missing = [];
+  if (!userData) return { missing };
+  const consented = isNonEmptyString(userData.termsAcceptedAt) && isNonEmptyString(userData.privacyAcceptedAt);
+  if (!consented && !(userData.gender && userData.birthday && userData.region)) missing.push("base");
+  if (includesSelf) {
+    if (event?.genderRestrictionEnabled && normalizeSignupGender(event.allowedGender) && !userData.gender) {
+      missing.push("gender");
+    }
+    const minAge = Math.floor(Number(event?.minAge || 0));
+    if (Number.isFinite(minAge) && minAge > 0 && !userData.birthday) missing.push("birthday");
+  }
+  return { missing };
+}
+
 // ── 取消時限（只套 user_cancel，且本次確實有要取消的報名）──
 
 function evaluateUserCancelDeadline({ eventData, eventStart, now }) {
@@ -331,6 +365,7 @@ module.exports = {
   calculateAgeOnDate,
   decideRegistrationDedupe,
   evaluateMinAgeRestriction,
+  evaluateSignupProfile,
   evaluateUserCancelDeadline,
   isEventBlockedForCaller,
   isRegistrationOwnedByUid,
