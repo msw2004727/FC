@@ -489,6 +489,13 @@ function buildSeed({ uid, name, peers, tag, withSingletons }) {
   put("main.reports.reported", `reports/${t("rp2")}`, { reporterUid: B, reportedUid: uid, reason: "y" }, "delete");
   put("main.report-targets.reported", `reportTargets/${t("rt1")}`, { reportedUid: uid, status: "open", count: 1 }, "delete");
   put("main.report-throttle", `reportThrottle/${uid}`, { n: 1 }, "delete");
+  // 文字過濾：現用原文、另存的前一份、已還原標記、比對紀錄
+  const original = { authorUid: uid, targetType: "comment", level: 2, category: "uncategorized", body: "x" };
+  put("main.moderation-originals", `moderationOriginals/${t("mo1")}`, original, "delete");
+  put("main.moderation-originals", `moderationOriginals/${t("mo1")}-100-5000`, original, "delete");
+  put("main.moderation-originals", `moderationOriginals/${t("mo2")}`,
+    { authorUid: uid, targetType: "comment", level: 1, restored: true }, "delete");
+  put("main.moderation-observations", `moderationObservations/${t("mob1")}`, { subjectUid: uid, level: 2 }, "delete");
   put("main.ios-app-consents", `iosAppConsents/${uid}`, { schema: 1, versions: { "ios-1": { via: "in_app" } } }, "delete");
   put("main.apple-identities", `appleIdentities/${appleDocId(tag)}`, {
     uid, kind: "primary", state: "active",
