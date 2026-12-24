@@ -7,6 +7,7 @@ import { ADMIN, MAIN, call, makeDeps, ok, type Who } from './_cp.js';
 import { generate, matchesOf, setupComp, type Comp } from './_step3.js';
 
 export const HOUR = 3_600_000;
+export const DAY = 24 * HOUR;
 export const ytId = (i: number) => `fan_${String(i).padStart(7, '0')}`;
 export const yt = (i: number) => `https://youtu.be/${ytId(i)}`;
 export const member = (i: number): Who => ({ uid: `member_${String(i).padStart(2, '0')}` });
