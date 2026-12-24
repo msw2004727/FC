@@ -22,6 +22,15 @@ const PUBLIC_ERRORS = Object.freeze({
   keyring_invalid: ["internal", "LOGIN_UNAVAILABLE"],
   decrypt_failed: ["internal", "LOGIN_UNAVAILABLE"],
   uid_exhausted: ["internal", "LOGIN_UNAVAILABLE"],
+  consent_required: ["failed-precondition", "APP_CONSENT_REQUIRED"],
+  // App 以「403 加這個字串」判斷刪除中，類型必須是 permission-denied。
+  account_deleting: ["permission-denied", "ACCOUNT_DELETION_IN_PROGRESS"],
+  apple_disabled: ["failed-precondition", "APPLE_LOGIN_DISABLED"],
+  rate_limited: ["resource-exhausted", "TRY_LATER"],
+  code_rejected: ["failed-precondition", "LOGIN_EXPIRED"],
+  upstream_unavailable: ["unavailable", "TRY_LATER"],
+  apple_config_invalid: ["internal", "LOGIN_UNAVAILABLE"],
+  identity_conflict: ["internal", "LOGIN_UNAVAILABLE"],
 });
 
 const FALLBACK_PUBLIC_ERROR = Object.freeze(["internal", "LOGIN_UNAVAILABLE"]);

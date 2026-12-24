@@ -224,6 +224,7 @@ module.exports = {
   isAcceptedVersion,
   findUnfinalizedVersions,
   isConsentValid,
+  isDeletionRunning,
   buildAcceptedDoc,
   createIosAppConsent,
 };
