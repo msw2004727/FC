@@ -319,3 +319,135 @@ describe("分類", () => {
       .toEqual({ ok: true, value: { profanity: ["qzvk"] } });
   });
 });
+
+describe("英文片語", () => {
+  const PHRASE = "foo barq";
+  const one = {
+    level1: compileWordLists({ zh: [], en: [PHRASE], except: [] }, { drugs: ["foo  barq"] }),
+  };
+  const hit = (text) => checkText(text, one).level;
+
+  test.each([
+    ["一個空格", "say foo barq now"],
+    ["三個空格", "say foo   barq now"],
+    ["定位字元", "foo\tbarq"],
+    ["全形空白", "foo\u3000barq"],
+    ["連字號", "foo-barq"],
+    ["底線", "foo_barq"],
+    ["混合三個分隔", "foo - barq"],
+    ["連寫", "say foobarq now"],
+    ["大寫", "FOO Barq"],
+    ["全形字母與符號", "ｆｏｏ－ｂａｒｑ"],
+    ["零寬字元在字內與分隔處", "fo\u200Bo \u200B\u200B\u200Bbar\u200Dq"],
+    ["零寬字元不計入分隔數", "foo \u200B \u200B barq"],
+    ["前後緊貼中文", "看foo barq吧"],
+    ["前後有標點", "(foo barq)."],
+    ["全拆：空格", "f o o b a r q"],
+    ["全拆：句點（照單字詞規則）", "f.o.o.b.a.r.q"],
+  ])("命中：%s", (_name, text) => {
+    expect(hit(text)).toBe(1);
+  });
+
+  test.each([
+    ["換行", "foo\nbarq"],
+    ["空格加換行", "foo \n barq"],
+    ["句點", "foo. barq"],
+    ["逗號", "foo, barq"],
+    ["星號", "foo*barq"],
+    ["斜線", "foo/barq"],
+    ["破折號", "foo—barq"],
+    ["表情符號", "foo🙂barq"],
+    ["四個空格", "foo    barq"],
+    ["四個分隔", "foo -- -barq"],
+    ["字內有間隔", "fo o barq"],
+    ["只拆開一半", "f o o barq"],
+    ["前面黏字母", "tofoo barq"],
+    ["後面黏字母", "foo barqs"],
+    ["連寫但在長字中間", "xfoobarqx"],
+    ["前面黏數字", "1foobarq"],
+    ["只出現第一個字", "foo only"],
+    ["只出現第二個字", "barq only"],
+    ["順序相反", "barq foo"],
+    ["中間多一個字", "foo the barq"],
+  ])("不中：%s", (_name, text) => {
+    expect(hit(text)).toBe(0);
+  });
+
+  test("正常英文句不誤擋", () => {
+    const sentences = [
+      "The food bar queue was long today.",
+      "We had a seafood barbecue after the game.",
+      "Please bring your own food, bar none.",
+      "The foo bar quest starts at noon.",
+      "Meet me at the foot of the barquentine.",
+      "Our team took the foo, barq stayed home.",
+      "He kicked the ball with his left foot.",
+      "Foo fighters played at the bar last night.",
+      "The bar opens after the football match.",
+      "Barq is the name of my neighbor's dog.",
+      "I fooled around at the barbell rack.",
+      "No fool would bar quality players.",
+      "Sign up early so we can book the court.",
+      "The roof of the bar is under repair.",
+      "Can you move the barrier before we start?",
+      "Food and drinks are at the back of the hall.",
+      "If it rains we will play indoors.",
+      "Too bad, the barber was already closed.",
+      "Type foo. Barq should appear on the next line.",
+      "First line ends with foo\nbarq starts the second one.",
+      "A kung fu bar quiz sounds fun.",
+      "Let us warm up, then play two halves of thirty minutes.",
+    ];
+    expect(sentences.length).toBeGreaterThanOrEqual(20);
+    expect(sentences.filter((text) => hit(text) !== 0)).toEqual([]);
+  });
+
+  test("三、四個單字的片語", () => {
+    const lists4 = { level1: compile([], ["aa bb cc", "dd ee ff gg"]) };
+    for (const text of ["aa bb cc", "aabbcc", "aa-bb_cc", "dd ee ff gg", "ddeeffgg"]) {
+      expect(checkText(text, lists4).level).toBe(1);
+    }
+    expect(checkText("aa bb\ncc", lists4).level).toBe(0);
+    expect(checkText("dd ee ff", lists4).level).toBe(0);
+  });
+
+  test("例外詞對片語有效", () => {
+    const part = { level1: compile([], [PHRASE], ["barq"]) };
+    expect(checkText("foo barq", part).level).toBe(0);
+    const whole = { level1: compile([], [PHRASE], ["foobarq"]) };
+    expect(checkText("foobarq", whole).level).toBe(0);
+    expect(checkText("f o o b a r q", whole).level).toBe(0);
+  });
+
+  test("二級片語遮字連中間分隔一起遮", () => {
+    const two = { level2: compile([], [PHRASE]) };
+    expect(checkText("a foo - barq b", two)).toEqual({ level: 2, masked: "a ＊＊＊＊＊＊＊＊＊＊ b" });
+    expect(checkText("foobarq!", two)).toEqual({ level: 2, masked: "＊＊＊＊＊＊＊!" });
+    expect(checkText("x ｆｏｏ\u3000ｂａｒｑ y", two).masked).toBe("x ＊＊＊＊＊＊＊＊ y");
+  });
+
+  test("分類用同一套正規化", () => {
+    expect(categorizeText("say foo-barq", 1, one)).toBe("drugs");
+    const stored = validateWordLists({ zh: [], en: ["  Foo \t  Barq "], except: [] }, 1);
+    expect(stored.value.en).toEqual([PHRASE]);
+    expect(validateCategories({ drugs: ["FOO   BARQ"] }, stored.value))
+      .toEqual({ ok: true, value: { drugs: [PHRASE] } });
+  });
+
+  test.each([
+    ["五個單字", "en", "aa bb cc dd ee", "characters"],
+    ["片語含連字號", "en", "foo ba-rq", "characters"],
+    ["片語含中文", "en", "foo 甲乙", "characters"],
+    ["zh 不收片語", "zh", "甲乙 丙丁", "characters"],
+    ["except 不收片語", "except", PHRASE, "characters"],
+    ["不含空格超過 20 字", "en", "aaaaaaaaaa bbbbbbbbbbb", "length"],
+    ["不含空格不足級別最少字數", "en", "a b", "length"],
+  ])("拒收：%s", (_name, field, word, reason) => {
+    const doc = { zh: [], en: [], except: [], [field]: [word] };
+    expect(validateWordLists(doc, 1)).toEqual({ ok: false, reason, field, index: 0 });
+  });
+
+  test("不含空格剛好 20 字可收", () => {
+    expect(validateWordLists({ zh: [], en: ["aaaaaaaaaa bbbbbbbbbb"], except: [] }, 1).ok).toBe(true);
+  });
+});
