@@ -1471,7 +1471,7 @@ service cloud.firestore {
           && hasString('uid')
           && request.resource.data.uid == userId
           && hasString('displayName')
-          // 主暱稱上限 80 字（size() 以 Unicode 碼位計）。
+          // 主暱稱上限 80（模擬器實測 size() 與 JavaScript .length 相同，表情符號算 2 以上）。
           && request.resource.data.displayName.size() <= 80
           && request.resource.data.keys().hasOnly(userRootCreateAllowedKeys())
           && !request.resource.data.keys().hasAny(forbiddenUserRootCreateKeys())
