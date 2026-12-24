@@ -13430,9 +13430,9 @@ exports.registerForEvent = onCall.named("registerForEvent",
     // ── 預先查詢呼叫者資料（在 Transaction 外，避免 Transaction 內做非交易讀取）──
     const callerUserDoc = await findUserDocByUidOrLineUserId(callerUid);
 
-    // ── Plan C：個人資料完整度檢查（gender + birthday + region 三欄一致）──
-    const _profileData = callerUserDoc?.data;
-    if (_profileData && (!_profileData.gender || !_profileData.birthday || !_profileData.region)) {
+    // ── Plan C：基本資料門檻（條款同意，或 gender + birthday + region 三欄齊全；活動條件在交易內判斷）──
+    const _profileData = callerUserDoc?.data || null;
+    if (registrationGuards.evaluateSignupProfile({ userData: _profileData, event: null, includesSelf: false }).missing.includes("base")) {
       throw new HttpsError("failed-precondition", "PROFILE_INCOMPLETE");
     }
 
@@ -13585,6 +13585,16 @@ exports.registerForEvent = onCall.named("registerForEvent",
       });
       if (hasActive) {
         throw new HttpsError("already-exists", "ALREADY_REGISTERED");
+      }
+
+      // T3: 活動要求性別／生日而本人沒填 → 請先補資料（填了但不合的判斷在下面兩段）
+      const signupProfile = registrationGuards.evaluateSignupProfile({
+        userData: callerUserDoc?.data || null,
+        event: ed,
+        includesSelf: participantsIncludeSelf,
+      });
+      if (signupProfile.missing.includes("gender") || signupProfile.missing.includes("birthday")) {
+        throw new HttpsError("failed-precondition", "PROFILE_INCOMPLETE");
       }
 
       // T3: 性別限制檢查（使用 Transaction 前預查的 callerUserDoc，避免 Transaction 內非交易讀取）
