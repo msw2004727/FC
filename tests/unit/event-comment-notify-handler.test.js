@@ -14,6 +14,8 @@ const {
   LINK_PLACEHOLDER,
 } = require("../../functions/event-comment-notify");
 const { maskUid } = require("../../functions/notification-fields");
+const { createNotificationGuards } = require("../../functions/notification-guards");
+const { createFakeDb: createGuardDb, FieldValue: GuardFieldValue } = require("./notification-guards-fake-db");
 
 const indexSource = fs.readFileSync(path.resolve(__dirname, "../../functions/index.js"), "utf8");
 
@@ -494,5 +496,76 @@ describe("onEventCommentCreated handler：審查帳號留言（§3.2002）", () 
     await t.handler(comment({ id: "cm1", authorUid: "U" + "0".repeat(28) + "0100" }));
     expect(t.enqueueLineFromServer).toHaveBeenCalledTimes(4);
     expect(t.lastLog().lineReviewerActor).toBeUndefined();
+  });
+});
+
+// 預篩用 index.js 的真實收件人解析與真實 notification-guards（登入來源讀 authSources）。
+describe("onEventCommentCreated handler：登入來源為 Apple 的管理者", () => {
+  const APPLE = `U${"a".repeat(32)}`;
+  const LINE_MEMBER = `U${"b".repeat(32)}`;
+  const event = {
+    id: "ce_public_01", title: "週六友誼賽", status: "open",
+    creatorUid: APPLE, delegateUids: [LINE_MEMBER], endTimestamp: EVENT_END_MS,
+  };
+
+  function extractConstAsVar(name) {
+    const start = indexSource.search(new RegExp(`^const ${name} = `, "m"));
+    if (start < 0) throw new Error(`Missing const: ${name}`);
+    const end = indexSource.indexOf("]);", start);
+    return `var${indexSource.slice(start + "const".length, end + 3)}`;
+  }
+
+  function extractFunction(name) {
+    const start = indexSource.search(new RegExp(`^(?:async )?function ${name}\\(`, "m"));
+    if (start < 0) throw new Error(`Missing helper: ${name}`);
+    return indexSource.slice(start, indexSource.indexOf("\n}", start) + 2);
+  }
+
+  function loadRealResolver({ faults } = {}) {
+    const users = Object.fromEntries([APPLE, LINE_MEMBER].map((uid) => [uid, { uid, lineNotify: { bound: true } }]));
+    const db = createGuardDb({ seed: { [`authSources/${APPLE}`]: { provider: "apple" } }, faults });
+    const logger = { warn: jest.fn(), error: jest.fn() };
+    const context = {
+      db,
+      console: { log() {}, warn() {} },
+      notificationGuards: createNotificationGuards({ db, FieldValue: GuardFieldValue, roleLevels: {}, logger }),
+      findUserDocByUidOrLineUserId: async (uid) => (users[uid] ? { docId: uid, data: users[uid] } : null),
+    };
+    const code = [
+      extractConstAsVar("LINE_NOTIFICATION_FORCED_SOURCES"),
+      extractConstAsVar("LINE_NOTIFICATION_TOGGLE_ALLOWED_KEYS"),
+      ...[
+        "getLineRecipientUidFromUserDoc", "getLineNotificationSettingsKey", "isForcedLineNotificationSource",
+        "normalizeNotificationToggles", "shouldSkipLineNotificationByToggles",
+        "getNotificationTogglesFromFeatureFlags", "getNotificationTogglesWithFallback",
+        "resolveLineNotificationRecipient",
+      ].map(extractFunction),
+    ].join("\n\n");
+    vm.createContext(context);
+    vm.runInContext(code, context);
+    return { resolver: context.resolveLineNotificationRecipient, logger };
+  }
+
+  test("不算進可發人數、不入列 LINE、不佔收件人額度；站內信照寫", async () => {
+    const t = setup({ resolver: loadRealResolver().resolver, event });
+    await t.handler(comment({ id: "cm-apple-1" }));
+    const lineUids = t.enqueueLineFromServer.mock.calls.map(([input]) => input.uid);
+    expect(lineUids).toContain(LINE_MEMBER);
+    expect(lineUids).not.toContain(APPLE);
+    expect(t.lastLog().lineSkipped).toMatchObject({ not_bound: 1 });
+    const daily = [...t.store.entries()].find(([key]) => key.startsWith("eventCommentNotify/_daily_"))[1];
+    expect(Object.keys(daily.byRecipient)).toContain(LINE_MEMBER);
+    expect(Object.keys(daily.byRecipient)).not.toContain(APPLE);
+    expect(t.inboxPaths().some((key) => key.startsWith(`users/${APPLE}/inbox/`))).toBe(true);
+  });
+
+  test("登入來源讀取失敗：照常列入可發人數並記警示", async () => {
+    const faults = { read: ({ path: docPath }) => (docPath.startsWith("authSources/") ? new Error("boom") : null) };
+    const { resolver, logger } = loadRealResolver({ faults });
+    const t = setup({ resolver, event });
+    await t.handler(comment({ id: "cm-apple-2" }));
+    expect(t.enqueueLineFromServer.mock.calls.map(([input]) => input.uid)).toContain(APPLE);
+    expect(logger.warn).toHaveBeenCalledWith("[authSource] read failed, LINE allowed",
+      expect.objectContaining({ entry: "resolve_recipient" }));
   });
 });

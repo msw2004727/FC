@@ -1705,3 +1705,69 @@ describe("取消重新登入後仍保留的檢查", () => {
     expect(h.db.store.get(`users/${UID}`).accountDeletionPending).toBeUndefined();
   });
 });
+
+// 登入來源為 Apple 的會員沒有 LINE：送出與撤回照常成立，只是不推播
+describe("本人送出／撤回：登入來源為 Apple 的會員", () => {
+  const APPLE_UID = `U${"a".repeat(32)}`;
+  const LINE_UID = `U${"b".repeat(32)}`;
+  const CASE = "DR-1215-WXYZ";
+  const SUBMIT = { action: "submit", confirm: true, noticeVersion: "v1-20261215" };
+  const ACTIONS = [
+    ["送出", SUBMIT, "[accountDeletionSubmitLineNotice] result", (uid) => ({ [`users/${uid}`]: { displayName: "x" } })],
+    ["撤回", { action: "withdraw" }, "[accountDeletionWithdrawLineNotice] result", (uid) => ({
+      [`users/${uid}`]: { displayName: "x", accountDeletionPending: true },
+      [`accountDeletionRequests/${uid}`]: { ...makeRecord(), caseId: CASE, submitStamps: [NOW - 3 * DAY_MS] },
+    })],
+  ];
+
+  function harness(seed) {
+    const db = createFakeFirestore({
+      "accountDeletionConfig/runtime": { enabled: true },
+      [`authSources/${APPLE_UID}`]: { provider: "apple" },
+      ...seed,
+    });
+    const logger = createLogger();
+    const pushText = jest.fn(async () => {});
+    const handler = createAccountDeletionSelfHandler({
+      db, FieldValue, FieldPath: { documentId: () => "__name__" }, HttpsError: FakeHttpsError, logger,
+      now: () => NOW, randomBytes: () => Buffer.alloc(32, 0xab), randomInt: () => 0,
+      loadTable: () => loadLocationTable(), pushText,
+    });
+    return { db, logger, handler, pushText };
+  }
+
+  test.each(ACTIONS)("%s：Apple 會員不推播，申請狀態照常變更", async (name, data, label, seed) => {
+    const h = harness(seed(APPLE_UID));
+    const r = await call(h, requestWith(APPLE_UID, data));
+    expect(r.error).toBeNull();
+    expect(h.db.store.get(`accountDeletionRequests/${APPLE_UID}`).state)
+      .toBe(name === "送出" ? "cooling_off" : "withdrawn");
+    expect(h.pushText).not.toHaveBeenCalled();
+    expect(h.logger.records).toContainEqual({
+      level: "info", message: label, meta: { caseId: expect.any(String), outcome: "apple_member" },
+    });
+  });
+
+  test.each(ACTIONS)("%s：LINE 會員照常推播", async (_name, data, _label, seed) => {
+    const h = harness(seed(LINE_UID));
+    const r = await call(h, requestWith(LINE_UID, data));
+    expect(r.error).toBeNull();
+    expect(h.pushText).toHaveBeenCalledTimes(1);
+    expect(h.pushText.mock.calls[0][0].to).toBe(LINE_UID);
+  });
+
+  test.each(ACTIONS)("%s：登入來源讀取失敗時照發並記警示", async (_name, data, _label, seed) => {
+    const h = harness(seed(APPLE_UID));
+    h.db.failures.push({
+      match: (info) => info.type === "doc_get" && info.path === `authSources/${APPLE_UID}`,
+      error: { code: "unavailable" },
+    });
+    const r = await call(h, requestWith(APPLE_UID, data));
+    expect(r.error).toBeNull();
+    expect(h.pushText).toHaveBeenCalledTimes(1);
+    expect(h.logger.records).toContainEqual({
+      level: "warn", message: "[authSource] read failed, LINE allowed",
+      meta: { entry: "deletion_self", uid: `Ua${"*".repeat(29)}aa`, code: "unavailable" },
+    });
+  });
+});

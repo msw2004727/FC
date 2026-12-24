@@ -151,3 +151,40 @@ describe('enqueuePrivilegedLineNotification（客戶端 Callable）等價重構'
     expect(queued(env.db)).toHaveLength(0);
   });
 });
+
+describe('enqueueLineFromServer：登入來源為 Apple 的會員', () => {
+  const APPLE = `U${'a'.repeat(32)}`;
+  const LINE_MEMBER = `U${'b'.repeat(32)}`;
+  const users = () => ({
+    [APPLE]: boundUser({ uid: APPLE, lineUserId: APPLE }),
+    [LINE_MEMBER]: boundUser({ uid: LINE_MEMBER, lineUserId: LINE_MEMBER }),
+  });
+  async function loadWithSource() {
+    const env = load({ users: users() });
+    await env.db.collection('authSources').doc(APPLE).set({ provider: 'apple' });
+    return env;
+  }
+
+  test('回 not_bound（審核結果沿用同一原因）、不入列、不扣每日額度；LINE 收件人照常入列', async () => {
+    const env = await loadWithSource();
+    const result = await env.enqueueLineFromServer(serverInput({ uid: APPLE }));
+    expect(result).toEqual({ queued: false, skipped: true, reason: 'not_bound' });
+    expect(JSON.stringify(result).toLowerCase()).not.toContain('apple');
+    expect(queued(env.db)).toHaveLength(0);
+    expect(dailyCounters(env.db)).toHaveLength(0);
+    await expect(env.enqueueLineFromServer(serverInput({ uid: LINE_MEMBER }))).resolves.toMatchObject({ queued: true });
+    expect(queued(env.db).map((item) => item.uid)).toEqual([LINE_MEMBER]);
+  });
+
+  test('登入來源讀取失敗：照常入列並記警示', async () => {
+    const env = await loadWithSource();
+    const original = env.db.collection;
+    env.db.collection = (name) => {
+      if (name !== 'authSources') return original(name);
+      return { doc: () => ({ get: async () => { throw Object.assign(new Error('boom'), { code: 14 }); } }) };
+    };
+    await expect(env.enqueueLineFromServer(serverInput({ uid: APPLE }))).resolves.toMatchObject({ queued: true });
+    expect(env.out.warns.some(([message, meta]) => message === '[authSource] read failed, LINE allowed'
+      && meta.entry === 'resolve_recipient')).toBe(true);
+  });
+});

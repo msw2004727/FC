@@ -715,6 +715,8 @@ describe("forced 前綴（§3.29）：只跳過全站開關，個人設定、_co
     const featureFlagReads = { count: 0 };
     const context = {
       console: { log() {}, warn() {} },
+      // 收件人解析會查登入來源；本區塊只驗通知開關，一律當 LINE 會員。
+      notificationGuards: { shouldSkipLineForApple: async () => false },
       // 批 1 把前綴加進 index.js 後，「未列 forced」情境改由移除它來模擬，兩個情境都不受常數是否已改影響。
       EXTRA_FORCED: withCommentForcedPrefix ? [COMMENT_NOTIFY_FORCED_SOURCE_PREFIX] : [],
       STRIP_FORCED: withCommentForcedPrefix ? [] : [COMMENT_NOTIFY_FORCED_SOURCE_PREFIX],
