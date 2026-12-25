@@ -137,12 +137,17 @@ function createDashboardRangeHandler({
 
   async function computeUsage(from, end, counter) {
     const days = inclusiveDays(from, end);
-    const prevStart = addDaysKey(from, -days);
-    const readFrom = prevStart > USAGE_START_DATE ? prevStart : USAGE_START_DATE;
-    const docs = await readRange(USAGE_COLLECTIONS.daily, readFrom, end, counter);
+    let prevStart = addDaysKey(from, -days);
+    let prevEnd = addDaysKey(from, -1);
+    // 上一期早於第一天：和營運一樣，當作沒有上一期
+    if (prevStart < USAGE_START_DATE) {
+      prevStart = "";
+      prevEnd = "";
+    }
+    const docs = await readRange(USAGE_COLLECTIONS.daily, prevStart || from, end, counter);
     const dailyByDate = new Map(docs.map((doc) => [doc.id, doc.data()]));
     const sums = accumulateWindow({
-      dailyByDate, curStart: from, curEnd: end, prevStart, prevEnd: addDaysKey(from, -1),
+      dailyByDate, curStart: from, curEnd: end, prevStart, prevEnd,
     });
     const window = buildWindow({
       ...sums,

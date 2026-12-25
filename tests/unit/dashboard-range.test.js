@@ -557,3 +557,19 @@ describe("算失敗的結果不進暫存", () => {
     for (const out of [first, second]) expect(JSON.stringify(out)).not.toContain("cacheable");
   });
 });
+
+describe("使用分析：上一期早於第一天就沒有上一期", () => {
+  const last = addDaysKey(USAGE_FIRST, 59);
+  const dailyDocsRead = (db) => db.reads.filter((r) => r.name === "usageDaily").reduce((n, r) => n + r.docs, 0);
+
+  test("上一期剛好從第一天開始有上一期；早一天沒有，只讀本期", async () => {
+    const t = setup({ today: addDaysKey(last, 1), seed: usageSeed(last) });
+    const full = await t.usage(addDaysKey(USAGE_FIRST, 3), addDaysKey(USAGE_FIRST, 5));
+    expect(full.window.prevDays).toBeGreaterThan(0);
+    const before = dailyDocsRead(t.db);
+    const short = await t.usage(addDaysKey(USAGE_FIRST, 2), addDaysKey(USAGE_FIRST, 4));
+    expect(short.window.prevDays).toBe(0);
+    expect(short.window.prev).toMatchObject({ all: {}, t: {} });
+    expect(dailyDocsRead(t.db) - before).toBe(short.window.days);
+  });
+});
