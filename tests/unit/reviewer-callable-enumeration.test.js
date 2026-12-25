@@ -51,7 +51,7 @@ const EXPECTED_DENY = [
   'recountTeamMembers', 'refreshMyActivityRecords', 'refreshSportsApiProScoreboard', 'registerForEduCoursePlan',
   'registerWebPushSubscription', 'removeFriendlyTournamentEntry', 'removeTeamMember',
   'repairActivityRecordsManual', 'repairCompanionAttendanceRecords', 'resolveReport', 'reviewFriendlyTournamentApplication',
-  'restoreModeratedContent', 'saveModerationWords',
+  'resetReportedProfile', 'restoreModeratedContent', 'saveModerationWords',
   'reviewTeamJoin', 'runRegistrationSyntheticSmoke', 'runUidHealthCheck', 'saveEduCourseSelfAttendance',
   'saveEduCourseSelfLeave', 'saveEduSessionAttendanceChanges', 'saveRealtimeConfig', 'saveSportPrefs',
   'searchPmAuditUsers', 'sendPrivateMessage', 'socialAction', 'subgroupInvite',

@@ -1067,3 +1067,46 @@ describe("遮過字的留言", () => {
     for (const result of await listed(options)) expect(result).not.toHaveProperty("filterMasked");
   });
 });
+
+describe("使用者檢舉列的 canResetProfile", () => {
+  const member = (ch) => `U${ch.repeat(32)}`;
+  const userTarget = (uid, overrides = {}) => baseTarget({ targetType: "user", ids: { uid }, reportedUid: uid, ...overrides });
+
+  function seed() {
+    return new FakeDb({
+      "users/admin-1": { role: "super_admin" },
+      [`reportTargets/${tid("a")}`]: userTarget(member("a")),
+      [`reportTargets/${tid("b")}`]: userTarget(member("b")),
+      [`reportTargets/${tid("c")}`]: userTarget(member("c")),
+      [`reportTargets/${tid("d")}`]: userTarget("u1"),
+      [`reportTargets/${tid("e")}`]: baseTarget({ reportedUid: member("a") }),
+      [`reportTargets/${tid("f")}`]: userTarget(member("a"), { status: "resolved" }),
+      [`authSources/${member("a")}`]: { provider: "apple" },
+      [`authSources/${member("b")}`]: { provider: "line" },
+      "authSources/u1": { provider: "apple" },
+    });
+  }
+
+  async function list(db, status) {
+    const { handler } = makeList(db);
+    const page = await handler(req("admin-1", { mode: "targets", status, limit: 30 }));
+    return Object.fromEntries(page.items.map((item) => [item.reportTargetId, item]));
+  }
+
+  it("只有待處理、對象是使用者且為 Apple 會員時帶 true", async () => {
+    const db = seed();
+    const items = await list(db, "open");
+    expect(items[tid("a")].canResetProfile).toBe(true);
+    for (const ch of ["b", "c", "d", "e"]) expect(items[tid(ch)]).not.toHaveProperty("canResetProfile");
+    expect(db.outsideGetAllCalls).toHaveLength(1);
+    expect(db.outsideGetAllCalls[0].filter((path) => path.startsWith("authSources/")).sort())
+      .toEqual(["a", "b", "c"].map((ch) => `authSources/${member(ch)}`));
+  });
+
+  it("已結案列表不帶也不讀登入來源", async () => {
+    const db = seed();
+    const items = await list(db, "resolved");
+    expect(items[tid("f")]).not.toHaveProperty("canResetProfile");
+    expect(db.outsideGetAllCalls.flat().filter((path) => path.startsWith("authSources/"))).toEqual([]);
+  });
+});

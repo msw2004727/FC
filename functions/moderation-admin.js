@@ -8,6 +8,7 @@
 const { maskUid, stripControlChars } = require("./notification-fields");
 const { ORIGINALS_COLLECTION } = require("./content-filter-moderation");
 const { isRestorableMask } = require("./content-filter-restore");
+const { AUTH_SOURCES_COLLECTION, AUTH_SOURCE_APPLE, MEMBER_UID_RE } = require("./auth-source");
 
 const REPORT_TARGET_ID_RE = /^[a-f0-9]{40}$/;
 const REPORT_OUTCOMES = Object.freeze(["dismissed", "content_removed", "warned", "restricted"]);
@@ -258,6 +259,13 @@ function createListReportsHandler({
           }
         });
 
+        // 待處理的使用者檢舉多讀一次登入來源，只決定畫面要不要給「重設暱稱與頭像」；真正的判斷在 resetReportedProfile。
+        const authSourcePath = (data) => (input.status === "open" && data.targetType === "user"
+          && typeof data.reportedUid === "string" && MEMBER_UID_RE.test(data.reportedUid)
+          ? `${AUTH_SOURCES_COLLECTION}/${data.reportedUid}`
+          : null);
+        rows.forEach(({ data }) => addRef(authSourcePath(data)));
+
         const snapByPath = new Map();
         if (refs.length > 0) {
           const snaps = await db.getAll(...refs);
@@ -341,6 +349,8 @@ function createListReportsHandler({
             display,
             targetGone,
             ...filterFields(data),
+            ...(snapByPath.get(authSourcePath(data))?.data()?.provider === AUTH_SOURCE_APPLE
+              ? { canResetProfile: true } : {}),
             ...(isRestorableMask(
               snapByPath.get(targetPath), snapByPath.get(`${ORIGINALS_COLLECTION}/${doc.id}`), Number(now()),
             ) ? { filterMasked: true } : {}),

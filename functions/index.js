@@ -26,6 +26,7 @@ const logger = require("firebase-functions/logger");
 const { getStorage } = require("firebase-admin/storage");
 const { createListUserDirectoryCallable } = require("./user-directory");
 const { createMainIdentityAvatarHandler } = require("./main-identity-avatar");
+const { createResetReportedProfileCallable } = require("./moderation-profile-reset");
 const { createIncrementEventViewCountCallable } = require("./event-view-count");
 const { createSocialActionCallable } = require("./social-graph");
 const { edgeRefs, moderationConfigRef, evaluateBlock } = require("./block-edges");
@@ -429,6 +430,7 @@ const SERVER_ONLY_AUDIT_ACTIONS = new Set([
   "pm_group_owner_transfer",
   "moderation_words_update",
   "moderation_content_restore",
+  "moderation_profile_reset",
 ]);
 const ALLOWED_AUDIT_TARGET_TYPES = new Set([
   "system",
@@ -20250,6 +20252,9 @@ const moderationAdminDeps = {
 };
 exports.listReports = createListReportsCallable({ onCall, ...moderationAdminDeps });
 exports.resolveReport = createResolveReportCallable({ onCall, ...moderationAdminDeps });
+exports.resetReportedProfile = createResetReportedProfileCallable({
+  onCall, ...moderationAdminDeps, getStorageAdmin, builtinLevels: ROLE_LEVELS,
+});
 const contentFilterAdminDeps = { db, HttpsError, FieldValue, logger, getCallerAccessContext, writeAuditEntry };
 exports.saveModerationWords = createSaveModerationWordsCallable({ onCall, ...contentFilterAdminDeps });
 exports.restoreModeratedContent = createRestoreModeratedContentCallable({ onCall, ...contentFilterAdminDeps });
