@@ -3411,6 +3411,21 @@
    "c": "action",
    "s": false
   },
+  "ac_get_dashboard_range_ok": {
+   "n": "後台讀取自訂期間：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_get_dashboard_range_rej": {
+   "n": "後台讀取自訂期間：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_get_dashboard_range_err": {
+   "n": "後台讀取自訂期間：系統錯誤",
+   "c": "action",
+   "s": false
+  },
   "fl_signup_1": {
    "n": "活動報名流程 1：看活動",
    "c": "flow",
@@ -4586,6 +4601,36 @@
    "c": "reason",
    "s": false
   },
+  "tb_event": {
+   "n": "活動文字：未通過檢查",
+   "c": "text",
+   "s": false
+  },
+  "tb_team": {
+   "n": "俱樂部文字：未通過檢查",
+   "c": "text",
+   "s": false
+  },
+  "tb_comment": {
+   "n": "留言文字：未通過檢查",
+   "c": "text",
+   "s": false
+  },
+  "tb_reply": {
+   "n": "回覆文字：未通過檢查",
+   "c": "text",
+   "s": false
+  },
+  "tb_nickname": {
+   "n": "暱稱文字：未通過檢查",
+   "c": "text",
+   "s": false
+  },
+  "tb_message": {
+   "n": "私訊文字：未通過檢查",
+   "c": "text",
+   "s": false
+  },
   "_unknown": {
    "n": "目錄外的鍵",
    "c": "health",
@@ -4770,7 +4815,8 @@
   "unregisterWebPushSubscription": "web_push_off",
   "updateMyTeamMatchData": "update_my_team_match_data",
   "updatePrivateMessageSettings": "update_private_message_settings",
-  "writeAuditLog": "write_audit_log"
+  "writeAuditLog": "write_audit_log",
+  "getDashboardRange": "get_dashboard_range"
  },
  "reasonKeys": {
   "registerForEvent": {
