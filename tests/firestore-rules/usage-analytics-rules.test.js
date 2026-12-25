@@ -7,9 +7,15 @@ const { collection, deleteDoc, doc, getDoc, getDocs, setDoc, updateDoc } = requi
 
 const [host, port] = (process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8080").split(":");
 const CODE = "admin.usage.entry";
-const READABLE = ["usageWindows/7d", "usageWindows/28d", "usageWindows/90d", "usageHealth/latest"];
+const READABLE = [
+  "usageWindows/7d", "usageWindows/28d", "usageWindows/90d",
+  "usageWindows/30d", "usageWindows/60d", "usageWindows/all",
+  "usageHealth/latest",
+];
 const HIDDEN = [
   "usageWindows/other",
+  "usageWindows/365d",
+  "usageWindows/ALL",
   "usageHealth/other",
   "usageDaily/2027-02-01",
   "usageShards/2027-02-01_0",
@@ -61,6 +67,7 @@ const denied = {
   "管理員沒有權限碼": () => as("admin1", { role: "admin" }),
   "個人授權已停用": () => as("revoked", { role: "user" }),
   審查帳號: () => as("U00000000000000000000000000000090", { role: "reviewer", reviewer: true, reviewerExpiresAt: Date.now() + 3600000 }),
+  "審查資格已過期（角色為總管）": () => as("U00000000000000000000000000000091", { role: "super_admin", reviewer: true, reviewerExpiresAt: Date.now() - 1000 }),
 };
 
 async function expectNoWriteNoList(db) {
@@ -76,7 +83,7 @@ async function expectNoWriteNoList(db) {
 }
 
 describe("使用次數統計 Rules", () => {
-  test.each(Object.keys(readers))("%s：可讀三個區間與健康狀態，其餘不可讀、不可列、不可寫", async (name) => {
+  test.each(Object.keys(readers))("%s：可讀六個區間與健康狀態，其餘不可讀、不可列、不可寫", async (name) => {
     const db = readers[name]();
     for (const p of READABLE) await assertSucceeds(getDoc(doc(db, p)));
     for (const p of HIDDEN) await assertFails(getDoc(doc(db, p)));

@@ -4266,7 +4266,7 @@ service cloud.firestore {
       return isSuperAdmin() || hasEffectivePerm('admin.usage.entry');
     }
     match /usageWindows/{docId} {
-      allow get: if reviewOk() && (docId in ['7d', '28d', '90d'] && canViewUsage());
+      allow get: if reviewOk() && (docId in ['7d', '28d', '90d', '30d', '60d', 'all'] && canViewUsage());
       allow list, create, update, delete: if false;
     }
     match /usageHealth/{docId} {
