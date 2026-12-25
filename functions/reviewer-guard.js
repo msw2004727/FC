@@ -53,6 +53,8 @@ const REASONS = Object.freeze({
 const REVIEWER_DENYLIST = Object.freeze({
   // 護欄 (a)：刪除帳號只回示範值，伺服器不寫任何資料（§3.1924、§3.2002）
   accountDeletionSelf: DECISIONS.DEMO,
+  // 會員主頭像：審查帳號不寫入
+  commitMainIdentityAvatar: DECISIONS.DENY,
 });
 
 function result(decision, reason) {

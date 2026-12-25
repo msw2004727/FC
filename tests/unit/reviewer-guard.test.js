@@ -27,10 +27,13 @@ const DEMO = { decision: DECISIONS.DEMO, reason: REASONS.DEMO_RESPONSE_ONLY };
 const deny = (reason) => ({ decision: DECISIONS.DENY, reason });
 
 describe("常數形狀", () => {
-  test("claim 名稱與 DENYLIST 明列內容固定（只有刪除帳號回示範）", () => {
+  test("claim 名稱與 DENYLIST 明列內容固定（刪除帳號回示範、主頭像不寫入）", () => {
     expect(REVIEWER_FLAG_CLAIM).toBe("reviewer");
     expect(REVIEWER_EXPIRES_CLAIM).toBe("reviewerExpiresAt");
-    expect({ ...REVIEWER_DENYLIST }).toEqual({ accountDeletionSelf: DECISIONS.DEMO });
+    expect({ ...REVIEWER_DENYLIST }).toEqual({
+      accountDeletionSelf: DECISIONS.DEMO,
+      commitMainIdentityAvatar: DECISIONS.DENY,
+    });
     expect(Object.isFrozen(REVIEWER_DENYLIST)).toBe(true);
     expect(Object.isFrozen(REASONS)).toBe(true);
     expect(Object.isFrozen(DECISIONS)).toBe(true);

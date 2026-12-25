@@ -11,7 +11,7 @@
  *      否則 permission-denied（REVIEWER_DENIED）、handler 不執行。
  *      一般使用者（token 沒有 reviewer 這個 key，或為嚴格 false）照常執行，只多一次純函式判斷、零讀取。
  *   2. onCall.named(name, opts, handler)：以匯出名評估；allow 執行、demo 回 { reviewerDemo: true }、其餘拒絕。
- *      目前只有 accountDeletionSelf 有 DENYLIST 條目（demo，§3.1924）；registerForEvent、cancelRegistration
+ *      目前有 DENYLIST 條目的是 accountDeletionSelf（demo，§3.1924）與 commitMainIdentityAvatar（deny）；registerForEvent、cancelRegistration
  *      仍用 named 包裝但沒有條目，結果與預設包裝相同。
  *   3. onCall.authIndependent(name, opts, handler)：只給登入類（AUTH_INDEPENDENT_CALLABLES 恰好七支）。
  *      不評估、不讀 request.auth，handler 原樣交給 firebase。理由：用戶端 SDK 會自動附上目前登入者的憑證，

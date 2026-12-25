@@ -25,6 +25,7 @@ const { getAuth } = require("firebase-admin/auth");
 const logger = require("firebase-functions/logger");
 const { getStorage } = require("firebase-admin/storage");
 const { createListUserDirectoryCallable } = require("./user-directory");
+const { createMainIdentityAvatarHandler } = require("./main-identity-avatar");
 const { createIncrementEventViewCountCallable } = require("./event-view-count");
 const { createSocialActionCallable } = require("./social-graph");
 const { edgeRefs, moderationConfigRef, evaluateBlock } = require("./block-edges");
@@ -4103,6 +4104,12 @@ exports.commitSecondaryIdentityAvatar = onCall(
       avatarStoragePath: commit.avatarStoragePath,
     };
   }
+);
+
+// 會員主頭像（目前只給 Apple 會員）；邏輯在 main-identity-avatar.js。用 named 包裝，例外清單才對得到動作名。
+exports.commitMainIdentityAvatar = onCall.named("commitMainIdentityAvatar",
+  { region: "asia-east1", timeoutSeconds: 30, memory: "256MiB", minInstances: 0, maxInstances: 5 },
+  createMainIdentityAvatarHandler({ db, FieldValue, HttpsError, logger, authAdmin, getStorageAdmin })
 );
 
 // ═══════════════════════════════════════════════════

@@ -163,6 +163,44 @@ describe('commitSecondaryIdentityAvatar with lazy Storage admin', () => {
   });
 });
 
+describe('commitMainIdentityAvatar with lazy Storage admin', () => {
+  test('loading and rejected calls never create Storage; clear lists files and creates it once', async () => {
+    const storage = createStorageStub();
+    const bucketCalls = [];
+    storage.module.getStorage = () => {
+      storage.state.getStorageCalls += 1;
+      return { bucket: (name) => ({ getFiles: async () => { bucketCalls.push(name); return [[]]; } }) };
+    };
+    const { exports: fn, harness } = loadFunctionsIndex({
+      stubs: {
+        'firebase-admin/storage': storage.module,
+        'firebase-admin/auth': { getAuth: () => ({ getUser: async () => ({ disabled: false }) }) },
+      },
+    });
+    harness.current = createFakeFirestore({
+      [`users/${U_PLAIN}`]: { uid: U_PLAIN, pictureUrl: '' },
+      [`authSources/${U_PLAIN}`]: { provider: 'apple' },
+    });
+    const sandboxProject = process.env.GCLOUD_PROJECT;
+    process.env.GCLOUD_PROJECT = PROJECT_ID;
+    try {
+      expect(storage.state.getStorageCalls).toBe(0);
+      await expect(fn.commitMainIdentityAvatar({ data: { clear: true } }))
+        .rejects.toMatchObject({ code: 'unauthenticated' });
+      await expect(fn.commitMainIdentityAvatar({ auth: { uid: U_SUPER }, data: { clear: true } }))
+        .rejects.toMatchObject({ code: 'permission-denied' });
+      expect(storage.state.getStorageCalls).toBe(0);
+      await expect(fn.commitMainIdentityAvatar({ auth: { uid: U_PLAIN }, data: { clear: true } }))
+        .resolves.toEqual({ success: true, avatarUrl: '' });
+      expect(storage.state.getStorageCalls).toBe(1);
+      expect(bucketCalls).toEqual([BUCKET, `${PROJECT_ID}-asia-east1`]);
+    } finally {
+      if (sandboxProject === undefined) delete process.env.GCLOUD_PROJECT;
+      else process.env.GCLOUD_PROJECT = sandboxProject;
+    }
+  });
+});
+
 describe('getStorageAdmin failure path', () => {
   test('logs structured error, rethrows the original error, and retries on the next call', async () => {
     const storage = createStorageStub();

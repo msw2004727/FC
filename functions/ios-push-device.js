@@ -312,5 +312,6 @@ module.exports = {
   markIosPushDevicesFarewell,
   isUsableIosPushDevice,
   hasIosPushConsent,
+  isDeletionOpenOrRunning,
   runTx,
 };

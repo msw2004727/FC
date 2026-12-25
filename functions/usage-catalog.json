@@ -1341,6 +1341,21 @@
    "c": "action",
    "s": false
   },
+  "ac_save_main_avatar_ok": {
+   "n": "更換主頭像：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_save_main_avatar_rej": {
+   "n": "更換主頭像：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_save_main_avatar_err": {
+   "n": "更換主頭像：系統錯誤",
+   "c": "action",
+   "s": false
+  },
   "ac_confirm_event_attendance_ok": {
    "n": "確認活動出席：成功",
    "c": "action",
@@ -2991,6 +3006,21 @@
    "c": "action",
    "s": false
   },
+  "ac_reset_reported_profile_ok": {
+   "n": "後台重設暱稱與頭像：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_reset_reported_profile_rej": {
+   "n": "後台重設暱稱與頭像：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_reset_reported_profile_err": {
+   "n": "後台重設暱稱與頭像：系統錯誤",
+   "c": "action",
+   "s": false
+  },
   "ac_review_team_join_ok": {
    "n": "審核入隊申請：成功",
    "c": "action",
@@ -4598,6 +4628,7 @@
   "clearLateCancelRed": "clear_late_cancel_red",
   "commitIdentitySettings": "commit_identity_settings",
   "commitSecondaryIdentityAvatar": "save_second_avatar",
+  "commitMainIdentityAvatar": "save_main_avatar",
   "confirmEventAttendance": "confirm_event_attendance",
   "cpEntry.addRosterByRep": "cp_add_roster_by_rep",
   "cpEntry.assignSlot": "cp_assign_slot",
@@ -4713,6 +4744,7 @@
   "registerWebPushSubscription": "web_push_on",
   "removeTeamMember": "remove_team_member",
   "resolveReport": "resolve_report",
+  "resetReportedProfile": "reset_reported_profile",
   "reviewTeamJoin": "review_team_join",
   "saveSportPrefs": "save_sport_prefs",
   "searchPmAuditUsers": "search_pm_audit_users",

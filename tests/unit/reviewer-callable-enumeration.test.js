@@ -9,7 +9,7 @@
  *   4. onRequest 端點逐支列為例外並寫明理由；多一支、少一支都紅。
  *   5. 過期、旗標型別錯的審查帳號打任何預設版 Callable 都被拒，handler 不執行。
  *   6. §3.2001／§3.2002：未過期審查帳號在立即開關（reviewerLogin/config.enabled === true）開著時比照一般會員；
- *      開關關閉、文件不存在或讀取失敗一律拒絕；DENYLIST（只有 accountDeletionSelf 回示範）逐項以 named 接線。
+ *      開關關閉、文件不存在或讀取失敗一律拒絕；DENYLIST（accountDeletionSelf 回示範、主頭像拒絕）逐項以 named 接線。
  */
 const fs = require('fs');
 const path = require('path');
@@ -67,11 +67,12 @@ const EXPECTED_AUTH_INDEPENDENT = [
   'createCustomToken', 'issueQaTestToken', 'issueReviewerToken', 'lineLoginHandoff',
   'createAppleCustomToken', 'createLineAppCustomToken', 'issueLoginNonce',
 ];
-// ── named 包裝：報名兩支（§3.2002 起沒有 DENYLIST 條目，與預設包裝同結果）；刪除帳號本人那支 DENYLIST 為 demo（§3.1924）──
+// ── named 包裝：報名兩支（§3.2002 起沒有 DENYLIST 條目，與預設包裝同結果）；刪除帳號本人那支 DENYLIST 為 demo（§3.1924）；主頭像那支為 deny ──
 const EXPECTED_NAMED = {
   registerForEvent: undefined,
   cancelRegistration: undefined,
   accountDeletionSelf: 'demo',
+  commitMainIdentityAvatar: 'deny',
 };
 // 尚未落地的匯出：B1 的 issueReviewerToken 已接線，清單為空（之後新增尚未落地的登入類 Callable 才放這裡）
 const PENDING_EXPORTS = [];
@@ -148,7 +149,7 @@ describe('全 Callable 列舉：每一支都經守門包裝', () => {
     expect(unknown.map(([k]) => k)).toEqual([]);
   });
 
-  test('Callable 集合恰好等於期望表（預設包裝＋登入類七支＋named 三支，扣掉尚未落地的）', () => {
+  test('Callable 集合恰好等於期望表（預設包裝＋登入類七支＋named 四支，扣掉尚未落地的）', () => {
     const namedKeys = Object.keys(EXPECTED_NAMED);
     const expected = [...EXPECTED_DENY, ...EXPECTED_AUTH_INDEPENDENT, ...namedKeys]
       .filter((name) => !PENDING_EXPORTS.includes(name) || callables[name])
@@ -165,7 +166,7 @@ describe('全 Callable 列舉：每一支都經守門包裝', () => {
     expect(modeOf(name)).toEqual({ mode: MODES.DENY, name: null });
   });
 
-  test('named 包裝恰好是報名、取消、刪除帳號本人三支，且 DENYLIST 條目與期望表一致', () => {
+  test('named 包裝恰好是報名、取消、刪除帳號本人、主頭像四支，且 DENYLIST 條目與期望表一致', () => {
     const named = Object.keys(callables).filter((n) => modeOf(n) && modeOf(n).mode === MODES.NAMED);
     expect(named.sort()).toEqual(Object.keys(EXPECTED_NAMED).sort());
     for (const name of named) {
@@ -175,7 +176,7 @@ describe('全 Callable 列舉：每一支都經守門包裝', () => {
   });
 
   test('DENYLIST 每一項都以 named 接線（預設包裝的動作名是 "<default>"，條目沒接線等於沒擋）', () => {
-    expect({ ...REVIEWER_DENYLIST }).toEqual({ accountDeletionSelf: 'demo' });
+    expect({ ...REVIEWER_DENYLIST }).toEqual({ accountDeletionSelf: 'demo', commitMainIdentityAvatar: 'deny' });
     for (const name of Object.keys(REVIEWER_DENYLIST)) {
       expect(modeOf(name)).toEqual({ mode: MODES.NAMED, name });
     }
