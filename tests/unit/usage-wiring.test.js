@@ -31,10 +31,10 @@ describe("使用次數統計接線", () => {
     }
   });
 
-  test("區間設定：天數、管理員清單的區間、送達起始日預設關閉", () => {
+  test("區間設定：天數、管理員清單的區間、送達起始日", () => {
     expect(config.USAGE_WINDOW_DAYS).toEqual([7, 28, 30, 60, 90]);
     expect(config.USAGE_STAFF_WINDOWS).toEqual([28, 30]);
-    expect(config.USAGE_PUSH_START_DATE).toBe("");
+    expect(config.USAGE_PUSH_START_DATE).toBe("2026-12-27");
   });
 
   test("正式端點只在有起始日時匯出", () => {

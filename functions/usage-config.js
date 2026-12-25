@@ -41,7 +41,7 @@ const USAGE_WINDOW_DAYS = Object.freeze([7, 28, 30, 60, 90]);
 // 只有這些區間存管理員操作（28 天那份給舊版前端）
 const USAGE_STAFF_WINDOWS = Object.freeze([28, 30]);
 // 推播送達數從這個台北日開始查。空字串＝關閉。部署前改成「部署日的隔天」，單獨一筆提交。
-const USAGE_PUSH_START_DATE = "";
+const USAGE_PUSH_START_DATE = "2026-12-27";
 // 分平台或身分後小於此值只存 -1（少於 5）
 const USAGE_MASK_BELOW = 5;
 
