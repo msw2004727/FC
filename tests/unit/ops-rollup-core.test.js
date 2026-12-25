@@ -485,3 +485,16 @@ describe("ops-rollup-core", () => {
     expect(starts).toEqual(expect.arrayContaining(["2025/3/", "2025/03/", "2026/10/", "2026/11/"]));
   });
 });
+
+describe("抽出期間區塊後輸出不變", () => {
+  const fs = require("fs");
+  const path = require("path");
+  const { buildOpsSummaries } = require("../../functions/ops-rollup-core");
+  const { AS_OF, buildDailySeed } = require("./fixtures/ops-summary-seed");
+
+  test("同一組種子，buildOpsSummaries 輸出逐字相同", () => {
+    const baseline = fs.readFileSync(path.join(__dirname, "fixtures/ops-summary-baseline.json"), "utf8").trim();
+    const out = buildOpsSummaries({ asOf: AS_OF, nowMs: 1000, dailyByDate: buildDailySeed() });
+    expect(JSON.stringify(out)).toBe(baseline);
+  });
+});

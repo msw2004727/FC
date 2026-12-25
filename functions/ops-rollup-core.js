@@ -891,6 +891,47 @@ function trendPoint(daily, dateKey) {
   };
 }
 
+// 一段期間的關鍵數字、排行與放鴿子。固定、全部、自訂共用。
+// snapshotKey 是 null：沒有活躍用戶快照可用。prevStart 是空字串：沒有上一期。
+function buildPeriodBlock({ dailyByDate, start, end, prevStart = "", prevEnd = "", snapshotKey = null } = {}) {
+  const current = sumWindow(dailyByDate, start, end);
+  const previous = sumWindow(dailyByDate, prevStart, prevEnd);
+  const snapshot = (dateKey) => (snapshotKey ? snapshotOn(dailyByDate, dateKey, snapshotKey) : null);
+  const block = {
+    start,
+    end,
+    prevStart,
+    prevEnd,
+    complete: current.complete,
+    prevComplete: previous.complete,
+    kpi: {
+      activeUsers: { cur: snapshot(end), prev: snapshot(prevEnd) },
+      newUsers: { cur: current.sum.newUsers, prev: nullableSum(previous, "newUsers") },
+      eventsHeld: { cur: current.sum.eventsHeld, prev: nullableSum(previous, "eventsHeld") },
+      registrations: { cur: current.sum.registrations, prev: nullableSum(previous, "registrations") },
+      attend: {
+        completed: current.sum.completed,
+        counted: current.sum.counted,
+        countedEvents: current.sum.countedEvents,
+        prevCompleted: previous.sum.completed,
+        prevCounted: previous.sum.counted,
+        prevCountedEvents: previous.sum.countedEvents,
+      },
+    },
+    topEvents: rankEvents(current.briefs),
+    topHosts: rankHosts(current.briefs),
+  };
+  const noshow = {
+    noShow: current.sum.noShow,
+    counted: current.sum.counted,
+    countedEvents: current.sum.countedEvents,
+    prevNoShow: previous.sum.noShow,
+    prevCounted: previous.sum.counted,
+    prevCountedEvents: previous.sum.countedEvents,
+  };
+  return { block, noshow };
+}
+
 function buildOpsSummaries({
   asOf,
   nowMs = 0,
@@ -904,44 +945,13 @@ function buildOpsSummaries({
   const periods = {};
   const noshowPeriods = {};
   PERIODS.forEach((period) => {
-    const window = periodWindow(asOf, period.days);
-    const current = sumWindow(dailyByDate, window.start, window.end);
-    const previous = sumWindow(dailyByDate, window.prevStart, window.prevEnd);
-    periods[period.key] = {
-      start: window.start,
-      end: window.end,
-      prevStart: window.prevStart,
-      prevEnd: window.prevEnd,
-      complete: current.complete,
-      prevComplete: previous.complete,
-      kpi: {
-        activeUsers: {
-          cur: snapshotOn(dailyByDate, asOf, period.snapshot),
-          prev: snapshotOn(dailyByDate, window.prevEnd, period.snapshot),
-        },
-        newUsers: { cur: current.sum.newUsers, prev: nullableSum(previous, "newUsers") },
-        eventsHeld: { cur: current.sum.eventsHeld, prev: nullableSum(previous, "eventsHeld") },
-        registrations: { cur: current.sum.registrations, prev: nullableSum(previous, "registrations") },
-        attend: {
-          completed: current.sum.completed,
-          counted: current.sum.counted,
-          countedEvents: current.sum.countedEvents,
-          prevCompleted: previous.sum.completed,
-          prevCounted: previous.sum.counted,
-          prevCountedEvents: previous.sum.countedEvents,
-        },
-      },
-      topEvents: rankEvents(current.briefs),
-      topHosts: rankHosts(current.briefs),
-    };
-    noshowPeriods[period.key] = {
-      noShow: current.sum.noShow,
-      counted: current.sum.counted,
-      countedEvents: current.sum.countedEvents,
-      prevNoShow: previous.sum.noShow,
-      prevCounted: previous.sum.counted,
-      prevCountedEvents: previous.sum.countedEvents,
-    };
+    const { block, noshow } = buildPeriodBlock({
+      dailyByDate,
+      ...periodWindow(asOf, period.days),
+      snapshotKey: period.snapshot,
+    });
+    periods[period.key] = block;
+    noshowPeriods[period.key] = noshow;
   });
 
   const dailyKeys = enumerateDateKeys(addDaysKey(asOf, -(TREND_DAILY_DAYS - 1)), asOf);
@@ -1048,6 +1058,7 @@ module.exports = {
   buildCost,
   buildDayDocs,
   buildOpsSummaries,
+  buildPeriodBlock,
   buildStuckAttention,
   classifyEvent,
   contiguousDateSegments,
