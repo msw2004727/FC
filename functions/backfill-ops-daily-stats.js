@@ -165,6 +165,7 @@ async function runBackfill({
   });
   const report = {
     mode: apply ? "apply" : "dry-run",
+    ...(apply ? { approval } : {}),
     from: fromKey,
     to: toKey,
     days: days.length,

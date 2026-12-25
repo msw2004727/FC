@@ -401,3 +401,16 @@ describe("回填：起始日前的活動不影響主辦回訪", () => {
     expect(daily.data.hostReturn).toEqual({ matured: 1, again: 0 });
   });
 });
+
+describe("回填紀錄帶裁定編號", () => {
+  test("寫入時報告印出編號，試算沒有", async () => {
+    const range = { fromKey: "2026-11-08", toKey: "2026-11-08", nowMs: NOW, Timestamp: { fromMillis: (ms) => ms } };
+    const logs = [];
+    const log = (line) => logs.push(line);
+    const applied = await runBackfill({ db: createFakeDb(seedStore()), ...range, apply: true, approval: APPROVAL, log });
+    expect(applied.approval).toBe(APPROVAL);
+    expect(JSON.parse(logs[0]).approval).toBe(APPROVAL);
+    const dry = await runBackfill({ db: createFakeDb(seedStore()), ...range, approval: APPROVAL, log });
+    expect(dry).not.toHaveProperty("approval");
+  });
+});
