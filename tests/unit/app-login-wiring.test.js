@@ -150,6 +150,7 @@ describe("接線走得通", () => {
     expect(out.customToken).toEqual(expect.any(String));
     expect(auth.tokens.at(-1)).toBe(uid);
     expect(auth.users.get(uid).customClaims).toEqual({ role: "coach" });
+    expect(auth.tokenClaims.at(-1)).toBeUndefined();
     expect(harness.current.get(`iosAppConsents/${uid}`)).toBeDefined();
     expect(harness.current.get(`users/${uid}`).lineDisplayName).toBe("接線測試");
   });
@@ -176,6 +177,7 @@ describe("接線走得通", () => {
     expect(out.customToken).toEqual(expect.any(String));
     const uid = auth.tokens.at(-1);
     expect(auth.users.get(uid).customClaims).toEqual({ role: "user", authSource: "apple" });
+    expect(auth.tokenClaims.at(-1)).toEqual({ authSource: "apple" });
     expect(harness.current.get(`authSources/${uid}`)).toMatchObject({ provider: "apple" });
     expect(harness.current.get(`iosAppConsents/${uid}`)).toBeDefined();
   });

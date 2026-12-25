@@ -84,6 +84,7 @@ function createAppLoginHandler({
 /**
  * 重讀登入帳號 → 停用就拒絕 → 合併既有標記 → 有變才寫 → 簽發。
  * 角色與來源一次寫入。不寫顯示名稱。
+ * 登入憑證要另外帶 extraClaims：帳號上的標記不會出現在這種憑證裡，網站收下前會核對登入方式。
  */
 async function issueMemberSession({ authAdmin, uid, role, extraClaims = {} }) {
   return asUpstream(async () => {
@@ -95,7 +96,9 @@ async function issueMemberSession({ authAdmin, uid, role, extraClaims = {} }) {
     if (Object.keys(wanted).some(key => current[key] !== wanted[key])) {
       await authAdmin.setCustomUserClaims(uid, { ...current, ...wanted });
     }
-    return authAdmin.createCustomToken(uid);
+    return Object.keys(extraClaims).length > 0
+      ? authAdmin.createCustomToken(uid, extraClaims)
+      : authAdmin.createCustomToken(uid);
   });
 }
 

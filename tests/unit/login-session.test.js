@@ -142,4 +142,34 @@ describe("issueMemberSession", () => {
     expect(auth.tokens).toHaveLength(0);
   });
 
+  // 用真的 admin SDK 簽（金鑰當場產生）：網站收下前讀的是 payload.claims.authSource，
+  // 只寫在帳號上的標記不會出現在這裡。
+  test.each([
+    ["Apple 會員", { authSource: "apple" }, "apple"],
+    ["LINE 會員", undefined, undefined],
+  ])("%s 的登入憑證內容", async (_name, extraClaims, expected) => {
+    const functionsRequire = require("module").createRequire(require.resolve("../../functions/login-session"));
+    const { initializeApp, cert, deleteApp } = functionsRequire("firebase-admin/app");
+    const { getAuth } = functionsRequire("firebase-admin/auth");
+    const { privateKey } = crypto.generateKeyPairSync("rsa", {
+      modulusLength: 2048,
+      privateKeyEncoding: { type: "pkcs8", format: "pem" },
+      publicKeyEncoding: { type: "spki", format: "pem" },
+    });
+    const app = initializeApp({
+      credential: cert({ projectId: "demo-login", clientEmail: "test@demo-login.iam.gserviceaccount.com", privateKey }),
+    }, `login-session-${crypto.randomBytes(4).toString("hex")}`);
+    try {
+      const { auth, uid } = await prepare({ role: "user" });
+      const real = getAuth(app);
+      auth.createCustomToken = (...args) => real.createCustomToken(...args);
+      const token = await issueMemberSession({ authAdmin: auth, uid, role: "user", extraClaims });
+      const payload = JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString("utf8"));
+      expect(payload.uid).toBe(uid);
+      expect(payload.claims?.authSource).toBe(expected);
+      expect(payload.claims?.role).toBeUndefined();
+    } finally {
+      await deleteApp(app);
+    }
+  });
 });

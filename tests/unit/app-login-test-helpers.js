@@ -78,6 +78,7 @@ function makeAuth() {
     users,
     claimWrites: 0,
     tokens: [],
+    tokenClaims: [],
     fail: {},
     async getUser(uid) {
       if (auth.fail.getUser) throw auth.fail.getUser;
@@ -94,9 +95,10 @@ function makeAuth() {
       auth.claimWrites += 1;
       users.set(uid, { ...users.get(uid), customClaims: claims });
     },
-    async createCustomToken(uid) {
+    async createCustomToken(uid, claims) {
       if (auth.fail.createCustomToken) throw auth.fail.createCustomToken;
       auth.tokens.push(uid);
+      auth.tokenClaims.push(claims);
       return `custom-token-for-${auth.tokens.length}`;
     },
   };
