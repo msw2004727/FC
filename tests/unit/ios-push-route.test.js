@@ -89,7 +89,8 @@ describe("分流關閉：讀寫和沒有分流時相同", () => {
   // 沒有分流時的讀取順序（run 本身先讀一次佇列文件）與寫入
   const READS = [`webPushQueue/${QUEUE_ID}`, "webPushControl/sender", "webPushSubscriptions",
     `webPushQueue/${QUEUE_ID}`, dayPath()];
-  const WRITES = [`update webPushQueue/${QUEUE_ID}`, `set ${dayPath()}`];
+  // 最後一筆是送出後的結果補寫（測試同步更新）
+  const WRITES = [`update webPushQueue/${QUEUE_ID}`, `set ${dayPath()}`, `update webPushQueue/${QUEUE_ID}`];
 
   test.each([
     ["沒設 iosMode", {}], ["off", { iosMode: "off" }], ["大寫", { iosMode: "ON" }], ["布林", { iosMode: true }],
@@ -242,7 +243,8 @@ describe("轉交", () => {
     const before = fake.state.writes.length;
     await run(`${QUEUE_ID}_web`);
     expect(sent).toHaveLength(1);
-    expect(writes(fake).slice(before)).toEqual([`update webPushQueue/${QUEUE_ID}_web`]);
+    // 認領一次、送出後結果補寫一次（測試同步更新）
+    expect(writes(fake).slice(before)).toEqual([`update webPushQueue/${QUEUE_ID}_web`, `update webPushQueue/${QUEUE_ID}_web`]);
     expect(fake.get(dayPath()).count).toBe(1);
     expect(fake.has(`iosPushQueue/${QUEUE_ID}_web`)).toBe(false);
   });

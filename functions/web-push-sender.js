@@ -301,6 +301,12 @@ function createSendWebPushFromQueueHandler({
     if (counters.sent === sendable.length) outcome = "sent";
     else if (counters.sent > 0) outcome = "partial";
     logProcessed(kind, outcome, "", counters, createdAtMs);
+    // 9. 補寫結果（每日彙總的送達數用）；失敗只記 log
+    try {
+      await queueRef.update({ outcome, finishedAt: FieldValue.serverTimestamp() });
+    } catch (error) {
+      logError("finish", error);
+    }
   }
 
   // 8. 任何未預期例外：記 ERROR 後正常結束（retry:false，也不讓觸發器進入重試語意）

@@ -117,7 +117,7 @@ function setup({ seed = {}, control = { sendEnabled: true }, settings = SETTINGS
     ...(now ? { now } : {}),
   });
   const run = async () => handler({ data: await fake.db.collection("webPushQueue").doc(QUEUE_ID).get(), params: { queueId: QUEUE_ID } });
-  return { fake, logs, transport, webPush, run };
+  return { fake, logs, transport, webPush, run, handler };
 }
 
 const processed = (logs) => logs.filter((l) => l[1] === "[webPush] processed").map((l) => l[2]);
@@ -412,6 +412,99 @@ describe("例外與 payload（S6、S9、S10）", () => {
     for (const secret of [RECIPIENT, endpointOf(1), "seed-device", EVENT_ID, TITLE, "種子", "RESPONSE_BODY_SENTINEL", FAKE_PRIVATE, QUEUE_ID]) {
       expect(text).not.toContain(secret);
     }
+  });
+});
+
+describe("推播佇列補寫結果欄位", () => {
+  const two = () => ({ [subPath(endpointOf(1))]: subDoc(1), [subPath(endpointOf(2))]: subDoc(2) });
+  const QUEUE_PATH = `webPushQueue/${QUEUE_ID}`;
+  const queueUpdates = (fake) => fake.state.writes.filter((w) => w.path === QUEUE_PATH && w.via === "direct");
+  // 讓結果補寫丟錯；認領交易只用 ref.path，不受影響
+  const failingFinish = (env) => {
+    const update = jest.fn(async () => { throw Object.assign(new Error(`write failed ${RECIPIENT}`), { code: "unavailable" }); });
+    const invoke = async () => {
+      const snap = await env.fake.db.collection("webPushQueue").doc(QUEUE_ID).get();
+      const ref = { ...snap.ref, update };
+      return env.handler({ data: { exists: snap.exists, ref, data: () => snap.data() } });
+    };
+    return { update, invoke };
+  };
+
+  test.each([
+    ["全部成功", () => 201, "sent"],
+    ["部分成功", (url) => (url.endsWith("-1") ? 201 : 500), "partial"],
+    ["全部失敗", () => 500, "failed"],
+  ])("%s：只多 outcome 與 finishedAt，status 仍是 claimed", async (_label, statusFor, outcome) => {
+    const queue = queueDoc();
+    const atSend = [];
+    let env;
+    env = setup({ queue, seed: two(), statusFor: (url) => { atSend.push(env.fake.get(QUEUE_PATH)); return statusFor(url); } });
+    await env.run();
+    const after = env.fake.get(QUEUE_PATH);
+    expect(Object.keys(after).sort()).toEqual([...Object.keys(queue), "claimedAt", "finishedAt", "outcome"].sort());
+    expect(after).toMatchObject({ outcome, status: "claimed" });
+    expect(after.finishedAt).toBeTruthy();
+    // 外送當下還沒有結果欄位
+    expect(atSend).toHaveLength(2);
+    for (const doc of atSend) {
+      expect(doc).not.toHaveProperty("outcome");
+      expect(doc).not.toHaveProperty("finishedAt");
+    }
+    expect(queueUpdates(env.fake)).toHaveLength(1);
+  });
+
+  test("補寫內容只有結果與完成時間", async () => {
+    const env = setup({ seed: two() });
+    const snap = await env.fake.db.collection("webPushQueue").doc(QUEUE_ID).get();
+    const update = jest.fn(async () => {});
+    await env.handler({ data: { exists: true, ref: { ...snap.ref, update }, data: () => snap.data() } });
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(Object.keys(update.mock.calls[0][0]).sort()).toEqual(["finishedAt", "outcome"]);
+    const text = JSON.stringify(update.mock.calls[0][0]);
+    for (const value of [RECIPIENT, TITLE, "種子", "/inbox", "seed-device", "http"]) expect(text).not.toContain(value);
+  });
+
+  test("補寫丟錯：處理器正常結束、外送次數不變、processed 照常一行、另記 finish", async () => {
+    const env = setup({ seed: two() });
+    const { update, invoke } = failingFinish(env);
+    await expect(invoke()).resolves.toBeUndefined();
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(env.transport.calls).toHaveLength(2);
+    expect(processed(env.logs)).toEqual([expect.objectContaining({ outcome: "sent", sent: 2 })]);
+    const errors = env.logs.filter((l) => l[0] === "error").map((l) => l[2]);
+    expect(errors).toEqual([expect.objectContaining({ stage: "finish", code: "unavailable" })]);
+    expect(JSON.stringify(env.logs)).not.toContain(RECIPIENT);
+  });
+
+  test("補寫丟錯後同一份文件再觸發一次：already_claimed、外送不重複", async () => {
+    const env = setup({ seed: { [subPath(endpointOf(1))]: subDoc(1) } });
+    const { invoke } = failingFinish(env);
+    await invoke();
+    await invoke();
+    expect(env.transport.calls).toHaveLength(1);
+    expect(processed(env.logs).map((l) => l.reason)).toEqual(["", "already_claimed"]);
+  });
+
+  const oneSub = { [subPath(endpointOf(1))]: subDoc(1) };
+  const todayDoc = `webPushDaily/${taipeiDayKey(Date.now())}_${validate.uidHashOf(RECIPIENT)}`;
+  test.each([
+    ["bad_doc", { queue: queueDoc({ title: "" }), seed: oneSub }],
+    ["bad_url", { queue: queueDoc({ source: "newEvent", kind: "new_event", url: "https://example.com/x" }), seed: oneSub }],
+    ["stale", { queue: queueDoc({ createdAt: new FakeTimestamp(Date.now() - 31 * MINUTE) }), seed: oneSub }],
+    ["disabled", { control: null, seed: oneSub }],
+    ["disabled", { privateKey: "", seed: oneSub }],
+    ["disabled", { privateKey: "bad-key", seed: oneSub }],
+    ["no_sub", { seed: {} }],
+    ["already_claimed", { queue: queueDoc({ status: "claimed" }), seed: oneSub }],
+    ["daily_limit", { seed: { ...oneSub, [todayDoc]: { count: 20 } } }],
+  ])("略過 %s：不補寫", async (reason, options) => {
+    const env = setup(options);
+    await env.run();
+    expect(processed(env.logs)).toEqual([expect.objectContaining({ outcome: "skipped", reason })]);
+    const doc = env.fake.get(QUEUE_PATH);
+    expect(doc).not.toHaveProperty("outcome");
+    expect(doc).not.toHaveProperty("finishedAt");
+    expect(queueUpdates(env.fake)).toHaveLength(0);
   });
 });
 
