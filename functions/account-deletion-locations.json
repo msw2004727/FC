@@ -1,5 +1,5 @@
 {
-  "version": "3a-loc-v14-20261225",
+  "version": "3a-loc-v15-20261225",
   "schemaVersion": 1,
   "notes": [
     "刪除帳號資料位置表單一出處（3a 接線 W1）。每一列對應 buildDeletionPlan 的一個位置；rules 為對應的 Rules match（相對路徑，去掉根），Rules 外的伺服器集合為空陣列。",
@@ -4874,13 +4874,17 @@
         {
           "file": "storage",
           "match": "images/users/{uid}/identities/secondary/{fileName}"
+        },
+        {
+          "file": "storage",
+          "match": "images/users/{uid}/identities/main/{fileName}"
         }
       ],
       "query": {
         "kind": "storage_prefix",
         "prefix": "images/users/{uid}/"
       },
-      "note": "第二身分頭像"
+      "note": "主頭像與第二身分頭像"
     },
     {
       "id": "storage.event-template-images",

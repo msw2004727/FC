@@ -23,6 +23,27 @@ service firebase.storage {
       return request.resource.name.matches('(?s)images/users/[^/]+/identities/secondary/.*');
     }
 
+    // 主頭像路徑：同樣從通用區塊的 create 排除，只由下面的專用區塊決定。
+    function isMainIdentityUpload() {
+      return request.resource.name.matches('(?s)images/users/[^/]+/identities/main/.*');
+    }
+
+    // 主頭像：只限本人以 Apple 登入的一般帳號新建，檔名固定為 avatar_＋13 位毫秒，不可覆寫。
+    // 帶 reviewer 標記的憑證一律不適用；清除與換圖由伺服器處理，用戶端不更新、不刪除。
+    match /images/users/{uid}/identities/main/{fileName} {
+      allow get: if true;
+      allow list: if false;
+      allow create: if request.auth != null
+        && request.auth.uid == uid
+        && request.auth.token.get('authSource', '') == 'apple'
+        && !('reviewer' in request.auth.token)
+        && resource == null
+        && fileName.matches('avatar_[0-9]{13}')
+        && isImageUpload()
+        && request.resource.contentType.matches('image/(jpeg|png|webp)');
+      allow update, delete: if false;
+    }
+
     // 讀取只開 get（公開顯示圖片）；list 一律關閉，前台沒有列舉需求（取代原 allow read 含 list，2026-11-13 健檢 A3-01）。
     match /images/users/{uid}/identities/secondary/{fileName} {
       allow get: if true;
@@ -45,6 +66,7 @@ service firebase.storage {
       allow create: if reviewOk() && (request.auth != null
         && resource == null
         && !isSecondaryIdentityUpload()
+        && !isMainIdentityUpload()
         && isImageUpload());
       allow update: if false;
       allow delete: if false;

@@ -408,7 +408,7 @@ describe("檔案格式與純模組", () => {
     // §3.2217：新增 main.account-deletion-status-lookups（action none），升 v12
     // §3.2215 附加條件 7：新增 main.ios-push-devices、main.ios-push-queue，升 v13
     // 文字過濾接線：新增 main.moderation-originals、main.moderation-observations、main.moderation-words，升 v14
-    expect(table.version).toBe("3a-loc-v14-20261225");
+    expect(table.version).toBe("3a-loc-v15-20261225");
     const get = (id) => table.entries.find((item) => item.id === id);
     const expected = [
       ["main.comments.recent-likers", "remove_reference", { kind: "derived", from: "main.likes" }],

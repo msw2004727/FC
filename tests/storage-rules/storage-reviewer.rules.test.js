@@ -59,6 +59,13 @@ describe.each(UPLOADS)("%s", (_label, name, bytes, contentType) => {
   });
 });
 
+test("主頭像路徑：審查帳號不適用，一般的 Apple 登入帳號可以上傳", async () => {
+  const p = uid => `images/users/${uid}/identities/main/avatar_1760000000000`;
+  const meta = { contentType: "image/png" };
+  await assertSucceeds(uploadBytes(ref(st("u_main", { authSource: "apple" }), p("u_main")), PNG, meta));
+  await assertFails(uploadBytes(ref(st("u_main_rv", { authSource: "apple", ...live() }), p("u_main_rv")), PNG, meta));
+});
+
 test("審查帳號仍可讀公開圖片（公開讀取不變）", async () => {
   const p = `images/events/pub_${++seq}.png`;
   await env.withSecurityRulesDisabled(async ctx => { await uploadBytes(ref(ctx.storage(), p), PNG, { contentType: "image/png" }); });

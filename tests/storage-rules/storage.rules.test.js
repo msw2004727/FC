@@ -6,7 +6,8 @@
  *
  * 驗證範圍（Storage Rules emulator）：
  *   - allow：登入者新增一般圖片；本人新增／覆寫第二身份頭像。
- *   - allow：未登入公開讀取（get）；非第二身份結構的圖片路徑不受排除條件誤傷。
+ *   - allow：未登入公開讀取（get）；非身份頭像結構的圖片路徑不受排除條件誤傷。
+ *   - 主頭像 images/users/<uid>/identities/main/avatar_<13 位毫秒>：只限本人的 Apple 登入帳號新增（兩個 bucket）。
  *   - deny：未登入寫入、非圖片、大小達到或超過 2MB、任何人刪除任何檔案（含本人頭像，與正式版一致）。
  *   - deny：任何人覆寫既有一般圖片；任何人列舉 images/ 底下檔案（2026-11-13 健檢 A3-01 收緊）。
  *   - deny：他人寫入／覆寫／刪除第二身份頭像；任何人寫入 secondary 深層路徑。
@@ -215,7 +216,105 @@ describe("第二身份頭像：僅本人可寫入一層檔案", () => {
   });
 });
 
-describe("路徑邊界：只排除完整第二身份目錄結構", () => {
+describe.each([
+  ["預設 bucket", undefined],
+  ["第二 bucket", SECOND_BUCKET],
+])("%s：主頭像僅限本人的 Apple 登入帳號新增", (_label, bucket) => {
+  const DIR = `images/users/${USER_A}/identities/main`;
+  const MAIN_PATH = `${DIR}/avatar_1760000000000`;
+  const APPLE = { authSource: "apple" };
+
+  function as(uid, claims) {
+    const context = uid == null
+      ? testEnv.unauthenticatedContext()
+      : testEnv.authenticatedContext(uid, claims);
+    return bucket ? context.storage(bucket) : context.storage();
+  }
+
+  test.each(["image/webp", "image/jpeg", "image/png"])("allow：本人上傳 %s", async (type) => {
+    await assertSucceeds(upload(as(USER_A, APPLE), MAIN_PATH, PNG_BYTES, type));
+  });
+
+  test("deny：他人不能寫入", async () => {
+    await assertFails(upload(as(USER_B, APPLE), MAIN_PATH));
+  });
+
+  test("deny：未登入", async () => {
+    await assertFails(upload(as(null), MAIN_PATH));
+  });
+
+  test.each([
+    ["沒有登入來源標記", {}],
+    ["登入來源為 line", { authSource: "line" }],
+    ["登入來源大小寫不同", { authSource: "Apple" }],
+  ])("deny：本人但不是 Apple 登入（%s）", async (_name, claims) => {
+    await assertFails(upload(as(USER_A, claims), MAIN_PATH));
+  });
+
+  test.each([
+    ["未過期", { reviewer: true, reviewerExpiresAt: Date.now() + 3600e3 }],
+    ["值為 false", { reviewer: false }],
+  ])("deny：憑證帶 reviewer 標記（%s），即使也帶 Apple 標記", async (_name, extra) => {
+    await assertFails(upload(as(USER_A, { ...APPLE, ...extra }), MAIN_PATH));
+  });
+
+  test("deny：覆寫既有檔", async () => {
+    await seedFile(MAIN_PATH, bucket);
+    await assertFails(upload(as(USER_A, APPLE), MAIN_PATH));
+  });
+
+  test.each([
+    "avatar_1",
+    "avatar_176000000000",
+    "avatar_17600000000000",
+    "avatar_176000000000a",
+    "avatar_1760000000000.png",
+    "face_1760000000000",
+  ])("deny：檔名不合（%s）", async (fileName) => {
+    await assertFails(upload(as(USER_A, APPLE), `${DIR}/${fileName}`));
+  });
+
+  test("deny：多一層子路徑（本人與他人）", async () => {
+    await assertFails(upload(as(USER_A, APPLE), `${DIR}/x/avatar_1760000000000`));
+    await assertFails(upload(as(USER_B, APPLE), `${DIR}/x/avatar_1760000000000`));
+  });
+
+  test("deny：檔名含換行（本人與他人）", async () => {
+    await assertFails(upload(as(USER_A, APPLE), `${DIR}/avatar_1760000000000\nb`));
+    await assertFails(upload(as(USER_B, APPLE), `${DIR}/a\nb`));
+  });
+
+  test.each(["text/plain", "image/svg+xml", "image/gif"])("deny：類型 %s", async (type) => {
+    await assertFails(upload(as(USER_A, APPLE), MAIN_PATH, PNG_BYTES, type));
+  });
+
+  test("deny：正好 2MB", async () => {
+    await assertFails(upload(as(USER_A, APPLE), MAIN_PATH, new Uint8Array(TWO_MB)));
+  });
+
+  test("deny：本人不能刪除", async () => {
+    await seedFile(MAIN_PATH, bucket);
+    await assertFails(as(USER_A, APPLE).ref(MAIN_PATH).delete());
+  });
+
+  test("deny：本人不能修改 metadata", async () => {
+    await seedFile(MAIN_PATH, bucket);
+    await assertFails(as(USER_A, APPLE).ref(MAIN_PATH).updateMetadata({ cacheControl: "no-store" }));
+  });
+
+  test("deny：本人與未登入者都不能列舉", async () => {
+    await seedFile(MAIN_PATH, bucket);
+    await assertFails(as(USER_A, APPLE).ref(DIR).listAll());
+    await assertFails(as(null).ref(DIR).listAll());
+  });
+
+  test("allow：未登入者可讀單檔", async () => {
+    await seedFile(MAIN_PATH, bucket);
+    await assertSucceeds(as(null).ref(MAIN_PATH).getMetadata());
+  });
+});
+
+describe("路徑邊界：只排除完整身份頭像目錄結構", () => {
   test("deny：登入者不能寫入 images/ 以外的 uploads/x.png", async () => {
     await assertFails(upload(storageAs(USER_A), "uploads/x.png"));
   });

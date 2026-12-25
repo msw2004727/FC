@@ -64,6 +64,7 @@ function createFakeStorage(filesByBucket, options = {}) {
 function seedFiles() {
   const ownFiles = [
     `images/users/${UID}/identities/secondary/face.jpg`,
+    `images/users/${UID}/identities/main/avatar_1760000000000`,
     `images/eventTemplates/${UID}_banner.png`,
     `images/eventTemplates/${UID}_logo.png`,
     `uploads/pdf/${UID}/rules.pdf`,
@@ -71,6 +72,7 @@ function seedFiles() {
   const otherFiles = [
     `images/users/${OTHER_UID}/identities/secondary/face.jpg`,
     `images/users/${SIMILAR_UID}/identities/secondary/face.jpg`,
+    `images/users/${SIMILAR_UID}/identities/main/avatar_1760000000000`,
     `images/eventTemplates/${OTHER_UID}_banner.png`,
     `images/eventTemplates/${SIMILAR_UID}_x.png`,
     `uploads/pdf/${OTHER_UID}/rules.pdf`,
@@ -106,11 +108,11 @@ describe("deleteStoragePrefixes", () => {
       projectId: PROJECT_ID,
     });
 
-    expect(result.deleted).toBe(8);
+    expect(result.deleted).toBe(10);
     expect(result.more).toBe(false);
     expect(result.byLocation).toEqual({
       "storage.event-template-images": 4,
-      "storage.identity-avatar": 2,
+      "storage.identity-avatar": 4,
       "storage.pdf-uploads": 2,
     });
 
@@ -122,6 +124,8 @@ describe("deleteStoragePrefixes", () => {
       const set = storage.store.get(bucketName);
       expect(set.has(`images/users/${OTHER_UID}/identities/secondary/face.jpg`)).toBe(true);
       expect(set.has(`images/users/${SIMILAR_UID}/identities/secondary/face.jpg`)).toBe(true);
+      expect(set.has(`images/users/${SIMILAR_UID}/identities/main/avatar_1760000000000`)).toBe(true);
+      expect(set.has(`images/users/${UID}/identities/main/avatar_1760000000000`)).toBe(false);
       // images/eventTemplates/{uid}_ 前綴下，U_TEST_alice0012_x.png 不會被 U_TEST_alice001_ 命中。
       expect(set.has(`images/eventTemplates/${SIMILAR_UID}_x.png`)).toBe(true);
       expect(set.has(`uploads/pdf/${OTHER_UID}/rules.pdf`)).toBe(true);
@@ -141,7 +145,7 @@ describe("deleteStoragePrefixes", () => {
       table: TABLE,
       projectId: PROJECT_ID,
     });
-    expect(first.deleted).toBe(8);
+    expect(first.deleted).toBe(10);
 
     const second = await deleteStoragePrefixes({
       storage,

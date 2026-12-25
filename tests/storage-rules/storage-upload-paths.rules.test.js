@@ -56,6 +56,12 @@ const UPLOAD_PATHS = [
   ["B 賽事卡片", `images/tournamentCards/tc_${TS}_abc123/cover_${TS}.webp`],
 ];
 const AVATAR_PATH = `images/users/${UPLOADER}/identities/secondary/avatar_${TS}`;
+const MAIN_AVATAR_PATH = `images/users/${UPLOADER}/identities/main/avatar_${TS}`;
+
+function appleStorage(bucket) {
+  const context = testEnv.authenticatedContext(UPLOADER, { authSource: "apple" });
+  return bucket ? context.storage(bucket) : context.storage();
+}
 
 jest.setTimeout(30000);
 
@@ -130,6 +136,10 @@ describe.each([
     await assertSucceeds(upload(storageAs(UPLOADER, bucket), AVATAR_PATH, "image/jpeg"));
   });
 
+  test("allow：Apple 登入的本人新增主頭像", async () => {
+    await assertSucceeds(upload(appleStorage(bucket), MAIN_AVATAR_PATH));
+  });
+
   test("deny：他人覆寫既有第二身份頭像", async () => {
     await seedFile(AVATAR_PATH, bucket);
     await assertFails(upload(storageAs(OTHER, bucket), AVATAR_PATH, "image/jpeg"));
@@ -140,6 +150,11 @@ describe("bucket 備援：第一個 bucket 已有同名檔，第二個 bucket �
   test.each(UPLOAD_PATHS)("allow：%s", async (_name, objectPath) => {
     await seedFile(objectPath);
     await assertSucceeds(upload(storageAs(UPLOADER, SECOND_BUCKET), objectPath));
+  });
+
+  test("allow：主頭像（兩個 bucket 用同一路徑）", async () => {
+    await seedFile(MAIN_AVATAR_PATH);
+    await assertSucceeds(upload(appleStorage(SECOND_BUCKET), MAIN_AVATAR_PATH));
   });
 
   test("allow：第二身份頭像（B 兩個 bucket 用同一路徑）", async () => {
