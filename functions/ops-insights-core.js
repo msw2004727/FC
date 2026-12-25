@@ -198,7 +198,9 @@ function buildCancel(briefs) {
     if (Number(brief.occupied || 0) >= max) fromFull += count;
   });
   // 分子是 1～4 時不給百分比
-  const hidden = fromCapped < REFILL_MIN_DENOMINATOR || maskCount(fromFull) === -1;
+  // 另一側（沒額滿的取消人次）是 1～4 時也一樣
+  const hidden = fromCapped < REFILL_MIN_DENOMINATOR
+    || maskCount(fromFull) === -1 || maskCount(fromCapped - fromFull) === -1;
   return {
     buckets: buckets.map(maskCount),
     refilledPct: hidden ? null : Math.round((fromFull * 100) / fromCapped),

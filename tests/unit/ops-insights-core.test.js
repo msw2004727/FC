@@ -333,3 +333,14 @@ describe("全部期間與天數上限", () => {
     expect(new Set(steps)).toEqual(new Set(["insights", "joined", "trend"]));
   });
 });
+
+describe("補滿百分比兩側都遮", () => {
+  test.each([[19, 1, null], [1, 19, null], [20, 0, 100], [15, 5, 75]])("額滿 %i、未滿 %i → %s", (full, open, expected) => {
+    const base = { sportTag: "football", region: "北部", slot: "wd.night", promoted: 0, waitLeft: 0 };
+    const out = buildInsights([
+      { ...base, max: 2, occupied: 2, cancelBuckets: [full, 0, 0, 0] },
+      { ...base, max: 10, occupied: 5, cancelBuckets: [open, 0, 0, 0] },
+    ], [{}]);
+    expect(out.cancel.refilledPct).toBe(expected);
+  });
+});
