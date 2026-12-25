@@ -570,6 +570,8 @@ function buildStorageSeed({ uid, tag }) {
   return [
     { row: "storage.identity-avatar", bucket: "default", path: `images/users/${uid}/avatar${tag}.png`, expect: "delete" },
     { row: "storage.identity-avatar", bucket: "asia", path: `images/users/${uid}/second${tag}.png`, expect: "delete" },
+    { row: "storage.identity-avatar", bucket: "default", path: `images/users/${uid}/identities/main/avatar_1700000000000`, expect: "delete" },
+    { row: "storage.identity-avatar", bucket: "asia", path: `images/users/${uid}/identities/main/avatar_1700000000001`, expect: "delete" },
     { row: "storage.event-template-images", bucket: "default", path: `images/eventTemplates/${uid}_tpl${tag}.png`, expect: "delete" },
     { row: "storage.pdf-uploads", bucket: "asia", path: `uploads/pdf/${uid}/rule${tag}.pdf`, expect: "delete" },
   ];
