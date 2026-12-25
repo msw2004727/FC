@@ -222,6 +222,7 @@ function createFakeDb(seed, hooks = {}) {
           return {
             get: async () => {
               if (hooks.failGroup) throw hooks.failGroup;
+              if (hooks.groupGet) await hooks.groupGet(value);
               const docs = (seed.group?.[name] || [])
                 .filter((row) => compareDoc({ id: row.id, data: row.data }, { field, op, value }))
                 .map((row) => ({
@@ -342,6 +343,7 @@ function run(db, extra = {}) {
     mode: extra.mode || "daily",
     log: (line) => logs.push(line),
     ...(extra.clock ? { clock: extra.clock } : {}),
+    ...(extra.limits || {}),
   }).then((result) => ({ ...result, logs }));
 }
 
@@ -780,5 +782,106 @@ describe("滿 30 天的兩組數字與全部期間", () => {
     } finally {
       spy.mockRestore();
     }
+  });
+});
+
+describe("新步驟的每次等待都有時限", () => {
+  const joinedOn = (date) => taipeiMs(date, 10);
+  const hang = () => new Promise(() => {});
+  const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+  const limits = { cohortBudgetMs: 80, participantTimeoutMs: 80 };
+  const seedWith = (users) => ({
+    ...baseSeed({ users }),
+    group: {
+      registrations: [
+        { id: "g1", parentId: "evt_example_a", data: { userId: "newbie1", status: "confirmed", registeredAt: ts(joinedOn("2026-10-09") + 3600000) } },
+      ],
+    },
+  });
+  const newbie = [{ id: "newbie1", data: { uid: "newbie1", createdAt: ts(joinedOn("2026-10-09")) } }];
+  let warns;
+  let spy;
+  beforeEach(() => {
+    warns = [];
+    spy = jest.spyOn(console, "warn").mockImplementation((line) => warns.push(JSON.parse(line)));
+  });
+  afterEach(() => spy.mockRestore());
+
+  function expectSummaryWritten(db) {
+    expect(db.commits).toEqual([["opsSummary/latest", "opsSummary/noshow", "siteConfig/sportRank"]]);
+  }
+
+  test("報名查詢一直不回：彙總照寫、缺的欄位不寫、只記固定欄位", async () => {
+    const db = createFakeDb(seedWith(newbie), { groupGet: hang });
+    const result = await run(db, { limits });
+    expectSummaryWritten(db);
+    expect(db.saved("opsDailyStats", "20261108")).not.toHaveProperty("newcomer");
+    expect(db.saved("opsDailyStats", "20261108")).not.toHaveProperty("hostReturn");
+    expect(JSON.parse(result.logs[0]).cohortDays).toBe(0);
+    expect(warns).toEqual([{ tag: "[opsInsights]", step: "cohorts", code: "timeout" }]);
+  });
+
+  test("逾時後才回來的結果不寫入", async () => {
+    const db = createFakeDb(seedWith(newbie), { groupGet: () => sleep(200) });
+    await run(db, { limits });
+    const writes = db.writes.length;
+    await sleep(300);
+    expect(db.writes.length).toBe(writes);
+    expect(db.saved("opsDailyStats", "20261108")).not.toHaveProperty("newcomer");
+    expect(db.saved("opsSummary", "latest").periods.d7.insights.newcomer).toBeNull();
+    expect(warns).toEqual([{ tag: "[opsInsights]", step: "cohorts", code: "timeout" }]);
+  });
+
+  test("參加名單一直不回：參加人數是 null，其他照寫", async () => {
+    const db = createFakeDb(seedWith(newbie));
+    const original = db.collection.bind(db);
+    db.collection = (name) => {
+      const api = original(name);
+      if (name !== "opsParticipantDays") return api;
+      return { ...api, where: () => ({ where: () => ({ get: hang }) }) };
+    };
+    const result = await run(db, { limits });
+    expectSummaryWritten(db);
+    expect(db.saved("opsSummary", "latest").periods.all.kpi.joined).toEqual({ cur: null, prev: null });
+    expect(JSON.parse(result.logs[0]).reads.participantDays).toBe(0);
+    expect(warns).toEqual([{ tag: "[opsInsights]", step: "participants", code: "timeout" }]);
+  });
+
+  test("某天查詢失敗後不再取新項目，等進行中的結束才換下一天", async () => {
+    const users = ["2026-10-09", "2026-10-08"].flatMap((date, day) => Array.from({ length: 20 }, (_, i) => ({
+      id: `m${day}_${i}`, data: { uid: `m${day}_${i}`, createdAt: ts(joinedOn(date)) },
+    })));
+    let running = 0;
+    let peak = 0;
+    const started = [];
+    const db = createFakeDb(seedWith(users), {
+      groupGet: async (uid) => {
+        started.push(uid);
+        running += 1;
+        peak = Math.max(peak, running);
+        try {
+          if (uid === "m0_0") throw Object.assign(new Error("x"), { code: 9 });
+          await sleep(20);
+        } finally {
+          running -= 1;
+        }
+      },
+    });
+    await run(db);
+    expect(peak).toBeLessThanOrEqual(8);
+    expect(started.filter((uid) => uid.startsWith("m0_"))).toHaveLength(8);
+    expect(started.filter((uid) => uid.startsWith("m1_"))).toHaveLength(20);
+  });
+
+  test("週一對帳重寫不一致的日子時，兩組欄位仍在", async () => {
+    const kept = { newcomer: { matured: 9, first: 8, second: 7 }, hostReturn: { matured: 6, again: 5 } };
+    const db = createFakeDb(baseSeed({
+      opsDailyStats: [{ id: "20261007", data: { ...kept, events: { held: 9 } } }],
+      opsParticipantDays: [{ id: "20261007", data: { events: [] } }],
+    }));
+    const result = await run(db, { mode: "reconcile" });
+    expect(result.mismatches).toContain("2026-10-07");
+    expect(db.saved("opsDailyStats", "20261007")).toMatchObject(kept);
+    expect(db.saved("opsDailyStats", "20261007").events.held).toBe(0);
   });
 });

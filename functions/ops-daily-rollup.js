@@ -47,6 +47,7 @@ const SCHEDULE_BASE = Object.freeze({
 const CHILD_CONCURRENCY = 8;
 // 補算滿 30 天的兩組數字最多花這麼久，剩下的隔天補
 const COHORT_BUDGET_MS = 60 * 1000;
+const PARTICIPANT_TIMEOUT_MS = 30 * 1000;
 const QA_ID_START = `U${"0".repeat(28)}0000`;
 const QA_ID_END = `U${"0".repeat(28)}9999`;
 
@@ -88,18 +89,40 @@ function childDocsInIdOrder(docs) {
     .map((doc) => doc.data() || {});
 }
 
-async function mapPool(items, limit, worker) {
+// drain：任一個失敗後不再取新項目，等進行中的結束才丟錯。shouldStop：呼叫端已放棄，不再取新項目。
+async function mapPool(items, limit, worker, { drain = false, shouldStop = () => false } = {}) {
   const results = new Array(items.length);
   let cursor = 0;
+  let failed = false;
   const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
-    while (cursor < items.length) {
+    while (cursor < items.length && !(drain && failed) && !shouldStop()) {
       const index = cursor;
       cursor += 1;
-      results[index] = await worker(items[index], index);
+      try {
+        results[index] = await worker(items[index], index);
+      } catch (err) {
+        failed = true;
+        throw err;
+      }
     }
   });
-  await Promise.all(runners);
+  if (drain) {
+    const settled = await Promise.allSettled(runners);
+    const rejected = settled.find((item) => item.status === "rejected");
+    if (rejected) throw rejected.reason;
+  } else {
+    await Promise.all(runners);
+  }
   return results;
+}
+
+// 超過時限就丟 code=timeout；遲到的結果由呼叫端丟掉。計時器一定清掉。
+function withTimeout(promise, ms) {
+  let timer;
+  const expired = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(Object.assign(new Error("TIMEOUT"), { code: "timeout" })), ms);
+  });
+  return Promise.race([promise, expired]).finally(() => clearTimeout(timer));
 }
 
 async function loadEventsForDateKeys(db, dateKeys, counter) {
@@ -393,7 +416,7 @@ async function loadParticipantDays(db, FieldPath, asOf, counter) {
 }
 
 // 某一天滿 30 天的新會員與他們的報名紀錄
-async function loadNewcomer(db, Timestamp, dateKey, counter) {
+async function loadNewcomer(db, Timestamp, dateKey, counter, { shouldStop } = {}) {
   const joinedKey = addDaysKey(dateKey, -30);
   const start = Timestamp.fromMillis(taipeiStartMs(joinedKey));
   const end = Timestamp.fromMillis(taipeiStartMs(addDaysKey(joinedKey, 1)));
@@ -419,7 +442,7 @@ async function loadNewcomer(db, Timestamp, dateKey, counter) {
         data: doc.data() || {},
       })),
     };
-  });
+  }, { drain: true, shouldStop });
   return countNewcomer({ members, toMs: userInstantMs });
 }
 
@@ -428,7 +451,8 @@ function logInsightsFailure(step, err) {
 }
 
 // 缺少才算，由新到舊；只用 update 寫這兩個欄位。失敗就不寫，隔天自動補。
-async function fillCohorts(db, Timestamp, { dateKeys, dailyByDate, counter, clock }) {
+// 每一天的查詢與寫入合起來不可超過剩餘預算；逾時就整個停手，遲到的查詢結果不寫入、不改記憶體。
+async function fillCohorts(db, Timestamp, { dateKeys, dailyByDate, counter, clock, budgetMs }) {
   const startedAt = clock();
   let days = 0;
   const targets = dateKeys
@@ -437,21 +461,44 @@ async function fillCohorts(db, Timestamp, { dateKeys, dailyByDate, counter, cloc
     .sort()
     .reverse();
   for (const dateKey of targets) {
-    if (clock() - startedAt > COHORT_BUDGET_MS) break;
-    const fields = {};
+    const elapsed = clock() - startedAt;
+    if (elapsed > budgetMs) break;
+    let expired = false;
+    const reads = { total: 0 };
+    const fill = async () => {
+      const fields = {};
+      try {
+        if (!dailyByDate[dateKey].newcomer) {
+          fields.newcomer = await loadNewcomer(db, Timestamp, dateKey, reads, { shouldStop: () => expired });
+        }
+      } catch (err) {
+        if (!expired) logInsightsFailure("cohorts", err);
+      }
+      if (expired) return null;
+      try {
+        if (!dailyByDate[dateKey].hostReturn) fields.hostReturn = computeHostReturn(dailyByDate, dateKey);
+        if (!Object.keys(fields).length) return null;
+        await db.collection("opsDailyStats").doc(dateKeyToDocId(dateKey)).update(fields);
+        return fields;
+      } catch (err) {
+        if (!expired) logInsightsFailure("cohorts", err);
+        return null;
+      }
+    };
+    let fields = null;
     try {
-      if (!dailyByDate[dateKey].newcomer) fields.newcomer = await loadNewcomer(db, Timestamp, dateKey, counter);
+      fields = await withTimeout(fill(), budgetMs - elapsed);
     } catch (err) {
+      expired = true;
       logInsightsFailure("cohorts", err);
     }
-    try {
-      if (!dailyByDate[dateKey].hostReturn) fields.hostReturn = computeHostReturn(dailyByDate, dateKey);
-      if (!Object.keys(fields).length) continue;
-      await db.collection("opsDailyStats").doc(dateKeyToDocId(dateKey)).update(fields);
+    Object.entries(reads).forEach(([kind, count]) => {
+      if (kind !== "total") addReads(counter, kind, count);
+    });
+    if (expired) break;
+    if (fields) {
       dailyByDate[dateKey] = { ...dailyByDate[dateKey], ...fields };
       days += 1;
-    } catch (err) {
-      logInsightsFailure("cohorts", err);
     }
   }
   return days;
@@ -516,6 +563,7 @@ function logRollupFailure({ mode, asOf, step, err }) {
 
 async function runOpsRollup({
   db, Timestamp, fieldPath, nowMs = Date.now(), mode = "daily", log = console.log, clock = Date.now,
+  cohortBudgetMs = COHORT_BUDGET_MS, participantTimeoutMs = PARTICIPANT_TIMEOUT_MS,
 } = {}) {
   const startedAt = clock();
   const FieldPath = fieldPath || require("firebase-admin/firestore").FieldPath;
@@ -608,14 +656,19 @@ async function runOpsRollup({
     step = "cohorts";
     let cohortDays = 0;
     try {
-      cohortDays = await fillCohorts(db, Timestamp, { dateKeys, dailyByDate, counter, clock });
+      cohortDays = await fillCohorts(db, Timestamp, {
+        dateKeys, dailyByDate, counter, clock, budgetMs: cohortBudgetMs,
+      });
     } catch (err) {
       logInsightsFailure("cohorts", err);
     }
     step = "participants";
     let participantByDate = null;
     try {
-      participantByDate = await loadParticipantDays(db, FieldPath, asOf, counter);
+      // 讀取數先記在暫時的物件，逾時後才回來的不影響本次紀錄
+      const reads = { total: 0 };
+      participantByDate = await withTimeout(loadParticipantDays(db, FieldPath, asOf, reads), participantTimeoutMs);
+      addReads(counter, "participantDays", reads.participantDays || 0);
     } catch (err) {
       logInsightsFailure("participants", err);
     }
