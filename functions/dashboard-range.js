@@ -117,7 +117,12 @@ function createDashboardRangeHandler({
       });
       return byDate;
     };
-    const onError = (step, err) => logger.warn("[dashboardRange]", { page: "ops", step, code: safeCode(err) });
+    // 任何一步算失敗：這次照給，但不進暫存，重查時重算。資料本來就缺的 null 不經過這裡。
+    let failed = false;
+    const onError = (step, err) => {
+      failed = true;
+      logger.warn("[dashboardRange]", { page: "ops", step, code: safeCode(err) });
+    };
     const dailyByDate = await readByDate("opsDailyStats");
     let participantByDate = null;
     try {
@@ -127,7 +132,7 @@ function createDashboardRangeHandler({
     }
     const result = buildPeriodBlock({ dailyByDate, start: from, end, prevStart, prevEnd });
     decoratePeriod(result, { dailyByDate, participantByDate, withRange: true, onError });
-    return { main: { block: result.block }, noshow: result.noshow };
+    return { main: { block: result.block }, noshow: result.noshow, cacheable: !failed };
   }
 
   async function computeUsage(from, end, counter) {
@@ -191,7 +196,7 @@ function createDashboardRangeHandler({
         }),
         noshow: computed.noshow ? JSON.stringify(computed.noshow) : null,
       };
-      cacheSet(key, entry);
+      if (computed.cacheable !== false) cacheSet(key, entry);
     }
     logger.info("[dashboardRange]", {
       page, days: inclusiveDays(from, end), hit, reads: counter.reads, ms: now() - startedAt,

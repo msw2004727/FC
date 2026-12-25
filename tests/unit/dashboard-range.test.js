@@ -520,3 +520,40 @@ describe("數字", () => {
     expect(JSON.stringify(t.logs)).not.toMatch(/caller_|host_|範例|2027-/);
   });
 });
+
+describe("算失敗的結果不進暫存", () => {
+  const query = (t) => t.ops("2027-05-01", "2027-05-10");
+  const lastHit = (t) => t.logs.filter((line) => line[0] === "info").pop()[2].hit;
+
+  test("參加名單讀取失敗：這次給 null，恢復後重算", async () => {
+    const t = setup();
+    t.db.failOn = "opsParticipantDays";
+    expect((await query(t)).block.kpi.joined.cur).toBeNull();
+    t.db.failOn = "";
+    expect((await query(t)).block.kpi.joined.cur).not.toBeNull();
+    expect(lastHit(t)).toBe(false);
+  });
+
+  test("指標計算失敗：換成正常資料後重算", async () => {
+    const t = setup();
+    const id = "20270505";
+    const good = t.db.store("opsDailyStats").get(id);
+    t.db.store("opsDailyStats").set(id, { ...good, eventsBrief: [null] });
+    expect((await query(t)).block.insights).toBeNull();
+    t.db.store("opsDailyStats").set(id, good);
+    expect((await query(t)).block.insights).not.toBeNull();
+    expect(lastHit(t)).toBe(false);
+  });
+
+  test("資料本來就缺得到的 null 照常暫存；回應沒有 cacheable", async () => {
+    const t = setup();
+    const id = "20270505";
+    const { newcomer, ...rest } = t.db.store("opsDailyStats").get(id);
+    t.db.store("opsDailyStats").set(id, rest);
+    const first = await query(t);
+    expect(first.block.insights.newcomer).toBeNull();
+    const second = await query(t);
+    expect(lastHit(t)).toBe(true);
+    for (const out of [first, second]) expect(JSON.stringify(out)).not.toContain("cacheable");
+  });
+});
