@@ -4,6 +4,7 @@ const {
   emptyTotals,
   addTotals,
   pickMetrics,
+  accumulateWindow,
   buildWindow,
   evaluateDataAlerts,
   evaluateStall,
@@ -311,4 +312,62 @@ test("buildWindow：前期的 s 與 p 也遮罩，all 不遮罩", () => {
   const w = buildWindow({ days: 28, asOf: "2025-03-14", cur: emptyTotals(), prev, curDays: 0, prevDays: 1, series: [], includeStaff: true });
   expect(w.prev).toEqual({ s: { web: { guest: { visit: -1 }, member: { visit: -1 } } }, p: { web: { visit: -1 } }, all: { visit: 4 }, t: {} });
   expect(w.staff).toEqual({});
+});
+
+describe("區間的新欄位", () => {
+  const { maskCount } = require("../../functions/dashboard-mask");
+  const base = { days: 7, asOf: "2025-03-14", start: "2025-03-08", end: "2025-03-14", curDays: 1, prevDays: 0, series: [] };
+  const totals = () => addTotals(emptyTotals(), {
+    s: { web: { guest: { dev_day: 3, visit: 9 } } },
+    t: { tb_event: 4, tb_team: 5, tb_reply: 1, ac_x_ok: 4, rs_y: 1, _batches: 2 },
+  });
+
+  test("maskCount 邊界", () => {
+    expect([null, undefined, 0, 1, 4, 5, 6].map(maskCount)).toEqual([null, null, 0, -1, -1, 5, 6]);
+  });
+
+  test("tb_ 遮罩、0 不寫鍵；ac_、rs_ 不變；all 不遮", () => {
+    const cur = totals();
+    cur.t.tb_message = 0;
+    const doc = buildWindow({ ...base, cur, prev: totals() });
+    const t = { tb_event: -1, tb_team: 5, tb_reply: -1, ac_x_ok: 4, rs_y: 1, _batches: 2 };
+    expect(doc.cur.t).toEqual(t);
+    expect(doc.prev.t).toEqual(t);
+    expect(doc.cur.all).toEqual({ dev_day: 3, visit: 9 });
+    expect(doc.cur.p.web).toEqual({ dev_day: -1, visit: 9 });
+    expect(doc).toMatchObject({ start: "2025-03-08", end: "2025-03-14", totalsOnly: false, push: null });
+  });
+
+  test("totalsOnly：s 與 p 清空，all 與 t 照給", () => {
+    const doc = buildWindow({ ...base, cur: totals(), prev: totals(), totalsOnly: true });
+    expect(doc.totalsOnly).toBe(true);
+    for (const side of [doc.cur, doc.prev]) {
+      expect(side.s).toEqual({});
+      expect(side.p).toEqual({});
+      expect(side.all).toEqual({ dev_day: 3, visit: 9 });
+    }
+  });
+
+  test("push：加總後逐欄遮罩；兩邊都沒有是 null", () => {
+    expect(buildWindow({ ...base, push: { web: { sent: 5, accepted: 4 }, iosApp: null } }).push)
+      .toEqual({ web: { sent: 5, accepted: -1 }, iosApp: null });
+    expect(buildWindow({ ...base, push: { web: null, iosApp: null } }).push).toBeNull();
+    expect(buildWindow({ ...base, push: { web: { sent: 0, accepted: 0 }, iosApp: null } }).push)
+      .toEqual({ web: { sent: 0, accepted: 0 }, iosApp: null });
+  });
+
+  test("accumulateWindow：缺日與 missing 是 null；上一期分開；沒有上一期傳空字串", () => {
+    const day = (n, sent) => ({ s: { web: { guest: { visit: n } } }, t: {}, push: { web: { sent, accepted: sent }, iosApp: null } });
+    const dailyByDate = new Map([
+      ["2025-03-01", day(1, 1)], ["2025-03-02", day(2, 2)], ["2025-03-03", { missing: true }], ["2025-03-04", day(4, 3)],
+    ]);
+    const sums = accumulateWindow({ dailyByDate, curStart: "2025-03-03", curEnd: "2025-03-05", prevStart: "2025-03-01", prevEnd: "2025-03-02" });
+    expect(sums.curDays).toBe(1);
+    expect(sums.prevDays).toBe(2);
+    expect(sums.cur.s.web.guest.visit).toBe(4);
+    expect(sums.prev.s.web.guest.visit).toBe(3);
+    expect(sums.push).toEqual({ web: { sent: 3, accepted: 3 }, iosApp: null });
+    expect(sums.series.map((x) => [x.d, x.m && x.m.visit])).toEqual([["2025-03-03", null], ["2025-03-04", 4], ["2025-03-05", null]]);
+    expect(accumulateWindow({ dailyByDate, curStart: "2025-03-01", curEnd: "2025-03-02" }).prevDays).toBe(0);
+  });
 });

@@ -7,7 +7,8 @@ const {
   USAGE_SHARD_COUNT,
   USAGE_BACKFILL_DAYS,
   USAGE_WINDOW_DAYS,
-  USAGE_STAFF_WINDOW,
+  USAGE_STAFF_WINDOWS,
+  USAGE_PUSH_START_DATE,
   USAGE_RETENTION_DAYS,
 } = require("./usage-config");
 const { addDaysKey } = require("./ops-ltv-report");
@@ -15,16 +16,20 @@ const { enumerateDateKeys, resolveAsOf } = require("./ops-rollup-core");
 const {
   emptyTotals,
   addTotals,
-  pickMetrics,
+  accumulateWindow,
   buildWindow,
   sumUnits,
   evaluateDataAlerts,
   evaluateStall,
 } = require("./usage-rollup-core");
 const { sendUsageAlert } = require("./usage-alert");
+const { countDevices, countDelivery, safeCode } = require("./usage-push-stats");
 
 const DAY_MS = 86400000;
 const MISSING_LOOKBACK_DAYS = 180;
+// 推播佇列只留 7 天：往回查 6 天（含 asOf），更早的佇列可能已被清掉一部分
+const PUSH_LOOKBACK_DAYS = 6;
+const PUSH_SIDES = ["web", "iosApp"];
 
 function dayStartMs(key) {
   return Date.parse(`${key}T00:00:00+08:00`);
@@ -40,6 +45,7 @@ async function runUsageRollup({
   Timestamp,
   nowMs = Date.now(),
   startDate = USAGE_START_DATE,
+  pushStartDate = USAGE_PUSH_START_DATE,
   collections = USAGE_COLLECTIONS,
   logger = console,
 } = {}) {
@@ -100,17 +106,29 @@ async function runUsageRollup({
     else await createIfAbsent(dailyRef, doc);
   }
 
-  const windows = USAGE_WINDOW_DAYS.map(days => ({
-    days,
-    curStart: addDaysKey(asOf, -(days - 1)),
-    prevStart: addDaysKey(asOf, -(2 * days - 1)),
-    prevEnd: addDaysKey(asOf, -days),
-    cur: emptyTotals(),
-    prev: emptyTotals(),
-    curDays: 0,
-    prevDays: 0,
-    metrics: new Map(),
-  }));
+  // 補算推播送達：只查缺的那邊；任何失敗都不影響彙總與 lastDate
+  async function fillPushStats(dailyByDate) {
+    if (!pushStartDate) return;
+    for (const d of enumerateDateKeys(addDaysKey(asOf, -(PUSH_LOOKBACK_DAYS - 1)), asOf)) {
+      const data = dailyByDate.get(d);
+      if (d < pushStartDate || !data || data.missing === true) continue;
+      for (const side of PUSH_SIDES) {
+        if (data.push && data.push[side]) continue;
+        let result = null;
+        try {
+          result = await countDelivery({ db, dateKey: d, side });
+        } catch (err) {
+          logger.warn("[usagePush]", side, safeCode(err));
+        }
+        try {
+          await db.collection(collections.daily).doc(d).set({ push: { [side]: result } }, { merge: true });
+          data.push = { ...data.push, [side]: result };
+        } catch (err) {
+          logger.warn("[usagePush]", side, safeCode(err));
+        }
+      }
+    }
+  }
 
   const recentStart = addDaysKey(asOf, -6);
   const alertStart = addDaysKey(asOf, -7);
@@ -136,17 +154,16 @@ async function runUsageRollup({
       }
     }
 
-    const maxWindow = Math.max(...USAGE_WINDOW_DAYS);
-    const backKey = addDaysKey(asOf, -(maxWindow * 2 - 1));
-    const lower = backKey > startDate ? backKey : startDate;
-    // 逐份讀、讀完就丟，不把全部文件留在記憶體。
-    const readKeys = enumerateDateKeys(lower, asOf).reverse();
-    for (const d of readKeys) {
+    // 逐份讀。各區間與「全部」共用同一份讀到的內容。
+    const dailyByDate = new Map();
+    for (const d of enumerateDateKeys(startDate, asOf)) {
       const snap = await db.collection(collections.daily).doc(d).get();
-      const data = snap.exists ? snap.data() : null;
-      const present = !!(data && data.missing !== true);
-      const m = present ? pickMetrics(data) : null;
+      if (snap.exists) dailyByDate.set(d, snap.data());
+    }
+    await fillPushStats(dailyByDate);
 
+    for (const [d, data] of dailyByDate) {
+      const present = !!(data && data.missing !== true);
       if (d === asOf && present) {
         yData = data;
         yUnits = sumUnits(data);
@@ -156,18 +173,6 @@ async function runUsageRollup({
       }
       if (d >= alertStart && d <= alertEnd && present) {
         alertRecent.push(positiveInt(data.t && data.t._batches));
-      }
-      if (!present) continue;
-
-      for (const w of windows) {
-        if (d >= w.curStart) {
-          addTotals(w.cur, data);
-          w.curDays += 1;
-          w.metrics.set(d, m);
-        } else if (d >= w.prevStart && d <= w.prevEnd) {
-          addTotals(w.prev, data);
-          w.prevDays += 1;
-        }
       }
     }
 
@@ -181,33 +186,61 @@ async function runUsageRollup({
       };
     }
 
+    const windows = USAGE_WINDOW_DAYS.map(days => ({
+      id: `${days}d`,
+      days,
+      curStart: addDaysKey(asOf, -(days - 1)),
+      prevStart: addDaysKey(asOf, -(2 * days - 1)),
+      prevEnd: addDaysKey(asOf, -days),
+      includeStaff: USAGE_STAFF_WINDOWS.includes(days),
+    }));
+
+    // 「全部」從起始日算；最早的每日文件（含 missing）較晚時照實際的那天
+    const earliest = [...dailyByDate.keys()].sort()[0];
+    let allStart = startDate;
+    if (earliest && earliest > startDate) {
+      logger.error("[usageAllTruncated]", earliest);
+      allStart = earliest;
+    }
+    windows.push({
+      id: "all",
+      days: enumerateDateKeys(allStart, asOf).length,
+      curStart: allStart,
+      prevStart: "",
+      prevEnd: "",
+      includeStaff: false,
+    });
+
     for (const w of windows) {
-      const series = enumerateDateKeys(w.curStart, asOf).map(d => ({
-        d,
-        m: w.metrics.has(d) ? w.metrics.get(d) : null,
-      }));
+      const sums = accumulateWindow({
+        dailyByDate,
+        curStart: w.curStart,
+        curEnd: asOf,
+        prevStart: w.prevStart,
+        prevEnd: w.prevEnd,
+      });
       const doc = buildWindow({
+        ...sums,
         days: w.days,
         asOf,
-        cur: w.cur,
-        prev: w.prev,
-        curDays: w.curDays,
-        prevDays: w.prevDays,
-        series,
-        includeStaff: w.days === USAGE_STAFF_WINDOW,
+        start: w.curStart,
+        end: asOf,
+        includeStaff: w.includeStaff,
       });
       doc.computedAt = FieldValue.serverTimestamp();
-      await db.collection(collections.windows).doc(`${w.days}d`).set(doc);
+      await db.collection(collections.windows).doc(w.id).set(doc);
     }
+
+    const devices = await countDevices({ db, logger });
 
     const recentBatches = enumerateDateKeys(recentStart, asOf).map(d => ({
       d,
       n: batchesByDay.has(d) ? batchesByDay.get(d) : null,
     }));
 
-    // 三份區間都寫成功才推進 lastDate，失敗時下次重跑會補回。
+    // 區間文件都寫成功才推進 lastDate，失敗時下次重跑會補回。
     await healthRef.set(
-      { lastDate: asOf, yesterday: yHealth, recentBatches },
+      { lastDate: asOf, yesterday: yHealth, recentBatches, windows: windows.map(w => w.id), devices },
       { merge: true }
     );
 

@@ -10,16 +10,37 @@ const {
 const NOW = Date.parse("2025-03-15T10:00:00+08:00");
 const AS_OF = "2025-03-14";
 
+const fs = require("fs");
+const path = require("path");
+const { buildSeed, AS_OF: SEED_AS_OF, START: SEED_START } = require("./fixtures/usage-windows-seed");
+const BASELINE = JSON.parse(fs.readFileSync(path.join(__dirname, "fixtures/usage-windows-baseline.json"), "utf8"));
+
 const Timestamp = { fromMillis: (ms) => ({ __ms: ms }) };
 const FieldValue = { serverTimestamp: () => ({ __serverTs: true }) };
-const quiet = { error: () => {} };
+const quiet = { error: () => {}, warn: () => {} };
 
 function makeFakeDb() {
   const store = new Map();
   const sets = [];
   const creates = [];
   const writes = [];
+  const queries = [];
   let failSet = null;
+  let failQuery = null;
+
+  const isMap = (v) => !!v && Object.getPrototypeOf(v) === Object.prototype;
+  // merge:true 的巢狀 map 逐鍵合併（同真實 Firestore）
+  const deepMerge = (a, b) => {
+    const out = Object.assign({}, a);
+    for (const [k, v] of Object.entries(b)) out[k] = isMap(v) && isMap(out[k]) ? deepMerge(out[k], v) : v;
+    return out;
+  };
+  const OPS = {
+    "==": (a, b) => a === b,
+    ">=": (a, b) => a !== undefined && +a >= +b,
+    "<": (a, b) => a !== undefined && +a < +b,
+    "<=": (a, b) => a !== undefined && +a <= +b,
+  };
 
   function snap(path) {
     if (!store.has(path)) {
@@ -39,7 +60,7 @@ function makeFakeDb() {
         if (err) throw err;
         const merged =
           opts && opts.merge && store.has(path)
-            ? Object.assign({}, store.get(path), data)
+            ? deepMerge(store.get(path), data)
             : data;
         store.set(path, merged);
         writes.push(path);
@@ -67,26 +88,38 @@ function makeFakeDb() {
         return docRef(`${path}/${id}`);
       },
       where(field, op, value) {
-        if (op !== "==") throw new Error(`fake 不支援 ${op}`);
-        return colRef(path, filters.concat([{ field, value }]), lim);
+        if (!OPS[op]) throw new Error(`fake 不支援 ${op}`);
+        return colRef(path, filters.concat([{ field, op, value }]), lim);
       },
       limit(n) {
         return colRef(path, filters, n);
       },
+      select(...fields) {
+        queries.push({ path, filters, select: fields });
+        return colRef(path, filters, lim);
+      },
+      count() {
+        return { get: async () => ({ data: () => ({ count: run("count").length }) }) };
+      },
       async get() {
-        const prefix = `${path}/`;
-        let rows = [];
-        for (const [k, v] of store.entries()) {
-          if (!k.startsWith(prefix)) continue;
-          const rest = k.slice(prefix.length);
-          if (rest.includes("/")) continue;
-          if (!filters.every((f) => v[f.field] === f.value)) continue;
-          rows.push({ id: rest, data: v });
-        }
-        if (lim != null) rows = rows.slice(0, lim);
-        return { docs: rows.map((r) => ({ id: r.id, exists: true, data: () => r.data })) };
+        return { docs: run("get").map((r) => ({ id: r.id, exists: true, data: () => r.data })) };
       },
     };
+
+    function run(kind) {
+      const err = failQuery && failQuery({ path, filters, kind });
+      if (err) throw err;
+      const prefix = `${path}/`;
+      let rows = [];
+      for (const [k, v] of store.entries()) {
+        if (!k.startsWith(prefix)) continue;
+        const rest = k.slice(prefix.length);
+        if (rest.includes("/")) continue;
+        if (!filters.every((f) => OPS[f.op](v[f.field], f.value))) continue;
+        rows.push({ id: rest, data: v });
+      }
+      return lim != null ? rows.slice(0, lim) : rows;
+    }
   }
 
   return {
@@ -94,6 +127,10 @@ function makeFakeDb() {
     _sets: sets,
     _creates: creates,
     _writes: writes,
+    _queries: queries,
+    _setFailQuery(fn) {
+      failQuery = fn;
+    },
     _setFail(fn) {
       failSet = fn;
     },
@@ -196,10 +233,14 @@ describe("runUsageRollup", () => {
     const windowPaths = db._sets
       .filter((s) => s.path.startsWith("usageWindows/"))
       .map((s) => s.path);
+    // 測試同步更新：區間由三份增為六份
     expect(windowPaths).toEqual([
       "usageWindows/7d",
       "usageWindows/28d",
+      "usageWindows/30d",
+      "usageWindows/60d",
       "usageWindows/90d",
+      "usageWindows/all",
     ]);
     expect(get(db, "usageHealth/latest").lastDate).toBe(AS_OF);
   });
@@ -350,7 +391,7 @@ describe("runUsageRollup", () => {
     expect(db._sets[0].path).toBe("usageHealth/latest");
   });
 
-  test("先合計再遮罩，staff 只在 28d、不在 prev 與 series", async () => {
+  test("先合計再遮罩，staff 只在 28d 與 30d、不在 prev 與 series", async () => {
     const db = makeFakeDb();
     put(db, "usageShards/2025-03-14_0", {
       date: "2025-03-14",
@@ -384,6 +425,9 @@ describe("runUsageRollup", () => {
     expect(w28.prev.staff).toBeUndefined();
     expect(w7.staff).toBeUndefined();
     expect(w90.staff).toBeUndefined();
+    expect(get(db, "usageWindows/30d").staff).toEqual({ admin_act: 5 });
+    expect(get(db, "usageWindows/60d").staff).toBeUndefined();
+    expect(get(db, "usageWindows/all").staff).toBeUndefined();
 
     expect(w7.series).toHaveLength(7);
     expect(w28.series).toHaveLength(28);
@@ -489,6 +533,208 @@ describe("runUsageRollup", () => {
     expect(msg.senderName).toBe("系統");
     expect(msg.fromUid).toBe("system");
     expect(msg.createdAt).toEqual(FieldValue.serverTimestamp());
+  });
+});
+
+const run = (db, extra = {}) =>
+  runUsageRollup({ db, FieldValue, Timestamp, nowMs: NOW, startDate: "2025-03-01", logger: quiet, ...extra });
+const logSpy = () => {
+  const lines = [];
+  return { lines, error: (...a) => lines.push(["error", ...a]), warn: (...a) => lines.push(["warn", ...a]) };
+};
+
+describe("舊三份區間的既有欄位", () => {
+  test("同一份種子，7d、28d、90d 與健康狀態逐欄和改動前的快照相同", async () => {
+    const db = makeFakeDb();
+    put(db, "usageHealth/latest", { lastDate: SEED_AS_OF });
+    for (const [date, doc] of Object.entries(buildSeed())) put(db, `usageDaily/${date}`, doc);
+    await run(db, { startDate: SEED_START });
+    for (const id of ["7d", "28d", "90d"]) {
+      const { computedAt, start, end, totalsOnly, push, ...rest } = get(db, `usageWindows/${id}`);
+      expect(rest).toEqual(BASELINE[id]);
+      expect({ end, totalsOnly, push }).toEqual({ end: SEED_AS_OF, totalsOnly: false, push: null });
+      expect(start).toBe(rest.series[0].d);
+    }
+    const health = get(db, "usageHealth/latest");
+    expect({ lastDate: health.lastDate, yesterday: health.yesterday, recentBatches: health.recentBatches })
+      .toEqual(BASELINE.health);
+    expect(health.windows).toEqual(["7d", "28d", "30d", "60d", "90d", "all"]);
+  });
+});
+
+describe("全部期間", () => {
+  const allWith = async (startDate, firstDoc) => {
+    const db = makeFakeDb();
+    const logger = logSpy();
+    put(db, "usageHealth/latest", { lastDate: AS_OF });
+    put(db, `usageDaily/${firstDoc}`, dailyDoc(firstDoc, { t: { _batches: 2 } }));
+    if (firstDoc !== AS_OF) put(db, `usageDaily/${AS_OF}`, dailyDoc(AS_OF, { t: { _batches: 3 } }));
+    await run(db, { startDate, logger });
+    return { doc: get(db, "usageWindows/all"), truncated: logger.lines.filter((l) => l[1] === "[usageAllTruncated]") };
+  };
+
+  test("只有 1 天", async () => {
+    const { doc, truncated } = await allWith(AS_OF, AS_OF);
+    expect(doc).toMatchObject({ days: 1, start: AS_OF, end: AS_OF, curDays: 1, prevDays: 0 });
+    expect(doc.prev).toEqual({ s: {}, p: {}, all: {}, t: {} });
+    expect(doc.series).toHaveLength(1);
+    expect(truncated).toEqual([]);
+  });
+
+  test("400 天", async () => {
+    const start = "2024-02-09";
+    const { doc, truncated } = await allWith(start, start);
+    expect(doc).toMatchObject({ days: 400, start, end: AS_OF, curDays: 2 });
+    expect(doc.cur.t._batches).toBe(5);
+    expect(doc.series).toHaveLength(400);
+    expect(truncated).toEqual([]);
+  });
+
+  test("最早的每日文件晚於起始日：記固定標記，start 用最早日期", async () => {
+    const { doc, truncated } = await allWith("2025-03-01", "2025-03-10");
+    expect(doc).toMatchObject({ days: 5, start: "2025-03-10", curDays: 2 });
+    expect(truncated).toEqual([["error", "[usageAllTruncated]", "2025-03-10"]]);
+  });
+
+  test("missing 文件算存在", async () => {
+    const db = makeFakeDb();
+    const logger = logSpy();
+    put(db, "usageHealth/latest", { lastDate: AS_OF });
+    put(db, "usageDaily/2025-03-01", { date: "2025-03-01", missing: true });
+    put(db, `usageDaily/${AS_OF}`, dailyDoc(AS_OF, { t: { _batches: 3 } }));
+    await run(db, { logger });
+    expect(get(db, "usageWindows/all")).toMatchObject({ start: "2025-03-01", days: 14, curDays: 1 });
+    expect(logger.lines.filter((l) => l[1] === "[usageAllTruncated]")).toEqual([]);
+  });
+});
+
+describe("推播送達與裝置", () => {
+  const at = (key, time) => new Date(`${key}T${time}+08:00`);
+  const PUSH = { pushStartDate: "2025-03-01" };
+  const seeded = () => {
+    const db = makeFakeDb();
+    put(db, "usageHealth/latest", { lastDate: AS_OF });
+    for (let day = 1; day <= 14; day += 1) {
+      const date = `2025-03-${String(day).padStart(2, "0")}`;
+      put(db, `usageDaily/${date}`, dailyDoc(date, { t: { _batches: 1 } }));
+    }
+    return db;
+  };
+  let seq = 0;
+  const queue = (db, name, outcome, finishedAt, extra = {}) => {
+    seq += 1;
+    put(db, `${name}/q${seq}`, { outcome, finishedAt, kind: "signup", title: "範例標題", ...extra });
+  };
+  const fill = (db, name, count, outcome) => {
+    for (let i = 0; i < count; i += 1) queue(db, name, outcome, at(AS_OF, "12:00:00"));
+  };
+
+  test("四種結果、沒有 outcome、台北跨日邊界、test 不算、兩邊分開", async () => {
+    const db = seeded();
+    for (const outcome of ["sent", "partial", "failed", "skipped", undefined]) {
+      queue(db, "webPushQueue", outcome, at(AS_OF, "12:00:00"));
+    }
+    queue(db, "webPushQueue", "sent", at(AS_OF, "00:00:00"));
+    queue(db, "webPushQueue", "sent", at(AS_OF, "23:59:59"));
+    queue(db, "webPushQueue", "sent", at("2025-03-15", "00:00:00"));
+    queue(db, "webPushQueue", "failed", at("2025-03-13", "23:59:59"));
+    queue(db, "iosPushQueue", "sent", at(AS_OF, "09:00:00"));
+    queue(db, "iosPushQueue", "sent", at(AS_OF, "09:00:00"), { kind: "test" });
+    await run(db, PUSH);
+    expect(get(db, `usageDaily/${AS_OF}`).push).toEqual({ web: { sent: 5, accepted: 4 }, iosApp: { sent: 1, accepted: 1 } });
+    expect(get(db, "usageDaily/2025-03-13").push).toEqual({ web: { sent: 1, accepted: 0 }, iosApp: { sent: 0, accepted: 0 } });
+    // 區間：加總後逐欄遮罩
+    expect(get(db, "usageWindows/7d").push).toEqual({ web: { sent: 6, accepted: -1 }, iosApp: { sent: -1, accepted: -1 } });
+    for (const q of db._queries) {
+      expect(q.select).toEqual(["outcome", "kind"]);
+      expect(q.filters.map((f) => `${f.field} ${f.op}`)).toEqual(["finishedAt >=", "finishedAt <"]);
+    }
+  });
+
+  test("只往回查 6 天，且不早於起始日", async () => {
+    const db = seeded();
+    await run(db, PUSH);
+    const filled = Array.from({ length: 14 }, (_, i) => `2025-03-${String(i + 1).padStart(2, "0")}`)
+      .filter((d) => get(db, `usageDaily/${d}`).push);
+    expect(filled).toEqual(["2025-03-09", "2025-03-10", "2025-03-11", "2025-03-12", "2025-03-13", "2025-03-14"]);
+
+    const late = seeded();
+    await run(late, { pushStartDate: AS_OF });
+    expect(get(late, "usageDaily/2025-03-13").push).toBeUndefined();
+    expect(get(late, `usageDaily/${AS_OF}`).push).toBeDefined();
+  });
+
+  test("一邊查詢失敗：那邊 null、另一邊有值、lastDate 照常推進；隔天補上，補上後不再查", async () => {
+    const db = seeded();
+    put(db, "usageHealth/latest", { lastDate: "2025-03-13" });
+    put(db, "usageShards/2025-03-14_0", { t: { _batches: 1 } });
+    fill(db, "webPushQueue", 6, "sent");
+    fill(db, "iosPushQueue", 5, "sent");
+    const logger = logSpy();
+    db._setFailQuery(({ path, kind }) => (path === "iosPushQueue" && kind === "get"
+      ? Object.assign(new Error("示意訊息"), { code: "unavailable" }) : null));
+    await run(db, { ...PUSH, logger });
+    expect(get(db, `usageDaily/${AS_OF}`).push).toEqual({ web: { sent: 6, accepted: 6 }, iosApp: null });
+    expect(get(db, "usageWindows/7d").push).toEqual({ web: { sent: 6, accepted: 6 }, iosApp: null });
+    expect(get(db, "usageHealth/latest").lastDate).toBe(AS_OF);
+    const warns = logger.lines.filter((l) => l[1] === "[usagePush]");
+    expect(warns[0]).toEqual(["warn", "[usagePush]", "iosApp", "unavailable"]);
+    expect(JSON.stringify(warns)).not.toContain("示意訊息");
+
+    db._setFailQuery(null);
+    db._queries.length = 0;
+    await run(db, PUSH);
+    expect(get(db, `usageDaily/${AS_OF}`).push).toEqual({ web: { sent: 6, accepted: 6 }, iosApp: { sent: 5, accepted: 5 } });
+    expect(new Set(db._queries.map((q) => q.path))).toEqual(new Set(["iosPushQueue"]));
+
+    db._queries.length = 0;
+    await run(db, PUSH);
+    expect(db._queries).toEqual([]);
+  });
+
+  test("寫入每日文件失敗也不擋彙總", async () => {
+    const db = seeded();
+    db._setFail((p) => (p.startsWith("usageDaily/") ? Object.assign(new Error("x"), { code: "aborted" }) : null));
+    await run(db, PUSH);
+    expect(get(db, "usageHealth/latest").lastDate).toBe(AS_OF);
+    expect(get(db, "usageWindows/all").push).toBeNull();
+  });
+
+  test("起始日空字串：完全不查佇列，push 是 null", async () => {
+    const db = seeded();
+    fill(db, "webPushQueue", 6, "sent");
+    await run(db, { pushStartDate: "" });
+    expect(db._queries).toEqual([]);
+    expect(get(db, `usageDaily/${AS_OF}`).push).toBeUndefined();
+    expect(get(db, "usageWindows/all").push).toBeNull();
+  });
+
+  const devicesSeed = (db) => {
+    ["android", "android", "desktop", "ios_pwa"].forEach((platform, i) => put(db, `webPushSubscriptions/s${i}`, { platform }));
+    put(db, "iosPushDevices/a", { mode: "normal" });
+    put(db, "iosPushDevices/b", { mode: "farewell" });
+  };
+
+  test("裝置數：farewell 不算、不遮罩", async () => {
+    const db = seeded();
+    devicesSeed(db);
+    await run(db);
+    expect(get(db, "usageHealth/latest").devices).toEqual({ web: { android: 2, desktop: 1, ios_pwa: 1, other: 0 }, iosApp: 1 });
+  });
+
+  test("第三次網頁 count 失敗：web 整個是 null，iosApp 照給，lastDate 推進", async () => {
+    const db = seeded();
+    devicesSeed(db);
+    put(db, "usageHealth/latest", { lastDate: "2025-03-13" });
+    let calls = 0;
+    db._setFailQuery(({ path, kind }) => {
+      if (path !== "webPushSubscriptions" || kind !== "count") return null;
+      calls += 1;
+      return calls === 3 ? Object.assign(new Error("x"), { code: 14 }) : null;
+    });
+    await run(db);
+    expect(get(db, "usageHealth/latest").devices).toEqual({ web: null, iosApp: 1 });
+    expect(get(db, "usageHealth/latest").lastDate).toBe(AS_OF);
   });
 });
 

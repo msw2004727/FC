@@ -37,9 +37,11 @@ const USAGE_LIMITS = Object.freeze({
 
 const USAGE_RETENTION_DAYS = Object.freeze({ shards: 35, shardsStg: 7, daily: 400 });
 const USAGE_BACKFILL_DAYS = 30;
-const USAGE_WINDOW_DAYS = Object.freeze([7, 28, 90]);
-// 只有這個區間存管理員操作
-const USAGE_STAFF_WINDOW = 28;
+const USAGE_WINDOW_DAYS = Object.freeze([7, 28, 30, 60, 90]);
+// 只有這些區間存管理員操作（28 天那份給舊版前端）
+const USAGE_STAFF_WINDOWS = Object.freeze([28, 30]);
+// 推播送達數從這個台北日開始查。空字串＝關閉。部署前改成「部署日的隔天」，單獨一筆提交。
+const USAGE_PUSH_START_DATE = "";
 // 分平台或身分後小於此值只存 -1（少於 5）
 const USAGE_MASK_BELOW = 5;
 
@@ -52,10 +54,11 @@ module.exports = {
   USAGE_MASK_BELOW,
   USAGE_ORIGINS,
   USAGE_PLATFORMS,
+  USAGE_PUSH_START_DATE,
   USAGE_RETENTION_DAYS,
   USAGE_SHARD_COUNT,
   USAGE_STAFF,
-  USAGE_STAFF_WINDOW,
+  USAGE_STAFF_WINDOWS,
   USAGE_START_DATE,
   USAGE_WINDOW_DAYS,
 };

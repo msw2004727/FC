@@ -1,8 +1,8 @@
 "use strict";
 
-const { USAGE_MASK_BELOW } = require("./usage-config");
 const { addDaysKey } = require("./ops-ltv-report");
-const { resolveAsOf } = require("./ops-rollup-core");
+const { enumerateDateKeys, resolveAsOf } = require("./ops-rollup-core");
+const { maskCount } = require("./dashboard-mask");
 
 const UNSAFE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const HEALTH_T_KEYS = new Set(["_batches", "_unknown", "_bad", "_dropped"]);
@@ -149,7 +149,7 @@ function maskMap(counts) {
     if (UNSAFE_KEYS.has(k)) continue;
     const v = counts[k];
     if (!Number.isInteger(v) || v <= 0) continue;
-    out[k] = v < USAGE_MASK_BELOW ? -1 : v;
+    out[k] = maskCount(v);
   }
   return out;
 }
@@ -178,7 +178,70 @@ function maskP(p) {
   return out;
 }
 
-function buildWindow({ days, asOf, cur, prev, curDays, prevDays, series, includeStaff }) {
+// t 只有 tb_ 開頭的鍵要遮罩（0 不寫鍵），其他照原值
+function maskT(t) {
+  const out = {};
+  for (const k of Object.keys(t || {})) {
+    if (UNSAFE_KEYS.has(k)) continue;
+    const v = t[k];
+    if (k.indexOf("tb_") !== 0) out[k] = v;
+    else if (Number.isInteger(v) && v > 0) out[k] = maskCount(v);
+  }
+  return out;
+}
+
+const PUSH_SIDES = ["web", "iosApp"];
+
+function maskPush(push) {
+  const out = {};
+  for (const side of PUSH_SIDES) {
+    const value = push && push[side];
+    out[side] = value ? { sent: maskCount(value.sent), accepted: maskCount(value.accepted) } : null;
+  }
+  return out.web || out.iosApp ? out : null;
+}
+
+// 把每日文件加總成一段本期與上一期。沒有上一期時 prevStart、prevEnd 傳空字串。
+function accumulateWindow({ dailyByDate, curStart, curEnd, prevStart = "", prevEnd = "" }) {
+  const present = (d) => {
+    const data = dailyByDate.get(d);
+    return data && data.missing !== true ? data : null;
+  };
+  const cur = emptyTotals();
+  const prev = emptyTotals();
+  const push = { web: null, iosApp: null };
+  const series = [];
+  let curDays = 0;
+  let prevDays = 0;
+  for (const d of enumerateDateKeys(curStart, curEnd)) {
+    const data = present(d);
+    series.push({ d, m: data ? pickMetrics(data) : null });
+    if (!data) continue;
+    addTotals(cur, data);
+    curDays += 1;
+    for (const side of PUSH_SIDES) {
+      const value = data.push && data.push[side];
+      if (!value) continue;
+      const sum = push[side] || (push[side] = { sent: 0, accepted: 0 });
+      sum.sent += value.sent || 0;
+      sum.accepted += value.accepted || 0;
+    }
+  }
+  if (prevStart && prevEnd) {
+    for (const d of enumerateDateKeys(prevStart, prevEnd)) {
+      const data = present(d);
+      if (!data) continue;
+      addTotals(prev, data);
+      prevDays += 1;
+    }
+  }
+  return { cur, prev, curDays, prevDays, series, push };
+}
+
+function buildWindow({
+  days, asOf, cur, prev, curDays, prevDays, series, includeStaff,
+  start, end, totalsOnly = false, push = null,
+}) {
   const curTotals = cur || emptyTotals();
   const prevTotals = prev || emptyTotals();
   // p 與 all 必須先用未遮罩的數字算完，遮罩只影響輸出。
@@ -187,21 +250,25 @@ function buildWindow({ days, asOf, cur, prev, curDays, prevDays, series, include
   const doc = {
     days,
     asOf,
+    start,
+    end,
+    totalsOnly,
     curDays,
     prevDays,
     cur: {
-      s: maskS(curTotals.s || {}),
-      p: maskP(curP),
+      s: totalsOnly ? {} : maskS(curTotals.s || {}),
+      p: totalsOnly ? {} : maskP(curP),
       all: computeAll(curP),
-      t: Object.assign({}, curTotals.t || {}),
+      t: maskT(curTotals.t),
     },
     prev: {
-      s: maskS(prevTotals.s || {}),
-      p: maskP(prevP),
+      s: totalsOnly ? {} : maskS(prevTotals.s || {}),
+      p: totalsOnly ? {} : maskP(prevP),
       all: computeAll(prevP),
-      t: Object.assign({}, prevTotals.t || {}),
+      t: maskT(prevTotals.t),
     },
     series,
+    push: maskPush(push),
   };
   if (includeStaff) doc.staff = maskMap(curTotals.staff);
   return doc;
@@ -299,6 +366,7 @@ module.exports = {
   emptyTotals,
   addTotals,
   pickMetrics,
+  accumulateWindow,
   buildWindow,
   sumUnits,
   evaluateDataAlerts,

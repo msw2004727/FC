@@ -31,6 +31,12 @@ describe("使用次數統計接線", () => {
     }
   });
 
+  test("區間設定：天數、管理員清單的區間、送達起始日預設關閉", () => {
+    expect(config.USAGE_WINDOW_DAYS).toEqual([7, 28, 30, 60, 90]);
+    expect(config.USAGE_STAFF_WINDOWS).toEqual([28, 30]);
+    expect(config.USAGE_PUSH_START_DATE).toBe("");
+  });
+
   test("正式端點只在有起始日時匯出", () => {
     const targets = read("functions/index.js").match(/createUsageBatchExports\(\{[^}]*targets: (\[[^\]]*\])/)[1];
     expect(JSON.parse(targets).includes("usageBatch")).toBe(config.USAGE_START_DATE !== "");

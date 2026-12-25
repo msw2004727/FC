@@ -16,6 +16,7 @@ const COLLECTIONS = {
   shards: "e2eShards", shardsStg: "e2eShardsStg", daily: "e2eDaily", windows: "e2eWindows", health: "e2eHealth",
 };
 const quiet = { error() {}, warn() {}, log() {}, info() {} };
+const WINDOW_IDS = ["7d", "28d", "30d", "60d", "90d", "all"];
 let app;
 let db;
 
@@ -57,7 +58,7 @@ const readWindow = async (id) => (await db.doc(`${COLLECTIONS.windows}/${id}`).g
 describe("使用次數統計端到端（模擬器）", () => {
   beforeEach(wipe);
 
-  test("三天的包逐鍵加總；先合計再遮罩；管理員只在 28d；重跑結果相同", async () => {
+  test("三天的包逐鍵加總；先合計再遮罩；管理員只在 28d 與 30d；重跑結果相同", async () => {
     const clock = { ms: startMs };
     const send = sender(clock);
     for (let day = 0; day < 3; day += 1) {
@@ -79,13 +80,41 @@ describe("使用次數統計端到端（模擬器）", () => {
     const w28 = await readWindow("28d");
     expect(w28.staff).toEqual({ fl_signup_1: 6 });
     expect(w28.series).toHaveLength(28);
+    expect((await readWindow("30d")).staff).toEqual({ fl_signup_1: 6 });
+    expect((await readWindow("60d")).staff).toBeUndefined();
+    expect(await readWindow("all")).toMatchObject({ start: START, days: 3, curDays: 3, prevDays: 0, push: null });
     expect((await db.doc(`${COLLECTIONS.health}/latest`).get()).data()).toMatchObject({ lastDate: "2027-02-03" });
 
     const strip = ({ computedAt, ...rest }) => rest;
-    const before = await Promise.all(["7d", "28d", "90d"].map(readWindow));
+    const before = await Promise.all(WINDOW_IDS.map(readWindow));
     await rollup(nowMs + 60000);
-    const after = await Promise.all(["7d", "28d", "90d"].map(readWindow));
+    const after = await Promise.all(WINDOW_IDS.map(readWindow));
     expect(after.map(strip)).toEqual(before.map(strip));
+  });
+
+  test("推播送達與裝置數：佇列依完成時間查、每日文件逐邊合併", async () => {
+    await db.recursiveDelete(db.collection("webPushQueue"));
+    await db.recursiveDelete(db.collection("iosPushQueue"));
+    const day = "2027-02-03";
+    const at = (time) => new Date(`${day}T${time}+08:00`);
+    for (let i = 0; i < 5; i += 1) {
+      await db.doc(`webPushQueue/a${i}`).set({ outcome: "sent", finishedAt: at("10:00:00"), title: "範例標題" });
+    }
+    await db.doc("webPushQueue/next").set({ outcome: "sent", finishedAt: new Date(`2027-02-04T00:00:00+08:00`) });
+    await db.doc("webPushQueue/none").set({ status: "claimed" });
+    await db.doc("iosPushQueue/t").set({ outcome: "sent", kind: "test", finishedAt: at("11:00:00") });
+    await db.doc(`${COLLECTIONS.daily}/${day}`).set({ date: day, s: {}, t: {}, staff: {} });
+    await db.doc(`${COLLECTIONS.health}/latest`).set({ lastDate: day });
+    await runUsageRollup({
+      db, FieldValue, Timestamp, nowMs: startMs + 3 * DAY + 3 * 3600000,
+      startDate: START, pushStartDate: START, collections: COLLECTIONS, logger: quiet,
+    });
+    expect((await db.doc(`${COLLECTIONS.daily}/${day}`).get()).data().push)
+      .toEqual({ web: { sent: 5, accepted: 5 }, iosApp: { sent: 0, accepted: 0 } });
+    expect((await readWindow("7d")).push).toEqual({ web: { sent: 5, accepted: 5 }, iosApp: { sent: 0, accepted: 0 } });
+    expect((await db.doc(`${COLLECTIONS.health}/latest`).get()).data().devices.web).toEqual(
+      { android: expect.any(Number), desktop: expect.any(Number), ios_pwa: expect.any(Number), other: expect.any(Number) },
+    );
   });
 
   test("180 天滿欄位：彙總完成，單份區間文件小於 500 KB", async () => {
@@ -115,10 +144,10 @@ describe("使用次數統計端到端（模擬器）", () => {
     const heapBefore = process.memoryUsage().heapUsed;
     await rollup(startMs + 180 * DAY + 3 * 3600000);
     const heapMb = Math.round((process.memoryUsage().heapUsed - heapBefore) / 1048576);
-    for (const id of ["7d", "28d", "90d"]) {
+    for (const id of WINDOW_IDS) {
       const data = await readWindow(id);
-      expect(data.curDays).toBe(Number(id.replace("d", "")));
-      expect(data.prevDays).toBe(Number(id.replace("d", "")));
+      expect(data.curDays).toBe(id === "all" ? 180 : Number(id.replace("d", "")));
+      expect(data.prevDays).toBe(id === "all" ? 0 : Number(id.replace("d", "")));
       const { computedAt, ...rest } = data;
       const bytes = estimateBytes(rest);
       console.info(`[usage-e2e] ${id} ${Math.round(bytes / 1024)} KB, heap +${heapMb} MB`);
