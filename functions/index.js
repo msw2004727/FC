@@ -2003,6 +2003,10 @@ async function getCallerAccessContext(request) {
   };
 }
 
+// 後台兩頁的自訂期間查詢：只讀彙總；預設包裝，審查帳號由守門擋下。
+const { DASHBOARD_RANGE_OPTIONS, createDashboardRangeHandler } = require("./dashboard-range");
+exports.getDashboardRange = onCall({ ...DASHBOARD_RANGE_OPTIONS }, createDashboardRangeHandler({ db, FieldPath, HttpsError, getCallerAccessContext, logger, now: () => Date.now() }));
+
 function canUseSecondaryIdentityAccess(access) {
   return !!access
     && access.hasPermission(SECONDARY_IDENTITY_PERMISSION);
