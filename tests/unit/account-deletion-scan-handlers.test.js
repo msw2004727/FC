@@ -920,6 +920,22 @@ describe("account-deletion-scan-handlers", () => {
     );
   });
 
+  test("20b. ops-daily-stats 匿名化保留營運新欄位", async () => {
+    const extra = { region: "北部", slot: "wd.night", promoted: 1, waitLeft: 2, cancelBuckets: [1, 0, 0, 0] };
+    const cohorts = { newcomer: { matured: 3, first: 2, second: 1 }, hostReturn: { matured: 1, again: 0 } };
+    const db = createFakeFirestore({
+      "opsDailyStats/2026-01-01": {
+        ...cohorts,
+        eventsBrief: [{ docId: "e1", creatorUid: UID, creator: "A", ...extra }],
+      },
+    });
+    await makeHandler(db)(baseCtx("main.ops-daily-stats"));
+    const saved = db.dump()["opsDailyStats/2026-01-01"];
+    expect(saved.eventsBrief[0].creatorUid).toMatch(/^anon_/);
+    expect(saved.eventsBrief[0]).toMatchObject(extra);
+    expect(saved).toMatchObject(cohorts);
+  });
+
   test("21. 每次回傳 reads 不超過 maxReads", async () => {
     const fixtures = [
       {

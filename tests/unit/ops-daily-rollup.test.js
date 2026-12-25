@@ -68,7 +68,7 @@ function createFakeDb(seed, hooks = {}) {
   }
 
   Object.entries(seed || {}).forEach(([name, docs]) => {
-    if (name === "sub") return;
+    if (name === "sub" || name === "group") return;
     (docs || []).forEach((doc) => ensure(name).set(doc.id, { ...doc.data }));
   });
 
@@ -164,6 +164,12 @@ function createFakeDb(seed, hooks = {}) {
           },
         };
       },
+      update: async (fields) => {
+        if (hooks.failUpdate) throw hooks.failUpdate;
+        const data = ensure(collectionName).get(id);
+        if (data == null) throw Object.assign(new Error("not found"), { code: 5 });
+        writeDoc(collectionName, id, { ...data, ...fields });
+      },
       get: async () => {
         readDocs += 1;
         if (collectionName === "eventAttendanceFlags") flagGets.push(id);
@@ -207,6 +213,26 @@ function createFakeDb(seed, hooks = {}) {
         },
         doc(id) {
           return docRef(name, id);
+        },
+      };
+    },
+    collectionGroup(name) {
+      return {
+        where(field, op, value) {
+          return {
+            get: async () => {
+              if (hooks.failGroup) throw hooks.failGroup;
+              const docs = (seed.group?.[name] || [])
+                .filter((row) => compareDoc({ id: row.id, data: row.data }, { field, op, value }))
+                .map((row) => ({
+                  id: row.id,
+                  data: () => ({ ...row.data }),
+                  ref: { parent: { parent: { id: row.parentId, parent: { id: row.collectionId || "events" } } } },
+                }));
+              readDocs += docs.length;
+              return { size: docs.length, docs };
+            },
+          };
         },
       };
     },
@@ -315,6 +341,7 @@ function run(db, extra = {}) {
     nowMs: extra.nowMs == null ? NOW : extra.nowMs,
     mode: extra.mode || "daily",
     log: (line) => logs.push(line),
+    ...(extra.clock ? { clock: extra.clock } : {}),
   }).then((result) => ({ ...result, logs }));
 }
 
@@ -494,7 +521,10 @@ describe("ops-daily-rollup", () => {
     const createdRanges = db.queries.filter((query) => (
       query.collection === "users" && query.filters.some((filter) => filter.field === "createdAt")
     ));
-    expect(createdRanges).toHaveLength(2);
+    // 前兩筆是重算日的兩段；之後是補滿 30 天新會員的單日查詢（不早於固定起始日的 14 天）。測試同步更新
+    expect(createdRanges).toHaveLength(2 + 14);
+    const spans = createdRanges.slice(2).map((query) => query.filters[1].value.toMillis() - query.filters[0].value.toMillis());
+    expect(spans).toEqual(Array(14).fill(86400000));
     const dateStarts = db.queries
       .filter((query) => query.collection === "events" && query.filters.some((filter) => filter.field === "date"))
       .map((query) => query.filters.find((filter) => filter.op === ">=").value);
@@ -562,7 +592,8 @@ describe("ops-daily-rollup", () => {
     expect(db.saved("opsSummary", "latest").webPush).toEqual({
       android: 3, desktop: 2, ios_pwa: 4, other: 1, total: 10,
     });
-    const countQueries = mode === "daily" ? 5 : 0;
+    // 活躍用戶快照多了 60 天一次（測試同步更新）
+    const countQueries = mode === "daily" ? 6 : 0;
     expect(result.counter.counts).toBe(countQueries + 4);
     expect(result.counter.total).toBe(db.readDocs);
     expect(db.saved("opsSummary", "noshow")).not.toBeNull();
@@ -595,7 +626,7 @@ describe("ops-daily-rollup", () => {
       expect(db.saved("opsSummary", "noshow").asOf).toBe("2026-11-08");
       expect(db.commits).toEqual([["opsSummary/latest", "opsSummary/noshow", "siteConfig/sportRank"]]);
       expect(errSpy).not.toHaveBeenCalled();
-      expect(result.counter.counts).toBe(mode === "daily" ? 5 : 0);
+      expect(result.counter.counts).toBe(mode === "daily" ? 6 : 0);
       expect(result.counter.total).toBe(db.readDocs);
       expect(warns).toHaveLength(1);
       expect(JSON.parse(warns[0])).toEqual({ tag: "[opsWebPushCount]", mode, code: "7" });
@@ -636,6 +667,118 @@ describe("ops-daily-rollup", () => {
       expect(JSON.parse(warns[0])).toEqual({ tag: "[opsWebPushCount]", mode: "daily", code: "unknown" });
     } finally {
       warnSpy.mockRestore();
+    }
+  });
+});
+
+describe("滿 30 天的兩組數字與全部期間", () => {
+  // 昨天是 2026-11-08；30 天前是 2026-10-09
+  const joined = taipeiMs("2026-10-09", 10);
+  const cohortSeed = (extra = {}) => ({
+    ...baseSeed({
+      users: [{ id: "newbie1", data: { uid: "newbie1", createdAt: ts(joined) } }],
+      ...extra,
+    }),
+    group: {
+      registrations: [
+        { id: "g1", parentId: "evt_example_a", data: { userId: "newbie1", status: "confirmed", registeredAt: ts(joined + 3600000) } },
+        { id: "g2", parentId: "evt_example_b", data: { userId: "newbie1", status: "confirmed", registeredAt: new Date(joined + 7200000).toISOString() } },
+        { id: "g3", parentId: "t1", collectionId: "tournaments", data: { userId: "newbie1", status: "confirmed", registeredAt: ts(joined + 3600000) } },
+      ],
+    },
+  });
+
+  test("寫進重算日；重跑不重查也不洗掉", async () => {
+    const db = createFakeDb(cohortSeed());
+    const first = await run(db);
+    expect(db.saved("opsDailyStats", "20261108").newcomer).toEqual({ matured: 1, first: 1, second: 1 });
+    expect(db.saved("opsDailyStats", "20261108").hostReturn).toEqual({ matured: 0, again: 0 });
+    expect(JSON.parse(first.logs[0]).cohortDays).toBe(14);
+    expect(JSON.parse(first.logs[0]).latestBytes).toBeGreaterThan(0);
+    expect(JSON.parse(first.logs[0]).ms).toBeGreaterThanOrEqual(0);
+
+    db.queries.length = 0;
+    db.insert("opsDailyStats", "20261108", {
+      ...db.saved("opsDailyStats", "20261108"), newcomer: { matured: 99, first: 1, second: 0 },
+    });
+    const second = await run(db);
+    expect(db.saved("opsDailyStats", "20261108").newcomer).toEqual({ matured: 99, first: 1, second: 0 });
+    expect(JSON.parse(second.logs[0]).cohortDays).toBe(0);
+    expect(db.queries.filter((q) => q.collection === "users" && q.filters.length === 2
+      && q.filters[1].value.toMillis?.() - q.filters[0].value.toMillis?.() === 86400000)).toEqual([]);
+    expect(second.counter.total).toBeGreaterThan(0);
+  });
+
+  test("超過時間預算就停，剩下的隔天補（由新到舊）", async () => {
+    const db = createFakeDb(cohortSeed());
+    let now = 0;
+    const result = await run(db, { clock: () => { now += 25000; return now; } });
+    expect(JSON.parse(result.logs[0]).cohortDays).toBe(2);
+    expect(db.saved("opsDailyStats", "20261108").newcomer).toBeDefined();
+    expect(db.saved("opsDailyStats", "20261107").newcomer).toBeDefined();
+    expect(db.saved("opsDailyStats", "20261106").newcomer).toBeUndefined();
+  });
+
+  test("兩組都算不出來：不寫欄位，opsSummary 與 sportRank 照常", async () => {
+    const warns = [];
+    const spy = jest.spyOn(console, "warn").mockImplementation((line) => warns.push(String(line)));
+    try {
+      const error = Object.assign(new Error("示意錯誤 newbie1"), { code: 9 });
+      const db = createFakeDb(cohortSeed(), { failGroup: error, failUpdate: error });
+      // 讓 10-09 之外的日子沒有新會員可查，11-08 走報名查詢
+      await run(db);
+      expect(db.saved("opsDailyStats", "20261108")).not.toHaveProperty("newcomer");
+      expect(db.commits).toEqual([["opsSummary/latest", "opsSummary/noshow", "siteConfig/sportRank"]]);
+      expect(db.saved("opsSummary", "latest").periods.d7.insights.newcomer).toBeNull();
+      expect(warns.length).toBeGreaterThan(0);
+      for (const line of warns) {
+        expect(JSON.parse(line)).toEqual({ tag: "[opsInsights]", step: "cohorts", code: "9" });
+      }
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  test("參加名單讀不到：全部的參加人數是 null，彙總照寫", async () => {
+    const spy = jest.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const db = createFakeDb(cohortSeed());
+      const original = db.collection.bind(db);
+      db.collection = (name) => {
+        const api = original(name);
+        if (name !== "opsParticipantDays") return api;
+        return { ...api, where: () => { throw Object.assign(new Error("x"), { code: 14 }); } };
+      };
+      await run(db);
+      const all = db.saved("opsSummary", "latest").periods.all;
+      expect(all.kpi.joined).toEqual({ cur: null, prev: null });
+      expect(all.trend.points.every((point) => point.joined === null)).toBe(true);
+      expect(db.saved("siteConfig", "sportRank")).not.toBeNull();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  test("摘要讀取起點取固定起始日與往回 730 天較早者；超過 3,660 天讓彙總失敗且不寫 opsSummary", async () => {
+    const fromOf = (db) => db.queries.find((q) => q.collection === "opsDailyStats").filters[0].value;
+    const early = createFakeDb(baseSeed());
+    await run(early);
+    expect(fromOf(early)).toBe("20241109");
+    const late = createFakeDb(baseSeed());
+    await run(late, { nowMs: taipeiMs("2030-01-02", 3) });
+    expect(fromOf(late)).toBe("20260226");
+
+    const spy = jest.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const day = (offset) => taipeiMs("2026-02-26", 3) + offset * 86400000;
+      const ok = createFakeDb(baseSeed());
+      await run(ok, { nowMs: day(3660) });
+      expect(ok.saved("opsSummary", "latest")).not.toBeNull();
+      const over = createFakeDb(baseSeed());
+      await expect(run(over, { nowMs: day(3661) })).rejects.toThrow("DATE_RANGE_TOO_LONG");
+      expect(over.saved("opsSummary", "latest")).toBeNull();
+    } finally {
+      spy.mockRestore();
     }
   });
 });

@@ -27,7 +27,10 @@ const {
   selectUpcomingLowFill,
   summarizeUserDirectory,
   taipeiStartMs,
+  userCreatedDateKey,
+  userInstantMs,
 } = require("./ops-rollup-core");
+const { OPS_ALL_START, computeHostReturn, countNewcomer } = require("./ops-insights-core");
 const { normalizeEventDateKey } = require("./noshow-v2-core");
 const { addDaysKey } = require("./ops-ltv-report");
 const { WEB_PUSH_COLLECTIONS, WEB_PUSH_PLATFORMS } = require("./web-push-config");
@@ -42,6 +45,8 @@ const SCHEDULE_BASE = Object.freeze({
   retryCount: 0,
 });
 const CHILD_CONCURRENCY = 8;
+// 補算滿 30 天的兩組數字最多花這麼久，剩下的隔天補
+const COHORT_BUDGET_MS = 60 * 1000;
 const QA_ID_START = `U${"0".repeat(28)}0000`;
 const QA_ID_END = `U${"0".repeat(28)}9999`;
 
@@ -60,6 +65,7 @@ function emptyCounter() {
     counts: 0,
     existing: 0,
     dailyStats: 0,
+    participantDays: 0,
     usage: 0,
   };
 }
@@ -210,6 +216,7 @@ async function loadSnapshotCounts(db, Timestamp, asOf, counter) {
   const windows = {
     d7: taipeiStartMs(addDaysKey(asOf, -6)),
     d30: taipeiStartMs(addDaysKey(asOf, -29)),
+    d60: taipeiStartMs(addDaysKey(asOf, -59)),
     d90: taipeiStartMs(addDaysKey(asOf, -89)),
     d365: taipeiStartMs(addDaysKey(asOf, -364)),
   };
@@ -354,7 +361,9 @@ async function loadWebPushCounts(db, { mode, counter }) {
 }
 
 async function readSummaryWindow(db, FieldPath, asOf, counter) {
-  const fromId = dateKeyToDocId(addDaysKey(asOf, -(SUMMARY_LOOKBACK_DAYS - 1)));
+  // 取較早的：固定期間往回 730 天，「全部」從固定起始日
+  const lookback = addDaysKey(asOf, -(SUMMARY_LOOKBACK_DAYS - 1));
+  const fromId = dateKeyToDocId(lookback < OPS_ALL_START ? lookback : OPS_ALL_START);
   const toId = dateKeyToDocId(asOf);
   const snap = await db.collection("opsDailyStats")
     .where(FieldPath.documentId(), ">=", fromId)
@@ -367,6 +376,85 @@ async function readSummaryWindow(db, FieldPath, asOf, counter) {
     if (dateKey) dailyByDate[dateKey] = doc.data() || {};
   });
   return dailyByDate;
+}
+
+async function loadParticipantDays(db, FieldPath, asOf, counter) {
+  const snap = await db.collection("opsParticipantDays")
+    .where(FieldPath.documentId(), ">=", dateKeyToDocId(OPS_ALL_START))
+    .where(FieldPath.documentId(), "<=", dateKeyToDocId(asOf))
+    .get();
+  addReads(counter, "participantDays", snap.size || 0);
+  const byDate = {};
+  snap.docs.forEach((doc) => {
+    const dateKey = docIdToDateKey(doc.id);
+    if (dateKey) byDate[dateKey] = doc.data() || {};
+  });
+  return byDate;
+}
+
+// 某一天滿 30 天的新會員與他們的報名紀錄
+async function loadNewcomer(db, Timestamp, dateKey, counter) {
+  const joinedKey = addDaysKey(dateKey, -30);
+  const start = Timestamp.fromMillis(taipeiStartMs(joinedKey));
+  const end = Timestamp.fromMillis(taipeiStartMs(addDaysKey(joinedKey, 1)));
+  const [createdSnap, joinSnap] = await Promise.all([
+    db.collection("users").where("createdAt", ">=", start).where("createdAt", "<", end).get(),
+    db.collection("users").where("joinDate", ">=", start).where("joinDate", "<", end).get(),
+  ]);
+  addReads(counter, "users", (createdSnap.size || 0) + (joinSnap.size || 0));
+  const byId = new Map();
+  [...createdSnap.docs, ...joinSnap.docs].forEach((doc) => byId.set(doc.id, doc.data() || {}));
+  const targets = [...byId.entries()].filter(([id, user]) => (
+    userCreatedDateKey(user) === joinedKey && !isQaUid(id) && !isQaUid(user.uid)
+  ));
+  const members = await mapPool(targets, CHILD_CONCURRENCY, async ([id, user]) => {
+    const snap = await db.collectionGroup("registrations").where("userId", "==", id).get();
+    addReads(counter, "registrations", snap.size || 0);
+    return {
+      // 和 userCreatedDateKey 相同：先看 createdAt，讀不出才用 joinDate
+      createdMs: userInstantMs(user.createdAt) ?? userInstantMs(user.joinDate),
+      registrations: snap.docs.map((doc) => ({
+        collectionId: doc.ref.parent.parent?.parent?.id,
+        eventDocId: doc.ref.parent.parent?.id,
+        data: doc.data() || {},
+      })),
+    };
+  });
+  return countNewcomer({ members, toMs: userInstantMs });
+}
+
+function logInsightsFailure(step, err) {
+  console.warn(JSON.stringify({ tag: "[opsInsights]", step, code: safeErrorCode(err) }));
+}
+
+// 缺少才算，由新到舊；只用 update 寫這兩個欄位。失敗就不寫，隔天自動補。
+async function fillCohorts(db, Timestamp, { dateKeys, dailyByDate, counter, clock }) {
+  const startedAt = clock();
+  let days = 0;
+  const targets = dateKeys
+    .filter((key) => key >= OPS_ALL_START && dailyByDate[key]
+      && !(dailyByDate[key].newcomer && dailyByDate[key].hostReturn))
+    .sort()
+    .reverse();
+  for (const dateKey of targets) {
+    if (clock() - startedAt > COHORT_BUDGET_MS) break;
+    const fields = {};
+    try {
+      if (!dailyByDate[dateKey].newcomer) fields.newcomer = await loadNewcomer(db, Timestamp, dateKey, counter);
+    } catch (err) {
+      logInsightsFailure("cohorts", err);
+    }
+    try {
+      if (!dailyByDate[dateKey].hostReturn) fields.hostReturn = computeHostReturn(dailyByDate, dateKey);
+      if (!Object.keys(fields).length) continue;
+      await db.collection("opsDailyStats").doc(dateKeyToDocId(dateKey)).update(fields);
+      dailyByDate[dateKey] = { ...dailyByDate[dateKey], ...fields };
+      days += 1;
+    } catch (err) {
+      logInsightsFailure("cohorts", err);
+    }
+  }
+  return days;
 }
 
 async function writeDayPair(db, Timestamp, { dateKey, asOf, built, nowMs, counter }) {
@@ -426,7 +514,10 @@ function logRollupFailure({ mode, asOf, step, err }) {
   }));
 }
 
-async function runOpsRollup({ db, Timestamp, fieldPath, nowMs = Date.now(), mode = "daily", log = console.log } = {}) {
+async function runOpsRollup({
+  db, Timestamp, fieldPath, nowMs = Date.now(), mode = "daily", log = console.log, clock = Date.now,
+} = {}) {
+  const startedAt = clock();
   const FieldPath = fieldPath || require("firebase-admin/firestore").FieldPath;
   const counter = emptyCounter();
   const asOf = resolveAsOf(nowMs);
@@ -514,6 +605,20 @@ async function runOpsRollup({ db, Timestamp, fieldPath, nowMs = Date.now(), mode
 
     step = "summaryWindow";
     const dailyByDate = await readSummaryWindow(db, FieldPath, asOf, counter);
+    step = "cohorts";
+    let cohortDays = 0;
+    try {
+      cohortDays = await fillCohorts(db, Timestamp, { dateKeys, dailyByDate, counter, clock });
+    } catch (err) {
+      logInsightsFailure("cohorts", err);
+    }
+    step = "participants";
+    let participantByDate = null;
+    try {
+      participantByDate = await loadParticipantDays(db, FieldPath, asOf, counter);
+    } catch (err) {
+      logInsightsFailure("participants", err);
+    }
     step = "loadCost";
     const cost = await loadUsageCost(db, FieldPath, nowMs, counter);
     const webPush = await loadWebPushCounts(db, { mode, counter });
@@ -531,11 +636,14 @@ async function runOpsRollup({ db, Timestamp, fieldPath, nowMs = Date.now(), mode
       lowFill,
       cost,
       integrity,
+      participantByDate,
+      onInsightsError: logInsightsFailure,
     });
     step = "writeSummary";
     const batch = db.batch();
     // opsSummary/latest 整份覆寫，daily 與 reconcile 都要帶 webPush，否則週一對帳會把它洗掉。
-    batch.set(db.collection("opsSummary").doc("latest"), stampComputed({ ...summaries.latest, webPush }, Timestamp, nowMs));
+    const latest = stampComputed({ ...summaries.latest, webPush }, Timestamp, nowMs);
+    batch.set(db.collection("opsSummary").doc("latest"), latest);
     batch.set(db.collection("opsSummary").doc("noshow"), stampComputed(summaries.noshow, Timestamp, nowMs));
     // 熱門排行（計畫書 §5.5）：用本來就讀到的 openEvents 計數，不另外掃資料；daily 與 reconcile 都寫（只多 1 筆寫入）
     const sportRank = buildSportRank(openEvents);
@@ -553,6 +661,9 @@ async function runOpsRollup({ db, Timestamp, fieldPath, nowMs = Date.now(), mode
       lowFillOverflow: lowFill.upcomingLowFillOverflow,
       sportRankSize: sportRank.length,
       reads: counter,
+      ms: clock() - startedAt,
+      cohortDays,
+      latestBytes: JSON.stringify(latest).length,
     }));
     return { asOf, dateKeys, mismatches, counter };
   } catch (err) {

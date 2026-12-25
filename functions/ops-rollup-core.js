@@ -18,6 +18,17 @@ const {
 } = require("./noshow-v2-core");
 const { QA_UID_RE } = require("./qa-test-mode-core");
 const { addDaysKey, msToTaipeiDateKey } = require("./ops-ltv-report");
+const { maskCount } = require("./dashboard-mask");
+const {
+  OPS_ALL_START,
+  buildInsights,
+  buildRangeNoShowTrend,
+  buildRangeTrend,
+  cancelBucketOf,
+  regionOfEvent,
+  slotOfStart,
+  uniqueJoined,
+} = require("./ops-insights-core");
 
 const SCHEMA_VERSION = 1;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -34,9 +45,11 @@ const TOP_LIMIT = 10;
 const TREND_DAILY_DAYS = 90;
 const TREND_MONTHS = 13;
 const SUMMARY_LOOKBACK_DAYS = 730;
+const MAX_RANGE_DAYS = 3660;
 const PERIODS = [
   { key: "d7", days: 7, snapshot: "d7" },
   { key: "d30", days: 30, snapshot: "d30" },
+  { key: "d60", days: 60, snapshot: "d60" },
   { key: "d90", days: 90, snapshot: "d90" },
   { key: "m12", days: 365, snapshot: "d365" },
 ];
@@ -82,7 +95,9 @@ function enumerateDateKeys(startKey, endKey) {
   if (!isDateKey(startKey) || !isDateKey(endKey) || startKey > endKey) return [];
   const keys = [];
   let current = startKey;
-  while (current && current <= endKey && keys.length <= 800) {
+  while (current && current <= endKey) {
+    // 超過上限要讓彙總失敗，不可截短
+    if (keys.length >= MAX_RANGE_DAYS) throw new RangeError("DATE_RANGE_TOO_LONG");
     keys.push(current);
     current = addDaysKey(current, 1);
   }
@@ -334,6 +349,10 @@ function summarizeHeldEvent(event, registrations, attendanceRecords, flag, since
   let incomplete = 0;
   let noShow = 0;
   let legacyAttended = 0;
+  let promoted = 0;
+  const waiting = new Set();
+  const cancelBuckets = [0, 0, 0, 0];
+  const startMs = eventStartMillis(event.date);
   const countedEvent = isCountedEvent(event, flag === true, since);
   (Array.isArray(registrations) ? registrations : []).forEach((reg) => {
     if (!reg || !recordBelongsToEvent(reg, event)) return;
@@ -341,11 +360,18 @@ function summarizeHeldEvent(event, registrations, attendanceRecords, flag, since
       companions += 1;
       return;
     }
-    if (text(reg.status) !== "confirmed") return;
+    const status = text(reg.status);
     const uid = text(reg.userId);
-    if (!uid || isQaUid(uid) || seen.has(uid)) return;
+    if (!uid || isQaUid(uid)) return;
+    if (status === "waitlisted") waiting.add(uid);
+    if (status === "cancelled" && reg.courseAttendanceKind !== "leave") {
+      const bucket = cancelBucketOf(startMs, userInstantMs(reg.cancelledAt));
+      if (bucket >= 0) cancelBuckets[bucket] += 1;
+    }
+    if (status !== "confirmed" || seen.has(uid)) return;
     seen.add(uid);
     confirmed += 1;
+    if (userInstantMs(reg.promotedAt) != null) promoted += 1;
     const state = attendanceByUid.get(uid);
     if (state && state.checkin) legacyAttended += 1;
     if (!countedEvent || isLatePromotion(reg, event)) return;
@@ -382,6 +408,11 @@ function summarizeHeldEvent(event, registrations, attendanceRecords, flag, since
       counted,
       completed,
       noShow,
+      region: regionOfEvent(event),
+      slot: slotOfStart(startMs),
+      promoted,
+      waitLeft: [...waiting].filter((uid) => !seen.has(uid)).length,
+      cancelBuckets,
     },
   };
 }
@@ -523,6 +554,10 @@ function applyPreservedUserSnapshot(next, existing, { dateKey, asOf } = {}) {
     users.totalUsers = previous && previous.totalUsers != null ? previous.totalUsers : null;
     users.qaUsers = previous && previous.qaUsers != null ? previous.qaUsers : null;
   }
+  // 滿 30 天的兩組數字只算一次，重算當天資料時原樣帶著
+  ["newcomer", "hostReturn"].forEach((field) => {
+    if (existing?.[field] && typeof existing[field] === "object") out[field] = existing[field];
+  });
   return out;
 }
 
@@ -532,6 +567,7 @@ function loginWindows(asOf) {
     starts: {
       d7: taipeiStartMs(addDaysKey(asOf, -6)),
       d30: taipeiStartMs(addDaysKey(asOf, -29)),
+      d60: taipeiStartMs(addDaysKey(asOf, -59)),
       d90: taipeiStartMs(addDaysKey(asOf, -89)),
       d365: taipeiStartMs(addDaysKey(asOf, -364)),
     },
@@ -540,7 +576,7 @@ function loginWindows(asOf) {
 
 function countLoginsInWindows(users, asOf) {
   const { asOfEnd, starts } = loginWindows(asOf);
-  const snapshot = { d7: 0, d30: 0, d90: 0, d365: 0 };
+  const snapshot = { d7: 0, d30: 0, d60: 0, d90: 0, d365: 0 };
   (Array.isArray(users) ? users : []).forEach((user) => {
     const loginMs = userInstantMs(user?.lastLogin);
     if (loginMs == null || asOfEnd == null || loginMs >= asOfEnd) return;
@@ -552,7 +588,7 @@ function countLoginsInWindows(users, asOf) {
 }
 
 function summarizeUserDirectory(users, asOf) {
-  const snapshot = { d7: 0, d30: 0, d90: 0, d365: 0 };
+  const snapshot = { d7: 0, d30: 0, d60: 0, d90: 0, d365: 0 };
   const newUsersByDate = {};
   const counted = [];
   let totalUsers = 0;
@@ -585,6 +621,7 @@ function activeSnapshotSubtractingQa(rawCounts, qaUsers, asOf) {
     snapshot: {
       d7: Math.max(0, Number(raw.d7 || 0) - qaSnapshot.d7),
       d30: Math.max(0, Number(raw.d30 || 0) - qaSnapshot.d30),
+      d60: Math.max(0, Number(raw.d60 || 0) - qaSnapshot.d60),
       d90: Math.max(0, Number(raw.d90 || 0) - qaSnapshot.d90),
       d365: Math.max(0, Number(raw.d365 || 0) - qaSnapshot.d365),
     },
@@ -932,6 +969,36 @@ function buildPeriodBlock({ dailyByDate, start, end, prevStart = "", prevEnd = "
   return { block, noshow };
 }
 
+// 期間區塊的新欄位。固定期間只加 insights；withRange（全部、自訂）另加 joined 與趨勢。
+// 任何一項算失敗給 null，不影響其他數字。
+function decoratePeriod({ block, noshow }, { dailyByDate, participantByDate = null, withRange = false, onError } = {}) {
+  const guard = (step, work) => {
+    try {
+      return work();
+    } catch (err) {
+      if (onError) onError(step, err);
+      return null;
+    }
+  };
+  block.insights = guard("insights", () => {
+    const dailyDocs = enumerateDateKeys(block.start, block.end)
+      .map((key) => getDaily(dailyByDate, key))
+      .filter(Boolean);
+    return buildInsights(dailyDocs.flatMap((daily) => daily.eventsBrief || []), dailyDocs);
+  });
+  if (!withRange) return;
+  const joinedIn = (start, end) => (participantByDate
+    ? maskCount(uniqueJoined(enumerateDateKeys(start, end).map((key) => getDaily(participantByDate, key))))
+    : null);
+  block.kpi.joined = guard("joined", () => ({
+    cur: joinedIn(block.start, block.end),
+    prev: joinedIn(block.prevStart, block.prevEnd),
+  })) || { cur: null, prev: null };
+  const range = { start: block.start, end: block.end, dailyByDate };
+  block.trend = guard("trend", () => buildRangeTrend({ ...range, participantByDate }));
+  noshow.trend = guard("noshowTrend", () => buildRangeNoShowTrend(range));
+}
+
 function buildOpsSummaries({
   asOf,
   nowMs = 0,
@@ -941,6 +1008,8 @@ function buildOpsSummaries({
   lowFill = { upcomingLowFill: [], upcomingLowFillOverflow: 0 },
   cost = null,
   integrity = { lastReconcileAt: null, lastMismatchDays: [] },
+  participantByDate = null,
+  onInsightsError,
 } = {}) {
   const periods = {};
   const noshowPeriods = {};
@@ -950,9 +1019,17 @@ function buildOpsSummaries({
       ...periodWindow(asOf, period.days),
       snapshotKey: period.snapshot,
     });
+    if (period.key !== "m12") decoratePeriod({ block, noshow }, { dailyByDate, onError: onInsightsError });
     periods[period.key] = block;
     noshowPeriods[period.key] = noshow;
   });
+  // 全部：從固定起始日到昨天，沒有上一期、沒有活躍用戶快照
+  const all = buildPeriodBlock({ dailyByDate, start: OPS_ALL_START, end: asOf });
+  decoratePeriod(all, {
+    dailyByDate, participantByDate, withRange: true, onError: onInsightsError,
+  });
+  periods.all = all.block;
+  noshowPeriods.all = all.noshow;
 
   const dailyKeys = enumerateDateKeys(addDaysKey(asOf, -(TREND_DAILY_DAYS - 1)), asOf);
   const dailyTrend = dailyKeys.map((key) => trendPoint(getDaily(dailyByDate, key), key));
@@ -1062,6 +1139,7 @@ module.exports = {
   buildStuckAttention,
   classifyEvent,
   contiguousDateSegments,
+  decoratePeriod,
   countUnparsableEvents,
   dateKeyToDocId,
   docIdToDateKey,
@@ -1083,4 +1161,5 @@ module.exports = {
   summarizeUserDirectory,
   taipeiStartMs,
   userCreatedDateKey,
+  userInstantMs,
 };
