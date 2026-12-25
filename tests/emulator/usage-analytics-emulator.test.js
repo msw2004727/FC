@@ -51,7 +51,7 @@ function sender(clock) {
   };
 }
 const rollup = (nowMs) => runUsageRollup({
-  db, FieldValue, Timestamp, nowMs, startDate: START, collections: COLLECTIONS, logger: quiet,
+  db, FieldValue, Timestamp, nowMs, startDate: START, pushStartDate: "", collections: COLLECTIONS, logger: quiet,
 });
 const readWindow = async (id) => (await db.doc(`${COLLECTIONS.windows}/${id}`).get()).data();
 
