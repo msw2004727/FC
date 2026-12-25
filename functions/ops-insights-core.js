@@ -78,7 +78,8 @@ function computeHostReturn(dailyByDate, dateKey) {
   const keys = dailyByDate instanceof Map ? [...dailyByDate.keys()] : Object.keys(dailyByDate || {});
   const hosts = new Map();
   keys.sort().forEach((key) => {
-    if (key > dateKey) return;
+    // 回填與每晚讀的範圍不同，起點固定在這裡
+    if (key < OPS_ALL_START || key > dateKey) return;
     (getDay(dailyByDate, key)?.eventsBrief || []).forEach((brief) => {
       const uid = text(brief.creatorUid);
       if (!uid || uid.startsWith("anon_")) return;

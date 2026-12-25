@@ -344,3 +344,16 @@ describe("補滿百分比兩側都遮", () => {
     expect(out.cancel.refilledPct).toBe(expected);
   });
 });
+
+describe("主辦人第一場只看固定起始日之後", () => {
+  // 起始日前有一場；起始日後第一場是 03-01，滿 30 天是 03-31
+  const dailyByDate = {
+    "2026-02-20": { eventsBrief: [{ creatorUid: "h", docId: "z" }] },
+    "2026-03-01": { eventsBrief: [{ creatorUid: "h", docId: "a" }] },
+  };
+
+  test("更早的活動不影響", () => {
+    expect(computeHostReturn(dailyByDate, "2026-03-31")).toEqual({ matured: 1, again: 0 });
+    expect(computeHostReturn(dailyByDate, "2026-03-22")).toEqual({ matured: 0, again: 0 });
+  });
+});

@@ -382,3 +382,22 @@ describe("回填補滿 30 天的兩組數字", () => {
       .resolves.toMatchObject({ newcomerDays: 0, hostReturnDays: 0 });
   });
 });
+
+describe("回填：起始日前的活動不影響主辦回訪", () => {
+  test("和每晚彙總同一個結果", async () => {
+    const event = (id, date) => ({
+      id, data: { id, status: "ended", type: "pickup", date, title: "範例活動", creatorUid: "host_example_early", max: 10 },
+    });
+    const seed = seedStore();
+    seed.events = [event("early", "2026/2/20 19:00~21:00"), event("first", "2026/3/1 19:00~21:00")];
+    seed.sub = {};
+    const db = createFakeDb(seed);
+    db.collectionGroup = () => ({ where: () => ({ get: async () => ({ size: 0, docs: [] }) }) });
+    await runBackfill({
+      db, Timestamp: { fromMillis: (ms) => ms }, apply: true, approval: APPROVAL,
+      fromKey: "2026-02-20", toKey: "2026-03-31", nowMs: NOW, log() {},
+    });
+    const daily = db.writes.find((item) => item.path === "opsDailyStats/20260331");
+    expect(daily.data.hostReturn).toEqual({ matured: 1, again: 0 });
+  });
+});

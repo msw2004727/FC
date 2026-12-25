@@ -885,3 +885,14 @@ describe("新步驟的每次等待都有時限", () => {
     expect(db.saved("opsDailyStats", "20261007").events.held).toBe(0);
   });
 });
+
+describe("每晚彙總：起始日前的活動不影響主辦回訪", () => {
+  test("和回填同一個結果", async () => {
+    const brief = (docId) => ({ eventsBrief: [{ creatorUid: "host_example_early", docId }] });
+    const db = createFakeDb(baseSeed({
+      opsDailyStats: [{ id: "20260220", data: brief("z") }, { id: "20260301", data: brief("a") }],
+    }));
+    await run(db, { nowMs: taipeiMs("2026-04-01", 3) });
+    expect(db.saved("opsDailyStats", "20260331").hostReturn).toEqual({ matured: 1, again: 0 });
+  });
+});
