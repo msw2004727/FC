@@ -694,6 +694,7 @@ function createOpsRollupExports({ db, Timestamp, onSchedule, beforeDaily }) {
 }
 
 module.exports = {
+  loadNewcomer,
   SCHEDULE_BASE,
   createOpsRollupExports,
   eventsNeedingRoster,

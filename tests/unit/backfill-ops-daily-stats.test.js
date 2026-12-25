@@ -6,6 +6,7 @@ const { parseBackfillArgs, runBackfill } = require("../../functions/backfill-ops
 
 const QA = `U${"0".repeat(28)}0001`;
 const NOW = Date.UTC(2026, 10, 8, 19, 0, 0);
+const APPROVAL = "§3.0000";
 
 function compare(doc, filter) {
   const left = doc.data[filter.field];
@@ -210,6 +211,7 @@ describe("backfill-ops-daily-stats", () => {
     await runBackfill({
       db,
       apply: true,
+      approval: APPROVAL,
       fromKey: "2026-11-08",
       toKey: "2026-11-08",
       nowMs: NOW,
@@ -234,6 +236,7 @@ describe("backfill-ops-daily-stats", () => {
     await runBackfill({
       db,
       apply: true,
+      approval: APPROVAL,
       fromKey: "2026-11-08",
       toKey: "2026-11-08",
       nowMs: NOW,
@@ -245,6 +248,7 @@ describe("backfill-ops-daily-stats", () => {
     await expect(runBackfill({
       db,
       apply: true,
+      approval: APPROVAL,
       fromKey: "2024-01-01",
       toKey: "2026-11-08",
       nowMs: NOW,
@@ -257,6 +261,7 @@ describe("backfill-ops-daily-stats", () => {
     await runBackfill({
       db,
       apply: true,
+      approval: APPROVAL,
       fromKey: "2026-11-07",
       toKey: "2026-11-08",
       nowMs: NOW,
@@ -290,5 +295,90 @@ describe("backfill-ops-daily-stats", () => {
       log() {},
     })).rejects.toThrow("RANGE_EXCEEDS_730");
     expect(reads).toBe(0);
+  });
+});
+
+describe("回填寫入要帶裁定編號", () => {
+  function untouched() {
+    let calls = 0;
+    const db = {
+      collection() { calls += 1; throw new Error("should not read"); },
+      collectionGroup() { calls += 1; throw new Error("should not read"); },
+      batch() { calls += 1; throw new Error("should not write"); },
+    };
+    return { db, calls: () => calls };
+  }
+  const range = { fromKey: "2026-11-08", toKey: "2026-11-08", nowMs: NOW, log() {} };
+
+  test("預設不寫", () => {
+    expect(parseBackfillArgs(["node", "x"], NOW).apply).toBe(false);
+    expect(parseBackfillArgs(["node", "x", "--approval", APPROVAL], NOW).apply).toBe(false);
+  });
+
+  test("只有 --apply 或編號格式不對就丟錯", () => {
+    for (const extra of [[], ["--approval"], ["--approval", "3.0000"], ["--approval", "§3.000"], ["--approval", "§3.0000x"]]) {
+      expect(() => parseBackfillArgs(["node", "x", "--apply", ...extra], NOW)).toThrow("APPLY_REQUIRES_APPROVAL");
+    }
+    expect(parseBackfillArgs(["node", "x", "--apply", "--approval", APPROVAL], NOW))
+      .toMatchObject({ apply: true, approval: APPROVAL });
+  });
+
+  test("直接呼叫 runBackfill 缺編號：丟錯且零讀取零寫入", async () => {
+    const probe = untouched();
+    await expect(runBackfill({ db: probe.db, apply: true, ...range })).rejects.toThrow("APPLY_REQUIRES_APPROVAL");
+    expect(probe.calls()).toBe(0);
+  });
+});
+
+describe("回填補滿 30 天的兩組數字", () => {
+  const joined = Date.parse("2026-10-09T10:00:00+08:00");
+  const Timestamp = { fromMillis: (ms) => ms };
+
+  function cohortDb(opsDailyStats = []) {
+    const seed = seedStore({ opsDailyStats });
+    seed.users = [...seed.users, { id: "newbie1", data: { uid: "newbie1", createdAt: joined } }];
+    const db = createFakeDb(seed);
+    db.collectionGroup = () => ({
+      where: (field, op, value) => ({
+        get: async () => {
+          const docs = value === "newbie1" ? [{
+            data: () => ({ userId: "newbie1", status: "confirmed", registeredAt: joined + 1000 }),
+            ref: { parent: { parent: { id: "evt_example_a", parent: { id: "events" } } } },
+          }] : [];
+          return { size: docs.length, docs };
+        },
+      }),
+    });
+    return db;
+  }
+  const options = { Timestamp, fromKey: "2026-11-08", toKey: "2026-11-08", nowMs: NOW };
+
+  test("試算只算缺的日子、回報讀取量、不寫入也不印代號", async () => {
+    const logs = [];
+    const db = cohortDb();
+    const report = await runBackfill({ db, ...options, log: (line) => logs.push(line) });
+    expect(report).toMatchObject({ newcomerDays: 1, hostReturnDays: 1, registrationQueries: 1 });
+    expect(report.ms).toBeGreaterThanOrEqual(0);
+    expect(db.writes).toEqual([]);
+    expect(logs.join("")).not.toMatch(/newbie1/);
+
+    const done = cohortDb([{
+      id: "20261108",
+      data: { newcomer: { matured: 9, first: 0, second: 0 }, hostReturn: { matured: 0, again: 0 } },
+    }]);
+    await expect(runBackfill({ db: done, ...options, log() {} }))
+      .resolves.toMatchObject({ newcomerDays: 0, hostReturnDays: 0, registrationQueries: 0 });
+  });
+
+  test("帶編號的寫入包含兩組欄位；固定起始日之前不算", async () => {
+    const db = cohortDb();
+    await runBackfill({ db, ...options, apply: true, approval: APPROVAL, log() {} });
+    const daily = db.writes.find((item) => item.path === "opsDailyStats/20261108");
+    expect(daily.data.newcomer).toEqual({ matured: 1, first: 1, second: 0 });
+    expect(daily.data.hostReturn).toEqual({ matured: 0, again: 0 });
+
+    const early = cohortDb();
+    await expect(runBackfill({ db: early, ...options, fromKey: "2026-02-25", toKey: "2026-02-25", log() {} }))
+      .resolves.toMatchObject({ newcomerDays: 0, hostReturnDays: 0 });
   });
 });
