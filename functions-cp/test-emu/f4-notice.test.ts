@@ -200,12 +200,29 @@ describe('§3.272 F4 積分文件組別名稱', () => {
     const afterRecord = (await adminDb().doc(`competitions/${c.cid}/standings/${c.dvId}__group__A`).get()).data()!;
     expect(afterRecord.divisionName).toBe('成人組');
     expect(afterRecord.version).toBeGreaterThan(version0 as number);
+    // 唯一一場確認後，賽事由末場確認結束
+    expect((await adminDb().doc(`competitions/${c.cid}`).get()).get('endedBy')).toBe('confirm');
 
     await adminDb().doc(`competitions/${c.cid}/divisions/${c.dvId}`).update({ name: '少年組' });
     const meter = new ReadMeter();
     const wrote = await recomputeStanding(makeDeps(0, meter), c.cid, c.dvId, 'group', 'A');
     expect(wrote).toBe(true);
     // 賽事 1＋組別 1＋舊積分 1＋該組 1 場。名稱來自已讀的組別文件。
+    // 末場確認結束後另多 2：更正冠軍名要讀組別集合（1 組）與各組積分榜（1 張）。
+    expect(meter.reads).toBe(6);
+    const after = (await adminDb().doc(`competitions/${c.cid}/standings/${c.dvId}__group__A`).get()).data()!;
+    expect(after.divisionName).toBe('少年組');
+  });
+
+  it('賽事還沒結束時重算積分：不更正冠軍名，也沒有為了名稱多讀', async () => {
+    const c = await setupComp(['甲', '乙']);
+    await generate(c);
+    await adminDb().doc(`competitions/${c.cid}/divisions/${c.dvId}`).update({ name: '少年組' });
+    expect((await adminDb().doc(`competitions/${c.cid}`).get()).get('endedBy') ?? null).toBeNull();
+    const meter = new ReadMeter();
+    const wrote = await recomputeStanding(makeDeps(0, meter), c.cid, c.dvId, 'group', 'A');
+    expect(wrote).toBe(true);
+    // 賽事 1＋組別 1＋舊積分 1＋該組 1 場。
     expect(meter.reads).toBe(4);
     const after = (await adminDb().doc(`competitions/${c.cid}/standings/${c.dvId}__group__A`).get()).data()!;
     expect(after.divisionName).toBe('少年組');
