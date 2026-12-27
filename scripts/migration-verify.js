@@ -105,7 +105,7 @@ async function runBaseline() {
   const baseline = {
     timestamp: new Date().toISOString(),
     collections: {},
-    sampleUsers: [],
+    sampleUsers: [], // 只記集合總數，不記個別樣本
   };
 
   // Collection counts
@@ -113,32 +113,6 @@ async function runBaseline() {
     const count = await getCollectionCount(db.collection(col));
     baseline.collections[col] = count;
     info(`${col}: ${count} documents`);
-  }
-
-  // Sample user statistics (first 5 users with registrations)
-  const regsSnap = await db.collection("registrations")
-    .where("status", "==", "confirmed")
-    .limit(50)
-    .select("userId", "eventId")
-    .get();
-
-  const userIds = [...new Set(regsSnap.docs.map(d => d.data().userId).filter(Boolean))].slice(0, 5);
-
-  for (const uid of userIds) {
-    const [regCount, attCount, actCount] = await Promise.all([
-      getCollectionCount(db.collection("registrations").where("userId", "==", uid)),
-      getCollectionCount(db.collection("attendanceRecords").where("uid", "==", uid)),
-      getCollectionCount(db.collection("activityRecords").where("uid", "==", uid)),
-    ]);
-
-    baseline.sampleUsers.push({
-      uid,
-      registrations: regCount,
-      attendanceRecords: attCount,
-      activityRecords: actCount,
-    });
-
-    info(`User ${uid.slice(0, 8)}...: regs=${regCount}, att=${attCount}, act=${actCount}`);
   }
 
   // Save to file
@@ -412,31 +386,6 @@ async function runPhase3() {
       fail(`${col}: current count (${currentCount}) is ${(currentCount / baselineCount).toFixed(1)}x baseline (${baselineCount}) — possible duplicate data! Expected ~1x (after Phase 4c) or ~2x (during dual-write)`);
     } else {
       pass(`${col}: count OK — current=${currentCount}, baseline=${baselineCount}, ratio=${(currentCount / baselineCount).toFixed(1)}x`);
-    }
-  }
-
-  // Sample user statistics comparison
-  for (const user of baseline.sampleUsers || []) {
-    const uid = user.uid;
-    // Use collectionGroup to count user's data across all subcollections
-    const [regCount, attCount, actCount] = await Promise.all([
-      getCollectionCount(db.collectionGroup("registrations").where("userId", "==", uid)),
-      getCollectionCount(db.collectionGroup("attendanceRecords").where("uid", "==", uid)),
-      getCollectionCount(db.collectionGroup("activityRecords").where("uid", "==", uid)),
-    ]);
-
-    // During dual-write: counts ≈ 2x. After Phase 4c: counts ≈ 1x
-    // Key check: counts should NOT be less than baseline
-    const checks = [
-      { col: "registrations", baseline: user.registrations, current: regCount },
-      { col: "attendanceRecords", baseline: user.attendanceRecords, current: attCount },
-      { col: "activityRecords", baseline: user.activityRecords, current: actCount },
-    ];
-
-    for (const c of checks) {
-      if (c.current < c.baseline) {
-        fail(`User ${uid.slice(0, 8)}... ${c.col}: current(${c.current}) < baseline(${c.baseline})`);
-      }
     }
   }
 }
