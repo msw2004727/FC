@@ -1,7 +1,8 @@
 "use strict";
 
 const { createDeleteTeamHandler, isFrontendTeamDeleter } = require("../../functions/team-deletion");
-const { TEAM_DELETE_NOTIFY_LIMIT } = require("../../functions/team-deletion-roles");
+const { MAX_TEAM_DELETE_STAFF } = require("../../functions/team-deletion-roles");
+const { createRoleClaimSync } = require("../../functions/role-claim-sync");
 const { maskUid } = require("../../functions/notification-fields");
 const { CALLER } = require("./notification-guards-test-helpers");
 const {
@@ -77,6 +78,13 @@ function setup({
     if (!accessFromDocs) return mockCallerAccess(access);
     return mockCallerAccess(createAccess({ role: fake.get(`users/${request.auth.uid}`)?.role || "user" }));
   });
+  const { syncRoleClaim, retryRoleClaimSync } = createRoleClaimSync({
+    db: fake.db, normalizeRole, ensureAuthUser, setRoleClaimMerged, logger,
+    findUserDoc: async (uid) => {
+      const docId = fake.has(`users/${uid}`) ? uid : fake.list("users").find((id) => fake.get(`users/${id}`).uid === uid);
+      return docId ? { docId, data: fake.get(`users/${docId}`) } : null;
+    },
+  });
   const handler = createDeleteTeamHandler({
     db: fake.db,
     HttpsError: FakeHttpsError,
@@ -85,15 +93,14 @@ function setup({
     roleLevels: ROLE_LEVELS,
     normalizeRole,
     getCallerAccessContext,
-    ensureAuthUser,
-    setRoleClaimMerged,
+    syncRoleClaim,
     buildOperationLogPayload,
     defaultNotificationTemplates: templates,
     logger,
     now: () => new Date("2026-10-27T08:00:00Z"),
   });
   const call = (data = { teamId: TEAM }, uid = callerUid) => handler({ auth: uid ? { uid } : undefined, data });
-  return { fake, call, logger, ensureAuthUser, setRoleClaimMerged, getCallerAccessContext };
+  return { fake, call, logger, ensureAuthUser, setRoleClaimMerged, getCallerAccessContext, retryRoleClaimSync };
 }
 
 async function rejection(promise) {
@@ -125,6 +132,15 @@ function manyMembers(count) {
   }
   return docs;
 }
+
+// 刪隊那筆交易裡的寫入（憑證補寫紀錄在交易後才刪，不算在內）。
+const deletionCommit = (fake) => {
+  const { commit } = fake.state.writes.find((item) => item.op === "delete" && item.path === TEAM_PATH);
+  return fake.state.writes.filter((item) => item.commit === commit);
+};
+const pathsOf = (writes) => writes.map((item) => item.path.replace(/(operationLogs\/op_).*/, "$1*"));
+const changeWrites = (uid, docId = uid) => [`users/${docId}`, `users/${uid}/inbox/${INBOX_ID}`, "operationLogs/op_*", `roleClaimSync/${uid}`];
+const ALL_CHANGE_WRITES = [...changeWrites("U-lead"), ...changeWrites("U-coach"), ...changeWrites("U-cap"), "operationLogs/op_*", TEAM_PATH];
 
 const roleLogOf = (fake, namePrefix) => fake.writesTo("operationLogs/").map((item) => item.data)
   .find((data) => data.type === "role" && data.content.startsWith(namePrefix));
@@ -415,11 +431,7 @@ describe("deleteTeam 終驗補強（Opus 終驗 F-1／F-3／F-4／M11／M12）",
     docs["users/doc-cap"] = { uid: "U-cap", displayName: "主席甲", role: "captain" };
     const { call, fake } = setup({ docs });
     await call();
-    const lastCommit = fake.state.commits.length;
-    const finalPaths = fake.state.writes
-      .filter((item) => item.commit === lastCommit)
-      .map((item) => item.path.replace(/(operationLogs\/op_).*/, "$1*"));
-    expect(finalPaths).toEqual(["users/doc-cap", `users/U-cap/inbox/${INBOX_ID}`, "operationLogs/op_*", "operationLogs/op_*", TEAM_PATH]);
+    expect(pathsOf(deletionCommit(fake)).slice(-6)).toEqual([...changeWrites("U-cap", "doc-cap"), "operationLogs/op_*", TEAM_PATH]);
     expect(fake.get("users/doc-cap").role).toBe("user");
   });
 
@@ -481,11 +493,11 @@ describe("deleteTeam 權限碼與 Rules 一致（審查 P3-7：rolePermissions �
     expect(await rejection(run())).toMatchObject({ message: "TEAM_DELETE_DENIED" });
   });
 
-  test("owner 帶 coach 角色但沒有 rolePermissions 文件：能刪隊，卻不能因預設權限降級別人（降他人也要看文件）", async () => {
+  test("主席沒有任何權限文件：身分由俱樂部文件確認，能刪隊並一起降回幹部", async () => {
     const docs = withoutStaffMembership(seedDocs());
     const { call, fake } = setup({ docs, access: createAccess({ role: "captain", permissions: null }) });
-    await expect(call()).resolves.toMatchObject({ ok: true, roleChanges: 1, roleSkipped: 2 });
-    expect(fake.get("users/U-lead").role).toBe("coach");
+    await expect(call()).resolves.toMatchObject({ ok: true, roleChanges: 3, roleSkipped: 0 });
+    expect(fake.get("users/U-lead").role).toBe("user");
   });
 });
 
@@ -533,8 +545,8 @@ describe("deleteTeam Phase 1：成員集合與分批清除", () => {
     const { call, fake } = setup({ docs: manyMembers(1000) });
     const result = await call();
     expect(result).toMatchObject({ cleanedMembers: 1000, roleChanges: 3 });
-    // Phase 1 三批（≤450）→ 兩位非呼叫者幹部各一批（角色＋站內信＋opLog）→ 最後一批（呼叫者角色 3 筆＋opLog＋刪 team）
-    expect(fake.state.commits.map((item) => item.size)).toEqual([450, 450, 100, 3, 3, 5]);
+    // Phase 1 三批（≤450）→ 刪隊交易一批（3 位幹部各 4 筆＋team_delete＋刪 team）。
+    expect(fake.state.commits.map((item) => item.size)).toEqual([450, 450, 100, 14]);
     const userWrites = fake.state.writes.filter((item) => item.path.startsWith("users/U-bulk-"));
     expect(userWrites).toHaveLength(1000);
     expect(new Set(userWrites.map((item) => item.path)).size).toBe(1000);
@@ -654,39 +666,37 @@ describe("deleteTeam 收斂迴圈：最後一批前再查人（F-6，FC 顧問�
     const { call, fake } = setup();
     addJoinersAfterBatchCommits(fake, 1);
     await call();
-    const lastCommit = fake.state.commits.length;
-    const finalPaths = fake.state.writes
-      .filter((item) => item.commit === lastCommit)
-      .map((item) => item.path.replace(/(operationLogs\/op_).*/, "$1*"));
-    expect(finalPaths).toEqual(["users/U-cap", `users/U-cap/inbox/${INBOX_ID}`, "operationLogs/op_*", "operationLogs/op_*", TEAM_PATH]);
-    const earlierCallerWrites = fake.state.writes.filter((item) => item.path === "users/U-cap" && item.commit !== lastCommit);
-    expect(earlierCallerWrites.length).toBeGreaterThan(0); // Phase 1 清隊伍欄位
-    earlierCallerWrites.forEach((item) => expect(Object.keys(item.data)).not.toContain("role"));
+    expect(pathsOf(deletionCommit(fake))).toEqual(ALL_CHANGE_WRITES);
+    const lastCommit = deletionCommit(fake)[0].commit;
+    const earlier = fake.state.writes.filter((item) => STAFF.some((uid) => item.path === `users/${uid}`) && item.commit !== lastCommit);
+    expect(earlier.length).toBeGreaterThan(0); // Phase 1 清隊伍欄位
+    earlier.forEach((item) => expect(Object.keys(item.data)).not.toContain("role"));
   });
 });
 
 describe("deleteTeam roleChangedUids（資訊性回傳欄位：本次呼叫內角色真的被改變者的邏輯 uid）", () => {
-  test("(a) 一般 owner 刪隊只降自己 → 只含呼叫者", async () => {
+  test("(a) 主席刪隊 → 含其他幹部與呼叫者（呼叫者最後）", async () => {
     const { call } = setup({ docs: withoutStaffMembership(seedDocs()), access: createAccess({ role: "captain" }) });
     const result = await call();
-    expect(result).toMatchObject({ roleChanges: 1, roleSkipped: 2 });
-    expect(result.roleChangedUids).toEqual(["U-cap"]);
+    expect(result).toMatchObject({ roleChanges: 3, roleSkipped: 0 });
+    expect(result.roleChangedUids).toEqual(["U-lead", "U-coach", "U-cap"]);
   });
 
-  test("(b) 有 team.manage_all 者刪隊降到別的幹部 → 含呼叫者與被降者（呼叫者最後，因其降級在最後一批）", async () => {
+  test("(b) 有 team.manage_all 者刪隊降到別的幹部 → 含呼叫者與被降者（呼叫者最後）", async () => {
     const { call } = setup({ docs: withoutStaffMembership(seedDocs()) });
     const result = await call();
     expect(result.roleChanges).toBe(3);
     expect(result.roleChangedUids).toEqual(["U-lead", "U-coach", "U-cap"]);
   });
 
-  test("(c) no_change 重跑 → 不含：最後一批失敗後重跑，只有尚未降級的呼叫者出現", async () => {
-    const { call, fake } = setup({ accessFromDocs: true, accessPermissions: ["team.create"] });
+  test("(c) 刪隊交易失敗 → 沒有任何人被降；重跑一次補齊全部", async () => {
+    const { call, fake } = setup({ accessFromDocs: true });
     fake.state.failCommit = ({ ops }) => (ops.some((item) => item.op === "delete") ? new FakeFirestoreError(14, "UNAVAILABLE") : null);
     expect(await rejection(call())).toMatchObject({ code: "internal" });
+    expect(STAFF.map((uid) => fake.get(`users/${uid}`).role)).toEqual(["captain", "coach", "coach"]);
     fake.state.failCommit = null;
     const result = await call();
-    expect(result.roleChangedUids).toEqual(["U-cap"]); // U-lead、U-coach 第一次已降級，重跑時是 no_change
+    expect(result.roleChangedUids).toEqual(["U-lead", "U-coach", "U-cap"]);
   });
 
   test("(c) 全部已是目標角色（no_change）→ 空陣列", async () => {
@@ -925,44 +935,21 @@ describe("deleteTeam Phase 1 重試耗盡 → partial：不刪 team、不進角�
 });
 
 describe("deleteTeam Phase 2／3：幹部角色重算（排除本隊）與站內信", () => {
-  test("只在本隊任職 → 降為一般用戶；非呼叫者各一個 batch，先改 claim 再改文件", async () => {
+  test("只在本隊任職 → 降為一般用戶；全部與刪隊同一筆交易，憑證在交易成功後才更新", async () => {
     const claimSeen = [];
     const holder = {};
     const setRoleClaimMerged = jest.fn(async (uid, role) => {
-      claimSeen.push([uid, role, holder.fake.get(`users/${uid}`).role]);
+      claimSeen.push([uid, role, holder.fake.get(`users/${uid}`).role, holder.fake.has(TEAM_PATH)]);
     });
     const ctx = setup({ docs: withoutStaffMembership(seedDocs()), setRoleClaimMerged });
     holder.fake = ctx.fake;
-    const result = await ctx.call();
-    expect(result).toMatchObject({ roleChanges: 3, roleSkipped: 0 });
-    // 呼叫者（U-cap）最後處理：其降級在 Phase 4
-    expect(ctx.ensureAuthUser.mock.calls.map(([uid]) => uid)).toEqual(["U-lead", "U-coach", "U-cap"]);
-    expect(claimSeen).toEqual([["U-lead", "user", "coach"], ["U-coach", "user", "coach"], ["U-cap", "user", "captain"]]);
-    STAFF.forEach((uid) => expect(ctx.fake.get(`users/${uid}`).role).toBe("user"));
-
-    const writes = ctx.fake.state.writes;
-    const first = writes.findIndex((item) => item.path === "users/U-lead");
-    expect(writes.slice(first, first + 3).map((item) => [item.op, item.path.replace(/(operationLogs\/op_).*/, "$1*")]))
-      .toEqual([["update", "users/U-lead"], ["set", `users/U-lead/inbox/${INBOX_ID}`], ["set", "operationLogs/op_*"]]);
-    expect(writes[first].data).toEqual({ role: "user", updatedAt: "SERVER_TS" });
-    expect(writes[first].commit).toBe(writes[first + 2].commit);
-  });
-
-  test("呼叫者本人的降級與 team_delete opLog、刪 team 在同一次 commit（最後一批）", async () => {
-    const { call, fake } = setup({ docs: withoutStaffMembership(seedDocs()) });
-    await call();
-    const lastCommit = fake.state.commits.length;
-    const finalWrites = fake.state.writes.filter((item) => item.commit === lastCommit);
-    expect(finalWrites.map((item) => [item.op, item.path.replace(/(operationLogs\/op_).*/, "$1*")])).toEqual([
-      ["update", "users/U-cap"],
-      ["set", `users/U-cap/inbox/${INBOX_ID}`],
-      ["set", "operationLogs/op_*"],
-      ["set", "operationLogs/op_*"],
-      ["delete", TEAM_PATH],
-    ]);
-    expect(finalWrites[3].data).toMatchObject({ type: "team_delete" });
-    // 其他幹部的降級在更早的 commit，不在最後一批
-    expect(fake.writesTo("users/U-lead")[0].commit).toBeLessThan(lastCommit);
+    await expect(ctx.call()).resolves.toMatchObject({ roleChanges: 3, roleSkipped: 0 });
+    expect(claimSeen.sort()).toEqual([["U-cap", "user", "user", false], ["U-coach", "user", "user", false], ["U-lead", "user", "user", false]]);
+    const writes = deletionCommit(ctx.fake);
+    expect(pathsOf(writes)).toEqual(ALL_CHANGE_WRITES);
+    expect(writes[0].data).toEqual({ role: "user", updatedAt: "SERVER_TS" });
+    expect(writes[writes.length - 2].data).toMatchObject({ type: "team_delete" });
+    expect(ctx.fake.list("roleClaimSync")).toEqual([]);
   });
 
   test("站內信沿用 A 的 role_upgrade 樣板；路徑用邏輯 uid、time 為台北時間；opLog 為「角色變更」且不含 UID", async () => {
@@ -1118,7 +1105,7 @@ describe("deleteTeam Phase 2／3：幹部角色重算（排除本隊）與站內
     docs[TEAM_PATH] = { ...docs[TEAM_PATH], leaderUids: ["U-cap", "U-lead", ""], coachUids: ["U-lead", "U-coach"] };
     const { call, ensureAuthUser } = setup({ docs });
     await call();
-    expect(ensureAuthUser.mock.calls.map(([uid]) => uid)).toEqual(["U-lead", "U-coach", "U-cap"]);
+    expect(ensureAuthUser.mock.calls.map(([uid]) => uid).sort()).toEqual(["U-cap", "U-coach", "U-lead"]);
   });
 });
 
@@ -1172,53 +1159,22 @@ describe("deleteTeam 站內信 origin、截斷與 log 遮罩（T-062-2b）", () 
     expect(fake.list("users/U-lead/inbox")).toEqual([INBOX_ID]);
   });
 
-  test("超過 TEAM_DELETE_NOTIFY_LIMIT 只略過信", async () => {
-    const extraCount = TEAM_DELETE_NOTIFY_LIMIT + 1;
-    const coachUids = [];
-    const docs = {
-      [TEAM_PATH]: {
-        id: TEAM,
-        name: "待刪俱樂部",
-        captainUid: "U-cap",
-        leaderUids: [],
-        coachUids,
-        creatorUid: "U-cap",
-        ownerUid: "U-cap",
-      },
-      "users/U-cap": { uid: "U-cap", displayName: "主席甲", role: "captain" },
+  test("幹部人數到上限可刪、寫入放得進一筆交易；超過上限在動任何資料前停下", async () => {
+    const build = (count) => {
+      const coachUids = Array.from({ length: count - 1 }, (_, i) => `U-n${String(i).padStart(4, "0")}`);
+      return {
+        [TEAM_PATH]: { id: TEAM, name: "待刪俱樂部", captainUid: "U-cap", coachUids },
+        "users/U-cap": { uid: "U-cap", displayName: "主席甲", role: "captain", ...inTeam() },
+        ...Object.fromEntries(coachUids.map((uid) => [`users/${uid}`, { uid, displayName: uid, role: "coach" }])),
+      };
     };
-    for (let i = 0; i < extraCount; i += 1) {
-      const uid = `U-n${String(i).padStart(4, "0")}`;
-      coachUids.push(uid);
-      docs[`users/${uid}`] = { uid, displayName: `教練${i}`, role: "coach" };
-    }
-    const { call, fake } = setup({ docs });
-    const result = await call();
-    const insideUid = coachUids[0];
-    const outsideUid = coachUids[coachUids.length - 1];
-    const inboxWrites = fake.state.writes.filter((item) => item.path.includes("/inbox/"));
-    // 名額先被迴圈裡的教練用完；多出的一位與 Phase 4 的呼叫者都不寫信。
-    const expectedSkips = (extraCount - TEAM_DELETE_NOTIFY_LIMIT) + 1;
-
-    expect(result).toMatchObject({ ok: true, alreadyDeleted: false, skippedNotifies: expectedSkips });
-    expect(result.roleChangedUids).toContain(insideUid);
-    expect(result.roleChangedUids).toContain(outsideUid);
-    expect(result.roleChangedUids).toContain("U-cap");
-    expect(inboxWrites).toHaveLength(TEAM_DELETE_NOTIFY_LIMIT);
-    expect(fake.get(`users/${insideUid}/inbox/${INBOX_ID}`)).toMatchObject({
-      id: INBOX_ID,
-      origin: "team_delete_role_change",
-      fromUid: "system",
-      senderName: "系統",
-    });
-    expect(fake.list(`users/${outsideUid}/inbox`)).toEqual([]);
-    expect(fake.get(`users/${outsideUid}`).role).toBe("user");
-    expect(fake.list("users/U-cap/inbox")).toEqual([]);
-    expect(fake.get("users/U-cap").role).toBe("user");
-    expect(fake.has(TEAM_PATH)).toBe(false);
-    expect(fake.writesTo("operationLogs/").some((item) => item.data.type === "role" && item.data.content.startsWith(`教練${extraCount - 1} `))).toBe(true);
-    expect(fake.writesTo("notificationGuardCounters")).toHaveLength(0);
-  }, 30000);
+    const ok = setup({ docs: build(MAX_TEAM_DELETE_STAFF) });
+    await expect(ok.call()).resolves.toMatchObject({ ok: true, roleChanges: MAX_TEAM_DELETE_STAFF, skippedNotifies: 0 });
+    expect(deletionCommit(ok.fake).length).toBeLessThanOrEqual(500);
+    const over = setup({ docs: build(MAX_TEAM_DELETE_STAFF + 1) });
+    expect(await rejection(over.call())).toMatchObject({ code: "failed-precondition", message: "TEAM_STAFF_LIMIT_EXCEEDED" });
+    expect(over.fake.state.writes).toHaveLength(0);
+  });
 
   test("範本缺失：沒有 inbox 寫入，role 仍更新", async () => {
     const { call, fake } = setup({ docs: withoutStaffMembership(seedDocs()), templates: [] });
@@ -1230,13 +1186,14 @@ describe("deleteTeam 站內信 origin、截斷與 log 遮罩（T-062-2b）", () 
     expect(fake.has(TEAM_PATH)).toBe(false);
   });
 
-  test("最後一批 commit 失敗：呼叫者的信不在、隊伍還在", async () => {
+  test("刪隊交易失敗：沒有任何人的信、隊伍還在", async () => {
     const { call, fake } = setup({ docs: withoutStaffMembership(seedDocs()) });
     fake.state.failCommit = ({ ops }) => (ops.some((item) => item.op === "delete") ? new FakeFirestoreError(14, "UNAVAILABLE") : null);
     expect(await rejection(call())).toMatchObject({ code: "internal", message: "TEAM_DELETE_FAILED" });
     expect(fake.list("users/U-cap/inbox")).toEqual([]);
     expect(fake.has(TEAM_PATH)).toBe(true);
-    expect(fake.list("users/U-lead/inbox")).toEqual([INBOX_ID]);
+    expect(fake.list("users/U-lead/inbox")).toEqual([]);
+    expect(fake.list("roleClaimSync")).toEqual([]);
   });
 
   test("查無 team、刪完再呼叫、partial 的 skippedNotifies 為 0", async () => {
@@ -1271,7 +1228,7 @@ describe("deleteTeam 站內信 origin、截斷與 log 遮罩（T-062-2b）", () 
     };
     const result = await call();
     expect(result).toMatchObject({ ok: true, alreadyDeleted: true, skippedNotifies: 0 });
-    expect(result.roleChangedUids).toEqual(["U-lead", "U-coach"]);
+    expect(result.roleChangedUids).toEqual([]);
   });
 
   test("log 序列化後不含完整 uid、title、body", async () => {
@@ -1310,43 +1267,70 @@ describe("deleteTeam 站內信 origin、截斷與 log 遮罩（T-062-2b）", () 
   });
 });
 
-describe("deleteTeam 降級他人的範圍（審查 P2-3：比照 autoPromoteTeamRole 的 canCallerRecalculateRole）", () => {
-  test("一般 owner（無 team.manage_all／team.create）刪隊：只降級自己，其他幹部角色不動並計入 roleSkipped", async () => {
-    const logger = createLogger();
-    const { call, fake } = setup({
-      docs: withoutStaffMembership(seedDocs()),
-      access: createAccess({ role: "captain" }),
-      logger,
-    });
-    await expect(call()).resolves.toMatchObject({ ok: true, roleChanges: 1, roleSkipped: 2 });
-    expect(fake.get("users/U-cap").role).toBe("user");
-    expect(fake.get("users/U-lead").role).toBe("coach");
-    expect(fake.get("users/U-coach").role).toBe("coach");
-    expect(fake.list("users/U-lead/inbox")).toEqual([]);
-    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining("not permitted"), expect.any(Object));
-  });
-
+describe("deleteTeam 降級他人的範圍（俱樂部授權整理：現任主席可一起降回自己俱樂部的幹部）", () => {
   test.each([
-    ["team.create", createAccess({ role: "captain", permissions: ["team.create"] })],
-    ["team.manage_all", createAccess({ role: "captain", permissions: ["team.manage_all"] })],
-  ])("持有 %s → 其他幹部也降級", async (_label, access) => {
-    const { call, fake } = setup({ docs: withoutStaffMembership(seedDocs()), access });
+    ["沒有權限碼", []], ["team.create", ["team.create"]], ["team.manage_all", ["team.manage_all"]],
+  ])("主席（%s）刪隊 → 其他幹部降回正確層級", async (_label, permissions) => {
+    const { call, fake } = setup({ docs: withoutStaffMembership(seedDocs()), access: createAccess({ role: "captain", permissions }) });
     await expect(call()).resolves.toMatchObject({ roleChanges: 3, roleSkipped: 0 });
     STAFF.forEach((uid) => expect(fake.get(`users/${uid}`).role).toBe("user"));
   });
 
-  test("coach 等級 owner 先把任意 UID 塞進 coachUids 再刪隊：該 UID 的角色不變（這條路被封）", async () => {
+  test("不是主席、也不能管理所有俱樂部：拒絕，不寫入", async () => {
+    const { call, fake } = setup({ callerUid: "U-x", access: createAccess({ role: "coach", permissions: ["team.create"] }) });
+    expect(await rejection(call())).toMatchObject({ code: "permission-denied" });
+    expect(fake.state.writes).toHaveLength(0);
+  });
+
+  test("手動指定層級、仍在別隊任職、不是本隊幹部的人不受影響", async () => {
     const docs = withoutStaffMembership(seedDocs({
-      "users/U-victim": { uid: "U-victim", displayName: "被塞進來的人", role: "captain", teamId: null, teamIds: [], teamNames: [] },
+      "users/U-other": { uid: "U-other", displayName: "路人教練", role: "coach" },
     }));
-    docs[TEAM_PATH] = { ...docs[TEAM_PATH], coachUids: ["U-coach", "U-victim"] };
-    const logger = createLogger();
-    const { call, fake } = setup({ docs, access: createAccess({ role: "coach" }), logger });
-    await expect(call()).resolves.toMatchObject({ ok: true, alreadyDeleted: false, roleChanges: 1, roleSkipped: 3 });
-    expect(fake.get("users/U-victim").role).toBe("captain");
-    expect(fake.list("users/U-victim/inbox")).toEqual([]);
-    expect(fake.writesTo("users/U-victim")).toHaveLength(0);
-    expect(fake.get("users/U-cap").role).toBe("user");
+    docs["users/U-lead"] = { ...docs["users/U-lead"], manualRole: "coach" };
+    docs["teams/tm_other"] = { id: "tm_other", name: "別隊", captainUid: "U-othercap", coachUids: ["U-coach"] };
+    const { call, fake } = setup({ docs, access: createAccess({ role: "captain" }) });
+    await expect(call()).resolves.toMatchObject({ roleChanges: 1, roleChangedUids: ["U-cap"] });
+    ["U-lead", "U-coach", "U-other"].forEach((uid) => expect(fake.get(`users/${uid}`).role).toBe("coach"));
+  });
+
+  test("目前層級高於隊內職務的幹部：主席刪隊不動他；可管理所有俱樂部者照常重算", async () => {
+    const build = () => {
+      const docs = withoutStaffMembership(seedDocs({
+        "users/U-named": { uid: "U-named", displayName: "資深教練", role: "captain", teamId: null, teamIds: [], teamNames: [] },
+      }));
+      docs[TEAM_PATH] = { ...docs[TEAM_PATH], coachUids: ["U-coach", "U-named"] };
+      return docs;
+    };
+    const owner = setup({ docs: build(), access: createAccess({ role: "coach" }) });
+    await expect(owner.call()).resolves.toMatchObject({ ok: true, roleChanges: 3, roleSkipped: 1 });
+    expect(owner.fake.get("users/U-named").role).toBe("captain");
+    expect(owner.fake.writesTo("users/U-named")).toHaveLength(0);
+    const manager = setup({ docs: build() });
+    await expect(manager.call()).resolves.toMatchObject({ roleChanges: 4, roleSkipped: 0 });
+  });
+
+  test("自建俱樂部：主席刪隊只重算自己；可管理所有俱樂部者照常重算", async () => {
+    const build = () => {
+      const docs = withoutStaffMembership(seedDocs());
+      docs[TEAM_PATH] = { ...docs[TEAM_PATH], createdVia: "user_capability" };
+      return docs;
+    };
+    const owner = setup({ docs: build(), access: createAccess({ role: "captain", permissions: ["team.create"] }) });
+    await expect(owner.call()).resolves.toMatchObject({ roleChanges: 1, roleSkipped: 2, roleChangedUids: ["U-cap"] });
+    expect(owner.fake.get("users/U-lead").role).toBe("coach");
+    const manager = setup({ docs: build() });
+    await expect(manager.call()).resolves.toMatchObject({ roleChanges: 3, roleSkipped: 0 });
+  });
+
+  test("交易開始前幹部被指派到別隊 → 以交易內重讀為準，不降", async () => {
+    const { call, fake } = setup({ docs: withoutStaffMembership(seedDocs()), access: createAccess({ role: "captain" }) });
+    const runTransaction = fake.db.runTransaction;
+    fake.db.runTransaction = async (callback) => {
+      fake.touch("teams/tm_other", { coachUids: ["U-lead"] });
+      return runTransaction(callback);
+    };
+    await expect(call()).resolves.toMatchObject({ roleChangedUids: ["U-coach", "U-cap"] });
+    expect(fake.get("users/U-lead").role).toBe("coach");
   });
 
   test("super_admin（不是該隊幹部）刪隊 → 所有幹部降級，沒有呼叫者本人的延後項", async () => {
@@ -1360,101 +1344,78 @@ describe("deleteTeam 降級他人的範圍（審查 P2-3：比照 autoPromoteTea
 });
 
 describe("deleteTeam 冪等、可重入與「最後才刪 team」", () => {
-  test("成功時 team 文件的刪除是最後一筆寫入，且與 team_delete opLog 同一批", async () => {
+  test("成功時 team 文件的刪除是交易裡最後一筆寫入，且與 team_delete opLog 同一批", async () => {
     const { call, fake } = setup();
     await call();
-    const writes = fake.state.writes;
-    expect(writes[writes.length - 1]).toMatchObject({ op: "delete", path: TEAM_PATH });
-    expect(writes[writes.length - 2]).toMatchObject({ op: "set" });
+    const writes = deletionCommit(fake);
+    expect(writes[writes.length - 1]).toMatchObject({ op: "delete", path: TEAM_PATH, via: "tx" });
     expect(writes[writes.length - 2].data).toMatchObject({
       type: "team_delete", typeName: "刪除俱樂部", content: "刪除「待刪俱樂部」", actorUid: "U-cap", source: "callable",
     });
-    expect(writes.filter((item) => item.path === TEAM_PATH)).toHaveLength(1);
-    expect(writes[writes.length - 1].commit).toBe(writes[writes.length - 2].commit);
+    expect(fake.state.writes.filter((item) => item.path === TEAM_PATH)).toHaveLength(1);
   });
 
-  test("Phase 2 失敗 → team 仍在、已清的成員不回復、呼叫者角色未動；修好後重跑完成", async () => {
-    const ensureAuthUser = jest.fn(async () => null);
-    ensureAuthUser.mockRejectedValueOnce(new Error("auth backend down"));
-    const logger = createLogger();
-    const { call, fake } = setup({ ensureAuthUser, logger });
+  test("刪隊交易失敗 → 沒有任何人先被降、憑證未動；重跑完成，通知與紀錄都只有一份", async () => {
+    const { call, fake, setRoleClaimMerged, getCallerAccessContext } = setup({ accessFromDocs: true });
+    fake.state.failCommit = ({ ops }) => (ops.some((item) => item.op === "delete") ? new FakeFirestoreError(14, "UNAVAILABLE") : null);
     expect(await rejection(call())).toMatchObject({ code: "internal", message: "TEAM_DELETE_FAILED" });
     expect(fake.has(TEAM_PATH)).toBe(true);
-    expect(fake.get("users/U-m1").teamIds).toEqual([]);
-    expect(fake.get("users/U-cap").role).toBe("captain");
-    expect(logger.error).toHaveBeenCalledWith(
-      "[deleteTeam] failed",
-      expect.objectContaining({ phase: "recalculate-roles", cleanedMembers: 5, roleChanges: 0, code: "internal" }),
-    );
-
-    const result = await call();
-    expect(result).toMatchObject({ ok: true, cleanedMembers: 0, roleChanges: 3 });
-    expect(fake.has(TEAM_PATH)).toBe(false);
-  });
-
-  test("最後一批（呼叫者角色＋opLog＋刪 team）失敗 → 重跑只補呼叫者本人，不重發他人通知，team_delete 只有一筆", async () => {
-    const { call, fake } = setup({ accessFromDocs: true, accessPermissions: ["team.create"] });
-    fake.state.failCommit = ({ ops }) => (ops.some((item) => item.op === "delete") ? new FakeFirestoreError(14, "UNAVAILABLE") : null);
-    expect(await rejection(call())).toMatchObject({ code: "internal" });
-    expect(fake.has(TEAM_PATH)).toBe(true);
-    expect(fake.get("users/U-cap").role).toBe("captain");
-    expect(fake.list("users/U-cap/inbox")).toEqual([]);
-    expect(fake.list("users/U-lead/inbox")).toHaveLength(1);
+    expect(fake.get("users/U-m1").teamIds).toEqual([]); // 已清的成員不回復
+    expect(STAFF.map((uid) => fake.get(`users/${uid}`).role)).toEqual(["captain", "coach", "coach"]);
+    STAFF.forEach((uid) => expect(fake.list(`users/${uid}/inbox`)).toEqual([]));
+    expect(setRoleClaimMerged).not.toHaveBeenCalled();
+    expect(fake.list("roleClaimSync")).toEqual([]);
 
     fake.state.failCommit = null;
-    await expect(call()).resolves.toMatchObject({ ok: true, cleanedMembers: 0, roleChanges: 1 });
+    await expect(call()).resolves.toMatchObject({ ok: true, cleanedMembers: 0, roleChanges: 3 });
+    expect(getCallerAccessContext).toHaveBeenCalledTimes(2);
     expect(fake.has(TEAM_PATH)).toBe(false);
-    STAFF.forEach((uid) => expect(fake.list(`users/${uid}/inbox`)).toHaveLength(1));
+    STAFF.forEach((uid) => expect(fake.list(`users/${uid}/inbox`)).toEqual([INBOX_ID]));
     const logs = fake.writesTo("operationLogs/").map((item) => item.data.type);
     expect(logs.filter((type) => type === "team_delete")).toHaveLength(1);
     expect(logs.filter((type) => type === "role")).toHaveLength(3);
   });
 
-  test("P1-1：主席呼叫、最後一批失敗一次後重試要成功（角色讀自文件，呼叫者文件上的角色仍是舊的）", async () => {
-    const { call, fake, getCallerAccessContext } = setup({ accessFromDocs: true, accessPermissions: ["team.create"] });
-    let failuresLeft = 1;
-    fake.state.failCommit = ({ ops }) => {
-      if (failuresLeft > 0 && ops.some((item) => item.op === "delete")) {
-        failuresLeft -= 1;
-        return new FakeFirestoreError(14, "UNAVAILABLE");
-      }
-      return null;
-    };
-    expect(await rejection(call())).toMatchObject({ code: "internal", message: "TEAM_DELETE_FAILED" });
-    expect(fake.get("users/U-cap").role).toBe("captain");
-
-    await expect(call()).resolves.toMatchObject({ ok: true, alreadyDeleted: false });
-    expect(getCallerAccessContext).toHaveBeenCalledTimes(2);
-    expect(fake.get("users/U-cap").role).toBe("user");
-    expect(fake.list("users/U-cap/inbox")).toEqual([INBOX_ID]);
-    expect(fake.has(TEAM_PATH)).toBe(false);
-  });
-
-  test("P1-1：第二位幹部的 ensureAuthUser 失敗一次後重試要成功，站內信各恰好一封，最終呼叫者是 user", async () => {
-    let failuresLeft = 1;
-    const ensureAuthUser = jest.fn(async (uid) => {
+  test("憑證更新失敗：刪隊仍成功、留下待補紀錄與錯誤 log；排程重試後補齊並清掉", async () => {
+    let failuresLeft = 2;
+    const setRoleClaimMerged = jest.fn(async (uid) => {
       if (uid === "U-coach" && failuresLeft > 0) {
         failuresLeft -= 1;
         throw new Error("auth backend down");
       }
-      return null;
     });
-    const logger = createLogger();
-    const { call, fake } = setup({ accessFromDocs: true, accessPermissions: ["team.create"], ensureAuthUser, logger });
-    expect(await rejection(call())).toMatchObject({ code: "internal", message: "TEAM_DELETE_FAILED" });
-    expect(fake.get("users/U-cap").role).toBe("captain");
-    expect(fake.get("users/U-lead").role).toBe("user");
-    expect(logger.error).toHaveBeenCalledWith(
-      "[deleteTeam] failed",
-      expect.objectContaining({ phase: "recalculate-roles", roleChanges: 1 }),
-    );
-
-    await expect(call()).resolves.toMatchObject({ ok: true, roleChanges: 2 });
-    STAFF.forEach((uid) => {
-      expect(fake.get(`users/${uid}`).role).toBe("user");
-      expect(fake.list(`users/${uid}/inbox`)).toEqual([INBOX_ID]);
-    });
+    const { call, fake, logger, retryRoleClaimSync } = setup({ setRoleClaimMerged });
+    await expect(call()).resolves.toMatchObject({ ok: true, alreadyDeleted: false, roleChanges: 3 });
     expect(fake.has(TEAM_PATH)).toBe(false);
+    expect(fake.list("roleClaimSync")).toEqual(["U-coach"]);
+    expect(logger.error).toHaveBeenCalledWith("[roleClaimSync] failed, kept for retry", { code: "internal" });
+    await expect(retryRoleClaimSync()).resolves.toEqual({ found: 1, done: 0, pending: 1 });
+    // 重試以當下的層級為準，不是刪隊當時的。
+    fake.touch("users/U-coach", { role: "coach" });
+    await expect(retryRoleClaimSync()).resolves.toEqual({ found: 1, done: 1, pending: 0 });
+    expect(setRoleClaimMerged).toHaveBeenLastCalledWith("U-coach", "coach");
+    expect(fake.list("roleClaimSync")).toEqual([]);
+  });
+
+  test("寫憑證途中層級又被改 → 以最後的層級為準", async () => {
+    const holder = {};
+    const setRoleClaimMerged = jest.fn(async (_uid, role) => {
+      if (role === "coach") holder.fake.touch("users/U-coach", { role: "user" });
+    });
+    const ctx = setup({ docs: seedDocs({ "roleClaimSync/U-coach": { uid: "U-coach" } }), setRoleClaimMerged });
+    holder.fake = ctx.fake;
+    await expect(ctx.retryRoleClaimSync()).resolves.toEqual({ found: 1, done: 1, pending: 0 });
+    expect(setRoleClaimMerged.mock.calls).toEqual([["U-coach", "coach"], ["U-coach", "user"]]);
+  });
+
+  test("待補紀錄的會員已不存在 → 清掉紀錄，不重建登入帳號；刪除帳號執行中 → 保留", async () => {
+    const { fake, ensureAuthUser, retryRoleClaimSync } = setup({ docs: seedDocs({
+      "roleClaimSync/U-gone": { uid: "U-gone" }, "roleClaimSync/U-m1": { uid: "U-m1" },
+    }) });
+    fake.touch("users/U-m1", { accountDeletionExecuting: true });
+    await expect(retryRoleClaimSync()).resolves.toEqual({ found: 2, done: 1, pending: 1 });
+    expect(fake.list("roleClaimSync")).toEqual(["U-m1"]);
+    expect(ensureAuthUser).not.toHaveBeenCalled();
   });
 
   test("兩個呼叫同時進行：後到者的刪除前置條件失敗 → 視為 alreadyDeleted，不寫第二筆 team_delete opLog", async () => {
@@ -1463,8 +1424,9 @@ describe("deleteTeam 冪等、可重入與「最後才刪 team」", () => {
     fake.state.beforeCommit = ({ ops }) => {
       if (ops.some((item) => item.op === "delete")) fake.remove(TEAM_PATH);
     };
-    // 他人的降級（Phase 2 已提交）如實回報；呼叫者自己的降級在失敗的最後一批裡，沒有提交，所以不在清單內
-    await expect(call()).resolves.toEqual({ ok: true, alreadyDeleted: true, roleChangedUids: ["U-lead", "U-coach"], skippedNotifies: 0 });
+    // 層級變更跟刪隊同一筆交易，這次沒有提交，所以清單是空的，也沒有人被降
+    await expect(call()).resolves.toEqual({ ok: true, alreadyDeleted: true, roleChangedUids: [], skippedNotifies: 0 });
+    expect(fake.get("users/U-lead").role).toBe("coach");
     const logs = fake.writesTo("operationLogs/").map((item) => item.data.type);
     expect(logs).not.toContain("team_delete");
     expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining("concurrent"), expect.any(Object));
@@ -1481,7 +1443,7 @@ describe("deleteTeam 冪等、可重入與「最後才刪 team」", () => {
     const { call, fake } = setup({ docs });
     await call();
     const touched = new Set(fake.state.writes.map((item) => item.path.split("/")[0]));
-    expect([...touched].sort()).toEqual(["operationLogs", "teams", "users"]);
+    expect([...touched].sort()).toEqual(["operationLogs", "roleClaimSync", "teams", "users"]);
     expect(fake.state.writes.filter((item) => item.path.startsWith("teams/")).map((item) => item.path)).toEqual([TEAM_PATH]);
     [`${TEAM_PATH}/feed/f1`, `${TEAM_PATH}/students/s1`, "events/e1", "tournaments/t1", "teamExpLogs/l1"].forEach((path) => {
       expect(fake.has(path)).toBe(true);
@@ -1612,7 +1574,7 @@ describe("T-090h P3：刪除途中擁有者被轉移 → 交易內重驗，拒�
     expect(await rejection(call())).toMatchObject({ code: "failed-precondition", message: "TEAM_OWNER_CHANGED" });
     expect(fake.has(TEAM_PATH)).toBe(true);
     expect(fake.get(TEAM_PATH).ownerUid).toBe("U-lead");
-    expect(fake.get("users/U-cap").role).toBe("captain");
+    expect(STAFF.map((uid) => fake.get(`users/${uid}`).role)).toEqual(["captain", "coach", "coach"]);
     expect(fake.list("users/U-cap/inbox")).toEqual([]);
     expect(ensureAuthUser).not.toHaveBeenCalledWith("U-cap");
     expect(setRoleClaimMerged).not.toHaveBeenCalledWith("U-cap", expect.anything());
@@ -1649,9 +1611,9 @@ describe("T-090h P3：刪除途中擁有者被轉移 → 交易內重驗，拒�
 
   test("未被轉移的自建俱樂部照常刪除，呼叫者降級與 team_delete 同一次交易提交", async () => {
     const { call, fake } = setup({ docs: userCreatedDocs(), access: OWNER_TEAM_CREATE });
-    await expect(call()).resolves.toMatchObject({ ok: true, alreadyDeleted: false, roleChanges: 3 });
+    await expect(call()).resolves.toMatchObject({ ok: true, alreadyDeleted: false, roleChanges: 1 });
     expect(fake.has(TEAM_PATH)).toBe(false);
-    const last = fake.state.writes[fake.state.writes.length - 1];
+    const last = deletionCommit(fake).pop();
     expect(last).toMatchObject({ op: "delete", path: TEAM_PATH, via: "tx" });
     const callerRole = fake.writesTo("users/U-cap").find((item) => item.data?.role === "user");
     expect(callerRole.commit).toBe(last.commit);

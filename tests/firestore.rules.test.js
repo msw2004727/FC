@@ -5069,6 +5069,27 @@ describe("/userPermissionGrants/{uid}", () => {
       actorUid: "uidAdmin",
     }));
   });
+
+  test("權限設定紀錄：只有總管可讀，任何人都不能從前端寫、改、刪", async () => {
+    await seedPath(["permissionConfigHistory", "h1"], { kind: "role", roleKey: "coach" });
+    const at = (db, id) => doc(db, "permissionConfigHistory", id);
+    await assertSucceeds(getDoc(at(superAdmin(), "h1")));
+    for (const who of [admin, memberA, guest]) await assertFails(getDoc(at(who(), "h1")));
+    for (const who of [superAdmin, admin, memberA]) {
+      await assertFails(setDoc(at(who(), "h2"), { kind: "role" }));
+      await assertFails(updateDoc(at(who(), "h1"), { kind: "x" }));
+      await assertFails(deleteDoc(at(who(), "h1")));
+    }
+  });
+
+  test.each(["userPermissionGrantExpiry", "roleClaimSync"])("%s 只有後端能碰：本人、總管都不能讀寫", async (collectionName) => {
+    await seedPath([collectionName, "uidA"], { uid: "uidA" });
+    for (const who of [superAdmin, admin, memberA]) {
+      await assertFails(getDoc(doc(who(), collectionName, "uidA")));
+      await assertFails(setDoc(doc(who(), collectionName, "uidA"), { uid: "uidA" }));
+      await assertFails(deleteDoc(doc(who(), collectionName, "uidA")));
+    }
+  });
 });
 
 // ═══════════════════════════════════════════════════════════════

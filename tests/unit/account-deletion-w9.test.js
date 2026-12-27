@@ -255,6 +255,34 @@ describe("W9 main.user-permission-grant-audit：對象側刪除、操作者側�
     expect(byStep.delete_uid_keyed).toContain("main.user-permission-grant-audit");
   });
 });
+
+describe("權限設定的新位置：到期紀錄、憑證待補紀錄刪除；層級變更紀錄的操作者匿名", () => {
+  const table = loadLocationTable();
+
+  test.each([
+    ["main.user-permission-grant-expiry", "userPermissionGrantExpiry"], ["main.role-claim-sync", "roleClaimSync"],
+  ])("%s：只刪本人那份；重跑零寫", async (locationId, collection) => {
+    const db = createFakeFirestore({
+      [`${collection}/${UID}`]: { uid: UID }, [`${collection}/${NEAR}`]: { uid: NEAR },
+    });
+    expect((await runDelete(db, table, locationId)).done).toBe(true);
+    expect(Object.keys(db.dump()).filter((p) => p.startsWith(collection))).toEqual([`${collection}/${NEAR}`]);
+    expect((await runDelete(db, table, locationId)).writes).toBe(0);
+  });
+
+  test("層級變更紀錄：只把本人的 actorUid 換成匿名值，內容保留；重跑零寫", async () => {
+    const id = "main.permission-config-history.actor";
+    const db = createFakeFirestore({
+      "permissionConfigHistory/h1": { roleKey: "coach", actorUid: UID }, "permissionConfigHistory/h2": { roleKey: "coach", actorUid: NEAR },
+    });
+    expect((await runRef(db, table, id)).done).toBe(true);
+    const h1 = db.dump()["permissionConfigHistory/h1"];
+    expect(h1).toMatchObject({ roleKey: "coach", actorUid: expect.stringMatching(/^anon_/) });
+    expect(db.dump()["permissionConfigHistory/h2"].actorUid).toBe(NEAR);
+    expect((await runRef(db, table, id)).writes).toBe(0);
+  });
+});
+
 describe("W9 main.migration-backups：本人操作的備份刪除", () => {
   const table = loadLocationTable();
 

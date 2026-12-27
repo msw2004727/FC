@@ -4,16 +4,18 @@
  * deleteTeam — 刪除俱樂部（取代舊站 A removeTeam 的前端 4 段接力，T-027 7b(A)）。
  *
  * 權限＝現任主席本人（isCurrentTeamOwner：captainUid；空時才認 creatorUid／ownerUid，12-07 §13.7），或既有 super_admin／team.manage_all 且 coach 以上；
- * 權限碼（team.manage_all／team.create）一律用 team-permission.js 的 Rules 對齊判斷：rolePermissions/{role} 文件不存在
+ * 權限碼（team.manage_all）一律用 team-permission.js 的 Rules 對齊判斷：rolePermissions/{role} 文件不存在
  * 視為沒有該權限，不回退 getCallerAccessContext 的預設權限。成員歸屬以文件 id 與經跨隊衝突檢查的舊 id 為準。
  * 可重入、冪等，最後才刪 team 文件（任何階段失敗使用者可直接重試）：
  *   Phase 1 伺服器查成員集合 → 分批清 users 四欄（每批 ≤450，見 team-deletion-members.js）；
  *           清完後再查一次「仍含本隊」的人（recheck），有新加入者就再清，最多共 3 次 recheck；仍 >0 → TEAM_MEMBERS_CHURNING；
  *           有成員重試耗盡仍清不掉 → 回 partial、不進 Phase 2～4（team 文件與所有角色都沒動，呼叫者重跑即可）
  *   Phase 1b reauthorize 通過後清入隊申請集中文件 teams/{文件代號}/joinRequests（每批 400 筆 batch delete 到空）；失敗就拋，team 保留、可重跑
- *   Phase 2/3 幹部角色重算（排除本隊）＋站內信（見 team-deletion-roles.js）；呼叫者本人的降級留給 Phase 4
- *   Phase 4 同一個交易：重讀 team 重驗准入（擁有者已轉移 → TEAM_OWNER_CHANGED，T-090h P3）後，
- *           呼叫者本人的角色變更（若有）＋ operationLog ＋ 刪 team 文件（帶 exists 前置條件）；Phase 2 前另有一次便宜的預檢
+ *   Phase 2 同一個交易：重讀 team 重驗准入（擁有者已轉移 → TEAM_OWNER_CHANGED，T-090h P3），重算全部幹部層級
+ *           （排除本隊，見 team-deletion-roles.js）＋站內信＋ operationLog ＋刪 team 文件（帶 exists 前置條件）。
+ *           刪隊沒成立就沒有任何人被降（俱樂部授權整理）
+ *   Phase 3 交易成功後更新登入憑證；失敗的留在 roleClaimSync，由排程補
+ *   幹部人數超過一筆交易放得下的上限時，Phase 1 之前就停下
  * 刻意不處理（A 現況也沒有）：其他子集合、events.creatorTeamIds、tournaments.hostTeamId、teamExpLogs、入隊申請訊息、進行中活動／賽事檢查。
  * （club-unify §10.8，取代原「子集合一律不處理」：joinRequests 是本案新增的子集合，俱樂部刪除時一併清掉，見 Phase 1b。）
  */
@@ -21,9 +23,8 @@
 const { isCoachPlusAccess } = require("./team-member-removal");
 const { createRulesAlignedAccess } = require("./team-permission");
 const { settleTeamMembers } = require("./team-deletion-members");
-const { canDemoteOtherStaff, createStaffRoleRecalculator } = require("./team-deletion-roles");
+const { assertStaffWithinLimit, createStaffRoleRecalculator } = require("./team-deletion-roles");
 const {
-  collectStaffUids,
   isFirestoreError,
   maskId,
   normalizeId,
@@ -58,8 +59,7 @@ function createDeleteTeamHandler({
   roleLevels,
   normalizeRole,
   getCallerAccessContext,
-  ensureAuthUser,
-  setRoleClaimMerged,
+  syncRoleClaim,
   buildOperationLogPayload,
   defaultNotificationTemplates,
   logger = console,
@@ -74,8 +74,6 @@ function createDeleteTeamHandler({
     const ctx = { callerUid: maskUid(callerUid), teamId: maskId(teamIdInput) };
     let phase = "resolve";
     const progress = { cleanedMembers: 0, roleChanges: 0 };
-    // 本次呼叫內「角色真的被改變」者的邏輯 uid（資訊性回傳欄位；不放進 progress，以免 uid 被 spread 進 log）
-    const roleChangedUids = [];
 
     try {
       const teamSnap = await resolveTeamSnapshot(db, teamIdInput, HttpsError);
@@ -108,6 +106,7 @@ function createDeleteTeamHandler({
         }
       };
 
+      assertStaffWithinLimit(teamData, HttpsError);
       const issuedAt = now();
       const actor = { uid: callerUid, ...(await readActorNames(db, callerUid, access.role)) };
 
@@ -135,8 +134,8 @@ function createDeleteTeamHandler({
         };
       }
 
-      // T-090h P3：Phase 1 期間擁有者可能已被 transferUserTeam 轉走；降級他人前先便宜地重讀一次（1 讀），
-      // 真正的關卡在 Phase 4 交易內再驗一次。查無 team 時交給 Phase 4 走 alreadyDeleted。
+      // T-090h P3：Phase 1 期間擁有者可能已被 transferUserTeam 轉走；清入隊申請前先便宜地重讀一次（1 讀），
+      // 真正的關卡在刪隊交易內再驗一次。查無 team 時交給刪隊交易走 alreadyDeleted。
       phase = "reauthorize";
       const beforeRoles = await teamSnap.ref.get();
       if (beforeRoles.exists) assertStillDeleter(beforeRoles.data() || {});
@@ -153,54 +152,26 @@ function createDeleteTeamHandler({
         await batch.commit();
       }
 
-      phase = "recalculate-roles";
       const recalculator = createStaffRoleRecalculator({
-        db,
-        HttpsError,
-        FieldValue,
-        roleLevels,
-        normalizeRole,
-        ensureAuthUser,
-        setRoleClaimMerged,
-        buildOperationLogPayload,
-        defaultTemplates: defaultNotificationTemplates,
-        logger,
-        teamDocId,
-        actor,
-        issuedAt,
+        db, HttpsError, FieldValue, roleLevels, normalizeRole, buildOperationLogPayload,
+        defaultTemplates: defaultNotificationTemplates, logger, teamDocId, actor, issuedAt, access,
       });
-      const roleOutcome = await recalculator.run({
-        staffUids: [...collectStaffUids(teamData)],
-        canDemoteOthers: canDemoteOtherStaff(access),
-        progress,
-        changedUids: roleChangedUids,
-      });
-      const { roleSkipped, callerChange } = roleOutcome;
-
       phase = "delete-team";
       const teamName = typeof teamData.name === "string" && teamData.name ? teamData.name : "俱樂部";
       const opLogRef = db.collection("operationLogs").doc(`op_${issuedAt.getTime()}_${Math.random().toString(36).slice(2, 8)}`);
-      // T-090h P3：原本的 batch 只靠 exists 前置條件，擁有者在中途被轉移仍會刪掉。改成交易：先重讀 team 並重驗准入，
-      // 再寫呼叫者角色＋opLog＋刪 team（同一次提交，寫入數不變、多 1 讀）。成員清理（可能上千筆）維持交易外分批，
-      // 不受單次交易 500 寫上限影響。不用 lastUpdateTime 前置條件：team 文件會被成員數重算等無關寫入改動而誤拒。
-      // 呼叫者的 stage（含 claim 外部呼叫）只在第一次驗證通過後做一次並錄下寫入，交易重跑時只重放，不重複呼叫／計數。
-      let callerOps = null;
+      // 不用 lastUpdateTime 前置條件：team 文件會被成員數重算等無關寫入改動而誤拒。
+      const template = await recalculator.loadTemplate();
+      let outcome = { changes: [], skips: [] };
       let teamGone = false;
       try {
         await db.runTransaction(async (tx) => {
           const current = await tx.get(teamSnap.ref);
           teamGone = !current.exists;
           if (teamGone) return;
-          assertStillDeleter(current.data() || {});
-          if (callerChange && !callerOps) {
-            const recorded = [];
-            await recalculator.stage({
-              update: (...args) => recorded.push(["update", args]),
-              set: (...args) => recorded.push(["set", args]),
-            }, callerChange);
-            callerOps = recorded;
-          }
-          (callerOps || []).forEach(([op, args]) => tx[op](...args));
+          const currentTeam = current.data() || {};
+          assertStillDeleter(currentTeam);
+          outcome = await recalculator.plan(tx, currentTeam);
+          outcome.changes.forEach((change) => recalculator.stage(tx, change, template));
           tx.set(opLogRef, {
             ...buildOperationLogPayload({
               operator: actor.operator,
@@ -220,17 +191,19 @@ function createDeleteTeamHandler({
         if (isFirestoreError(error, "not-found") && !(await teamSnap.ref.get()).exists) teamGone = true;
         else throw error;
       }
-      // skippedNotifies 是 getter，呼叫者那次 stage 可能剛把它加一，所以要在交易之後讀。
-      const skippedNotifies = roleOutcome.skippedNotifies;
       if (teamGone) {
+        // 這次呼叫的層級變更跟刪隊在同一筆交易，沒有提交；由先完成的那次呼叫處理。
         logger.warn?.("[deleteTeam] team was deleted by a concurrent call", ctx);
-        // 本次呼叫已提交的他人降級仍如實回報（呼叫者自己的降級在未提交的最後一次交易裡，沒有提交）
-        return { ok: true, alreadyDeleted: true, roleChangedUids, skippedNotifies };
+        return { ok: true, alreadyDeleted: true, roleChangedUids: [], skippedNotifies: 0 };
       }
-      if (callerChange) {
-        progress.roleChanges += 1;
-        roleChangedUids.push(callerChange.target.uid);
-      }
+      recalculator.logSkips(outcome.skips);
+      const roleSkipped = outcome.skips.length;
+      const roleChangedUids = outcome.changes.map((change) => change.target.uid);
+      progress.roleChanges = roleChangedUids.length;
+
+      // syncRoleClaim 失敗會留下待補紀錄並記錯誤，不丟出：隊已刪、層級已改，不能回報失敗。
+      phase = "sync-claims";
+      await Promise.all(roleChangedUids.map((uid) => syncRoleClaim(uid)));
 
       logger.info?.("[deleteTeam] completed", { ...ctx, ...progress, roleSkipped });
       return {
@@ -240,7 +213,8 @@ function createDeleteTeamHandler({
         roleChanges: progress.roleChanges,
         roleSkipped,
         roleChangedUids,
-        skippedNotifies,
+        // 通知與刪隊同一筆交易，不再有略過；欄位保留給舊版前端。
+        skippedNotifies: 0,
       };
     } catch (error) {
       logger.error?.("[deleteTeam] failed", {

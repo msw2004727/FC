@@ -161,6 +161,7 @@ function createFakeFirestore(seed = {}) {
       if (op === "==") return fieldValue === value;
       if (op === "array-contains") return Array.isArray(fieldValue) && fieldValue.includes(value);
       if (op === "in") return Array.isArray(value) && value.includes(fieldValue);
+      if (op === "<=" && value instanceof FakeTimestamp) return fieldValue instanceof FakeTimestamp && fieldValue._ms <= value._ms;
       throw new Error(`unsupported operator ${op}`);
     }));
     if (spec.limit) ids = ids.slice(0, spec.limit);

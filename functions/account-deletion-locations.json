@@ -1,5 +1,5 @@
 {
-  "version": "3a-loc-v15-20261225",
+  "version": "3a-loc-v16-20261226",
   "schemaVersion": 1,
   "notes": [
     "刪除帳號資料位置表單一出處（3a 接線 W1）。每一列對應 buildDeletionPlan 的一個位置；rules 為對應的 Rules match（相對路徑，去掉根），Rules 外的伺服器集合為空陣列。",
@@ -4586,6 +4586,62 @@
         "kind": "none"
       },
       "note": "無 uid"
+    },
+    {
+      "id": "main.user-permission-grant-expiry",
+      "db": "main",
+      "path": "userPermissionGrantExpiry/{uid}",
+      "action": "delete_uid_keyed",
+      "basis": "own_data",
+      "decisionRef": null,
+      "rules": [],
+      "query": {
+        "kind": "doc",
+        "path": "userPermissionGrantExpiry/{uid}"
+      },
+      "note": "Rules 外；限時授權的到期紀錄。取消刪除會還原授權，所以不在第一步刪，留到不可取消後才刪"
+    },
+    {
+      "id": "main.permission-config-history.actor",
+      "db": "main",
+      "path": "permissionConfigHistory.actorUid",
+      "action": "anonymize_author",
+      "basis": "owner_decision",
+      "decisionRef": null,
+      "rules": [
+        {
+          "file": "main",
+          "match": "permissionConfigHistory/{entryId}"
+        }
+      ],
+      "query": {
+        "kind": "query",
+        "collection": "permissionConfigHistory",
+        "group": false,
+        "where": [
+          {
+            "field": "actorUid",
+            "op": "==",
+            "value": "{uid}"
+          }
+        ]
+      },
+      "anonScope": "record",
+      "note": "比照 main.user-permission-grant-audit.actor：本人是操作者，層級權限變更紀錄的 actorUid 換匿名值"
+    },
+    {
+      "id": "main.role-claim-sync",
+      "db": "main",
+      "path": "roleClaimSync/{uid}",
+      "action": "delete_uid_keyed",
+      "basis": "own_data",
+      "decisionRef": null,
+      "rules": [],
+      "query": {
+        "kind": "doc",
+        "path": "roleClaimSync/{uid}"
+      },
+      "note": "Rules 外；登入憑證層級待補紀錄，通常幾秒內就刪"
     },
     {
       "id": "main.role-permissions",

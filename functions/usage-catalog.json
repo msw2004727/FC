@@ -2496,6 +2496,51 @@
    "c": "action",
    "s": false
   },
+  "ac_permcfg_save_roles_ok": {
+   "n": "權限管理儲存層級：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_permcfg_save_roles_rej": {
+   "n": "權限管理儲存層級：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_permcfg_save_roles_err": {
+   "n": "權限管理儲存層級：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_permcfg_save_grant_ok": {
+   "n": "權限管理儲存個別授權：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_permcfg_save_grant_rej": {
+   "n": "權限管理儲存個別授權：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_permcfg_save_grant_err": {
+   "n": "權限管理儲存個別授權：系統錯誤",
+   "c": "action",
+   "s": false
+  },
+  "ac_permcfg_list_grants_ok": {
+   "n": "權限管理讀取個別授權：成功",
+   "c": "action",
+   "s": false
+  },
+  "ac_permcfg_list_grants_rej": {
+   "n": "權限管理讀取個別授權：被規則拒絕",
+   "c": "action",
+   "s": false
+  },
+  "ac_permcfg_list_grants_err": {
+   "n": "權限管理讀取個別授權：系統錯誤",
+   "c": "action",
+   "s": false
+  },
   "ac_delete_team_ok": {
    "n": "刪除俱樂部：成功",
    "c": "action",
@@ -4751,6 +4796,9 @@
   "createUserTeam": "create_user_team",
   "deleteEvent": "delete_event",
   "deleteTeam": "delete_team",
+  "savePermissionConfig.listGrants": "permcfg_list_grants",
+  "savePermissionConfig.saveGrant": "permcfg_save_grant",
+  "savePermissionConfig.saveRoles": "permcfg_save_roles",
   "deliverToInbox": "deliver_to_inbox",
   "editPrivateMessage": "edit_private_message",
   "enqueuePrivilegedLineNotification": "enqueue_line",

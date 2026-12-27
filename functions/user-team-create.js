@@ -3,7 +3,7 @@
 /**
  * T-090i 一般用戶建立俱樂部 Callable（createUserTeam）。
  * 顧問裁定（6.3.5 第 1 點）：一般用戶建俱樂部的唯一寫入路徑；教練以上與 team.create 持有者仍走既有建立機制。
- * 同一個 transaction 內完成：身分（users.role 為 user，或持有有效 team.create）、開關（roleActivityCapabilities/user）、
+ * 同一個 transaction 內完成：身分（users.role 為 user，或持有有效 team.create）、一般用戶的開關（roleActivityCapabilities/user）、
  * 每人主席上限、冪等、伺服器產生 id、teams create、建立者 users 四欄追加、防護文件 teamOwnerGuards/{uid}。
  * 2026-12-07 顧問 §3.1391（站長 §3.1366，取代「只限 role==user」與「每人自建 3 個」）：
  *  - 資格：role == 'user'，或有效 team.create（team-permission.js hasEffectivePermission；role=user 不讀角色文件）。
@@ -217,7 +217,7 @@ function createUserTeamHandler({
           grantDoc: grantSnap.exists ? grantSnap.data() || {} : null,
         };
         stage = "quota";
-        // 開關只看 roleActivityCapabilities/user（一般用戶與 team.create 持有者都看這一份，顧問 §3.1391 第 2 點）。
+        // 一般用戶的開關；教練以上不受它影響（見下方 stage "capability"）。
         const capSnap = await tx.get(db.collection("roleActivityCapabilities").doc("user"));
         const guardRef = db.collection(OWNER_GUARD_COLLECTION).doc(callerUid);
         const guardSnap = await tx.get(guardRef);
@@ -244,9 +244,12 @@ function createUserTeamHandler({
         const unlimited = ADMIN_ROLES.has(role) || hasEffectivePermission(sources, "team.manage_all");
 
         stage = "capability";
-        const decision = readCapabilityDecision(capSnap);
-        if (decision === "invalid") fail("permission-denied", "TEAM_CREATE_CAPABILITY_INVALID");
-        if (decision !== "allow") fail("permission-denied", "TEAM_CREATE_CAPABILITY_DISABLED");
+        // 這個開關只管一般用戶；教練以上看上面的 team.create（取代「關掉時教練以上也一起被擋」，站長 12-26）。
+        if (role === "user") {
+          const decision = readCapabilityDecision(capSnap);
+          if (decision === "invalid") fail("permission-denied", "TEAM_CREATE_CAPABILITY_INVALID");
+          if (decision !== "allow") fail("permission-denied", "TEAM_CREATE_CAPABILITY_DISABLED");
+        }
         stage = "quota";
         if (!unlimited && owned.docs.length >= MAX_OWNED_TEAMS) {
           // 只回本人擔任主席的俱樂部名稱（前端提示用）；不回 teamId、UID 或其他欄位。

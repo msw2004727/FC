@@ -434,6 +434,8 @@ const SERVER_ONLY_AUDIT_ACTIONS = new Set([
   "moderation_words_update",
   "moderation_content_restore",
   "moderation_profile_reset",
+  "permission_config_save",
+  "permission_grant_expire",
 ]);
 const ALLOWED_AUDIT_TARGET_TYPES = new Set([
   "system",
@@ -4426,6 +4428,7 @@ exports.autoPromoteTeamRole = createAutoPromoteTeamRoleCallable({
   getCallerAccessContext,
   ensureAuthUser,
   setRoleClaimMerged,
+  isTeamStaff: isTeamStaffForData,
 });
 // 活動名額變更：遞補／降級在 transaction 內完成（取代舊站前端 _adjustWaitlistOnCapacityChange 的直寫）。
 exports.adjustEventCapacity = createAdjustEventCapacityCallable({
@@ -4569,7 +4572,14 @@ exports.updateMyTeamMatchData = createUpdateMyTeamMatchDataCallable({
   onCall, HttpsError, db, FieldValue, FieldPath, logger,
 });
 
-// 刪除俱樂部：可重入分批清成員 users、幹部角色重算、最後才刪 team 文件（見 team-deletion.js）。
+// 登入憑證層級補寫：交易成功後才更新，失敗由每小時排程重試（見 role-claim-sync.js）。
+const { ROLE_CLAIM_SYNC_OPTIONS, createRoleClaimSync } = require("./role-claim-sync");
+const roleClaimSync = createRoleClaimSync({
+  db, findUserDoc: findUserDocByUidOrLineUserId, normalizeRole, ensureAuthUser, setRoleClaimMerged, logger,
+});
+exports.retryRoleClaimSync = onSchedule({ ...ROLE_CLAIM_SYNC_OPTIONS }, roleClaimSync.retryRoleClaimSync);
+
+// 刪除俱樂部：可重入分批清成員 users，最後在同一筆交易重算幹部層級並刪 team 文件（見 team-deletion.js）。
 exports.deleteTeam = createDeleteTeamCallable({
   onCall,
   HttpsError,
@@ -4579,8 +4589,7 @@ exports.deleteTeam = createDeleteTeamCallable({
   roleLevels: ROLE_LEVELS,
   normalizeRole,
   getCallerAccessContext,
-  ensureAuthUser,
-  setRoleClaimMerged,
+  syncRoleClaim: roleClaimSync.syncRoleClaim,
   buildOperationLogPayload,
   defaultNotificationTemplates: DEFAULT_NOTIFICATION_TEMPLATES,
 });
@@ -20215,6 +20224,23 @@ exports.cleanupPmAuditRetention = onSchedule(
 // 操作／錯誤／經驗值紀錄滿 180 天刪除（顧問 §3.1732 做法丙）：只統計／真刪寫死在 log-retention.js 的常數，這裡不傳 mode。
 const { LOG_RETENTION_OPTIONS, createCleanupLogRetentionHandler } = require("./log-retention");
 exports.cleanupLogRetention = onSchedule({ ...LOG_RETENTION_OPTIONS }, createCleanupLogRetentionHandler({ db, FieldPath, logger }));
+
+// 權限設定：儲存（含基本款、紀錄、還原）與限時授權到期收回。核心在 permission-config.js／permission-grant-expiry.js，這裡只接線。
+const { PERMISSION_CONFIG_OPTIONS, createSavePermissionConfigHandler } = require("./permission-config");
+const { GRANT_EXPIRY_OPTIONS, createExpirePermissionGrantsHandler } = require("./permission-grant-expiry");
+const permissionConfigDeps = {
+  db, FieldValue, Timestamp, normalizePermissionCode, logger, findUserDoc: findUserDocByUidOrLineUserId, now: () => Date.now(),
+  // 稽核要跟權限寫入同一筆交易，所以只組出文件，由呼叫端放進交易。
+  buildAuditWrite: ({ action, actor, targetType, targetId, targetLabel, reason }) => {
+    const data = buildAuditEntryPayload({
+      action, actorUid: actor.uid, actorName: actor.name, actorRole: actor.role,
+      targetType, targetId, targetLabel, source: "cloud_function", meta: { reason },
+    });
+    return { ref: db.collection("auditLogsByDay").doc(data.dayKey).collection("auditEntries").doc(), data };
+  },
+};
+exports.savePermissionConfig = onCall({ ...PERMISSION_CONFIG_OPTIONS }, createSavePermissionConfigHandler({ ...permissionConfigDeps, HttpsError, normalizeRole }));
+exports.expirePermissionGrants = onSchedule({ ...GRANT_EXPIRY_OPTIONS }, createExpirePermissionGrantsHandler(permissionConfigDeps));
 
 // 刪除帳號站長後台（3a W2 dryRun、W4b confirm、卡 A cancel：執行中游標未到 step3_ready 可取消並照快照還原，顧問 §3.1761）：核心在 account-deletion-admin.js，這裡只接線；總開關 accountDeletionConfig/runtime 讀不到即關。
 const { ACCOUNT_DELETION_ADMIN_OPTIONS, createAccountDeletionAdminHandler } = require("./account-deletion-admin");

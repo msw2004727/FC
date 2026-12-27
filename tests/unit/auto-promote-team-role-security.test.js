@@ -84,13 +84,17 @@ function createFakeDb({ users = [], teams = [] } = {}) {
   };
 }
 
-function access(role = 'admin', permissions = ['team.create']) {
+function access(role = 'admin', permissions = ['team.manage_all']) {
   return {
     role,
     isSuperAdmin: role === 'super_admin',
     hasPermission: code => permissions.includes(code),
   };
 }
+
+// 與 functions/index.js isTeamStaffForData 同一組欄位。
+const isTeamStaff = (team, uid) => [team.captainUid, team.creatorUid, team.ownerUid, team.leaderUid]
+  .concat(team.leaderUids || [], team.coachUids || []).includes(uid);
 
 function createHandler(db, overrides = {}) {
   return createAutoPromoteTeamRoleHandler({
@@ -102,6 +106,7 @@ function createHandler(db, overrides = {}) {
     getCallerAccessContext: jest.fn(async () => access()),
     ensureAuthUser: jest.fn(async () => null),
     setRoleClaimMerged: jest.fn(async () => null),
+    isTeamStaff,
     logger: { info: jest.fn(), error: jest.fn() },
     ...overrides,
   });
@@ -452,8 +457,8 @@ describe('T-090b Q7 createdVia definition', () => {
     expectNoQ7Reads(ctx);
   });
 
-  test('T-090i: coach backed only by a user-created assignment is recalculated down to user', async () => {
-    const ctx = q7Setup({ teamExtra: { createdVia: 'user_capability', captainUid: 'U-staff' }, knownMember: true,
+  test('T-090i: coach backed only by a user-created assignment is recalculated down to user by a manager', async () => {
+    const ctx = q7Setup({ callerPermissions: ['team.manage_all'], teamExtra: { createdVia: 'user_capability', captainUid: 'U-staff', coachUids: ['U-captain'] },
       extraDocs: { 'users/U-staff': { uid: 'U-staff', role: 'coach', manualRole: 'user' } } });
     await expect(ctx.call()).resolves.toMatchObject({ oldRole: 'coach', newRole: 'user' });
     expect(ctx.fake.get('users/U-staff').role).toBe('user');
@@ -462,7 +467,7 @@ describe('T-090b Q7 createdVia definition', () => {
 
   // T-090i（Grok 交叉審查 P2）：管理權限呼叫者傳自建隊 teamId，不得用該隊 captainUid 把 legacy 教練抬成全域 captain。
   describe.each([
-    ['super_admin', []], ['captain', ['team.manage_all']], ['captain', ['team.create']],
+    ['super_admin', []], ['captain', ['team.manage_all']],
   ])('privileged %s/%j with a user-created teamId', (callerRole, callerPermissions) => {
     const setup = (staffRole) => q7Setup({ callerRole, callerPermissions,
       teamExtra: { createdVia: 'user_capability', captainUid: 'U-staff' },
@@ -535,10 +540,62 @@ describe('T-090b Q7 createdVia definition', () => {
     expectNoQ7Reads(ctx);
   });
 
-  test.each([{}, { createdVia: 'admin' }])('known-member route remains available for management-created %j', async teamExtra => {
-    const ctx = q7Setup({ knownMember: true, teamExtra: { ...teamExtra, captainUid: 'U-other' } });
+  // 俱樂部授權整理：看本隊職務，不看權限碼。
+  test.each([
+    ['主席', 'captain', { captainUid: 'U-captain' }], ['場主兼主席', 'venue_owner', { captainUid: 'U-captain' }],
+    ['經理', 'coach', { captainUid: 'U-other', leaderUids: ['U-captain'] }],
+    ['教練', 'coach', { captainUid: 'U-other', coachUids: ['U-captain', 'U-staff'] }],
+  ])('%s（層級 %s）沒有任何權限碼，也能管理自己俱樂部的幹部', async (_label, callerRole, teamExtra) => {
+    const ctx = q7Setup({ callerRole, teamExtra });
     await expect(ctx.call()).resolves.toMatchObject({ newRole: 'coach' });
     expectNoQ7Reads(ctx);
+  });
+
+  test.each([
+    ['captain', []], ['venue_owner', []], ['coach', []], ['captain', ['team.create']], ['admin', ['team.create']],
+  ])('%s/%j 只是成員、不是本隊幹部 → 拒絕，不寫入', async (callerRole, callerPermissions) => {
+    const ctx = q7Setup({ callerRole, callerPermissions, knownMember: true, teamExtra: { captainUid: 'U-other' } });
+    await expect(ctx.call()).rejects.toMatchObject({ code: 'permission-denied' });
+    expect(ctx.fake.state.writes).toHaveLength(0);
+  });
+
+  describe('幹部只能重算自己俱樂部的人', () => {
+    const staffDoc = (extra = {}) => ({ 'users/U-staff': { uid: 'U-staff', role: 'coach', manualRole: 'user', ...extra } });
+
+    test.each([
+      ['成員（teamIds）', { teamIds: ['tm-real'] }, {}], ['成員（舊單數 teamId）', { teamId: 'tm-real' }, {}],
+      ['成員（舊俱樂部代號）', { teamIds: ['old-1'] }, { id: 'old-1' }],
+    ])('撤職後仍是%s → 可以降回一般用戶', async (_label, member, team) => {
+      const ctx = q7Setup({ teamExtra: { coachUids: [], ...team }, extraDocs: staffDoc(member) });
+      await expect(ctx.call()).resolves.toMatchObject({ oldRole: 'coach', newRole: 'user' });
+    });
+
+    test.each([
+      ['別隊的成員', { teamIds: ['tm-else'] }, {}],
+      ['自建俱樂部的成員', { teamIds: ['tm-real'] }, { createdVia: 'user_capability' }],
+      ['俱樂部的舊代號其實是別隊', { teamIds: ['tm-else'] }, { id: 'tm-else' }],
+    ])('%s → 拒絕，不寫入', async (_label, member, team) => {
+      const ctx = q7Setup({ teamExtra: { coachUids: [], ...team },
+        extraDocs: { ...staffDoc(member), 'teams/tm-else': { captainUid: 'U-other' } } });
+      await expect(ctx.call()).rejects.toMatchObject({ code: 'permission-denied' });
+      expect(ctx.fake.state.writes).toHaveLength(0);
+      expect(ctx.setRoleClaimMerged).not.toHaveBeenCalled();
+    });
+  });
+
+  test('教練不能把別人升到比自己高的層級；沒帶俱樂部代號也不行', async () => {
+    const ctx = q7Setup({ callerRole: 'coach', teamExtra: { captainUid: 'U-staff', coachUids: ['U-captain'] } });
+    await expect(ctx.call()).rejects.toMatchObject({ code: 'permission-denied' });
+    await expect(ctx.call({ teamId: '' })).resolves.toMatchObject({ skipped: true, reason: 'no_change' });
+    expect(ctx.fake.state.writes).toHaveLength(0);
+  });
+
+  test('舊俱樂部代號（id 欄位）也能解析；同一代號對到兩隊 → 拒絕', async () => {
+    const ctx = q7Setup({ teamExtra: { id: 'old-1' } });
+    await expect(ctx.call({ teamId: 'old-1' })).resolves.toMatchObject({ newRole: 'coach' });
+    const dup = q7Setup({ teamExtra: { id: 'old-1' }, extraDocs: { 'teams/tm-dup': { id: 'old-1', captainUid: 'U-captain' } } });
+    await expect(dup.call({ teamId: 'old-1' })).rejects.toBeTruthy();
+    expect(dup.fake.state.writes).toHaveLength(0);
   });
 
   test.each([
@@ -592,7 +649,9 @@ describe('T-090b Q7 createdVia definition', () => {
       exports: {}, createAutoPromoteTeamRoleCallable: captured, onCall: () => {},
       HttpsError: FakeHttpsError, db: {}, FieldValue: {}, ROLE_LEVELS,
       normalizeRole: () => {}, getCallerAccessContext: () => {}, ensureAuthUser: () => {}, setRoleClaimMerged: () => {},
+      isTeamStaffForData: isTeamStaff,
     });
+    expect(captured.mock.calls[0][0].isTeamStaff).toBe(isTeamStaff);
     for (const name of ['findUserDocByUidOrLineUserId', 'getRolePermissionsFromFirestore', 'getUserPermissionGrantsFromFirestore']) {
       expect(captured.mock.calls[0][0]).not.toHaveProperty(name);
     }

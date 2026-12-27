@@ -189,6 +189,7 @@ const EXPECTED = [
   ["/userPermissionGrants/{uid}", "delete", "gated"],
   ["/userPermissionGrantAudit/{uid}/entries/{entryId}", "read", "open"],
   ["/userPermissionGrantAudit/{uid}/entries/{entryId}", "write", "gated"],
+  ["/permissionConfigHistory/{entryId}", "read", "open"],
   ["/roleActivityCapabilities/{roleId}", "read", "gated"],
   ["/roleActivityCapabilities/{roleId}", "write", "gated"],
   ["/permissions/{permId}", "read", "gated"],

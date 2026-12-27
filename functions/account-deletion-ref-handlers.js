@@ -1759,6 +1759,12 @@ const REF_LOCATIONS = Object.freeze({
     pathFilter: isOthersGrantAuditEntryPath,
     transform: transformGrantAuditActor,
   }),
+  "main.permission-config-history.actor": Object.freeze({
+    source: "self",
+    target: "self",
+    clears: true,
+    transform: transformGrantAuditActor,
+  }),
   // W9：固定文件（不走查詢）；每份一筆交易重讀，重跑冪等
   "main.ops-monitor": Object.freeze({
     source: "fixed-docs",

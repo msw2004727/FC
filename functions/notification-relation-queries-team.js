@@ -91,7 +91,7 @@ function createTeamQueries({ db, helpers, readAccess }) {
   });
   // 12-07 俱樂部統一：被指派的人一律須為成員（取代「管理端／legacy 俱樂部不檢查」）。
   // 可管理所有俱樂部者豁免（Opus 審 F4）：Rules canManageAnyTeam 可指派尚未入隊的人，維持既有通知。
-  // 只認 admin／super_admin／team.manage_all，不含 team.create（team.create 的全站豁免第 4 批收回，T-090b 測試鎖定）。
+  // 只認 admin／super_admin／team.manage_all，不含 team.create。
   const mayReceiveAssignment = memoByCtx(async (ctx) => {
     const team = await loadTeam(ctx);
     if (!team) return false;
@@ -100,13 +100,13 @@ function createTeamQueries({ db, helpers, readAccess }) {
     if (str(ctx?.callerUid) && (await readAccess(ctx)).hasPermission("team.manage_all")) return true;
     return recipientInTeamDoc(ctx, team);
   });
-  // 全站授權：admin／super_admin，或 Rules 對齊的 team.manage_all／team.create（與 canManageTeamRoles 同碼）。
+  // 全站授權：admin／super_admin，或 Rules 對齊的 team.manage_all（與 canManageTeamRoles 同碼）。
   const callerHasGlobalTeamAuthority = memoByCtx(async (ctx) => {
     const role = str(ctx?.callerRole);
     if (role === "admin" || role === "super_admin") return true;
     if (!str(ctx?.callerUid)) return false;
     const access = await readAccess(ctx);
-    return access.hasPermission("team.manage_all") || access.hasPermission("team.create");
+    return access.hasPermission("team.manage_all");
   });
 
   // T-090f B3：不看 source／template 分類，只用伺服器讀到的隊伍文件、呼叫者角色與收件者 teamIds。
@@ -218,8 +218,8 @@ function createTeamQueries({ db, helpers, readAccess }) {
       return identities.some((uid) => helpers.isTeamStaffForData(team.data, uid) === true);
     },
 
-    // 隊伍存在，且呼叫者是幹部，或 Rules 對齊具備 team.manage_all／team.create（與 canManageTeamRoles 同碼）。
-    // （T-090b 審查 P1：取代原「只認 team.manage_all」，team.create 持有者在 A 建立自己不在職員欄位的俱樂部時會被拒。）
+    // 隊伍存在，且呼叫者是幹部，或 Rules 對齊具備 team.manage_all（與 canManageTeamRoles 同碼）。
+    // 俱樂部授權整理：俱樂部只能由 createUserTeam 建立，建立者一定是主席，走上面的幹部判斷。
     async callerMayAssignTeamRole(ctx) {
       const caller = str(ctx?.callerUid);
       if (!caller) return false;
@@ -227,7 +227,7 @@ function createTeamQueries({ db, helpers, readAccess }) {
       if (!team) return false;
       if (helpers.isTeamStaffForData(team.data, caller) === true) return true;
       const access = await readAccess(ctx);
-      return access.hasPermission("team.manage_all") || access.hasPermission("team.create");
+      return access.hasPermission("team.manage_all");
     },
 
     // 隊伍存在且不是自建俱樂部（管理端／legacy）。重用同一次決策已讀的隊伍文件，不多讀。

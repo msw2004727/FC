@@ -278,13 +278,13 @@ describe("callerMayAssignTeamRole", () => {
     expect(await noDoc.queries.callerMayAssignTeamRole(ctxFor("uidX", { callerRole: "admin" }))).toBe(false);
   });
 
-  // T-090b 審查 P1：與 canManageTeamRoles 對齊，team.create 也通過。
-  test("非幹部：Rules 對齊有 team.create（無 team.manage_all）通過；其他權限碼不通過", async () => {
-    const { queries } = setup({ "userPermissionGrants/uidX": { permissions: ["team.create"] } });
+  // 俱樂部授權整理：與 canManageTeamRoles 對齊。
+  test("非幹部：Rules 對齊有 team.manage_all 通過；team.create 與其他權限碼不通過", async () => {
+    const { queries } = setup({ "userPermissionGrants/uidX": { permissions: ["team.manage_all"] } });
     expect(await queries.callerMayAssignTeamRole(ctxFor("uidX", { callerRole: "coach" }))).toBe(true);
-    const other = setup({ "userPermissionGrants/uidX": { permissions: ["team.create_event", "team.review_join"] } });
+    const other = setup({ "userPermissionGrants/uidX": { permissions: ["team.create", "team.create_event", "team.review_join"] } });
     expect(await other.queries.callerMayAssignTeamRole(ctxFor("uidX", { callerRole: "coach" }))).toBe(false);
-    const missingTeam = setup({ "userPermissionGrants/uidX": { permissions: ["team.create"] } });
+    const missingTeam = setup({ "userPermissionGrants/uidX": { permissions: ["team.manage_all"] } });
     expect(await missingTeam.queries.callerMayAssignTeamRole(makeCtx({ keys: { teamId: "t404" }, callerUid: "uidX" }))).toBe(false);
   });
 
@@ -341,14 +341,18 @@ describe("T-090b 補帶 teamId 後的指派通知（真查詢＋決策）", () =
       .toMatchObject({ outcome: "skip", reason: "team_scope_not_member" });
   });
 
-  test("team.create（無 team.manage_all）建立自己不在職員欄位的 legacy 俱樂部：收件者是成員時三種指派與 role_upgrade 皆 allow", async () => {
+  test("非幹部只有 team.create：收件者是成員，三種指派與 role_upgrade 都略過；換成 team.manage_all 才 allow", async () => {
     const recipients = { captain: "uidCap", leader: "uidLead", coach: "uidCoach" };
     for (const role of ASSIGN) {
-      const { queries } = setup({
-        "userPermissionGrants/uidX": { permissions: ["team.create"] },
+      const ctx = { callerUid: "uidX", callerRole: "coach", recipientUid: recipients[role] };
+      const seedWith = (code) => ({
+        "userPermissionGrants/uidX": { permissions: [code] },
         [`users/${recipients[role]}`]: { teamIds: ["t1"] },
       });
-      const ctx = { callerUid: "uidX", callerRole: "coach", recipientUid: recipients[role] };
+      const createOnly = setup(seedWith("team.create")).queries;
+      expect(await run(createOnly, `team_role_assignment:${role}`, { teamId: "t1" }, ctx)).toMatchObject({ outcome: "skip" });
+      expect(await run(createOnly, "template:role_upgrade", { teamId: "t1", assignmentRole: role }, ctx)).toMatchObject({ outcome: "skip" });
+      const { queries } = setup(seedWith("team.manage_all"));
       expect(await run(queries, `team_role_assignment:${role}`, { teamId: "t1" }, ctx))
         .toMatchObject({ outcome: "allow", relationId: "R5" });
       expect(await run(queries, "template:role_upgrade", { teamId: "t1", assignmentRole: role }, ctx))
@@ -361,7 +365,7 @@ describe("T-090b 補帶 teamId 後的指派通知（真查詢＋決策）", () =
     const outsider = setup({ "teams/t1": OWN, "userPermissionGrants/uidX": { permissions: ["team.create"] }, "users/uidCoach": { teamIds: [] } });
     expect(await run(outsider.queries, "team_role_assignment:coach", { teamId: "t1" },
       { callerUid: "uidX", callerRole: "coach", recipientUid: "uidCoach" }))
-      .toMatchObject({ outcome: "skip", reason: "recipient_not_team_member" });
+      .toMatchObject({ outcome: "skip", reason: "team_scope_not_member" });
     const nonStaff = setup({ "teams/t1": OWN, "users/uidCoach": { teamIds: ["t1"] } });
     expect(await run(nonStaff.queries, "team_role_assignment:coach", { teamId: "t1" },
       { callerUid: "uidY", callerRole: "coach", recipientUid: "uidCoach" }))
@@ -388,7 +392,7 @@ describe("T-090b 補帶 teamId 後的指派通知（真查詢＋決策）", () =
     }
     const tc = setup({ "teams/t1": OFF, "users/uidNew": { teamIds: [] }, "userPermissionGrants/uidX": { permissions: ["team.create"] } });
     expect(await run(tc.queries, "team_role_assignment:coach", { teamId: "t1" }, { callerUid: "uidX", callerRole: "coach", recipientUid: "uidNew" }))
-      .toMatchObject({ outcome: "skip", reason: "recipient_not_team_member" });
+      .toMatchObject({ outcome: "skip", reason: "team_scope_not_member" });
   });
 
   test("legacy 隊伍不存在（帶了 teamId 但查無）：不 record 放行（反查命中幹部隊伍、收件者非成員則略過；是成員仍 deny）", async () => {
@@ -591,14 +595,14 @@ describe("T-090f B3 teamScopedDeliveryAllowed（伺服器端俱樂部範圍收�
     expect(await ok.queries.teamScopedDeliveryAllowed(ctxOf({ callerUid: "uidCoach" }))).toBe(true);
   });
 
-  test("全站授權者維持既有流程：admin／super_admin、team.manage_all、team.create", async () => {
+  test("全站授權者維持既有流程：admin／super_admin、team.manage_all；team.create 不算", async () => {
     for (const role of ["admin", "super_admin"]) {
       const { queries } = setup({ "teams/t1": OWN });
       expect(await queries.teamScopedDeliveryAllowed(ctxOf({ callerUid: "uidX", callerRole: role, recipientUid: "uidOut" }))).toBe(true);
     }
-    for (const code of ["team.manage_all", "team.create"]) {
+    for (const [code, allowed] of [["team.manage_all", true], ["team.create", false]]) {
       const { queries } = setup({ "teams/t1": OWN, "userPermissionGrants/uidX": { permissions: [code] } });
-      expect(await queries.teamScopedDeliveryAllowed(ctxOf({ callerUid: "uidX", recipientUid: "uidOut" }))).toBe(true);
+      expect(await queries.teamScopedDeliveryAllowed(ctxOf({ callerUid: "uidX", recipientUid: "uidOut" }))).toBe(allowed);
     }
   });
 
@@ -680,17 +684,17 @@ describe("T-090f B3 teamScopedDeliveryAllowed（伺服器端俱樂部範圍收�
       expect(await own.queries.teamScopedDeliveryAllowed(makeCtx({ keys: { teamId: "tl" } }))).toBe(false);
     });
 
-    test("命中但呼叫者有全站授權（admin／super_admin、team.manage_all、team.create）：照舊 true", async () => {
+    test("命中但呼叫者有全站授權（admin／super_admin、team.manage_all）：照舊 true；team.create 不算", async () => {
       for (const role of ["admin", "super_admin"]) {
         const { queries } = setup({ "teams/tu": UC({ captainUid: "uidA" }), "users/uidB": { teamIds: [] } });
         expect(await queries.teamScopedDeliveryAllowed(makeCtx({ keys: {}, callerRole: role }))).toBe(true);
       }
-      for (const code of ["team.manage_all", "team.create"]) {
+      for (const [code, allowed] of [["team.manage_all", true], ["team.create", false]]) {
         const { queries } = setup({
           "teams/tu": UC({ coachUids: ["uidA"] }), "users/uidB": { teamIds: [] },
           "userPermissionGrants/uidA": { permissions: [code] },
         });
-        expect(await queries.teamScopedDeliveryAllowed(makeCtx({ keys: {} }))).toBe(true);
+        expect(await queries.teamScopedDeliveryAllowed(makeCtx({ keys: {} }))).toBe(allowed);
       }
     });
 

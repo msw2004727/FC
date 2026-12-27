@@ -403,12 +403,18 @@ describe("createUserTeam eligibility (顧問 §3.1391)", () => {
 });
 
 describe("createUserTeam capability switch (顧問 §3.1391)", () => {
-  test("開關關閉：持 team.create 的 coach 也被拒", async () => {
+  test("開關關閉只擋一般用戶：持 team.create 的 coach 仍可建", async () => {
     const h = harness();
     h.change(ME, { role: "coach" });
     h.change("rolePermissions/coach", { permissions: ["team.create"] });
     h.change(CAP, { capabilities: ["user.activity.basic_create"] });
-    await denied(h, call(), "permission-denied", "TEAM_CREATE_CAPABILITY_DISABLED");
+    await expect(h.handler(call())).resolves.toMatchObject({ created: true });
+  });
+  test("開關關閉：沒有 team.create 的 coach 仍被拒", async () => {
+    const h = harness();
+    h.change(ME, { role: "coach" });
+    h.change(CAP, { capabilities: ["user.activity.basic_create"] });
+    await denied(h, call(), "permission-denied", "CREATE_USER_TEAM_ROLE_DENIED");
   });
   test("coach 不讀 roleActivityCapabilities/coach", async () => {
     const h = harness();

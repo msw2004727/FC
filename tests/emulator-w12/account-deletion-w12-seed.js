@@ -459,6 +459,9 @@ function buildSeed({ uid, name, peers, tag, withSingletons }) {
   put("main.user-permission-grant-audit", `userPermissionGrantAudit/${uid}/entries/${t("pg1")}`, { actorUid: OWNER, permission: "x" }, "delete");
   put("main.user-permission-grant-audit.actor", `userPermissionGrantAudit/${A}/entries/${t("pg2")}`, { actorUid: uid, permission: "x" }, "anon",
     { note: "W9（§3.1832）：本人是操作者，actorUid 換匿名值" });
+  put("main.user-permission-grant-expiry", `userPermissionGrantExpiry/${uid}`, { uid, items: {}, codesAfter: [] }, "delete");
+  put("main.role-claim-sync", `roleClaimSync/${uid}`, { uid }, "delete");
+  put("main.permission-config-history.actor", `permissionConfigHistory/${t("pch1")}`, { actorUid: uid, role: "coach" }, "anon");
   put("main.change-watch", `changeWatchEntries/${t("cw1")}`, { actorId: uid }, "retain", { note: "auto_expire" });
   put("main.migration-backups", `_migrationBackups/${t("mb1")}`, { callerUid: uid }, "delete", { note: "W9（§3.1832）：本人操作的備份整份刪" });
   put("main.reg-dedupe", `_regDedupe/${uid}_${evPast}`, { at: 1 }, "retain", { note: "auto_expire（id 含 uid、有 TTL）" });

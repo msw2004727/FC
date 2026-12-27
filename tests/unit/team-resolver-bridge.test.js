@@ -32,7 +32,7 @@ function setup(kind, extra = {}) {
   const dependencies = {
     db: fake.db, HttpsError: FakeHttpsError, FieldValue, FieldPath, roleLevels: ROLE_LEVELS,
     normalizeRole, getCallerAccessContext: async () => mockCallerAccess(access),
-    ensureAuthUser: async () => null, setRoleClaimMerged: async () => null,
+    syncRoleClaim: async () => true,
     buildOperationLogPayload, defaultNotificationTemplates: [],
     logger: { info() {}, warn() {}, error() {} }, now: () => new Date("2026-11-03T00:00:00Z"),
   };

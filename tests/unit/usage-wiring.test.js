@@ -11,7 +11,7 @@ const config = require("../../functions/usage-config");
 const { createOpsRollupExports } = require("../../functions/ops-daily-rollup");
 
 // 與 FC-B 的目錄正本同一份；改目錄時兩個 repo 一起換這個值
-const CATALOG_SHA256 = "88d960d32f31f2d947c4fd308a3dcbee4047b7eee5bb466d46b7917ddbcb91a2";
+const CATALOG_SHA256 = "464d7ea89ad8e1935e70efb9a6dad720721ad63b5ff1dcd52637b1de203922ef";
 
 describe("使用次數統計接線", () => {
   test("目錄：雜湊、鍵名格式、名稱齊全、分平台身分的鍵只有頁面／流程／裝置", () => {

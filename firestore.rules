@@ -3286,6 +3286,11 @@ service cloud.firestore {
         allow write: if reviewOk() && (isSuperAdmin());
       }
     }
+    // 權限設定的變更紀錄：只有後端寫（與權限同一筆交易），總管可讀。
+    match /permissionConfigHistory/{entryId} {
+      allow read: if isSuperAdmin();
+      allow write: if false;
+    }
     match /roleActivityCapabilities/{roleId} {
       allow read: if reviewOk() && (isAuth());
       allow write: if reviewOk() && (isSuperAdmin());

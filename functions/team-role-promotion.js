@@ -1,6 +1,7 @@
 "use strict";
 
-const { isUserCreatedTeam } = require("./team-membership-core");
+const { isUserCreatedTeam, resolveMembershipTeamIds, resolveTeamSnapshot } = require("./team-membership-core");
+const { getUserTeamIds } = require("./team-member-count");
 
 const MAX_UID_LENGTH = 128;
 const MAX_IDENTITY_MATCHES = 5;
@@ -39,25 +40,27 @@ function inspectIdentityDocument(doc, expectedUid) {
   };
 }
 
-async function queryIdentityMatches(userCollection, field, uid) {
-  const snapshot = await userCollection
+// read：預設直接讀；deleteTeam 傳入 tx.get，讓判斷與寫入在同一筆交易。
+const directRead = (target) => target.get();
+
+async function queryIdentityMatches(userCollection, field, uid, read) {
+  const snapshot = await read(userCollection
     .where(field, "==", uid)
-    .limit(IDENTITY_QUERY_LIMIT)
-    .get();
+    .limit(IDENTITY_QUERY_LIMIT));
   return snapshot.docs.length >= IDENTITY_QUERY_LIMIT
     ? { overflow: true, docs: [] }
     : { overflow: false, docs: snapshot.docs };
 }
 
-async function resolveStrictUserIdentity({ db, targetUid, HttpsError }) {
+async function resolveStrictUserIdentity({ db, targetUid, HttpsError, read = directRead }) {
   const uid = normalizeUid(targetUid);
   if (!uid) throw new HttpsError("invalid-argument", "targetUid is required");
 
   const userCollection = db.collection("users");
   const [canonical, uidMatches, lineMatches] = await Promise.all([
-    userCollection.doc(uid).get(),
-    queryIdentityMatches(userCollection, "uid", uid),
-    queryIdentityMatches(userCollection, "lineUserId", uid),
+    read(userCollection.doc(uid)),
+    queryIdentityMatches(userCollection, "uid", uid, read),
+    queryIdentityMatches(userCollection, "lineUserId", uid, read),
   ]);
   if (uidMatches.overflow || lineMatches.overflow) {
     throw new HttpsError("failed-precondition", "Target user identity is ambiguous or unavailable");
@@ -92,13 +95,13 @@ const TEAM_ASSIGNMENT_PAGE_SIZE = 10;
 // 用字串是因為本模組不載入 firebase-admin（根目錄單元測試的 CI 沒裝 functions 依賴）。
 const DOCUMENT_ID_FIELD = "__name__";
 
-async function hasManagedTeamAssignment(teamCollection, field, operator, uid, excludeTeamDocId = "") {
+async function hasManagedTeamAssignment(teamCollection, field, operator, uid, excludeTeamDocId = "", read = directRead) {
   const ordered = () => teamCollection.where(field, operator, uid).orderBy(DOCUMENT_ID_FIELD);
   let query = ordered().limit(TEAM_ASSIGNMENT_PAGE_SIZE);
   // 取捨：迴圈不設頁數上限；四個欄位合計最壞讀取＝命中的自建隊數＋4 次（每個查詢至少計 1 次）。
   // 設上限會讓「大量自建隊掛名」把 legacy 隊擠出結果而誤降級（穩定優先於省讀取）；正常人只掛少數隊，多半第一頁就結束。
   for (;;) {
-    const snapshot = await query.get();
+    const snapshot = await read(query);
     const docs = snapshot.docs || [];
     if (docs.some(doc => doc.id !== excludeTeamDocId && !isUserCreatedTeam(doc.data()))) return true;
     if (docs.length < TEAM_ASSIGNMENT_PAGE_SIZE) return false;
@@ -123,24 +126,17 @@ async function getSavedTeamRole({ db, uid }) {
 
 // T-027 7b(A) deleteTeam 專用：與 getSavedTeamRole 相同的四個查詢，但不把即將被刪的那個 team 算進去。
 // T-090i：同樣排除自建俱樂部（hasManagedTeamAssignment）。
-async function getSavedTeamRoleExcludingTeam({ db, uid, excludeTeamDocId }) {
+async function getSavedTeamRoleExcludingTeam({ db, uid, excludeTeamDocId, read = directRead }) {
   const teams = db.collection("teams");
   const [isCaptain, isCoach, isLegacyLeader, isLeader] = await Promise.all([
-    hasManagedTeamAssignment(teams, "captainUid", "==", uid, excludeTeamDocId),
-    hasManagedTeamAssignment(teams, "coachUids", "array-contains", uid, excludeTeamDocId),
-    hasManagedTeamAssignment(teams, "leaderUid", "==", uid, excludeTeamDocId),
-    hasManagedTeamAssignment(teams, "leaderUids", "array-contains", uid, excludeTeamDocId),
+    hasManagedTeamAssignment(teams, "captainUid", "==", uid, excludeTeamDocId, read),
+    hasManagedTeamAssignment(teams, "coachUids", "array-contains", uid, excludeTeamDocId, read),
+    hasManagedTeamAssignment(teams, "leaderUid", "==", uid, excludeTeamDocId, read),
+    hasManagedTeamAssignment(teams, "leaderUids", "array-contains", uid, excludeTeamDocId, read),
   ]);
   if (isCaptain) return "captain";
   if (isCoach || isLegacyLeader || isLeader) return "coach";
   return "user";
-}
-
-function getTeamIdsFromUser(data = {}) {
-  const ids = [];
-  if (Array.isArray(data.teamIds)) ids.push(...data.teamIds);
-  if (data.teamId) ids.push(data.teamId);
-  return new Set(ids.map(normalizeUid).filter(Boolean));
 }
 
 function teamSupportsTargetRole(teamData, targetUid, role) {
@@ -154,14 +150,13 @@ function teamSupportsTargetRole(teamData, targetUid, role) {
     || leaderUids.map(normalizeUid).includes(targetUid);
 }
 
+// 俱樂部授權整理：可管理所有俱樂部的人。
 function canManageTeamRoles(access) {
-  return access.isSuperAdmin
-    || access.hasPermission("team.manage_all")
-    || access.hasPermission("team.create");
+  return access.isSuperAdmin || access.hasPermission("team.manage_all");
 }
 
 function canCallerRecalculateRole({
-  access, callerUser, targetUser, decision, roleLevels, teamId, teamData,
+  access, callerUser, targetUser, decision, roleLevels, teamData, isTeamStaff,
 }) {
   const currentLevel = roleLevels[decision.currentRole];
   const newLevel = roleLevels[decision.newRole];
@@ -169,10 +164,10 @@ function canCallerRecalculateRole({
     && !teamSupportsTargetRole(teamData, targetUser.uid, decision.newRole)) return false;
   if (canManageTeamRoles(access)) return true;
   if (callerUser.uid === targetUser.uid && newLevel < currentLevel) return true;
-  if (!teamId || !teamData || roleLevels[access.role] < roleLevels.captain) return false;
-  const isKnownMember = getTeamIdsFromUser(callerUser.data).has(teamId);
-  const isSavedCaptain = normalizeUid(teamData.captainUid) === callerUser.uid;
-  if (!isKnownMember && !isSavedCaptain) return false;
+  // 主席、經理、教練管理自己的俱樂部看本隊職務，不看權限碼。新層級一律由伺服器資料算出，呼叫者不能指定。
+  if (!teamData || !isTeamStaff(teamData, callerUser.uid)) return false;
+  // 不能把任何人（含自己）升到比呼叫者自己更高的層級。
+  if (newLevel > roleLevels[access.role]) return false;
   if (newLevel <= currentLevel) return true;
 
   // Q7：只看已讀取的建立來源標記；自降與管理權限路徑維持原判斷。
@@ -214,6 +209,7 @@ function createAutoPromoteTeamRoleHandler({
   getCallerAccessContext,
   ensureAuthUser,
   setRoleClaimMerged,
+  isTeamStaff,
   logger = console,
 }) {
   return async function autoPromoteTeamRoleHandler(request) {
@@ -235,8 +231,9 @@ function createAutoPromoteTeamRoleHandler({
         ? targetUser
         : await resolveStrictUserIdentity({ db, targetUid: request.auth.uid, HttpsError });
       const teamId = normalizeUid(request?.data?.teamId);
-      const teamSnapshot = teamId ? await db.collection("teams").doc(teamId).get() : null;
-      const teamData = teamSnapshot?.exists ? (teamSnapshot.data() || {}) : null;
+      // 新舊俱樂部代號都解析；舊代號對到兩隊以上直接擋下。
+      const teamSnapshot = teamId ? await resolveTeamSnapshot(db, teamId, HttpsError) : null;
+      const teamData = teamSnapshot ? (teamSnapshot.data() || {}) : null;
       const savedTeamRole = await getSavedTeamRole({ db, uid: targetUser.uid });
       let decision = getRoleDecision({ targetData: targetUser.data, savedTeamRole, roleLevels, normalizeRole });
       if (!decision.skipped
@@ -277,11 +274,19 @@ function createAutoPromoteTeamRoleHandler({
         targetUser,
         decision,
         roleLevels,
-        teamId,
         teamData,
+        isTeamStaff,
       });
       if (!authorized) {
         throw new HttpsError("permission-denied", "Not allowed to recalculate this team role");
+      }
+      // 本隊幹部只能重算自己俱樂部的人：對象要是現任幹部或成員（撤職後仍是成員，正常流程不受影響）；
+      // 自建俱樂部不影響別人的全站層級，升降都一樣。
+      if (!canManageTeamRoles(access) && callerUser.uid !== targetUser.uid) {
+        const targetTeamIds = getUserTeamIds(targetUser.data);
+        const related = !isUserCreatedTeam(teamData) && (isTeamStaff(teamData, targetUser.uid)
+          || (await resolveMembershipTeamIds(db, teamSnapshot)).some((id) => targetTeamIds.includes(id)));
+        if (!related) throw new HttpsError("permission-denied", "Not allowed to recalculate this team role");
       }
 
       await db.collection("users").doc(targetUser.docId).update({
