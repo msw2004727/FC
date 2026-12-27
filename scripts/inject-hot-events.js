@@ -62,24 +62,23 @@ const BANNER_KEEP_FIELDS = [
   'status', 'gradient', 'sortOrder', 'type',
 ];
 
+// 首頁快照只放畫卡片需要的公開欄位；主辦、負責人等欄位等即時資料載入。
 const PUBLIC_EVENT_KEEP_FIELDS = [
   'id', '_docId', 'title', 'date', 'location', 'type', 'status',
   'image', 'imageVariants', 'sportTag', 'current', 'max', 'pinned', 'pinOrder',
-  'privateEvent', 'teamOnly', 'creator', 'creatorUid', 'ownerUid', 'captainUid',
-  'delegateUids', 'delegates', 'creatorTeamName', 'regOpenTime',
+  'privateEvent', 'teamOnly', 'creatorTeamName', 'regOpenTime',
   'feeEnabled', 'fee', 'minAge', 'allowedGender', 'genderRestriction', 'viewCount',
 ];
 
 const PUBLIC_TEAM_KEEP_FIELDS = [
   'id', '_docId', 'name', 'nameEn', 'image', 'imageVariants', 'sportTag',
   'region', 'type', 'active', 'status', 'pinned', 'pinOrder', 'teamExp',
-  'captain', 'leader',
 ];
 
 const PUBLIC_TOURNAMENT_KEEP_FIELDS = [
   'id', '_docId', 'name', 'type', 'image', 'sportTag', 'region', 'status',
   'ended', 'teams', 'maxTeams', 'registeredTeams', 'regStart', 'regEnd',
-  'matchDates', 'organizer', 'hostTeamId', 'hostTeamName', 'venues',
+  'matchDates', 'hostTeamId', 'hostTeamName', 'venues',
   'createdAt', 'updatedAt',
 ];
 
@@ -574,6 +573,7 @@ if (require.main === module) {
 module.exports = {
   decodeUtf8Chunks,
   buildHomeSummary,
+  buildPublicLists,
   isPublicActiveEvent,
   isTournamentEnded,
   parseDateMs,
