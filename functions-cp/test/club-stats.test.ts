@@ -232,6 +232,31 @@ describe('computeContribution', () => {
     expect(c.members.u1).toMatchObject({ comps: 1, reg: 0 });
     expect(c.card.rank).toBeNull();
   });
+  it('名次：全組零場不採計，其他數字照舊', () => {
+    const zero = (teamId: string, rank: number) =>
+      ({ teamId, rank, played: 0, win: 0, draw: 0, loss: 0, goalsFor: 0, goalsAgainst: 0 });
+    for (const tie of [true, false]) {
+      const rows = [zero(EN_A, 1), zero(EN_X, 1), zero(EN_B, 1)].map(r => ({ ...r, hasUnresolvedTie: tie }));
+      const c = computeContribution(baseSources({ standings: [{ divisionId: DV, rows }], stats: {}, matchesByEn: { [EN_A]: [] } }), SINCE)!;
+      expect(c.card.rank).toBeNull();
+      expect(c.club).toMatchObject({ comps: 1, mp: 0, w: 0, d: 0, l: 0 });
+    }
+  });
+  it('名次：已有比賽但待裁定的隊不採計，場次與勝負保留；同俱樂部已分出名次的隊照採計', () => {
+    const src = baseSources();
+    const rows = src.standings[0].rows as Array<Record<string, unknown>>;
+    rows[0].hasUnresolvedTie = true;
+    rows[1].hasUnresolvedTie = true;
+    const c = computeContribution(src, SINCE)!;
+    expect(c.card.rank).toBeNull();
+    expect(c.club).toMatchObject({ mp: 4, w: 2, d: 1, l: 1, gf: 5, ga: 4 });
+    const two = computeContribution({ ...src, entries: [...src.entries, { enId: EN_B, dvId: DV, status: 'approved', teamId: 'tm_a' }] }, SINCE)!;
+    expect(two.card.rank).toBe(3);
+    expect(two.club.mp).toBe(6);
+  });
+  it('名次：已出賽且未待裁定照舊採計', () => {
+    expect(computeContribution(baseSources(), SINCE)!.card.rank).toBe(1);
+  });
   it('沒有核准報隊、待審、退賽 → null', () => {
     expect(computeContribution(baseSources({ entries: [] }), SINCE)).toBeNull();
     expect(computeContribution(baseSources({ entries: [{ enId: EN_A, dvId: DV, status: 'pending' }] }), SINCE)).toBeNull();

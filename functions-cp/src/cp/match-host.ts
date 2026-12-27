@@ -18,9 +18,10 @@
 import { randomInt } from 'node:crypto';
 import type { DocumentReference, DocumentSnapshot, Transaction } from 'firebase-admin/firestore';
 import {
-  buildStanding, civilYmd, clearedManualOverride, computeRows, engineInputsOf, explainTie as explainTieCalc,
-  matchResult, matchesPendingTie, resolveRules, scheduleDayWindow, tieDecisionView,
-  type ManualOverride, type MatchLike, type MatchResult, type StandingDoc, type StandingRow
+  buildStanding, civilYmd, computeRows, engineInputsOf, explainTie as explainTieCalc,
+  matchResult, matchesPendingTie, resolveRules, scheduleDayWindow, standingPrevOf,
+  tieDecisionView, tieOverrideFor, withTieDecision, withoutTieDecision,
+  type ManualOverride, type MatchLike, type MatchResult, type StandingDoc, type StandingRow, type TieOverrides
 } from '../engine/index.js';
 import { AUTO_END_AFTER_MS } from '../engine/phase.js';
 import { CpError, bad, deny, pre } from './errors.js';
@@ -72,10 +73,11 @@ import {
   sortBreaks,
   type PlanDay,
   type StoredBreak,
-  type SlotTeam
+  type SlotTeam,
+  type VenueBusy
 } from './schedule-plan.js';
 import { correctedAtMs, summaryEntryOf, summaryShardIdOf } from './summary.js';
-import { applyStanding, loadChampions, recomputeDivisionStandings, standingRef, zeroStandingDoc } from './match-trigger.js';
+import { applyStanding, recomputeDivisionStandings, refreshConfirmChampions, standingRef, zeroStandingDoc } from './match-trigger.js';
 import {
   NOTICE_ID_RE,
   appendSystemNotice,
@@ -88,6 +90,7 @@ import {
 } from './notice.js';
 import {
   DAY_MATCH_MAX,
+  LOOKBACK_MIN,
   conflictWindowOfKickoff,
   findSlotConflict,
   firstMoveConflict,
@@ -449,6 +452,8 @@ export async function generateSchedule(deps: CpDeps, caller: Caller, gate: GateR
     const old = await divisionMatches(deps, tx, cid, dvId);
     if (old.some(m => !EDITABLE_SCHEDULE.includes(m.status))) throw pre('RESULTS_EXIST');
     const approved = typeof dv.get('approvedCount') === 'number' ? dv.get('approvedCount') as number : 0;
+    // 試算與正式產生都帶同一套占用
+    const occupied = await venueBusyByOthers(deps, tx, cid, dvId, days, bufferMinutes, new Set(old.map(m => m.id)));
 
     let plan;
     try {
@@ -457,7 +462,8 @@ export async function generateSchedule(deps: CpDeps, caller: Caller, gate: GateR
         venues: venueIdx.map(i => ({ venueIdx: i, name: String(venues[i]?.name ?? `場地 ${i + 1}`) })),
         playersOnField: Number(dv.get('playersOnField')) || 5, seed, utcOffset: UTC_OFFSET,
         ...(brk ?? {}),
-        ...(breaks.length > 0 ? { breaks: breaks.map(({ date, start, end }) => ({ date, start, end })) } : {})
+        ...(breaks.length > 0 ? { breaks: breaks.map(({ date, start, end }) => ({ date, start, end })) } : {}),
+        occupied
       });
     } catch (e) {
       if (e instanceof RangeError) throw bad('FIELD_RANGE', { field: e.message || 'schedule' });
@@ -828,7 +834,7 @@ export async function swapSlots(deps: CpDeps, caller: Caller, gate: GateResult, 
       division: (dv.data() ?? {}) as Record<string, unknown>,
       divisionName: typeof dv.get('name') === 'string' ? dv.get('name') as string : '',
       computedBy: 'cpHost:swapSlots',
-      prev: prevData ? { version: prevData.version, manualOverride: prevData.manualOverride, rows: prevData.rows } : null,
+      prev: standingPrevOf(prevData),
       names
     });
     tx.update(dvRef, {
@@ -1204,6 +1210,26 @@ function slotsOf(docs: readonly DocumentSnapshot[], durations: Map<string, SlotM
   return out;
 }
 
+/**
+ * 自動排程用：其他組別在這些比賽日已占的場地時段。skip＝本組會被取代的舊場次。
+ * 往前多看 LOOKBACK_MIN，涵蓋前一天跨夜的場次；往後多看本組緩衝，與撞期判斷同一套半開區間。
+ * 讀取：全部組別；其他組都還沒排賽程就不查場次，否則每個比賽日一次查詢（超過 DAY_MATCH_MAX 失敗關閉）。
+ */
+async function venueBusyByOthers(
+  deps: CpDeps, tx: Transaction, cid: string, dvId: string, days: readonly PlanDay[], bufferMinutes: number, skip: ReadonlySet<string>
+): Promise<VenueBusy[]> {
+  const divs = await divisionDocs(deps, tx, cid);
+  if (!divs.some(d => d.id !== dvId && d.get('schedule'))) return [];
+  const docs: DocumentSnapshot[] = [];
+  for (const day of days) {
+    const win = scheduleDayWindow(day.date, day.start, day.end, UTC_OFFSET);
+    if (!win) continue; // 日期不合法由 planRoundRobin 拒絕
+    docs.push(...await matchesInWindow(deps, tx, cid, win.startMs - LOOKBACK_MIN * 60_000, win.endMs + bufferMinutes * 60_000));
+  }
+  return slotsOf(docs, minutesOfDivisions(divs), skip)
+    .flatMap(s => (s.venueIdx == null ? [] : [{ venueIdx: s.venueIdx, startMs: s.startMs, endMs: s.endMs }]));
+}
+
 export async function rescheduleMatch(deps: CpDeps, caller: Caller, gate: GateResult, input: Record<string, unknown>) {
   onlyKeys(input, ['action', 'cid', 'mtId', 'expectedRev', 'kickoffAt', 'venueIdx', 'force']);
   const { cid, mtId, expectedRev } = matchIds(input);
@@ -1554,12 +1580,44 @@ async function divisionRecord(deps: CpDeps, tx: Transaction, cid: string, snap: 
   return dv.exists ? (dv.data() ?? {}) as Record<string, unknown> : {};
 }
 
+/** 場次重置線之後的事件與作廢序號。超過 TIMELINE_MAX 回 null，由呼叫端決定（不用截斷的明細判斷）。 */
+async function readTimeline(deps: CpDeps, tx: Transaction, m: LoadedMatch): Promise<{ events: TlEvent[]; voided: Set<number> } | null> {
+  const tl = await readQuery(deps, tx, m.ref.collection('timeline').where('seq', '>', m.resetRev).limit(TIMELINE_MAX + 1));
+  // 作廢標記的 seq 是 void 事件的序號；重置線以下的標記不再參與對帳（K1 Opus P3-2，顧問 §3.322：K1b 前修）
+  const vd = await readQuery(deps, tx, m.ref.collection('voids').where('seq', '>', m.resetRev).limit(TIMELINE_MAX + 1));
+  if (tl.size > TIMELINE_MAX || vd.size > TIMELINE_MAX) return null;
+  return {
+    events: tl.docs.map(d => d.data()),
+    voided: new Set<number>(vd.docs.map(d => Number(d.id)).filter(n => Number.isInteger(n)))
+  };
+}
+
+/**
+ * 主辦比分與進球紀錄不符的提醒，選填 checkGoals:true 才啟用；不帶（舊前端、主辦已確認後再送）行為照舊。
+ * 不符時在任何寫入之前丟 SCORE_MISMATCH，params 帶進球紀錄推得的比分與 canOverride:true；
+ * 前端給主辦確認後，用原本的 expectedRev、不帶 checkGoals 再送。沒有 canOverride 的 SCORE_MISMATCH 再送也不會過。
+ */
+function checkGoalsOf(v: unknown): boolean {
+  if (v == null) return false;
+  if (typeof v !== 'boolean') throw bad('FIELD_TYPE', { field: 'checkGoals' });
+  return v;
+}
+
+/** 沒有有效進球、或 pkStart 之後混入一般進球（推不出正規比分）時不比，避免誤報。 */
+function warnGoalsMismatch(t: { events: TlEvent[]; voided: Set<number> }, resetRev: number, score: { home: number; away: number }): void {
+  const derived = derivedScoreOf(t.events, t.voided, resetRev);
+  if (derived.goals === 0 || goalAfterPkStart(t.events, resetRev)) return;
+  if (derived.home === score.home && derived.away === score.away) return;
+  throw pre('SCORE_MISMATCH', { home: derived.home, away: derived.away, canOverride: true });
+}
+
 export async function recordResult(deps: CpDeps, caller: Caller, gate: GateResult, input: Record<string, unknown>) {
-  onlyKeys(input, ['action', 'cid', 'mtId', 'expectedRev', 'score', 'confirm']);
+  onlyKeys(input, ['action', 'cid', 'mtId', 'expectedRev', 'score', 'confirm', 'checkGoals']);
   const { cid, mtId, expectedRev } = matchIds(input);
   const score = scoreInput(input.score);
   if (typeof input.confirm !== 'boolean') throw bad('FIELD_TYPE', { field: 'confirm' });
   const confirm = input.confirm;
+  const checkGoals = checkGoalsOf(input.checkGoals);
   return deps.db.runTransaction(async tx => {
     const comp = await hostComp(deps, tx, caller, gate, cid);
     assertNotEnded(deps, comp, caller);
@@ -1569,6 +1627,11 @@ export async function recordResult(deps: CpDeps, caller: Caller, gate: GateResul
     if (!['scheduled', 'finished'].includes(m.status)) throw pre('MATCH_STATE', { status: m.status });
     if (m.kickoffMs == null) throw pre('MATCH_NOT_SCHEDULED');
     if (deps.now().getTime() < m.kickoffMs) throw pre('MATCH_NOT_STARTED');
+    if (checkGoals) {
+      // 事件太多時射手榜本來就停算，沒有可比的明細，不擋主辦登錄
+      const t = await readTimeline(deps, tx, m);
+      if (t) warnGoalsMismatch(t, m.resetRev, score);
+    }
     const points = resolveRules(await divisionRecord(deps, tx, cid, m.snap)).points;
     const status = confirm ? 'confirmed' : 'finished';
     const now = FieldValue.serverTimestamp();
@@ -1595,8 +1658,9 @@ export async function recordResult(deps: CpDeps, caller: Caller, gate: GateResul
 }
 
 export async function confirmMatchResult(deps: CpDeps, caller: Caller, gate: GateResult, input: Record<string, unknown>) {
-  onlyKeys(input, ['action', 'cid', 'mtId', 'expectedRev']);
+  onlyKeys(input, ['action', 'cid', 'mtId', 'expectedRev', 'checkGoals']);
   const { cid, mtId, expectedRev } = matchIds(input);
+  const checkGoals = checkGoalsOf(input.checkGoals);
   return deps.db.runTransaction(async tx => {
     const comp = await hostComp(deps, tx, caller, gate, cid);
     assertNotEnded(deps, comp, caller);
@@ -1606,16 +1670,15 @@ export async function confirmMatchResult(deps: CpDeps, caller: Caller, gate: Gat
     if (m.status !== 'finished') throw pre('MATCH_STATE', { status: m.status });
     // §6.3-7 比分對帳：事件明細是真相。主辦親自登錄（resultSource=host）時以主辦裁定為準。
     // 讀全部事件才能對帳；超過上限時失敗關閉，不用截斷的明細確認（Grok 審查 P2-2）
-    const tl = await readQuery(deps, tx, m.ref.collection('timeline').where('seq', '>', m.resetRev).limit(TIMELINE_MAX + 1));
-    // 作廢標記的 seq 是 void 事件的序號；重置線以下的標記不再參與對帳（K1 Opus P3-2，顧問 §3.322：K1b 前修）
-    const vd = await readQuery(deps, tx, m.ref.collection('voids').where('seq', '>', m.resetRev).limit(TIMELINE_MAX + 1));
-    if (tl.size > TIMELINE_MAX || vd.size > TIMELINE_MAX) throw pre('TIMELINE_TOO_LONG');
-    const voided = new Set<number>(vd.docs.map(d => Number(d.id)).filter(n => Number.isInteger(n)));
-    const events = tl.docs.map(d => d.data());
+    const timeline = await readTimeline(deps, tx, m);
+    if (!timeline) throw pre('TIMELINE_TOO_LONG');
+    const { events, voided } = timeline;
     const derived = derivedScoreOf(events, voided, m.resetRev);
     const score = { home: Number(m.snap.get('score.home')) || 0, away: Number(m.snap.get('score.away')) || 0 };
     // resultSource=host：比分、PK、以及下面的 pkStart 後 goal，都依主辦裁定略過。
     const hostRuling = m.snap.get('resultSource') === 'host';
+    // 主辦先存比分、之後才確認：存的時候可能是舊前端（沒提醒過），確認前同樣提醒
+    if (hostRuling && checkGoals) warnGoalsMismatch(timeline, m.resetRev, score);
     if (!hostRuling && derived.goals > 0
       && (derived.home !== score.home || derived.away !== score.away)) {
       throw pre('SCORE_MISMATCH', { home: derived.home, away: derived.away });
@@ -1918,7 +1981,7 @@ function buildGroupStanding(
   dvId: string,
   groupId: string,
   bundle: TieGroup,
-  override: ManualOverride
+  overrides: TieOverrides
 ): StandingDoc {
   const teamMeta = Object.fromEntries(Object.entries(bundle.names).map(([id, name]) => [id, { teamId: id, name }]));
   return buildStanding({
@@ -1926,47 +1989,13 @@ function buildGroupStanding(
     teamIds: bundle.teamIds, matches: bundle.matches,
     rule: bundle.inputs.rule,
     opts: { ...bundle.inputs.opts, teamMeta },
-    prev: { version: bundle.version, manualOverride: override, rows: bundle.prev?.rows }
+    prev: { version: bundle.version, ...overrides, rows: bundle.prev?.rows }
   });
 }
 
 function commitGroupStanding(tx: Transaction, bundle: TieGroup, doc: StandingDoc, computedBy: string): void {
   const now = FieldValue.serverTimestamp();
   tx.set(bundle.ref, { ...doc, divisionName: bundle.divisionName, computedBy, updatedAt: now });
-}
-
-function sameChampions(prev: unknown, next: readonly { dv: string; n: string }[]): boolean {
-  if (!Array.isArray(prev) || prev.length !== next.length) return false;
-  return next.every((item, i) => {
-    const row = prev[i];
-    if (!row || typeof row !== 'object') return false;
-    const o = row as Record<string, unknown>;
-    return o.dv === item.dv && o.n === item.n;
-  });
-}
-
-/**
- * 末場確認（endedBy === 'confirm'）之後，裁定或撤銷在同一筆交易重算冠軍名。
- * 組別集合的讀法與 syncEnded 相同，各組積分榜走 loadChampions（與確認結束共用 championsFromStandings）。
- * 本組用剛算好的列，因為交易讀不到自己還沒寫出去的積分榜。
- * 其他 endedBy 不讀、不寫。名單與目前相同就不寫，不改賽事文件的其他欄位。
- */
-async function refreshConfirmChampions(
-  deps: CpDeps,
-  tx: Transaction,
-  cid: string,
-  comp: CompDoc,
-  fresh: { divisionId: string; groupId: string; rows: StandingRow[] }
-): Promise<void> {
-  if (comp.endedBy !== 'confirm') return;
-  const divs = await readQuery(deps, tx, deps.db.collection(`competitions/${cid}/divisions`).limit(LIMITS.divisionsMax));
-  const champions = await loadChampions(deps, tx, cid, divs.docs, {
-    divisionId: fresh.divisionId,
-    groupId: fresh.groupId,
-    rows: fresh.rows
-  });
-  if (sameChampions(comp.champions, champions)) return;
-  tx.update(deps.db.doc(`competitions/${cid}`), { champions });
 }
 
 function rankBrief(rows: StandingRow[]) {
@@ -2000,18 +2029,13 @@ export async function resolveTie(deps: CpDeps, caller: Caller, gate: GateResult,
       prev: { version: bundle.version, manualOverride: { enabled: false, by: null, at: null, reason: null } }
     });
     if (!matchesPendingTie(natural.rows, order)) throw pre('TIE_NOT_PENDING');
-    // Opus 終審 P2：每份積分榜只存一筆裁定。另一群的裁定仍生效時不覆蓋（否則那群會靜默變回待裁定），
-    // 要先 clearTieDecision；同一群重新裁定（成員相同）可以直接覆蓋。
-    const existing = tieDecisionView(bundle.prev?.manualOverride, bundle.prev?.rows ?? null);
-    if (existing?.active) {
-      const same = existing.order.length === order.length && order.every(id => existing.order.includes(id));
-      if (!same) throw pre('TIE_DECISION_EXISTS');
-    }
+    // 同一群重新裁定就取代；另一群的裁定移到 moreOverrides 照舊生效
+    // （取代原本「只存一筆，另一群先撤銷才能裁定」：兩群各自同分時永遠裁不完）。
     const now = FieldValue.serverTimestamp();
     const override: ManualOverride = {
       enabled: true, by: actorHash(cid, caller.uid), at: now, reason, method, order, decidedAt: now
     };
-    const doc = buildGroupStanding(cid, dvId, groupId, bundle, override);
+    const doc = buildGroupStanding(cid, dvId, groupId, bundle, withTieDecision(standingPrevOf(bundle.prev), override));
     await refreshConfirmChampions(deps, tx, cid, comp, { divisionId: dvId, groupId, rows: doc.rows });
     commitGroupStanding(tx, bundle, doc, 'cpHost:resolveTie');
     writeAudit(deps, tx, cid, caller, 'resolveTie', { dvId, groupId, method, reason, order, fromVersion: bundle.version });
@@ -2020,21 +2044,24 @@ export async function resolveTie(deps: CpDeps, caller: Caller, gate: GateResult,
 }
 
 export async function clearTieDecision(deps: CpDeps, caller: Caller, gate: GateResult, input: Record<string, unknown>) {
-  onlyKeys(input, ['action', 'cid', 'dvId', 'groupId', 'reason', 'expectedVersion']);
+  onlyKeys(input, ['action', 'cid', 'dvId', 'groupId', 'teamIds', 'reason', 'expectedVersion']);
   const cid = requireId(input.cid, CID_RE, 'cid');
   const dvId = requireId(input.dvId, DVID_RE, 'dvId');
   const groupId = groupIdOf(input.groupId);
+  // 沒給 teamIds＝撤最近一次那筆（舊畫面看到的就是它）
+  const teamIds = input.teamIds == null ? null : idListOf(input.teamIds, 'teamIds');
   const reason = tieReasonOf(input.reason, gate.bannedWords);
   const expectedVersion = int(input.expectedVersion, 'expectedVersion', 0, 1_000_000);
   return deps.db.runTransaction(async tx => {
     const comp = await hostComp(deps, tx, caller, gate, cid);
     assertNotEnded(deps, comp, caller);
     const bundle = await loadTieGroup(deps, tx, cid, dvId, groupId, expectedVersion);
-    if (!tieDecisionView(bundle.prev?.manualOverride)) throw pre('TIE_NO_DECISION');
-    const doc = buildGroupStanding(cid, dvId, groupId, bundle, clearedManualOverride());
+    const left = withoutTieDecision(standingPrevOf(bundle.prev), teamIds);
+    if (!left) throw pre('TIE_NO_DECISION');
+    const doc = buildGroupStanding(cid, dvId, groupId, bundle, left);
     await refreshConfirmChampions(deps, tx, cid, comp, { divisionId: dvId, groupId, rows: doc.rows });
     commitGroupStanding(tx, bundle, doc, 'cpHost:clearTieDecision');
-    writeAudit(deps, tx, cid, caller, 'clearTieDecision', { dvId, groupId, reason, fromVersion: bundle.version });
+    writeAudit(deps, tx, cid, caller, 'clearTieDecision', { dvId, groupId, reason, ...(teamIds ? { teamIds } : {}), fromVersion: bundle.version });
     return { dvId, groupId, version: doc.version, hasUnresolvedTie: doc.hasUnresolvedTie, rows: rankBrief(doc.rows) };
   });
 }
@@ -2078,7 +2105,7 @@ export async function explainTie(deps: CpDeps, caller: Caller, gate: GateResult,
       pending: explained.pending,
       pendingCriterion: explained.pendingCriterion,
       matchIds: explained.matchIds,
-      decision: tieDecisionView(bundle.prev?.manualOverride ?? null, bundle.prev?.rows ?? null),
+      decision: tieDecisionView(tieOverrideFor(standingPrevOf(bundle.prev), teamIds), bundle.prev?.rows ?? null),
       marks
     };
   });

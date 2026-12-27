@@ -612,19 +612,114 @@ describe("iPhone App 裝置也算收件人", () => {
     expect(recipients(fake)).toEqual([U1]);
   });
 
-  test("查裝置失敗：網頁推播的收件人照發", async () => {
-    const fake = seedWith({ iosMode: "on" }, [appDevice(U2)]);
+  // 測試同步更新（重點掃描 12-27 D4）：原本是「網頁收件人照發」，只用 App 的人會漏發且不補；
+  // 改為比照網頁訂閱查詢失敗，整筆留到下一輪。
+  const brokenDevices = (fake) => {
     const collection = fake.db.collection.bind(fake.db);
-    const db = {
+    return {
       ...fake.db,
       collection: (name) => {
         if (name === "iosPushDevices") throw Object.assign(new Error("x"), { code: 14 });
         return collection(name);
       },
     };
-    const { logs } = await runDispatch(fake, { db });
-    expect(recipients(fake)).toEqual([U1]);
+  };
+  const markers = (fake) => fake.list(core.SPORT_NEW_EVENT_DAILY_COLLECTION);
+
+  test("只有 iPhone 收件人且查裝置失敗：保留 pending、不留縣市記號、不入列", async () => {
+    const fake = seedWith({ iosMode: "on" }, [appDevice(U2)]);
+    await fake.db.collection("webPushSubscriptions").doc("s1").delete();
+    const { logs } = await runDispatch(fake, { db: brokenDevices(fake) });
+    expect(fake.has("newEventPending/ce_1")).toBe(true);
+    expect(markers(fake)).toEqual([]);
+    expect(queueDocs(fake)).toEqual([]);
     expect(logs.some((entry) => entry.fields.stage === "ios_devices_query")).toBe(true);
+  });
+
+  test("查裝置失敗後下一輪恢復：網頁與 iPhone 收件人各入列一次", async () => {
+    const fake = seedWith({ iosMode: "on" }, [appDevice(U2)]);
+    await runDispatch(fake, { db: brokenDevices(fake) });
+    expect(recipients(fake)).toEqual([]);
+    expect(fake.has("newEventPending/ce_1")).toBe(true);
+    await runDispatch(fake, { nowMs: T0 + 15 * MIN });
+    await runDispatch(fake, { nowMs: T0 + 30 * MIN });
+    expect(recipients(fake)).toEqual([U1, U2].sort());
+    expect(fake.has("newEventPending/ce_1")).toBe(false);
+  });
+
+  const setAge = (fake, ageMs, nowMs = T0) => (
+    fake.db.collection("newEventPending").doc("ce_1").set(pending("ce_1", ageMs, nowMs)));
+
+  test("查裝置失敗滿 1 小時仍延後，超過就先發網頁收件人並結案", async () => {
+    const fake = seedWith({ iosMode: "on" }, [appDevice(U2)]);
+    await setAge(fake, HOUR);
+    await runDispatch(fake, { db: brokenDevices(fake) });
+    expect(recipients(fake)).toEqual([]);
+    expect(fake.has("newEventPending/ce_1")).toBe(true);
+    await runDispatch(fake, { db: brokenDevices(fake), nowMs: T0 + 15 * MIN });
+    expect(recipients(fake)).toEqual([U1]);
+    expect(fake.has("newEventPending/ce_1")).toBe(false);
+  });
+
+  test("超過 1 小時但沒有網頁收件人：不結案，恢復後 iPhone 收件人照收", async () => {
+    const fake = seedWith({ iosMode: "on" }, [appDevice(U2)]);
+    await fake.db.collection("webPushSubscriptions").doc("s1").delete();
+    await setAge(fake, 2 * HOUR);
+    await runDispatch(fake, { db: brokenDevices(fake) });
+    expect(fake.has("newEventPending/ce_1")).toBe(true);
+    expect(markers(fake)).toEqual([]);
+    await runDispatch(fake, { nowMs: T0 + 15 * MIN });
+    expect(recipients(fake)).toEqual([U2]);
+  });
+
+  test("過夜的待處理從 08:00 起算 1 小時", () => {
+    const at = (h, m = 0) => T0 + (h - 12) * HOUR + m * MIN;
+    const created = at(-1); // 前一晚 23:00
+    expect(core.isDeviceWaitExpired(created, at(8))).toBe(false);
+    expect(core.isDeviceWaitExpired(created, at(9))).toBe(false);
+    expect(core.isDeviceWaitExpired(created, at(9, 15))).toBe(true);
+  });
+
+  test("保底先發時，未知結果不影響同一輪的另一場", async () => {
+    const fake = seedWith({ iosMode: "on" }, [appDevice(U2)]);
+    await setAge(fake, 2 * HOUR);
+    await fake.db.collection("events").doc("ce_2").set(ev("ce_2", {
+      startTimestamp: new FakeTimestamp(T0 + 3 * DAY), sportTag: "basketball",
+    }));
+    await fake.db.collection("newEventPending").doc("ce_2").set(pending("ce_2"));
+    for (const uid of [U1, U2]) await fake.db.collection("users").doc(uid).set(user(uid, { favSports: ["football", "basketball"] }));
+    const collection = fake.db.collection.bind(fake.db);
+    let failures = 1;
+    const db = {
+      ...fake.db,
+      collection: (name) => {
+        if (name === "iosPushDevices" && failures-- > 0) throw Object.assign(new Error("x"), { code: 14 });
+        return collection(name);
+      },
+    };
+    await runDispatch(fake, { db });
+    expect(recipients(fake)).toEqual([U1, U1, U2]);
+  });
+
+  test("同一輪第二場不沿用查詢失敗的結果", async () => {
+    const fake = seedWith({ iosMode: "on" }, [appDevice(U2)]);
+    await fake.db.collection("events").doc("ce_2").set(ev("ce_2", {
+      startTimestamp: new FakeTimestamp(T0 + 3 * DAY),
+    }));
+    await fake.db.collection("newEventPending").doc("ce_2").set(pending("ce_2"));
+    const collection = fake.db.collection.bind(fake.db);
+    let failures = 1;
+    const db = {
+      ...fake.db,
+      collection: (name) => {
+        if (name === "iosPushDevices" && failures-- > 0) throw Object.assign(new Error("x"), { code: 14 });
+        return collection(name);
+      },
+    };
+    await runDispatch(fake, { db });
+    expect(recipients(fake)).toEqual([U1, U2].sort());
+    expect(fake.has("newEventPending/ce_1")).toBe(true);
+    expect(fake.has("newEventPending/ce_2")).toBe(false);
   });
 });
 
@@ -1389,5 +1484,117 @@ describe("顧問 §3.803 條件", () => {
     expect(notify.NEW_EVENT_DISPATCH_OPTIONS.timeoutSeconds * 1000)
       .toBeGreaterThan(core.RUN_TIME_BUDGET_MS + 80 * 1000);
     expect(core.MAX_RECIPIENTS_PER_EXPANSION).toBe(500);
+  });
+});
+
+// 重點掃描 12-27 D3：部分入列失敗後跨夜重跑，queueId 日期固定為首次實際入列日，成功過的人不得再收一次。
+describe("D3 跨夜重跑的入列日期", () => {
+  const EVENING = Date.UTC(2026, 10, 27, 14, 0); // 台北 11-27 22:00
+  const NEXT_MORNING = Date.UTC(2026, 10, 28, 0, 0); // 台北 11-28 08:00
+  const NEXT_DAY_KEY = "20261128";
+
+  const baseSeed = (createdMs) => ({
+    "webPushControl/sender": controlSeed(),
+    "newEventPending/ce_1": pending("ce_1", 0, createdMs),
+    "events/ce_1": ev("ce_1"),
+    [`users/${U1}`]: user(U1),
+    [`users/${U2}`]: user(U2),
+    "webPushSubscriptions/s1": sub(U1, 1),
+    "webPushSubscriptions/s2": sub(U2, 2),
+  });
+  const failQueueFor = (fake, uid) => ({
+    ...fake.db,
+    collection: (name) => {
+      const real = fake.db.collection(name);
+      if (name !== config.WEB_PUSH_COLLECTIONS.queue) return real;
+      return {
+        doc: (id) => ({
+          create: async (data) => {
+            if (id.includes(validate.uidHashOf(uid))) throw Object.assign(new Error("x"), { code: 14 });
+            return real.doc(id).create(data);
+          },
+        }),
+      };
+    },
+  });
+  const queueIds = (fake) => queueDocs(fake).map((d) => d.id).sort();
+
+  test("部分失敗後跨夜重跑：成功過的人不再入列、失敗的人補上", async () => {
+    const fake = createFakeFirestore(baseSeed(EVENING - 11 * MIN));
+    await runDispatch(fake, { nowMs: EVENING, db: failQueueFor(fake, U2) });
+    expect(queueIds(fake)).toEqual([queueIdFor(U1)]);
+    const mark = fake.get("newEventPending/ce_1").queueDayKey;
+
+    const { logs } = await runDispatch(fake, { nowMs: NEXT_MORNING });
+
+    expect(queueIds(fake)).toEqual([queueIdFor(U1), queueIdFor(U2)].sort());
+    const expanded = findLog(logs, "[newEventDispatch] expanded", "info");
+    expect(expanded.fields).toMatchObject({ queued: 1, deduped: 1, failed: 0 });
+    expect(mark).toBe(DAY_KEY);
+    expect(fake.has("newEventPending/ce_1")).toBe(false);
+    // 每日額度與縣市記號仍記在實際處理的當天
+    expect(fake.has(`${core.SPORT_NEW_EVENT_DAILY_COLLECTION}/${markerIdFor("football", "台北市", NEXT_DAY_KEY)}`)).toBe(true);
+    const counterId = core.creatorCounterIdOf({ dayKey: NEXT_DAY_KEY, uid: HOST });
+    expect(fake.has(`${config.WEB_PUSH_COLLECTIONS.daily}/${counterId}`)).toBe(true);
+  });
+
+  test("前晚建立、隔天首次發送：日期用隔天", async () => {
+    const createdMs = Date.UTC(2026, 10, 27, 14, 55); // 台北 22:55
+    const fake = createFakeFirestore(baseSeed(createdMs));
+    await runDispatch(fake, { nowMs: NEXT_MORNING });
+    expect(queueIds(fake)).toEqual([
+      queueIdFor(U1, "football", NEXT_DAY_KEY),
+      queueIdFor(U2, "football", NEXT_DAY_KEY),
+    ].sort());
+  });
+
+  test("同日重跑照舊去重", async () => {
+    const fake = createFakeFirestore(baseSeed(T0 - 11 * MIN));
+    await runDispatch(fake, { db: failQueueFor(fake, U2) });
+    const { logs } = await runDispatch(fake, { nowMs: T0 + 15 * MIN });
+    expect(queueIds(fake)).toEqual([queueIdFor(U1), queueIdFor(U2)].sort());
+    expect(findLog(logs, "[newEventDispatch] expanded", "info").fields).toMatchObject({ queued: 1, deduped: 1 });
+  });
+
+  test("先記日期再入列；記日期失敗就整場留到下一輪、不入列", async () => {
+    const fake = createFakeFirestore(baseSeed(T0 - 11 * MIN));
+    const realCollection = fake.db.collection.bind(fake.db);
+    const db = {
+      ...fake.db,
+      collection: (name) => {
+        const real = realCollection(name);
+        if (name !== core.NEW_EVENT_PENDING_COLLECTION) return real;
+        return {
+          orderBy: (...args) => ({
+            limit: (n) => ({
+              get: async () => {
+                const snap = await real.orderBy(...args).limit(n).get();
+                const docs = snap.docs.map((doc) => ({
+                  id: doc.id,
+                  data: () => doc.data(),
+                  ref: {
+                    delete: () => doc.ref.delete(),
+                    update: async () => { throw Object.assign(new Error("x"), { code: 14 }); },
+                  },
+                }));
+                return { docs };
+              },
+            }),
+          }),
+        };
+      },
+    };
+    const { logs } = await runDispatch(fake, { db });
+    expect(queueDocs(fake)).toEqual([]);
+    expect(fake.has("newEventPending/ce_1")).toBe(true);
+    expect(logs.some((entry) => entry.fields.stage === "pending_mark")).toBe(true);
+
+    fake.state.writes.length = 0;
+    await runDispatch(fake, { nowMs: T0 + 15 * MIN });
+    const paths = fake.state.writes.map((w) => w.path);
+    const markAt = paths.indexOf("newEventPending/ce_1");
+    const firstQueueAt = paths.findIndex((p) => p.startsWith(`${config.WEB_PUSH_COLLECTIONS.queue}/`));
+    expect(fake.state.writes[markAt].op).toBe("update");
+    expect(markAt).toBeLessThan(firstQueueAt);
   });
 });

@@ -177,7 +177,7 @@ function createDispatchNewEventNoticesHandler({ db, FieldValue, logger, now = ()
           stats.young += 1;
           continue;
         }
-        ready.push({ ref: doc.ref, id: doc.id, createdMs });
+        ready.push({ ref: doc.ref, id: doc.id, createdMs, queueDayKey: data.queueDayKey });
       }
       stats.ready = ready.length;
 
@@ -300,6 +300,8 @@ function createDispatchNewEventNoticesHandler({ db, FieldValue, logger, now = ()
         // 已湊滿 500 位有訂閱的人就停，不再查後面的組（Opus 審 P3-1：喜好人數多時省讀取與時間）
         let stoppedEarly = false;
         let found = 0;
+        let deviceQueryFailed = false;
+        const deviceWaitExpired = core.isDeviceWaitExpired(item.createdMs, nowMs);
         try {
           for (let ci = 0; ci < chunks.length; ci += 1) {
             if (found >= core.MAX_RECIPIENTS_PER_EXPANSION) {
@@ -316,6 +318,7 @@ function createDispatchNewEventNoticesHandler({ db, FieldValue, logger, now = ()
               .where("uid", "in", queryIds)
               .select("uid", "vapidKeyId").get();
             const matched = new Set();
+            const unknown = new Set();
             for (const subDoc of subSnap.docs) {
               const subData = subDoc.data() || {};
               if (subData.vapidKeyId === settings.WEB_PUSH_VAPID_KEY_ID) matched.add(subData.uid);
@@ -333,19 +336,26 @@ function createDispatchNewEventNoticesHandler({ db, FieldValue, logger, now = ()
                   if (isUsableIosPushDevice(device, nowMs)) matched.add(device.uid);
                 }
               } catch (error) {
-                // 查不到裝置不影響網頁推播的收件人
+                // 比照訂閱查詢失敗：整筆留到下一輪；等超過 1 小時就先發已查到的人。
+                // 未知結果都不進 hasSubByUid（否則同輪其他活動會把只用 App 的人當成沒有裝置）。
                 logError("ios_devices_query", error);
+                deviceQueryFailed = true;
+                if (!deviceWaitExpired) break;
+                appIds.forEach((uid) => unknown.add(uid));
               }
             }
-            for (const uid of queryIds) hasSubByUid.set(uid, matched.has(uid));
+            for (const uid of queryIds) if (!unknown.has(uid)) hasSubByUid.set(uid, matched.has(uid));
             found += chunk.filter((uid) => hasSubByUid.get(uid) === true).length;
           }
         } catch (error) {
           logError("subs_query", error);
           continue;
         }
+        if (deviceQueryFailed && !deviceWaitExpired) continue;
 
         const allRecipients = candidates.filter((uid) => hasSubByUid.get(uid) === true);
+        // 沒有任何已查到的收件人就沒東西可先發，留著等裝置查詢恢復
+        if (deviceQueryFailed && allRecipients.length === 0) continue;
         const capped = stoppedEarly || allRecipients.length > core.MAX_RECIPIENTS_PER_EXPANSION;
         const recipients = allRecipients.slice(0, core.MAX_RECIPIENTS_PER_EXPANSION);
 
@@ -372,9 +382,21 @@ function createDispatchNewEventNoticesHandler({ db, FieldValue, logger, now = ()
           startMs: item.startMs,
           eventId: item.id,
         });
+        // 佇列 id 的日期固定為首次實際入列日，跨夜重跑才會撞號去重。先記再入列：記不下來就整場下一輪再做。
+        // 每日額度與縣市記號仍用當天 dayKey。
+        let queueDayKey = item.queueDayKey;
+        if (!queueDayKey) {
+          try {
+            await item.ref.update({ queueDayKey: dayKey });
+            queueDayKey = dayKey;
+          } catch (error) {
+            logError("pending_mark", error);
+            continue;
+          }
+        }
         const outcomes = await Promise.allSettled(recipients.map((uid) => (
           db.collection(settings.WEB_PUSH_COLLECTIONS.queue)
-            .doc(core.queueIdOf({ dayKey, sportTag, uid }))
+            .doc(core.queueIdOf({ dayKey: queueDayKey, sportTag, uid }))
             .create({
               schema: 1,
               source: settings.WEB_PUSH_NEW_EVENT_SOURCE,

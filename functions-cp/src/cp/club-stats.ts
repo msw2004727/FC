@@ -65,7 +65,7 @@ export interface Sources {
 export interface CompCard {
   name: string;
   st: 'active' | 'ended';
-  /** 本俱樂部各隊在積分榜的最佳名次；還沒有積分榜為 null */
+  /** 本俱樂部各隊在積分榜的最佳名次（只採計已出賽且未待裁定的隊）；都沒有為 null */
   rank: number | null;
   champ: 0 | 1;
   mp: number; w: number; d: number; l: number; gf: number; ga: number;
@@ -251,7 +251,8 @@ export function computeContribution(src: Sources, sinceMs = CLUB_STATS_SINCE_MS)
     if (row) {
       club.mp += row.played; club.w += row.win; club.d += row.draw; club.l += row.loss;
       club.gf += row.goalsFor; club.ga += row.goalsAgainst;
-      if (row.rank !== null && (rank === null || row.rank < rank)) rank = row.rank;
+      // 還沒出賽或待裁定的名次只是暫定順序，不採計；場次與勝負照算
+      if (row.played > 0 && !row.tie && row.rank !== null && (rank === null || row.rank < rank)) rank = row.rank;
     }
     const isChamp = ended && row !== null && isChampionRow(rowsHere, en.enId);
     if (isChamp) { club.champ += 1; champAny = true; }

@@ -512,6 +512,8 @@ function snapData(snap) {
 
 /**
  * 增量觸發 handler。前後各算一次條目、JSON 相同就結束（不讀不寫）；不同才以交易讀改寫 searchIndex/public。
+ * 例外：活動的原始 status 前後不同時一律進交易和索引現有條目比（時間已過後的自動結束，前後算出的條目相同，
+ * 但索引裡可能還是舊狀態）；與索引相同就不寫。
  * 索引不存在、版本不認得、已分片或改完超過單份上限：記 log 後交給每日對帳，不在這裡重建。
  */
 function createSearchIndexWriteHandler({ db, FieldValue, logger, kind, nowFn = () => Date.now() }) {
@@ -521,9 +523,13 @@ function createSearchIndexWriteHandler({ db, FieldValue, logger, kind, nowFn = (
   return async (event) => {
     const docId = String(event?.params?.[paramKey] || "");
     const now = nowFn();
-    const beforeEntry = build(snapData(event?.data?.before), docId, now);
-    const afterEntry = build(snapData(event?.data?.after), docId, now);
-    if (JSON.stringify(beforeEntry) === JSON.stringify(afterEntry)) return { skipped: "unchanged" };
+    const before = snapData(event?.data?.before);
+    const after = snapData(event?.data?.after);
+    const beforeEntry = build(before, docId, now);
+    const afterEntry = build(after, docId, now);
+    const statusChanged = kind === KIND_EVENT && !!before && !!after && before.status !== after.status
+      && !!(beforeEntry || afterEntry);
+    if (!statusChanged && JSON.stringify(beforeEntry) === JSON.stringify(afterEntry)) return { skipped: "unchanged" };
 
     const ref = db.collection(INDEX_COLLECTION).doc(INDEX_DOC_ID);
     try {
@@ -551,6 +557,7 @@ function createSearchIndexWriteHandler({ db, FieldValue, logger, kind, nowFn = (
         }
         const next = applyEntryChange(entries, kind, beforeEntry, afterEntry);
         const json = serializeIndex(next);
+        if (json === current.data) return { skipped: "unchanged" };
         if (utf8Bytes(json) > PART_MAX_BYTES) {
           logger.error(`${name} index exceeds single part limit; left for daily rebuild to split`, {
             kind, bytes: utf8Bytes(json),

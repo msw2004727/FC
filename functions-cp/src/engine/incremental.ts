@@ -5,7 +5,7 @@
 
 import { computeFairPlayBoard, computeScorers } from './awards.js';
 import { resolveStage, type StageBlock, type StageUpdate } from './advancement.js';
-import { buildStanding, standingIdOf } from './standing.js';
+import { buildStanding, standingIdOf, type StandingPrev } from './standing.js';
 import type {
   AdvanceCtx, Format, MatchLike, RankingRule, StandingDoc, TallyOpts, TeamInfo, TeamSource, TimelineEvent
 } from './types.js';
@@ -152,7 +152,7 @@ export function refreshAfterMatchChange({
   rule: RankingRule;
   opts?: TallyOpts;
   standings?: AdvanceCtx['standings'];
-  prevStandings?: Record<string, { version?: number; manualOverride?: StandingDoc['manualOverride']; rows?: StandingDoc['rows'] }>;
+  prevStandings?: Record<string, StandingPrev>;
   teams?: Record<string, TeamInfo>;
   events?: TimelineEvent[];
   eventsChanged?: boolean;

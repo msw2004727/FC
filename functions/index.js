@@ -140,6 +140,9 @@ const contentGate = createContentGate({ source: contentFilterSource, logger });
 const contentModerator = createContentModerator({ db, FieldValue, Timestamp, source: contentFilterSource, logger });
 const authAdmin = getAuth();
 const markLateCancelForOperator = lateCancel.createLateCancelMarker({ db, FieldValue, Timestamp, logger });
+const backfillLateCancelMarks = lateCancel.createLateCancelBackfill({
+  db, Timestamp, logger, findUserDoc: findUserDocByUidOrLineUserId,
+});
 // 2026-11-12 冷啟動批 1(a)：取代原本模組載入時就建立 Storage 實例（頂層 storageAdmin 常數）的寫法。
 // 建立實例會載入 @google-cloud/storage（本機量測約佔冷啟動 require 0.14 s），117 支函式只有
 // commitSecondaryIdentityAvatar 用到，改為第一次使用時才建立並重用同一實例；契約測試禁止頂層建立。
@@ -12195,6 +12198,8 @@ function promoteWaitlistForAvailableSeats(eventData, simRegs = [], options = {})
   const excludeCourseLinkedCandidates = options.excludeCourseLinkedCandidates === true;
   const prioritizeCourseLinkedCandidates = options.prioritizeCourseLinkedCandidates === true;
   const excludeManualCourseRosterOverrides = options.excludeManualCourseRosterOverrides === true;
+  // 預設關閉；開啟時保留席遞補也要守總量（實際正取已滿，或遞補後超過上限就不遞補）。
+  const capReservedSeatsAtMax = options.capReservedSeatsAtMax === true;
   const maxCount = Math.max(0, Number(eventData?.max || 0) || 0);
   const unlimited = maxCount <= 0;
 
@@ -12220,8 +12225,11 @@ function promoteWaitlistForAvailableSeats(eventData, simRegs = [], options = {})
     }
     let candidateToPromote = null;
     let source = null;
+    // 保留席遞補不改變 current，故遞補前 current > max 就等於遞補後超額；current == max 仍可能是合法保留席。
+    const reservedSeatsBlocked = capReservedSeatsAtMax && !unlimited
+      && (occupancy.realCurrent >= maxCount || occupancy.current > maxCount);
 
-    for (const candidate of waitlisted) {
+    for (const candidate of reservedSeatsBlocked ? [] : waitlisted) {
       const teamId = registrationTeamReservationTeamId(candidate);
       if (!teamId) continue;
       const summary = summaries.find((item) => item.teamId === teamId);
@@ -12394,7 +12402,7 @@ async function syncTeamReservationSeatsForUserEvent(eventRef, uidCandidates, aft
     }
 
     const promotedCandidates = regUpdates.length
-      ? promoteWaitlistForAvailableSeats(eventData, activeRegs)
+      ? promoteWaitlistForAvailableSeats(eventData, activeRegs, { capReservedSeatsAtMax: true })
       : [];
     const arSnap = promotedCandidates.length
       ? await transaction.get(eventRef.collection("activityRecords"))
@@ -15032,6 +15040,26 @@ async function runCancelRegistrationCore({
       const arSnap = takeTransactionRead(arRead);
       const allArs = arSnap.docs.map((d) => ({ ...d.data(), _docId: d.id }));
 
+      // 臨時取消（契約 §4 第 1～5 條）：判定只用交易內已讀到的活動與報名；記點在交易後 P3b。
+      // nowMs 每次重試只取一次，判定與待補的 cancelledAt 同值。
+      const lateCancelNowMs = Date.now();
+      const lateCancelDecision = lateCancel.evaluateLateCancel({
+        eventData: ed,
+        eventStartMs: parseEventStartDateInTaipei(ed.date)?.getTime?.() ?? NaN,
+        nowMs: lateCancelNowMs,
+        cancelReason,
+        targetRegs,
+        isCourseLinkedReg: isCourseLinkedRegistrationData,
+        sinceMs: lateCancel.LATE_CANCEL_SINCE_MS,
+      });
+      const lateCancelRegDocIds = new Set(lateCancelDecision.markedRegDocIds);
+      // 記點待補：只有本人取消且判定記點才讀（刪帳號路徑不建立）；讀取須在第一個寫入之前。
+      const lateCancelMarkId = cancelReason === "user_cancel" && lateCancelDecision.marked
+        ? lateCancel.buildLateCancelMarkId(eventDoc.id, callerUid)
+        : null;
+      const lateCancelMarkRef = lateCancelMarkId ? db.collection("lateCancelMarks").doc(lateCancelMarkId) : null;
+      const lateCancelMarkSnap = lateCancelMarkRef ? await transaction.get(lateCancelMarkRef) : null;
+
       if (targetRegs.length === 0) {
         writeCourseCancellationAttendanceInTransaction(transaction, courseAttendanceContexts, callerUid);
         const allActive = allEventRegs.filter(
@@ -15073,18 +15101,6 @@ async function runCancelRegistrationCore({
       const hadConfirmed = targetRegs.some((r) => r.status === "confirmed");
       const shouldNormalizeUnlimitedWaitlist = normalizeNonNegativeInteger(ed.max, 0) <= 0;
 
-      // 臨時取消（契約 §4 第 1～5 條）：只用交易內已讀到的活動與報名判定，零額外讀取；記點在交易後 P3b。
-      const lateCancelDecision = lateCancel.evaluateLateCancel({
-        eventData: ed,
-        eventStartMs: parseEventStartDateInTaipei(ed.date)?.getTime?.() ?? NaN,
-        nowMs: Date.now(),
-        cancelReason,
-        targetRegs,
-        isCourseLinkedReg: isCourseLinkedRegistrationData,
-        sinceMs: lateCancel.LATE_CANCEL_SINCE_MS,
-      });
-      const lateCancelRegDocIds = new Set(lateCancelDecision.markedRegDocIds);
-
       // 在副本上操作
       const simRegs = allEventRegs.map((r) => ({ ...r }));
       const cancelledDocIds = new Set(targetRegs.map((r) => r._docId));
@@ -15112,10 +15128,23 @@ async function runCancelRegistrationCore({
         transaction.update(eventDoc.ref.collection("registrations").doc(reg._docId), regUpdate);
         transaction.delete(eventDoc.ref.collection("registrationLocks").doc(registrationLockId(reg)));
       }
+      // 同場已有文件（已記或已待補）就不動
+      if (lateCancelMarkSnap && !lateCancelMarkSnap.exists) {
+        transaction.create(lateCancelMarkRef, lateCancel.buildPendingLateCancelMark({
+          eventId,
+          eventDocId: eventDoc.id,
+          operatorUid: callerUid,
+          regDocIds: targetRegs.map((r) => r._docId),
+          cancelledAt: Timestamp.fromMillis(lateCancelNowMs),
+          createdAt: FieldValue.serverTimestamp(),
+        }));
+      }
 
       // T5: 候補遞補
       const promotedCandidates = [];
-      if (hadConfirmed || shouldNormalizeUnlimitedWaitlist) {
+      // 已結束／已取消的活動（事後名單更正）整段不遞補，含不限人數的候補正規化（同 event-roster-status-plan.js）。
+      const eventClosed = ["ended", "cancelled"].includes(ed.status);
+      if (!eventClosed && (hadConfirmed || shouldNormalizeUnlimitedWaitlist)) {
         const hasCourseLinkedTarget = targetRegs.some((reg) => isCourseLinkedRegistrationData(reg));
         const promotionOptions = shouldNormalizeUnlimitedWaitlist
           ? { prioritizeCourseLinkedCandidates: true }
@@ -15479,9 +15508,7 @@ exports.cancelRegistration = onCall.named("cancelRegistration",
       if (result.lateCancelMarked === true) {
         postOps.push(markLateCancelForOperator({
           eventDocId: result.lateCancelEventDocId,
-          eventId,
           operatorUid: callerUid,
-          regDocIds: result.cancelled.map((r) => r.docId),
           loadOperatorUser: loadCallerExpUser,
         }));
       }
@@ -15588,6 +15615,12 @@ exports.clearLateCancelRed = onCall(
           changed = false;
           return;
         }
+        // 尚未補寫的記點一併作廢（之後不再補回）；查詢須在第一個寫入之前。
+        const markUids = [...new Set([found.docId, data.uid].filter((uid) => typeof uid === "string" && uid))];
+        const pendingSnaps = await Promise.all(markUids.map((uid) => tx.get(
+          db.collection("lateCancelMarks").where("uid", "==", uid).where("state", "==", "pending")
+        )));
+        pendingSnaps.forEach((snap) => snap.docs.forEach((doc) => tx.update(doc.ref, { state: "voided" })));
         tx.update(userRef, {
           lateCancelLevel: null,
           lateCancelRecent: [],
@@ -20220,6 +20253,7 @@ Object.assign(exports, createUserAttendanceStatsExports({
   Timestamp,
   onDocumentWritten,
   onSchedule,
+  backfillLateCancelMarks,
 }));
 
 exports.submitContactMessage = createSubmitContactMessageCallable({

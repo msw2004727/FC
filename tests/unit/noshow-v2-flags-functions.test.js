@@ -162,6 +162,36 @@ describe('onEventAttendanceFlagWrite', () => {
     expect(calls.queued).toEqual([]);
   });
 
+  test('旗標已是 true：連續新增簽退不再讀整場名單與簽退', async () => {
+    const { db, calls } = createFakeDb({
+      events: { 'doc-e1': eventEntry({ attendanceRecords: [checkout('U-a'), checkout('U-b')] }) },
+      flags: { 'doc-e1': { eventId: 'e1', hasCountedCheckout: true } },
+    });
+    const { handler } = build(db).onEventAttendanceFlagWrite;
+    await expect(handler(attendanceWrite(null, checkout('U-a')))).resolves.toBe(0);
+    await expect(handler(attendanceWrite(null, checkout('U-b')))).resolves.toBe(0);
+    expect(calls.queries).toEqual([]);
+    expect(calls.flagWrites).toEqual([]);
+  });
+
+  test('旗標是 true 但 eventId 是舊的：新增簽退仍重算並更新', async () => {
+    const { db, flags } = createFakeDb({
+      events: { 'doc-e1': eventEntry({ attendanceRecords: [checkout('U-a')] }) },
+      flags: { 'doc-e1': { eventId: 'old', hasCountedCheckout: true } },
+    });
+    await build(db).onEventAttendanceFlagWrite.handler(attendanceWrite(null, checkout('U-a')));
+    expect(flags['doc-e1'].eventId).toBe('e1');
+  });
+
+  test('改既有簽退（換人）不算新增，仍重算', async () => {
+    const { db, flags } = createFakeDb({
+      events: { 'doc-e1': eventEntry({ attendanceRecords: [checkout('U-stranger')] }) },
+      flags: { 'doc-e1': { eventId: 'e1', hasCountedCheckout: true } },
+    });
+    await build(db).onEventAttendanceFlagWrite.handler(attendanceWrite(checkout('U-a'), checkout('U-stranger')));
+    expect(flags['doc-e1'].hasCountedCheckout).toBe(false);
+  });
+
   test('soft-removing the only valid checkout flips the flag off and re-enqueues', async () => {
     const { db, calls, flags } = createFakeDb({
       events: { 'doc-e1': eventEntry({ attendanceRecords: [checkout('U-a', { status: 'removed' })] }) },
@@ -411,5 +441,103 @@ describe('loadAttendanceFlags', () => {
     const result = await loadAttendanceFlags(db, [{ id: 'x', _docId: 'x', status: 'open', date: AFTER_DATE }]);
     expect(result.size).toBe(0);
     expect(calls.queries).toEqual([]);
+  });
+});
+
+// 重點掃描 12-27 A3：活動結束後改名單要重算整場出席旗標。
+describe('onUserAttendanceRegistrationWrite v2 flag maintenance', () => {
+  function regWrite(before, after, extra = {}) {
+    return { params: { eventId: 'doc-e1', recordId: 'r1' }, data: { before: snap(before), after: snap(after) }, ...extra };
+  }
+  const run = (db, event) => build(db).onUserAttendanceRegistrationWrite.handler(event);
+  const uidsFor = (calls, reason) => calls.queued.filter((q) => q.reason === reason).map((q) => q.uid).sort();
+
+  test.each([
+    ['刪除', null, [reg('U-b')]],
+    ['改成取消', reg('U-a', { status: 'cancelled' }), [reg('U-a', { status: 'cancelled' }), reg('U-b')]],
+  ])('移除唯一有效簽退者（%s）→ 旗標 true 變 false，全場與本人排重算', async (_label, after, registrations) => {
+    const { db, calls, flags } = createFakeDb({
+      events: { 'doc-e1': eventEntry({ registrations, attendanceRecords: [checkout('U-a')] }) },
+      flags: { 'doc-e1': { eventId: 'e1', hasCountedCheckout: true } },
+    });
+    await run(db, regWrite(reg('U-a'), after));
+    expect(flags['doc-e1'].hasCountedCheckout).toBe(false);
+    expect(uidsFor(calls, 'attendance_flag_flip')).toContain('U-b');
+    expect(uidsFor(calls, 'registration_write')).toEqual(['U-a']);
+  });
+
+  test.each([
+    ['新增', null],
+    ['候補轉正取', reg('U-a', { status: 'waitlisted' })],
+  ])('補回已簽退的正取者（%s）→ 旗標 false 變 true', async (_label, before) => {
+    const { db, calls, flags } = createFakeDb({
+      events: { 'doc-e1': eventEntry({ registrations: [reg('U-a'), reg('U-b')], attendanceRecords: [checkout('U-a')] }) },
+      flags: { 'doc-e1': { eventId: 'e1', hasCountedCheckout: false } },
+    });
+    await run(db, regWrite(before, reg('U-a')));
+    expect(flags['doc-e1'].hasCountedCheckout).toBe(true);
+    expect(uidsFor(calls, 'attendance_flag_flip')).toEqual(['U-a', 'U-b']);
+    expect(uidsFor(calls, 'registration_write')).toEqual(['U-a']);
+  });
+
+  test('userId 改變也重算', async () => {
+    const { db, flags } = createFakeDb({
+      events: { 'doc-e1': eventEntry({ registrations: [reg('U-b')], attendanceRecords: [checkout('U-a')] }) },
+      flags: { 'doc-e1': { eventId: 'e1', hasCountedCheckout: true } },
+    });
+    await run(db, regWrite(reg('U-a'), reg('U-b')));
+    expect(flags['doc-e1'].hasCountedCheckout).toBe(false);
+  });
+
+  test.each([
+    ['候補新增', null, reg('U-w', { status: 'waitlisted' })],
+    ['候補取消', reg('U-w', { status: 'waitlisted' }), reg('U-w', { status: 'cancelled' })],
+    ['只改備註', reg('U-a'), reg('U-a', { note: '遲到' })],
+    ['同行者新增', null, reg('U-a', { participantType: 'companion', companionId: 'c1' })],
+  ])('%s：不碰活動與旗標，只排本人', async (_label, before, after) => {
+    const { db, calls } = createFakeDb({ events: { 'doc-e1': eventEntry() } });
+    const names = [];
+    const collection = db.collection.bind(db);
+    db.collection = (name) => { names.push(name); return collection(name); };
+    await expect(run(db, regWrite(before, after))).resolves.toBe(1);
+    expect(names).toEqual(['userAttendanceStatsQueue']);
+    expect(calls.queued.map((q) => q.reason)).toEqual(['registration_write']);
+  });
+
+  test('進行中活動不算旗標、不讀子集合', async () => {
+    const { db, calls } = createFakeDb({
+      events: { 'doc-e1': eventEntry({ data: endedEvent({ status: 'open' }), attendanceRecords: [checkout('U-a')] }) },
+    });
+    await expect(run(db, regWrite(null, reg('U-a')))).resolves.toBe(1);
+    expect(calls.queries).toEqual([]);
+    expect(calls.flagWrites).toEqual([]);
+  });
+
+  test('事件過舊：旗標照樣重算（週對帳不重算旗標），本人不排', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const { db, calls, flags } = createFakeDb({
+        events: { 'doc-e1': eventEntry({ registrations: [reg('U-b')], attendanceRecords: [checkout('U-a')] }) },
+        flags: { 'doc-e1': { eventId: 'e1', hasCountedCheckout: true } },
+      });
+      await run(db, regWrite(reg('U-a'), null, { time: '2020-01-01T00:00:00Z' }));
+      expect(flags['doc-e1'].hasCountedCheckout).toBe(false);
+      expect(uidsFor(calls, 'registration_write')).toEqual([]);
+      expect(uidsFor(calls, 'attendance_flag_flip')).toEqual(['U-b']);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test('旗標重算失敗仍排本人，最後重拋讓觸發器重試', async () => {
+    const errorLog = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const { db, calls } = createFakeDb({ events: { 'doc-e1': eventEntry() } });
+      db.runTransaction = jest.fn().mockRejectedValue(new Error('contention'));
+      await expect(run(db, regWrite(reg('U-a'), null))).rejects.toThrow('contention');
+      expect(uidsFor(calls, 'registration_write')).toEqual(['U-a']);
+    } finally {
+      errorLog.mockRestore();
+    }
   });
 });

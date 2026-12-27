@@ -544,6 +544,14 @@ function buildDayDocs({
   };
 }
 
+// 每日彙總寫出的會員快照是否完整。週對帳不寫快照，昨天的每日彙總沒跑成時這裡會是 false（真實的 0 算有效）。
+function hasValidUserSnapshot(daily) {
+  const users = daily?.users;
+  const snapshot = users?.activeSnapshot;
+  return Number.isFinite(users?.totalUsers) && !!snapshot
+    && PERIODS.every((period) => Number.isFinite(snapshot[period.snapshot]));
+}
+
 function applyPreservedUserSnapshot(next, existing, { dateKey, asOf } = {}) {
   const users = { ...(next?.users || emptyUsers()) };
   const out = { ...next, users };
@@ -1132,6 +1140,7 @@ module.exports = {
   SUMMARY_LOOKBACK_DAYS,
   activeSnapshotSubtractingQa,
   applyPreservedUserSnapshot,
+  hasValidUserSnapshot,
   buildCost,
   buildDayDocs,
   buildOpsSummaries,

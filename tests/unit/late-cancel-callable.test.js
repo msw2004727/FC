@@ -326,8 +326,8 @@ describe("cancelRegistration 臨時取消接線", () => {
     expect(result.lateCancelMarked).toBe(true);
     expect(fake.get(`events/${EVENT_ID}/registrations/r1`).status).toBe("cancelled");
 
-    // 記點交易失敗，故 users 未加點、去重文件未建立。
-    expect(fake.has(`lateCancelMarks/${EVENT_ID}_${U_SELF}`)).toBe(false);
+    // 記點交易失敗，故 users 未加點；取消交易內建立的待補留著給每週補寫。
+    expect(fake.get(`lateCancelMarks/${EVENT_ID}_${U_SELF}`).state).toBe("pending");
     expectNoLateCancelFields(fake.get(`users/${U_SELF}`));
 
     // log 有固定原因碼；參數 JSON 不含 UID 原文。
@@ -356,7 +356,7 @@ describe("審查補案（Opus §P3）", () => {
     expect(fake.get(`users/${U_SELF}`).lateCancelTotal).toBe(1);
   });
 
-  test("主交易讀取數：時限內（會記點）與時限外（不記點）相同", async () => {
+  test("主交易讀取數：時限內（會記點）只比時限外多 1 次待補讀取", async () => {
     const mainTxReads = async (startOffsetMs, requestId) => {
       fake = createFakeFirestore(seedStore({
         [`events/${EVENT_ID}`]: makeEvent({ date: taipeiEventDate(Date.now() + startOffsetMs) }),
@@ -373,7 +373,7 @@ describe("審查補案（Opus §P3）", () => {
     expect(inside.marked).toBe(true);
     expect(outside.marked).toBe(false);
     expect(typeof inside.snapshot).toBe("number");
-    expect(inside.snapshot).toBe(outside.snapshot);
+    expect(inside.snapshot).toBe(outside.snapshot + 1);
   });
 
   test("clearLateCancelRed：只靠 userPermissionGrants 個別授權也可解除", async () => {
@@ -816,11 +816,8 @@ describe("source contract", () => {
     expect(section.indexOf("lateCancel.evaluateLateCancel(")).toBeLessThan(section.indexOf('transaction.update(eventDoc.ref.collection("registrations")'));
   });
 
-  test("cancelRegistration 交易段未新增讀取（主交易讀取數不變）", () => {
-    // 案例 14：主交易讀取數與 HEAD 相同。HEAD 交易內讀取全部是 T0／T1／T2 既有呼叫；
-    // 本次 diff 只新增 lateCancel.evaluateLateCancel 的判定段（純函式，無 DB 讀），
-    // 故新增行不代表任何 .get／.getAll。以 source contract 直接斷言：
-    // 從 evaluateLateCancel 呼叫到 regUpdate.lateCancel = true 之間不得有讀取呼叫。
+  test("cancelRegistration 交易段只新增待補文件一次讀取", () => {
+    // 判定本身是純函式；判定到寫入之間只允許讀 lateCancelMarks 待補文件（僅被判定記點時）。
     // 3a W5：交易本體抽到 runCancelRegistrationCore，區段改從核心起算（取代 exports.cancelRegistration 錨點）
     const start = indexSource.indexOf("async function runCancelRegistrationCore(");
     const next = indexSource.indexOf("\nexports.", start + 1);
@@ -832,7 +829,8 @@ describe("source contract", () => {
     expect(regUpdateIdx).toBeGreaterThan(evaluateIdx);
 
     const lateCancelPrelude = section.slice(evaluateIdx, regUpdateIdx);
-    expect(lateCancelPrelude).not.toMatch(/\.get\s*\(/);
+    expect(lateCancelPrelude.match(/\.get\s*\(/g)).toHaveLength(1);
+    expect(lateCancelPrelude).toContain("transaction.get(lateCancelMarkRef)");
     expect(lateCancelPrelude).not.toMatch(/\.getAll\s*\(/);
   });
 

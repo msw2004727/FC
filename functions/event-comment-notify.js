@@ -189,7 +189,7 @@ function normalizeNotifyState(state) {
 }
 
 /**
- * 在 eventCommentNotify/{eventDocId} 的 transaction 內呼叫。
+ * 在 eventCommentNotify/{eventDocId} 的 transaction 內呼叫（handler 另在交易外預呼叫一次，決定要不要查 LINE 資格）。
  * @returns {{action: 'send_public'|'send_private'|'accumulate'|'skip_duplicate', nextState: object|null, batchCount: number}}
  *   nextState 為 null 表示不寫（重送）；updatedAt／expireAt 由呼叫端補。
  */
@@ -646,8 +646,8 @@ function countBy(list, keyOf) {
  * onEventCommentCreated（events/{eventId}/comments/{commentId}）的 handler。
  * deps.moderateContent（選用，content-filter-moderation.js）最先執行：一級已隱藏就不通知，二級改用遮過的內文；
  * 它出錯時照原樣通知。
- * 順序（計畫 v3 §3.1～§3.5）：_config → 留言前置過濾 → 活動前置過濾 → 收件人（含 Q6）→ 狀態 transaction（視窗）
- * → LINE 資格預篩 → _daily_ transaction（站內信上限＋LINE 額度）→ 投遞（allSettled）。
+ * 順序（計畫 v3 §3.1～§3.5）：_config → 留言前置過濾 → 活動前置過濾 → 收件人（含 Q6）→ LINE 資格預篩（交易外）
+ * → 同一筆 transaction：狀態（視窗）＋_daily_（站內信上限＋LINE 額度）→ 投遞（allSettled）。
  * 每次觸發只寫一行結構化 log（uid 一律遮罩、不印內文）；投遞失敗只記錄不拋（R-CF-003），
  * 主流程意外錯誤記錄後重拋（R-CF-002；觸發器不設 retry，不會重送）。
  */
@@ -751,35 +751,90 @@ function createOnEventCommentCreatedHandler(deps) {
       // 狀態文件 expireAt：活動結束＋7 天；活動沒有可判讀的結束時間時用留言時間＋7 天（TTL policy 不在本案，只預留欄位）。
       const stateExpireAtMs = (eventCheck.endMs ?? createdAtMs) + STATE_EXPIRE_AFTER_END_MS;
       const stateRef = collection().doc(keys.stateDocId);
-      const decision = await db.runTransaction(async (tx) => {
-        const stateSnap = await tx.get(stateRef);
-        const result = decideCommentNotify({
-          state: stateSnap.exists ? stateSnap.data() : null,
-          nowMs: createdAtMs,
-          commentId,
-          isPrivate,
-        });
-        if (result.nextState) {
-          tx.set(stateRef, {
-            ...result.nextState,
-            updatedAt: FieldValue.serverTimestamp(),
-            expireAt: new Date(stateExpireAtMs),
-          });
-        }
-        return result;
+      const dailyRef = collection().doc(keys.dailyDocId);
+      // 審查帳號留言：站內信照發，LINE 一律不發（候選清空，不扣 LINE 每日額度）。
+      const reviewerAuthor = typeof comment.authorUid === "string" && REVIEWER_RESERVED_UID_RE.test(comment.authorUid);
+
+      const decideFrom = (stateSnap) => decideCommentNotify({
+        state: stateSnap.exists ? stateSnap.data() : null,
+        nowMs: createdAtMs,
+        commentId,
+        isPrivate,
       });
+      const writeState = (tx, nextState) => tx.set(stateRef, {
+        ...nextState,
+        updatedAt: FieldValue.serverTimestamp(),
+        expireAt: new Date(stateExpireAtMs),
+      });
+
+      // 交易外先讀一次，只用來決定要不要查 LINE 資格（累積與重送不查）；視窗以下面交易內重讀的結果為準。
+      const previewAction = decideFrom(await stateRef.get()).action;
+      let eligibility = { lineCandidates: [], shadowEligible: 0, skipped: {}, resolveErrors: [] };
+      if (previewAction === "send_public" || previewAction === "send_private") {
+        // LINE 資格預篩（不扣額度）；shadowEligible 不管 _config，供升級前 shadow 回報。
+        eligibility = await filterLineEligibleRecipients({
+          recipients: resolved.recipients,
+          admins: resolved.admins,
+          config,
+          resolveRecipient: resolveLineNotificationRecipient,
+        });
+      }
+
+      // 合併視窗與每日上限同一筆交易（先讀後寫）：作者達上限時不占視窗，只記去重 id。
+      let decision;
+      let caps = null;
+      try {
+        ({ decision, caps } = await db.runTransaction(async (tx) => {
+          const stateSnap = await tx.get(stateRef);
+          const result = decideFrom(stateSnap);
+          if (result.action === "skip_duplicate") return { decision: result, caps: null };
+          if (result.action === "accumulate") {
+            writeState(tx, result.nextState);
+            return { decision: result, caps: null };
+          }
+          const dailySnap = await tx.get(dailyRef);
+          const capResult = decideCommentLineCaps({
+            daily: dailySnap.exists ? dailySnap.data() : null,
+            authorUid: comment.authorUid,
+            lineCandidates: reviewerAuthor ? [] : eligibility.lineCandidates,
+            caps: config.caps,
+          });
+          writeState(tx, capResult.inboxAllowed ? result.nextState : {
+            ...normalizeNotifyState(stateSnap.exists ? stateSnap.data() : null),
+            recentCommentIds: result.nextState.recentCommentIds,
+          });
+          // 整份 set（uid 是 map 鍵，不用 update 的點號路徑）；shouldWrite=false 時完全不寫。
+          if (capResult.shouldWrite) {
+            tx.set(dailyRef, {
+              ...capResult.nextDaily,
+              updatedAt: FieldValue.serverTimestamp(),
+              expireAt: new Date(createdAtMs + DAILY_EXPIRE_MS),
+            });
+          }
+          return { decision: result, caps: capResult };
+        }));
+      } catch (error) {
+        // 每日額度讀寫失敗：只處理視窗（這筆也失敗就往外拋）。
+        decision = await db.runTransaction(async (tx) => {
+          const result = decideFrom(await tx.get(stateRef));
+          if (result.nextState) writeState(tx, result.nextState);
+          return result;
+        });
+        if (decision.action === "send_public" || decision.action === "send_private") {
+          // fail-closed：本次不發 LINE；站內信照寫（§3.4 第 5 步），但這則不會計入 inboxByAuthor（log capsTxFailed 可查）。
+          log.capsTxFailed = describeError(error);
+          caps = {
+            inboxAllowed: true,
+            lineRecipients: [],
+            lineCapped: eligibility.lineCandidates.map((uid) => ({ uid, reason: "comment_cap_tx_failed" })),
+            reason: "comment_cap_tx_failed",
+          };
+        }
+      }
       log.action = decision.action;
       if (decision.action === "skip_duplicate") return finish("skip", { skipReason: "duplicate" });
       if (decision.action === "accumulate") return finish("accumulate");
       log.batchCount = decision.batchCount;
-
-      // LINE 資格預篩（不扣額度）；shadowEligible 不管 _config，供升級前 shadow 回報。
-      const eligibility = await filterLineEligibleRecipients({
-        recipients: resolved.recipients,
-        admins: resolved.admins,
-        config,
-        resolveRecipient: resolveLineNotificationRecipient,
-      });
       log.shadowEligible = eligibility.shadowEligible;
       log.lineSkipped = eligibility.skipped;
       if (eligibility.resolveErrors.length) {
@@ -787,42 +842,8 @@ function createOnEventCommentCreatedHandler(deps) {
           uid: maskUid(uid), ...describeError(error),
         }));
       }
-
-      // 審查帳號留言：站內信照發，LINE 一律不發（候選清空，不扣 LINE 每日額度）。
-      const reviewerAuthor = typeof comment.authorUid === "string" && REVIEWER_RESERVED_UID_RE.test(comment.authorUid);
       if (reviewerAuthor) log.lineReviewerActor = true;
 
-      const dailyRef = collection().doc(keys.dailyDocId);
-      let caps;
-      try {
-        caps = await db.runTransaction(async (tx) => {
-          const dailySnap = await tx.get(dailyRef);
-          const result = decideCommentLineCaps({
-            daily: dailySnap.exists ? dailySnap.data() : null,
-            authorUid: comment.authorUid,
-            lineCandidates: reviewerAuthor ? [] : eligibility.lineCandidates,
-            caps: config.caps,
-          });
-          // 整份 set（uid 是 map 鍵，不用 update 的點號路徑）；shouldWrite=false 時完全不寫。
-          if (result.shouldWrite) {
-            tx.set(dailyRef, {
-              ...result.nextDaily,
-              updatedAt: FieldValue.serverTimestamp(),
-              expireAt: new Date(createdAtMs + DAILY_EXPIRE_MS),
-            });
-          }
-          return result;
-        });
-      } catch (error) {
-        // fail-closed：本次不發 LINE；站內信照寫（§3.4 第 5 步），但這則不會計入 inboxByAuthor（log capsTxFailed 可查）。
-        log.capsTxFailed = describeError(error);
-        caps = {
-          inboxAllowed: true,
-          lineRecipients: [],
-          lineCapped: eligibility.lineCandidates.map((uid) => ({ uid, reason: "comment_cap_tx_failed" })),
-          reason: "comment_cap_tx_failed",
-        };
-      }
       if (caps.lineCapped.length) log.lineCapped = countBy(caps.lineCapped, (item) => item.reason);
       if (caps.reason) log.capReason = caps.reason;
       if (!caps.inboxAllowed) return finish("skip", { skipReason: "inbox_author_capped" });

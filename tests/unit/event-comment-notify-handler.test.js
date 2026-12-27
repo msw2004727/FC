@@ -44,8 +44,9 @@ function alreadyExistsError() {
 
 function createFakeDb() {
   const store = new Map();
-  const failures = { transaction: null, eventGet: null };
+  const failures = { dailyGet: null, eventGet: null };
   const writes = [];
+  let queue = Promise.resolve();
   const clone = (value) => (value === undefined ? undefined : JSON.parse(JSON.stringify(value)));
 
   function snapshot(id, docPath) {
@@ -60,6 +61,7 @@ function createFakeDb() {
       path: docPath,
       async get() {
         if (docPath.startsWith("events/") && failures.eventGet) throw failures.eventGet;
+        if (docPath.startsWith("eventCommentNotify/_daily_") && failures.dailyGet) throw failures.dailyGet;
         return snapshot(id, docPath);
       },
       async create(data) {
@@ -92,19 +94,23 @@ function createFakeDb() {
 
   const db = {
     collection: (name) => collectionRef(name),
-    async runTransaction(fn) {
-      if (failures.transaction && failures.transaction(fn)) throw new Error("10 ABORTED: contention");
-      const pending = [];
-      const tx = {
-        get: (ref) => ref.get(),
-        set: (ref, data) => pending.push([ref.path, data]),
-      };
-      const result = await fn(tx);
-      for (const [docPath, data] of pending) {
-        store.set(docPath, clone(data));
-        writes.push({ type: "set", path: docPath });
-      }
-      return result;
+    // 交易依序執行（同真實 Firestore 的序列化結果），併發的兩則留言後者讀得到前者寫入。
+    runTransaction(fn) {
+      const run = queue.then(async () => {
+        const pending = [];
+        const tx = {
+          get: (ref) => ref.get(),
+          set: (ref, data) => pending.push([ref.path, data]),
+        };
+        const result = await fn(tx);
+        for (const [docPath, data] of pending) {
+          store.set(docPath, clone(data));
+          writes.push({ type: "set", path: docPath });
+        }
+        return result;
+      });
+      queue = run.catch(() => {});
+      return run;
     },
   };
   return { db, store, failures, writes };
@@ -394,10 +400,9 @@ describe("onEventCommentCreated handler：整條流程", () => {
     expect(t.logger.warn).not.toHaveBeenCalled();
   });
 
-  test("_daily_ transaction 失敗：不發 LINE（fail-closed），站內信照寫，log capsTxFailed", async () => {
+  test("_daily_ 讀取失敗：不發 LINE（fail-closed），站內信照寫，log capsTxFailed", async () => {
     const t = setup();
-    let calls = 0;
-    t.failures.transaction = () => { calls += 1; return calls === 2; };
+    t.failures.dailyGet = new Error("10 ABORTED: contention");
     await t.handler(comment({ id: "cm1" }));
     expect(t.enqueueLineFromServer).not.toHaveBeenCalled();
     expect(t.inboxPaths()).toHaveLength(4);
@@ -473,6 +478,92 @@ describe("onEventCommentCreated handler：整條流程", () => {
 
   test("缺必要依賴時建立 handler 就丟錯", () => {
     expect(() => createOnEventCommentCreatedHandler({ db: {} })).toThrow(TypeError);
+  });
+});
+
+// 重點掃描 12-27 D5：達每日上限的留言不得占用 30 分鐘合併視窗。
+describe("onEventCommentCreated handler：達上限不占合併視窗", () => {
+  const STATE = `eventCommentNotify/${EVENT_DOC_ID}`;
+  const DAILY = "eventCommentNotify/_daily_20261109";
+  const capped = () => ({ inboxByAuthor: { memberUid01: 30 } });
+  const other = (id, extra = {}) => comment({ id, authorUid: "memberUid02", ...extra });
+  const inboxOf = (t, id) => t.inboxPaths().filter((p) => p.endsWith(`_${id}`));
+
+  test("達上限者留言後，另一人立即留言照常通知（站內信＋LINE）", async () => {
+    const t = setup();
+    t.store.set(DAILY, capped());
+    await t.handler(comment({ id: "cm1" }));
+    expect(t.lastLog()).toMatchObject({ outcome: "skip", skipReason: "inbox_author_capped" });
+
+    await t.handler(other("cm2", { createdAtMs: NOW + 1000 }));
+    expect(t.lastLog()).toMatchObject({ outcome: "sent", action: "send_public", batchCount: 1 });
+    expect(inboxOf(t, "cm2")).toHaveLength(4);
+    expect(t.enqueueLineFromServer).toHaveBeenCalledTimes(4);
+    expect(t.store.get(STATE)).toMatchObject({ lastPublicNotifiedAtMs: NOW + 1000, pendingPublic: 0, recentCommentIds: ["cm1", "cm2"] });
+  });
+
+  test("達上限不動既有視窗與累積數，只記去重 id；重送仍判為重複", async () => {
+    const t = setup();
+    t.store.set(DAILY, capped());
+    t.store.set(STATE, { lastPublicNotifiedAtMs: NOW - COMMENT_NOTIFY_WINDOW_MS, pendingPublic: 2, recentCommentIds: ["old"] });
+    const evt = comment({ id: "cm1" });
+    await t.handler(evt);
+    expect(t.store.get(STATE)).toMatchObject({
+      lastPublicNotifiedAtMs: NOW - COMMENT_NOTIFY_WINDOW_MS, pendingPublic: 2, recentCommentIds: ["old", "cm1"],
+    });
+    const writesBefore = t.writes.length;
+    await t.handler(evt);
+    expect(t.lastLog()).toMatchObject({ outcome: "skip", skipReason: "duplicate" });
+    expect(t.writes.length).toBe(writesBefore);
+
+    await t.handler(other("cm2", { createdAtMs: NOW + 1000 }));
+    expect(t.lastLog()).toMatchObject({ outcome: "sent", batchCount: 3 });
+  });
+
+  test("私密留言達上限：公開視窗不動，另一人的私密留言照發", async () => {
+    const t = setup();
+    t.store.set(DAILY, capped());
+    await t.handler(comment({ id: "pv1", visibility: "private" }));
+    expect(t.store.get(STATE)).toMatchObject({ lastPublicNotifiedAtMs: null, pendingPublic: 0, recentCommentIds: ["pv1"] });
+    await t.handler(other("pv2", { visibility: "private" }));
+    expect(t.lastLog()).toMatchObject({ outcome: "sent", action: "send_private" });
+    expect(inboxOf(t, "pv2")).toHaveLength(4);
+  });
+
+  test("兩人同時留言只開一次視窗", async () => {
+    const t = setup();
+    await Promise.all([t.handler(comment({ id: "cm1" })), t.handler(other("cm2"))]);
+    expect(t.enqueueLineFromServer).toHaveBeenCalledTimes(4);
+    expect(t.inboxPaths()).toHaveLength(4);
+    expect(t.store.get(STATE)).toMatchObject({ lastPublicNotifiedAtMs: NOW, pendingPublic: 1 });
+    expect(t.store.get(DAILY)).toMatchObject({ global: 4 });
+  });
+
+  test("達上限者與另一人同時留言：另一人照常通知", async () => {
+    const t = setup();
+    t.store.set(DAILY, capped());
+    await Promise.all([t.handler(comment({ id: "cm1" })), t.handler(other("cm2"))]);
+    expect(inboxOf(t, "cm2")).toHaveLength(4);
+    expect(inboxOf(t, "cm1")).toEqual([]);
+    expect(t.enqueueLineFromServer).toHaveBeenCalledTimes(4);
+  });
+
+  test("視窗內累積與重送不查 LINE 資格", async () => {
+    const t = setup();
+    await t.handler(comment({ id: "cm1" }));
+    t.resolveLineNotificationRecipient.mockClear();
+    await t.handler(other("cm2", { createdAtMs: NOW + 1000 }));
+    await t.handler(comment({ id: "cm1" }));
+    expect(t.resolveLineNotificationRecipient).not.toHaveBeenCalled();
+  });
+
+  test("每日額度讀取失敗的私密留言：站內信照發", async () => {
+    const t = setup();
+    t.failures.dailyGet = new Error("unavailable");
+    await t.handler(comment({ id: "pv1", visibility: "private" }));
+    expect(t.inboxPaths()).toHaveLength(4);
+    expect(t.enqueueLineFromServer).not.toHaveBeenCalled();
+    expect(t.store.get(STATE)).toMatchObject({ recentCommentIds: ["pv1"] });
   });
 });
 

@@ -10,6 +10,8 @@ const NEW_EVENT_PENDING_RETENTION_MS = 3 * 24 * 60 * 60 * 1000;
 const SPORT_NEW_EVENT_DAILY_RETENTION_MS = 3 * 24 * 60 * 60 * 1000;
 const NEW_EVENT_DELAY_MS = 10 * 60 * 1000;
 const PENDING_MAX_AGE_MS = 12 * 60 * 60 * 1000;
+// 查不到 iPhone 裝置時最多延後多久；超過就先發網頁推播（顧問 12-27 D4 保底）
+const DEVICE_QUERY_WAIT_MS = 60 * 60 * 1000;
 const PENDING_SCAN_LIMIT = 200;
 const MAX_EXPANSIONS_PER_RUN = 10;
 const RUN_TIME_BUDGET_MS = 200 * 1000;
@@ -36,6 +38,14 @@ function sha256Hex32(text) {
 function isQuietHour(nowMs) {
   const h = new Date(nowMs + 8 * 3600 * 1000).getUTCHours();
   return h >= QUIET_START_HOUR || h < QUIET_END_HOUR;
+}
+
+// 靜默時段不派送，過夜的待處理從當天 08:00 起算，才有重試的機會
+function isDeviceWaitExpired(createdMs, nowMs) {
+  const tzMs = 8 * 3600 * 1000;
+  const dayMs = 24 * 3600 * 1000;
+  const activeStartMs = Math.floor((nowMs + tzMs) / dayMs) * dayMs - tzMs + QUIET_END_HOUR * 3600 * 1000;
+  return nowMs - Math.max(createdMs, activeStartMs) > DEVICE_QUERY_WAIT_MS;
 }
 
 function createTimeReason(data, eventId) {
@@ -149,6 +159,7 @@ module.exports = {
   toMillis,
   sha256Hex32,
   isQuietHour,
+  isDeviceWaitExpired,
   createTimeReason,
   dispatchTimeReason,
   resolveTargetCities,

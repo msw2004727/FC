@@ -11,6 +11,9 @@ const LATE_CANCEL_RECENT_MAX = 5;
 const LATE_CANCEL_RED_THRESHOLD = 3;
 const LATE_CANCEL_BLACK_DAYS = 7;
 const LATE_CANCEL_BLACK_ATTEND = 3;
+// 記點待補：取消交易內建立 pending，記點完成改 done；沒有 state 的舊文件視為已完成。
+const LATE_CANCEL_BACKFILL_LIMIT = 200;
+const LATE_CANCEL_BACKFILL_MIN_AGE_MS = 10 * 60 * 1000;
 
 function normalizeLateCancelHours(event) {
   const v = event?.lateCancelHours;
@@ -133,6 +136,24 @@ function buildLateCancelMarkId(eventDocId, operatorUid) {
   return `${eventDocId}_${operatorUid}`;
 }
 
+function safeRegDocIdList(regDocIds) {
+  return Array.isArray(regDocIds)
+    ? regDocIds.filter((id) => typeof id === "string" && id).slice(0, 20)
+    : [];
+}
+
+function buildPendingLateCancelMark({ eventId, eventDocId, operatorUid, regDocIds, cancelledAt, createdAt } = {}) {
+  return {
+    eventId,
+    eventDocId,
+    uid: operatorUid,
+    regDocIds: safeRegDocIdList(regDocIds),
+    state: "pending",
+    cancelledAt,
+    createdAt,
+  };
+}
+
 function toFirestoreUserPatch(patch, Timestamp) {
   const out = {};
   if (Object.prototype.hasOwnProperty.call(patch, "lateCancelLevel")) {
@@ -160,9 +181,7 @@ function createLateCancelMarker({ db, FieldValue, Timestamp, logger = console } 
 
   return async function markLateCancelForOperator({
     eventDocId,
-    eventId,
     operatorUid,
-    regDocIds,
     loadOperatorUser,
   } = {}) {
     const markId = buildLateCancelMarkId(eventDocId, operatorUid);
@@ -180,14 +199,15 @@ function createLateCancelMarker({ db, FieldValue, Timestamp, logger = console } 
     const markRef = db.collection("lateCancelMarks").doc(markId);
     const userRef = db.collection("users").doc(found.docId);
     const statsRef = db.collection("userAttendanceStats").doc(operatorUid);
-    const safeRegDocIds = Array.isArray(regDocIds)
-      ? regDocIds.filter((id) => typeof id === "string" && id).slice(0, 20)
-      : [];
 
     try {
       return await db.runTransaction(async (tx) => {
         const [markSnap, userSnap, statsSnap] = await tx.getAll(markRef, userRef, statsRef);
-        if (markSnap.exists) return { status: "duplicate" };
+        if (!markSnap.exists) {
+          logger.warn("[lateCancelMark] skipped", { reason: "PENDING_NOT_FOUND" });
+          return { status: "skipped" };
+        }
+        if (markSnap.data()?.state !== "pending") return { status: "duplicate" };
         if (!userSnap.exists) return { status: "skipped" };
 
         const nowMs = Date.now();
@@ -197,14 +217,7 @@ function createLateCancelMarker({ db, FieldValue, Timestamp, logger = console } 
           nowMs,
         });
 
-        tx.create(markRef, {
-          eventId,
-          eventDocId,
-          uid: operatorUid,
-          regDocIds: safeRegDocIds,
-          level: patch.lateCancelLevel,
-          createdAt: FieldValue.serverTimestamp(),
-        });
+        tx.update(markRef, { state: "done", level: patch.lateCancelLevel });
         tx.update(userRef, toFirestoreUserPatch(patch, Timestamp));
         return { status: "marked", level: patch.lateCancelLevel };
       });
@@ -219,6 +232,88 @@ function createLateCancelMarker({ db, FieldValue, Timestamp, logger = console } 
   };
 }
 
+// 每週補寫仍是 pending 的記點：以取消時間當「現在」計算，逐筆依取消時間先後處理。
+function createLateCancelBackfill({ db, Timestamp, findUserDoc, logger = console } = {}) {
+  if (!db || !Timestamp || typeof findUserDoc !== "function") {
+    throw new TypeError("createLateCancelBackfill requires db, Timestamp, findUserDoc");
+  }
+
+  async function backfillOne({ ref, uid }) {
+    const found = await findUserDoc(uid);
+    return db.runTransaction(async (tx) => {
+      const markSnap = await tx.get(ref);
+      const mark = markSnap.exists ? markSnap.data() || {} : {};
+      if (mark.state !== "pending") return "ignored";
+
+      let userSnap = null;
+      let statsSnap = null;
+      let userRef = null;
+      if (found?.docId) {
+        userRef = db.collection("users").doc(found.docId);
+        [userSnap, statsSnap] = await tx.getAll(userRef, db.collection("userAttendanceStats").doc(uid));
+      }
+      if (!userSnap?.exists) {
+        tx.update(ref, { state: "skipped" });
+        return "skipped";
+      }
+
+      const cancelledAtMs = toMillisOrNull(mark.cancelledAt);
+      const userData = userSnap.data() || {};
+      const recent = Array.isArray(userData.lateCancelRecent) ? userData.lateCancelRecent : [];
+      if (recent.some((value) => toMillisOrNull(value) > cancelledAtMs)) {
+        tx.update(ref, { state: "superseded" });
+        return "superseded";
+      }
+
+      const patch = computeLateCancelUserPatch({
+        userData,
+        attendedCount: statsSnap.exists ? statsSnap.data()?.attendedCount : 0,
+        nowMs: cancelledAtMs,
+      });
+      tx.update(ref, { state: "done", level: patch.lateCancelLevel });
+      tx.update(userRef, toFirestoreUserPatch(patch, Timestamp));
+      return "done";
+    });
+  }
+
+  return async function backfillLateCancelMarks() {
+    // 只用單一等號條件、不排序，避免新增索引；多讀 1 筆判斷是否超過上限。
+    const snap = await db.collection("lateCancelMarks")
+      .where("state", "==", "pending")
+      .limit(LATE_CANCEL_BACKFILL_LIMIT + 1)
+      .get();
+    if (snap.docs.length > LATE_CANCEL_BACKFILL_LIMIT) {
+      logger.warn("[lateCancelBackfill] over limit", { limit: LATE_CANCEL_BACKFILL_LIMIT });
+    }
+
+    const newestAllowedMs = Date.now() - LATE_CANCEL_BACKFILL_MIN_AGE_MS;
+    const items = [];
+    for (const doc of snap.docs.slice(0, LATE_CANCEL_BACKFILL_LIMIT)) {
+      const data = doc.data() || {};
+      const cancelledAtMs = toMillisOrNull(data.cancelledAt);
+      if (cancelledAtMs === null || typeof data.uid !== "string" || !data.uid || data.uid.includes("/")) {
+        logger.error("[lateCancelBackfill] invalid pending mark", { reason: "FIELD_INVALID" });
+        continue;
+      }
+      if (cancelledAtMs > newestAllowedMs) continue;
+      items.push({ ref: doc.ref, uid: data.uid, cancelledAtMs });
+    }
+    items.sort((a, b) => a.cancelledAtMs - b.cancelledAtMs);
+
+    const counts = { done: 0, superseded: 0, skipped: 0, ignored: 0, failed: 0 };
+    for (const item of items) {
+      try {
+        counts[await backfillOne(item)] += 1;
+      } catch (error) {
+        counts.failed += 1;
+        logger.error("[lateCancelBackfill] failed", { code: String(error?.code || "unknown").slice(0, 40) });
+      }
+    }
+    if (items.length) logger.info("[lateCancelBackfill] finished", counts);
+    return counts;
+  };
+}
+
 module.exports = {
   LATE_CANCEL_HOURS,
   DEFAULT_LATE_CANCEL_HOURS,
@@ -228,6 +323,8 @@ module.exports = {
   evaluateLateCancel,
   computeLateCancelUserPatch,
   buildLateCancelMarkId,
+  buildPendingLateCancelMark,
   createLateCancelMarker,
+  createLateCancelBackfill,
   __test: { toMillisOrNull },
 };

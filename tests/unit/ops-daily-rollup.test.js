@@ -347,6 +347,12 @@ function run(db, extra = {}) {
   }).then((result) => ({ ...result, logs }));
 }
 
+const SNAPSHOT = { d7: 2, d30: 2, d60: 2, d90: 2, d365: 2 };
+const asOfDaily = (users) => ({ id: "20261108", data: { events: { held: 1 }, ...(users ? { users } : {}) } });
+const seededAsOf = (mode) => (mode === "reconcile"
+  ? [asOfDaily({ activeSnapshot: SNAPSHOT, totalUsers: 2, qaUsers: 1 })]
+  : []);
+
 describe("ops-daily-rollup", () => {
   test("daily 寫入當日快照、費用，latest 與 noshow 同一個 batch", async () => {
     const db = createFakeDb(baseSeed());
@@ -459,6 +465,8 @@ describe("ops-daily-rollup", () => {
     };
     const db = createFakeDb(baseSeed({
       opsDailyStats: [
+        // 昨天要有每日彙總寫出的完整快照，latest 才會寫（測試同步更新）
+        asOfDaily({ activeSnapshot: SNAPSHOT, totalUsers: 2, qaUsers: 1 }),
         { id: "20261004", data: { ...emptyDaily, runId: "seed" } },
         { id: "20261005", data: { ...emptyDaily, events: { held: 9 } } },
         { id: "20261007", data: { ...emptyDaily, runId: "daily-only" } },
@@ -589,7 +597,8 @@ describe("ops-daily-rollup", () => {
   });
 
   test.each(["daily", "reconcile"])("%s：latest 帶各平台推播訂閱數，total 為四項相加，讀取計數 +4", async (mode) => {
-    const db = createFakeDb(baseSeed({ webPushSubscriptions: webPushSubs(WEB_PUSH_SEED) }));
+    // 週對帳要有昨天每日彙總的快照才寫 latest（測試同步更新）
+    const db = createFakeDb(baseSeed({ opsDailyStats: seededAsOf(mode), webPushSubscriptions: webPushSubs(WEB_PUSH_SEED) }));
     const result = await run(db, { mode });
     expect(db.saved("opsSummary", "latest").webPush).toEqual({
       android: 3, desktop: 2, ios_pwa: 4, other: 1, total: 10,
@@ -616,7 +625,7 @@ describe("ops-daily-rollup", () => {
     try {
       const error = Object.assign(new Error("denied uid-android-0 https://fcm.googleapis.com/fcm/send/ep-android-0"), { code: 7 });
       const db = createFakeDb(
-        baseSeed({ webPushSubscriptions: webPushSubs(WEB_PUSH_SEED) }),
+        baseSeed({ opsDailyStats: seededAsOf(mode), webPushSubscriptions: webPushSubs(WEB_PUSH_SEED) }),
         { failCount: { collection: "webPushSubscriptions", error } },
       );
       const result = await run(db, { mode });
@@ -670,6 +679,60 @@ describe("ops-daily-rollup", () => {
     } finally {
       warnSpy.mockRestore();
     }
+  });
+});
+
+// 寫 opsSummary/latest 前先看昨天（asOf）的每日文件有沒有可用的會員快照；沒有就保留上一份 latest。
+const previousLatest = { id: "latest", data: { asOf: "2026-11-07", users: { totalUsers: 77, qaUsers: 0 } } };
+
+describe("昨天的會員快照無效時不覆寫 latest", () => {
+  async function runWithWarns(seedExtra, mode) {
+    const warns = [];
+    const warnSpy = jest.spyOn(console, "warn").mockImplementation((line) => warns.push(String(line)));
+    try {
+      const db = createFakeDb(baseSeed({ opsSummary: [previousLatest], ...seedExtra }));
+      await run(db, { mode });
+      return { db, warns };
+    } finally {
+      warnSpy.mockRestore();
+    }
+  }
+
+  test.each([
+    ["缺昨日文件", []],
+    ["有文件但沒有 users", [asOfDaily()]],
+    ["缺快照", [asOfDaily({ activeSnapshot: null, totalUsers: 5 })]],
+    ["快照缺欄位", [asOfDaily({ activeSnapshot: {}, totalUsers: 5 })]],
+    ["總數不是數字", [asOfDaily({ activeSnapshot: SNAPSHOT, totalUsers: null })]],
+  ])("週對帳：%s，不寫 latest、其他照寫", async (_name, opsDailyStats) => {
+    const { db, warns } = await runWithWarns({ opsDailyStats }, "reconcile");
+    expect(db.saved("opsSummary", "latest")).toEqual(previousLatest.data);
+    expect(db.commits).toEqual([["opsSummary/noshow", "siteConfig/sportRank"]]);
+    expect(db.saved("opsSummary", "noshow")).toMatchObject({ asOf: "2026-11-08" });
+    expect(warns.map((line) => JSON.parse(line))).toEqual([
+      { tag: "[opsSummaryLatestSkipped]", mode: "reconcile", asOf: "2026-11-08" },
+    ]);
+  });
+
+  test("週對帳：真實的 0 照寫", async () => {
+    const zero = { activeSnapshot: { d7: 0, d30: 0, d60: 0, d90: 0, d365: 0 }, totalUsers: 0, qaUsers: 0 };
+    const { db, warns } = await runWithWarns({ opsDailyStats: [asOfDaily(zero)] }, "reconcile");
+    expect(db.saved("opsSummary", "latest")).toMatchObject({ asOf: "2026-11-08", users: { totalUsers: 0 } });
+    expect(warns).toEqual([]);
+  });
+
+  test("每日彙總：沒有任何會員時 0 照寫", async () => {
+    const db = createFakeDb({ ...baseSeed(), users: [] });
+    await run(db);
+    expect(db.saved("opsSummary", "latest")).toMatchObject({ asOf: "2026-11-08", users: { totalUsers: 0 } });
+  });
+
+  test.each(["daily", "reconcile"])("%s：正常情況照寫", async (mode) => {
+    const db = createFakeDb(baseSeed());
+    await run(db);
+    if (mode === "reconcile") await run(db, { mode });
+    expect(db.saved("opsSummary", "latest")).toMatchObject({ asOf: "2026-11-08", users: { totalUsers: 2 } });
+    expect(db.commits.at(-1)).toEqual(["opsSummary/latest", "opsSummary/noshow", "siteConfig/sportRank"]);
   });
 });
 

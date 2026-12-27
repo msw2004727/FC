@@ -176,7 +176,8 @@ describe('course-linked event registration sync contracts', () => {
     expect(cancelSource).toContain('regUpdate.courseRosterOverride = null');
     expect(cancelSource).not.toContain('COURSE_LINKED_REGISTRATION_MANAGED_BY_COURSE');
     expect(cancelSource).toContain('const shouldNormalizeUnlimitedWaitlist = normalizeNonNegativeInteger(ed.max, 0) <= 0');
-    expect(cancelSource).toContain('if (hadConfirmed || shouldNormalizeUnlimitedWaitlist)');
+    expect(cancelSource).toContain('const eventClosed = ["ended", "cancelled"].includes(ed.status);');
+    expect(cancelSource).toContain('if (!eventClosed && (hadConfirmed || shouldNormalizeUnlimitedWaitlist))');
     expect(cancelSource).toContain('shouldNormalizeUnlimitedWaitlist');
     expect(cancelSource).toContain('? { prioritizeCourseLinkedCandidates: true }');
     expect(cancelSource).toContain('!isCourseLinkedRegistrationData(r) && sanitizeStr(r.userId, 128) !== callerUid');

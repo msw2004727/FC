@@ -37,7 +37,10 @@ export interface PlanInput {
    * 和當天時段有交集的段才佔場地；完全在時段外的段（例如最後一場之後的頒獎）不影響排程。perDay 不帶 am／pm。
    */
   breaks?: PlanBreak[];
+  /** 其他組別已占的場地時段（半開區間，結束含對方緩衝）。不給或空陣列時排法與原本逐位元相同。 */
+  occupied?: readonly VenueBusy[];
 }
+export interface VenueBusy { venueIdx: number; startMs: number; endMs: number }
 export interface PlanBreak { date: string; start: string; end: string }
 export interface PlannedMatch {
   round: number;
@@ -234,7 +237,8 @@ export function planRoundRobin(input: PlanInput): PlanResult {
   const spanMs = (matchMinutes + bufferMinutes) * 60_000;
 
   let pending = generation.matches;
-  const occupied: Array<{ venueId: string; startMs: number; endMs: number; teamIds: Array<string | null> }> = [];
+  const occupied: Array<{ venueId: string; startMs: number; endMs: number; teamIds: Array<string | null> }> =
+    (input.occupied ?? []).map(o => ({ venueId: `v${o.venueIdx}`, startMs: o.startMs, endMs: o.endMs, teamIds: [] }));
   const placedRows: Array<{ match: (typeof pending)[number] & { kickoffMs: number; venueId: string; venueName: string }; date: string }> = [];
   let finalUnplaced: Array<{ reason: string }> = [];
   const breakStartOf = new Map<string, number>();

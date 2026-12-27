@@ -11,7 +11,7 @@
  */
 import type { Transaction } from 'firebase-admin/firestore';
 import {
-  NOTE_MAX, noteTextOf, resolveRules, rulesDocumentOf, sameScoringInputs, validateRulesInput,
+  NOTE_MAX, noteTextOf, resolveRules, rulesDocumentOf, sameScoringInputs, standingPrevOf, validateRulesInput,
   type MatchLike, type ResolvedRules, type StandingDoc
 } from '../engine/index.js';
 import { bad, notFound, pre } from './errors.js';
@@ -360,7 +360,7 @@ export async function setDivisionRules(deps: CpDeps, caller: Caller, gate: GateR
         division: nextDivision,
         divisionName,
         computedBy: 'cpHost:setDivisionRules',
-        prev: { version: item.prev.version, manualOverride: item.prev.manualOverride, rows: item.prev.rows },
+        prev: standingPrevOf(item.prev),
         names: namesFor(matches, item.prev.rows)
       });
       recomputed = true;

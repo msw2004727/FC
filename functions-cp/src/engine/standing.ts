@@ -24,6 +24,69 @@ function sameMembers(group: readonly string[], order: readonly string[]): boolea
   return group.length === order.length && order.every(id => group.includes(id));
 }
 
+type Override = StandingDoc['manualOverride'];
+
+/** 積分榜文件上的裁定欄位。重算時一律用這個帶前一版，不要自己挑欄位（漏 moreOverrides 就會掉裁定）。 */
+export interface StandingPrev {
+  version?: number;
+  manualOverride?: Override;
+  moreOverrides?: Override[];
+  rows?: StandingRow[];
+}
+
+export function standingPrevOf(data: Partial<StandingDoc> | null | undefined): StandingPrev | null {
+  if (!data) return null;
+  return { version: data.version, manualOverride: data.manualOverride, moreOverrides: data.moreOverrides, rows: data.rows };
+}
+
+/** 讀其他群的裁定。格式不對、或成員跟前面的重疊就略過那筆，不讓整張榜算不出來。 */
+function moreOverridesOf(value: unknown, main: Override | null | undefined): Override[] {
+  if (!Array.isArray(value)) return [];
+  const used = new Set<string>(main?.enabled === true && orderOf(main.order) ? main.order : []);
+  const out: Override[] = [];
+  for (const item of value as Array<Override | null | undefined>) {
+    if (!item || typeof item !== 'object' || item.enabled !== true || !orderOf(item.order)) continue;
+    if (item.order.some(id => used.has(id))) continue;
+    item.order.forEach(id => used.add(id));
+    out.push({ ...item, by: null });
+  }
+  return out;
+}
+
+export interface TieOverrides {
+  manualOverride: Override;
+  moreOverrides: Override[];
+}
+
+/** 加上（或取代）一群的裁定。成員有重疊的舊筆拿掉，其餘移到 moreOverrides。 */
+export function withTieDecision(prev: StandingPrev | null | undefined, next: Override): TieOverrides {
+  const main = prev?.manualOverride;
+  const members = new Set(next.order ?? []);
+  const rest = [...(main?.enabled === true && orderOf(main.order) ? [main] : []), ...moreOverridesOf(prev?.moreOverrides, main)];
+  return {
+    manualOverride: next,
+    moreOverrides: rest.filter(o => !(o.order ?? []).some(id => members.has(id))).map(o => ({ ...o, by: null }))
+  };
+}
+
+/** 撤銷一群的裁定。沒給 teamIds 就撤 manualOverride 那筆，再遞補一筆。找不到回 null。 */
+export function withoutTieDecision(prev: StandingPrev | null | undefined, teamIds?: readonly string[] | null): TieOverrides | null {
+  const main = prev?.manualOverride;
+  const more = moreOverridesOf(prev?.moreOverrides, main);
+  const all = [...(main && tieDecisionView(main) ? [main] : []), ...more];
+  const at = teamIds ? all.findIndex(o => orderOf(o.order) && sameMembers(teamIds, o.order)) : 0;
+  if (at < 0 || !all[at]) return null;
+  const rest = all.filter((_, i) => i !== at);
+  return { manualOverride: rest[0] ?? clearedManualOverride(), moreOverrides: rest.slice(1) };
+}
+
+/** 查詢的隊伍裡有哪一群裁定過就回那筆；都沒有回 manualOverride。 */
+export function tieOverrideFor(prev: StandingPrev | null | undefined, teamIds: readonly string[]): Override | null {
+  const main = prev?.manualOverride ?? null;
+  const all = [...(main ? [main] : []), ...moreOverridesOf(prev?.moreOverrides, main)];
+  return all.find(o => orderOf(o.order) && o.order.every(id => teamIds.includes(id))) ?? main;
+}
+
 /** 撤銷裁定時寫回的空覆寫。多出來的鍵明示清掉，避免舊順序留在文件上。 */
 export function clearedManualOverride(): StandingDoc['manualOverride'] {
   return { enabled: false, by: null, at: null, reason: null, method: null, order: null, decidedAt: null };
@@ -117,7 +180,7 @@ export function buildStanding({
   matches: MatchLike[];
   rule: RankingRule;
   opts?: TallyOpts;
-  prev?: { version?: number; manualOverride?: StandingDoc['manualOverride']; rows?: StandingRow[] } | null;
+  prev?: StandingPrev | null;
   manualPins?: Array<{ teamId: string; rank: number }> | null;
 }): StandingDoc {
   const raw = computeRows(teamIds, matches, rule, opts);
@@ -127,6 +190,8 @@ export function buildStanding({
   const manualOverride: StandingDoc['manualOverride'] = prev?.manualOverride
     ? { ...prev.manualOverride }
     : { enabled: false, by: null, at: null, reason: null };
+  const moreOverrides = moreOverridesOf(prev?.moreOverrides, manualOverride);
+  const ordered = [manualOverride, ...moreOverrides].filter(o => o.enabled && orderOf(o.order));
 
   if (manualPins != null) {
     // 呼叫端明示釘名次（舊測試與舊路徑）。不在這裡判斷失效。
@@ -134,16 +199,27 @@ export function buildStanding({
       rows = applyManualRanking(rows, manualPins);
       hasUnresolvedTie = rows.some(r => r.hasUnresolvedTie === true);
     }
-  } else if (manualOverride.enabled && orderOf(manualOverride.order)) {
-    const order = manualOverride.order as string[];
-    const hit = pendingTieGroups(rows).find(g => sameMembers(g, order));
-    const start = hit ? rows.find(r => r.teamId === hit[0])?.rank : undefined;
-    if (hit && typeof start === 'number') {
+  } else if (ordered.length) {
+    const groups = pendingTieGroups(rows);
+    const pins: Array<{ teamId: string; rank: number }> = [];
+    const methodOf = new Map<string, 'host' | 'drawLots'>();
+    for (const override of ordered) {
+      const order = override.order as string[];
+      const hit = groups.find(g => sameMembers(g, order));
+      const start = hit ? rows.find(r => r.teamId === hit[0])?.rank : undefined;
+      if (!hit || typeof start !== 'number') continue;
       // 成員與目前待裁定群完全相同才套用。名次帶跟這群現在的起始名次走，可以整段上移或下移。
-      rows = applyManualRanking(rows, order.map((teamId, i) => ({ teamId, rank: start + i })));
-      const method: 'host' | 'drawLots' = manualOverride.method === 'drawLots' ? 'drawLots' : 'host';
-      const set = new Set(order);
-      rows = rows.map(r => (set.has(r.teamId) ? { ...r, decidedBy: method } : r));
+      order.forEach((teamId, i) => {
+        pins.push({ teamId, rank: start + i });
+        methodOf.set(teamId, override.method === 'drawLots' ? 'drawLots' : 'host');
+      });
+    }
+    if (pins.length) {
+      // 各群一次套用：分次套會把前一群的 locked 洗掉
+      rows = applyManualRanking(rows, pins).map(r => {
+        const method = methodOf.get(r.teamId);
+        return method ? { ...r, decidedBy: method } : r;
+      });
       hasUnresolvedTie = rows.some(r => r.hasUnresolvedTie === true);
     }
     // 不再同分或成員變了：不套用。列是新算的，沒有 decidedBy。
@@ -167,7 +243,8 @@ export function buildStanding({
     computedBy: 'fn:recalcStanding',
     version: (prev?.version ?? 0) + 1,
     hasUnresolvedTie,
-    manualOverride
+    manualOverride,
+    ...(moreOverrides.length ? { moreOverrides } : {})
   };
 }
 

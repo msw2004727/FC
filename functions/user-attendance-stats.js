@@ -286,9 +286,12 @@ function flagSkipReason(data, since, eventDocId) {
  * 活動主檔、旗標文件與子集合查詢都在同一個 transaction 內讀，結論只以 transaction 內的最新活動內容為準
  * （重試時會重讀）；eventData（觸發器 payload）與 transaction 外的讀取只用來快速篩掉不必算的活動。
  * （Grok 第一輪審查：原本在 transaction 外讀活動主檔，重試或寫入亂序時可能用舊的 status／date／主辦委託人寫出錯誤旗標。）
+ * checkoutAdded：這次只是新增一筆簽退。旗標已是 true 且 eventId 一致時，新增不可能翻轉，不讀整場。
  * @returns {Promise<{ skipped?: string, flipped: boolean, value: boolean }>}
  */
-async function recomputeEventAttendanceFlag({ db, FieldValue, eventDocId, eventData, since = NOSHOW_V2_SINCE }) {
+async function recomputeEventAttendanceFlag({
+  db, FieldValue, eventDocId, eventData, checkoutAdded = false, since = NOSHOW_V2_SINCE,
+}) {
   const docId = safeUid(eventDocId);
   if (!docId) return { skipped: "invalid_event", flipped: false, value: false };
   const eventRef = db.collection("events").doc(docId);
@@ -312,6 +315,10 @@ async function recomputeEventAttendanceFlag({ db, FieldValue, eventDocId, eventD
     if (skipped) return { skipped, flipped: false, value: false };
     const event = { ...data, _docId: docId };
     const publicId = normalizeText(data.id) || docId;
+    const current = flagSnap.exists ? flagSnap.data() || {} : null;
+    const currentValue = current?.hasCountedCheckout === true;
+    const idStale = !!current && normalizeText(current.eventId) !== publicId;
+    if (checkoutAdded && currentValue && !idStale) return { flipped: false, value: true };
     const [registrationSnap, checkoutSnap] = await Promise.all([
       transaction.get(eventRef.collection("registrations")
         .where("status", "==", "confirmed")
@@ -320,15 +327,12 @@ async function recomputeEventAttendanceFlag({ db, FieldValue, eventDocId, eventD
         .where("type", "==", "checkout")
         .select("uid", "eventId", "type", "status", "participantType", "companionId")),
     ]);
-    const current = flagSnap.exists ? flagSnap.data() || {} : null;
-    const currentValue = current?.hasCountedCheckout === true;
     const value = computeEventCountedCheckoutFlag({
       event,
       registrations: registrationSnap.docs.map((doc) => doc.data() || {}),
       attendanceRecords: checkoutSnap.docs.map((doc) => doc.data() || {}),
     });
     const flipped = value !== currentValue;
-    const idStale = !!current && normalizeText(current.eventId) !== publicId;
     if (flipped || idStale) {
       transaction.set(flagRef, {
         eventId: publicId,
@@ -344,6 +348,15 @@ function recordTouchesCheckout(event) {
   return [event?.data?.before, event?.data?.after].some((snapshot) => (
     snapshot?.exists && normalizeText((snapshot.data() || {}).type) === "checkout"
   ));
+}
+
+// 旗標只看「非同行者的正取 userId」（computeEventCountedCheckoutFlag）：這個值沒變的寫入不必重算。
+function registrationFlagInputChanged(event) {
+  const [before, after] = [event?.data?.before, event?.data?.after].map((snapshot) => {
+    const data = snapshot?.exists ? snapshot.data() || {} : {};
+    return normalizeText(data.status) === "confirmed" && !isCompanion(data) ? safeUid(data.userId) : "";
+  });
+  return before !== after;
 }
 
 // 活動文件寫入時的旗標維護：結束狀態／id／主辦委託人／日期變動才動作，其餘寫入不讀資料庫。
@@ -377,6 +390,7 @@ function createUserAttendanceStatsExports({
   Timestamp,
   onDocumentWritten,
   onSchedule,
+  backfillLateCancelMarks,
 }) {
   const sourceOptions = {
     region: REGION,
@@ -396,10 +410,42 @@ function createUserAttendanceStatsExports({
     });
   };
 
+  // 整場重算旗標；值翻轉才把全場非同行者參加者排進重算。
+  const recomputeFlagAndEnqueue = async (eventDocId, { checkoutAdded = false } = {}) => {
+    const outcome = await recomputeEventAttendanceFlag({ db, FieldValue, eventDocId, checkoutAdded });
+    if (!outcome.flipped) return 0;
+    return enqueueUserAttendanceStats({
+      db,
+      FieldValue,
+      uids: await participantUidsForEventRef(db.collection("events").doc(eventDocId)),
+      reason: "attendance_flag_flip",
+    });
+  };
+  const enqueueRegistrant = enqueueChanged("onUserAttendanceRegistrationWrite", "userId", "registration_write");
+
   return {
     onUserAttendanceRegistrationWrite: onDocumentWritten(
       { ...sourceOptions, document: "events/{eventId}/registrations/{recordId}" },
-      enqueueChanged("onUserAttendanceRegistrationWrite", "userId", "registration_write"),
+      async (event) => {
+        // 名單變動先重算旗標（本人重算才讀得到新值）。同簽退觸發器不套事件年齡上限：週對帳不重算旗標。
+        // 旗標失敗不擋本人入隊，最後重拋讓觸發器重試。
+        let flagError = null;
+        const eventDocId = safeUid(event?.params?.eventId);
+        if (eventDocId && registrationFlagInputChanged(event)) {
+          try {
+            await recomputeFlagAndEnqueue(eventDocId);
+          } catch (error) {
+            flagError = error;
+            console.error("[onUserAttendanceRegistrationWrite] attendance flag sync failed", {
+              eventDocId: maskUid(eventDocId),
+              error: normalizeText(error?.message || error).slice(0, 300),
+            });
+          }
+        }
+        const queued = await enqueueRegistrant(event);
+        if (flagError) throw flagError;
+        return queued;
+      },
     ),
     onUserAttendanceRecordWrite: onDocumentWritten(
       { ...sourceOptions, document: "events/{eventId}/attendanceRecords/{recordId}" },
@@ -448,14 +494,7 @@ function createUserAttendanceStatsExports({
         if (!recordTouchesCheckout(event)) return 0;
         const eventDocId = safeUid(event.params?.eventId);
         if (!eventDocId) return 0;
-        const outcome = await recomputeEventAttendanceFlag({ db, FieldValue, eventDocId });
-        if (!outcome.flipped) return 0;
-        return enqueueUserAttendanceStats({
-          db,
-          FieldValue,
-          uids: await participantUidsForEventRef(db.collection("events").doc(eventDocId)),
-          reason: "attendance_flag_flip",
-        });
+        return recomputeFlagAndEnqueue(eventDocId, { checkoutAdded: !event.data?.before?.exists });
       },
     ),
     rebuildUserAttendanceStatsFromQueue: onDocumentWritten(
@@ -502,6 +541,16 @@ function createUserAttendanceStatsExports({
         maxInstances: 1,
       },
       async () => {
+        // 臨時取消記點補寫：與出席對帳互相獨立。量小先跑，失敗只記 log；下面出席段出錯照常拋出。
+        if (backfillLateCancelMarks) {
+          try {
+            await backfillLateCancelMarks();
+          } catch (error) {
+            console.error("[reconcileUserAttendanceStatsWeekly] late cancel backfill failed", {
+              code: String(error?.code || "unknown").slice(0, 40),
+            });
+          }
+        }
         const [summarySnap, registrationSnap, activitySnap] = await Promise.all([
           db.collection(SUMMARY_COLLECTION).select("uid").get(),
           db.collectionGroup("registrations")

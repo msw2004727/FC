@@ -23,7 +23,8 @@ export {
   isStaleWrite,
   diffRanking,
   clearedManualOverride,
-  tieDecisionView
+  standingPrevOf, tieDecisionView, tieOverrideFor, withTieDecision, withoutTieDecision,
+  type StandingPrev, type TieOverrides
 } from './standing.js';
 export type { TieDecisionView } from './standing.js';
 

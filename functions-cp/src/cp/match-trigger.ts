@@ -10,11 +10,15 @@
  *   進行中的進球、牌、換人、改期只寫摘要（afterHint 有值且兩邊都未計分、未解決時不重讀）。
  *   只改直播連結／精華／觀眾直播數（linksOnlyChange）不論場次狀態都只寫摘要。
  * - 場次被刪除時清掉它的觀眾直播清單與歸屬（fan-live.ts cleanupFanLive）。
- *   確認結束後的同分裁定與撤銷由 match-host 呼叫 loadChampions 重算冠軍名。
+ *   確認結束後，重算積分榜（recomputeStanding）與 match-host 的同分裁定、撤銷都經 refreshConfirmChampions 更正冠軍名：
+ *   末兩場幾乎同時確認時，先跑的觸發器可能用另一場還沒算進去的積分榜結束賽事。
  */
 import { LIMITS } from './validate.js';
 import type { DocumentData, DocumentReference, Transaction } from 'firebase-admin/firestore';
-import { buildStanding, engineInputsOf, resolveRules, standingIdOf, type MatchLike, type StandingDoc } from '../engine/index.js';
+import {
+  buildStanding, engineInputsOf, resolveRules, standingIdOf, standingPrevOf,
+  type MatchLike, type StandingDoc, type StandingPrev
+} from '../engine/index.js';
 import { championsFromStandings, type Champion, type ChampionStanding } from './champions.js';
 import { DVID_RE, FieldValue, readCount, readDoc, readQuery, type CpDeps } from './context.js';
 import { RESOLVED_STATUSES, countedForStanding, resolvedForEnd, standingMatchesOf } from './schedule-plan.js';
@@ -47,30 +51,24 @@ function divisionWithRanking(division: Record<string, unknown>, ranking: Ranking
   return { ...division, schedule };
 }
 
-/**
- * 交易內寫一張積分榜。呼叫端要先讀完組別、場次、前一版，這裡不再讀。
- * 規則用傳入的組別文件：觸發器傳剛讀到的文件；setDivisionRules 傳記憶體裡的新規則，
- * 不能再讀磁碟，否則同一筆交易會看到舊規則。
- */
-export function applyStanding(
-  tx: Transaction,
-  ref: DocumentReference,
-  args: {
-    cid: string;
-    dvId: string;
-    stageId: string;
-    groupId: string;
-    teamIds: string[];
-    matches: MatchLike[];
-    division: Record<string, unknown>;
-    divisionName: string;
-    computedBy: string;
-    prev: { version?: number; manualOverride?: StandingDoc['manualOverride']; rows?: StandingDoc['rows'] } | null;
-    names: Record<string, string>;
-  }
-): StandingDoc {
+interface StandingArgs {
+  cid: string;
+  dvId: string;
+  stageId: string;
+  groupId: string;
+  teamIds: string[];
+  matches: MatchLike[];
+  division: Record<string, unknown>;
+  divisionName: string;
+  computedBy: string;
+  prev: StandingPrev | null;
+  names: Record<string, string>;
+}
+
+/** 只算不寫。需要先用新的列再讀其他資料時（冠軍名）用。 */
+function standingOf(args: StandingArgs): StandingDoc {
   const { rule, opts } = engineInputsOf(resolveRules(args.division));
-  const doc = buildStanding({
+  return buildStanding({
     competitionId: args.cid, divisionId: args.dvId, stageId: args.stageId, groupId: args.groupId,
     teamIds: args.teamIds,
     matches: standingMatchesOf(args.matches),
@@ -78,7 +76,20 @@ export function applyStanding(
     opts: { ...opts, teamMeta: teamMetaOf(args.names) },
     prev: args.prev
   });
+}
+
+function writeStanding(tx: Transaction, ref: DocumentReference, args: StandingArgs, doc: StandingDoc): void {
   tx.set(ref, { ...doc, divisionName: args.divisionName, computedBy: args.computedBy, updatedAt: FieldValue.serverTimestamp() });
+}
+
+/**
+ * 交易內寫一張積分榜。呼叫端要先讀完組別、場次、前一版，這裡不再讀。
+ * 規則用傳入的組別文件：觸發器傳剛讀到的文件；setDivisionRules 傳記憶體裡的新規則，
+ * 不能再讀磁碟，否則同一筆交易會看到舊規則。
+ */
+export function applyStanding(tx: Transaction, ref: DocumentReference, args: StandingArgs): StandingDoc {
+  const doc = standingOf(args);
+  writeStanding(tx, ref, args, doc);
   return doc;
 }
 
@@ -147,14 +158,21 @@ export async function recomputeStanding(deps: CpDeps, cid: string, dvId: string,
     // 組別文件這筆交易已經讀過，名稱與規則直接帶上，不再讀。整份 set 會蓋掉舊欄位，所以一定要寫。
     const divisionName = typeof dv.get('name') === 'string' ? dv.get('name') as string : '';
     const division = dv.exists ? (dv.data() as Record<string, unknown>) : {};
-    applyStanding(tx, ref, {
+    const args: StandingArgs = {
       cid, dvId, stageId, groupId,
       teamIds: group.teamIds as string[],
       matches: all as MatchLike[],
       division, divisionName, computedBy: 'cpOnMatchWritten',
-      prev: prevData ? { version: prevData.version, manualOverride: prevData.manualOverride, rows: prevData.rows } : null,
+      prev: standingPrevOf(prevData),
       names
-    });
+    };
+    const doc = standingOf(args);
+    // 這組還有未解決場次時不更正：確認結束等一下就會由 syncEnded 解除
+    if (stageId === 'group' && all.every(resolvedForEnd)) {
+      await refreshConfirmChampions(deps, tx, cid, { endedBy: comp.get('endedBy'), champions: comp.get('champions') },
+        { divisionId: dvId, groupId, rows: doc.rows });
+    }
+    writeStanding(tx, ref, args, doc);
     return true;
   });
 }
@@ -264,6 +282,41 @@ export async function loadChampions(
     items.push({ divisionId: fresh.divisionId, groupId: fresh.groupId, rows: [...fresh.rows] });
   }
   return championsFromStandings(items);
+}
+
+function sameChampions(prev: unknown, next: readonly { dv: string; n: string }[]): boolean {
+  if (!Array.isArray(prev) || prev.length !== next.length) return false;
+  return next.every((item, i) => {
+    const row = prev[i];
+    if (!row || typeof row !== 'object') return false;
+    const o = row as Record<string, unknown>;
+    return o.dv === item.dv && o.n === item.n;
+  });
+}
+
+/**
+ * 末場確認（endedBy === 'confirm'）之後，裁定、撤銷或觸發器重算積分榜，都在同一筆交易重算冠軍名。
+ * 先讀完冠軍所需資料才更新賽事文件，所以呼叫端要在自己的寫入之前呼叫。
+ * 組別集合的讀法與 syncEnded 相同，各組積分榜走 loadChampions（與確認結束共用 championsFromStandings）。
+ * 本組用剛算好的列，因為交易讀不到自己還沒寫出去的積分榜。
+ * 其他 endedBy 不讀、不寫。名單與目前相同就不寫，不改賽事文件的其他欄位。
+ */
+export async function refreshConfirmChampions(
+  deps: CpDeps,
+  tx: Transaction,
+  cid: string,
+  comp: { endedBy?: unknown; champions?: unknown },
+  fresh: { divisionId: string; groupId: string; rows: readonly ChampionRow[] }
+): Promise<void> {
+  if (comp.endedBy !== 'confirm') return;
+  const divs = await readQuery(deps, tx, deps.db.collection(`competitions/${cid}/divisions`).limit(LIMITS.divisionsMax));
+  const champions = await loadChampions(deps, tx, cid, divs.docs, {
+    divisionId: fresh.divisionId,
+    groupId: fresh.groupId,
+    rows: fresh.rows
+  });
+  if (sameChampions(comp.champions, champions)) return;
+  tx.update(deps.db.doc(`competitions/${cid}`), { champions });
 }
 
 async function syncEnded(deps: CpDeps, cid: string, wasResolved: boolean, isResolved: boolean): Promise<'set' | 'cleared' | null> {

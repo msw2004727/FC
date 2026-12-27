@@ -1759,6 +1759,7 @@ exports[`一般使用者行為快照 取消臨時取消記點 1`] = `
     },
     {
       "data": {
+        "cancelledAt": "<ts>",
         "createdAt": "<ts>",
         "eventDocId": "ce_1800000000000_abc",
         "eventId": "ce_1800000000000_abc",
@@ -1766,6 +1767,7 @@ exports[`一般使用者行為快照 取消臨時取消記點 1`] = `
         "regDocIds": [
           "r1",
         ],
+        "state": "done",
         "uid": "U11111111111111111111111111111111",
       },
       "path": "lateCancelMarks/ce_1800000000000_abc_U11111111111111111111111111111111",
@@ -1833,6 +1835,11 @@ exports[`一般使用者行為快照 取消臨時取消記點 1`] = `
       "via": "tx",
     },
     {
+      "attempt": 1,
+      "path": "lateCancelMarks/ce_1800000000000_abc_U11111111111111111111111111111111",
+      "via": "tx",
+    },
+    {
       "path": "users/U11111111111111111111111111111111",
       "via": "direct",
     },
@@ -1888,6 +1895,12 @@ exports[`一般使用者行為快照 取消臨時取消記點 1`] = `
       "commit": 1,
       "op": "delete",
       "path": "events/ce_1800000000000_abc/registrationLocks/self_U11111111111111111111111111111111",
+      "via": "tx",
+    },
+    {
+      "commit": 1,
+      "op": "create",
+      "path": "lateCancelMarks/ce_1800000000000_abc_U11111111111111111111111111111111",
       "via": "tx",
     },
     {
@@ -1952,7 +1965,7 @@ exports[`一般使用者行為快照 取消臨時取消記點 1`] = `
     },
     {
       "commit": 6,
-      "op": "create",
+      "op": "update",
       "path": "lateCancelMarks/ce_1800000000000_abc_U11111111111111111111111111111111",
       "via": "tx",
     },

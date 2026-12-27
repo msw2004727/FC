@@ -149,6 +149,20 @@ describe('籤位模型 S3：swapSlots', () => {
     await expectFilledConsistent(s, dvId);
   });
 
+  it('S3-W1b 對調籤位重算積分榜：兩群同分裁定都留著，其他筆不留裁定者', async () => {
+    const { s, dvId } = await lockedFilled();
+    const dv = await dvData(s, dvId);
+    const [a, b, c, d] = dv.schedule.draw.slots as string[];
+    const ruling = (order: string[], by: string | null) => ({ enabled: true, by, at: 1, reason: '裁定', method: 'host', order, decidedAt: 1 });
+    await db().doc(`competitions/${s.cid}/standings/${dvId}__group__A`).update({
+      manualOverride: ruling([a, b], 'hash'), moreOverrides: [ruling([c, d], null)]
+    });
+    await ok(swap(s, dvId, 1, 3, dv.schedule.version));
+    const st = await standing(s, dvId);
+    expect(st!.manualOverride).toMatchObject({ order: [a, b], by: 'hash' });
+    expect(st!.moreOverrides).toEqual([ruling([c, d], null)]);
+  });
+
   it('S3-W2 version 不一致 → SCHEDULE_CHANGED，什麼都沒動', async () => {
     const { s, dvId } = await lockedFilled();
     const dv0 = await dvData(s, dvId);

@@ -61,8 +61,6 @@ function createPlanRosterStatus(dependencies) {
     const promoted = demote && !["ended", "cancelled"].includes(eventData.status)
       ? promoteWaitlistForAvailableSeats({ ...eventData }, regs.filter((reg) => reg.userId !== userId), {})
       : [];
-    const overCapacity = !demote && maxCount > 0
-      && regs.filter((reg) => reg.status === "confirmed").length > maxCount;
     const activityRecordUpdates = [];
     const seen = new Set();
     for (const reg of targets) {
@@ -85,6 +83,8 @@ function createPlanRosterStatus(dependencies) {
       eventData,
       rebuildOccupancy({ ...eventData }, regs.filter((reg) => ["confirmed", "waitlisted"].includes(reg.status))),
     );
+    // 超額看重建後的 current（含尚未使用的球隊保留席），只套手動升補。
+    const overCapacity = !demote && maxCount > 0 && occupancy.current > maxCount;
     const eventUpdate = {
       current: occupancy.current,
       realCurrent: occupancy.realCurrent,

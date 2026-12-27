@@ -436,6 +436,25 @@ describe("增量觸發：欄位沒變不讀不寫，有變才交易改寫", () =
     expect(db.calls).toMatchObject({ get: 0, set: 0, tx: 0 });
   });
 
+  // 結束時間已過的 open 活動，算出的條目本來就是 ended，前後相同；索引裡仍是之前寫的「報名中」。
+  test("時間已過後才從 open 改 ended：索引更新；同一事件重送不再寫", async () => {
+    const before = ev({ date: "2026/12/08 19:00~21:00" });
+    const stale = toEventEntry(before, "d1", NOW - 3 * DAY);
+    const { db, handler } = setup([stale]);
+    const event = change(before, { ...before, status: "ended" }, { docId: "d1" });
+    expect(await handler(event)).toEqual({ written: true });
+    const entries = JSON.parse(db.store.get("searchIndex/public").data);
+    expect(entries[0][ENTRY.STATUS]).toBe(STATUS.ENDED);
+    expect(await handler(event)).toEqual({ skipped: "unchanged" });
+    expect(db.calls.set).toBe(1);
+  });
+
+  test("status 改了但收不進索引（私密）：不讀不寫", async () => {
+    const { db, handler } = setup();
+    await handler(change(ev({ privateEvent: true }), ev({ privateEvent: true, status: "ended" }), { docId: "d1" }));
+    expect(db.calls.tx).toBe(0);
+  });
+
   test("黑名單從 1 人變 2 人（旗標不變）：不讀不寫", async () => {
     const { db, handler } = setup();
     await handler(change(ev({ blockedUids: ["U1"] }), ev({ blockedUids: ["U1", "U2"] }), { docId: "d1" }));

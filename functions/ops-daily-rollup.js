@@ -18,6 +18,7 @@ const {
   dateKeyToDocId,
   docIdToDateKey,
   eventDateQueryBounds,
+  hasValidUserSnapshot,
   isQaUid,
   reconcileDateKeys,
   reconcileMismatch,
@@ -696,7 +697,12 @@ async function runOpsRollup({
     const batch = db.batch();
     // opsSummary/latest 整份覆寫，daily 與 reconcile 都要帶 webPush，否則週一對帳會把它洗掉。
     const latest = stampComputed({ ...summaries.latest, webPush }, Timestamp, nowMs);
-    batch.set(db.collection("opsSummary").doc("latest"), latest);
+    // 昨天沒有可用的會員快照時，latest 會把會員總數寫成 0；保留上一份，其他文件照寫。
+    if (hasValidUserSnapshot(dailyByDate[asOf])) {
+      batch.set(db.collection("opsSummary").doc("latest"), latest);
+    } else {
+      console.warn(JSON.stringify({ tag: "[opsSummaryLatestSkipped]", mode, asOf }));
+    }
     batch.set(db.collection("opsSummary").doc("noshow"), stampComputed(summaries.noshow, Timestamp, nowMs));
     // 熱門排行（計畫書 §5.5）：用本來就讀到的 openEvents 計數，不另外掃資料；daily 與 reconcile 都寫（只多 1 筆寫入）
     const sportRank = buildSportRank(openEvents);

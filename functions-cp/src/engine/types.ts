@@ -257,7 +257,10 @@ export interface StandingDoc {
   computedBy: string;
   version: number;
   hasUnresolvedTie: boolean;
+  /** 最近一次裁定。 */
   manualOverride: ManualOverride;
+  /** 同組其他同分群的裁定，各筆成員不重疊；by 一律 null（刪帳號只清 manualOverride.by）。沒有就不寫這欄。 */
+  moreOverrides?: ManualOverride[];
 }
 
 /** 晉級／排名讀到的積分榜。列可以只有 teamId 與 rank。 */
