@@ -281,7 +281,7 @@ describe("個別授權", () => {
     ];
     for (const [patch, message] of cases) await expect(saveGrant(patch)).rejects.toMatchObject({ message });
     fake.put(`users/${MEMBER}`, { uid: MEMBER, role: "coach", accountDeletionPending: true });
-    await fails(saveGrant({ enable: ["event.scan"] }), "failed-precondition", "TARGET_DELETING");
+    await fails(saveGrant({ enable: ["event.scan"] }), "failed-precondition", "TARGET_CLOSE_ONLY");
     expect(fake.state.writes).toEqual([]);
   });
 
@@ -321,7 +321,7 @@ describe("個別授權名單", () => {
     const writes = fake.state.writes.length;
     const result = await list();
     expect(result.more).toBe(false);
-    expect(result.items).toEqual([{ uid: MEMBER, name: expect.any(String), role: "coach", deleting: false,
+    expect(result.items).toEqual([{ uid: MEMBER, name: expect.any(String), role: "coach", deleting: false, canClose: false,
       codes: ["event.scan"], enabled: true, expiry: viewGrant().expiry }]);
     expect(result.catalog).toContain("event.edit_all|live|1");
     expect(fake.state.writes).toHaveLength(writes);
@@ -334,6 +334,138 @@ describe("個別授權名單", () => {
     await call({ action: "saveGrant", requestId: requestId(), uid: MEMBER, enable: ["event.scan"],
       before: { codes: item.codes, enabled: item.enabled, expiry: item.expiry } });
     await fails(list({ uid: "a/b" }), "invalid-argument", "UID_INVALID");
+  });
+});
+
+const putGrant = (permissions, expiry = {}, enabled = false) => {
+  fake.put(`userPermissionGrants/${MEMBER}`, { uid: MEMBER, permissions, enabled });
+  if (!Object.keys(expiry).length) return;
+  const items = Object.fromEntries(Object.entries(expiry).map(([code, ms]) => [code, FakeTimestamp.fromMillis(ms)]));
+  const at = FakeTimestamp.fromMillis(Math.min(...Object.values(expiry)));
+  fake.put(`userPermissionGrantExpiry/${MEMBER}`, { uid: MEMBER, items, nextExpiryAt: at, codesAfter: permissions });
+};
+
+describe("恢復授權", () => {
+  test("已到期與新站不能開的項目不帶回；未到期帶回原期限；清單外的碼保留；紀錄列出移除項", async () => {
+    const until = Date.now() + DAY;
+    putGrant(["event.scan", "event.create", "event.manual_checkin", "admin.exp.entry", "event.publish", "custom.unknown"],
+      { "event.scan": Date.now() - 1000, "event.create": until });
+    const res = await saveGrant({ setEnabled: true });
+    const kept = ["event.create", "event.manual_checkin", "custom.unknown"];
+    expect(res.codes).toEqual(kept);
+    expect(viewGrant()).toEqual({ codes: kept, enabled: true, expiry: { "event.create": until } });
+    expect(entries()[0]).toMatchObject({ enabledCodes: [], previousEnabled: false, enabled: true });
+    expect([...entries()[0].disabledCodes].sort()).toEqual(["admin.exp.entry", "event.publish", "event.scan"]);
+  });
+
+  test("同次續期：已到期但有續期的留下；新站沒入口的即使續期也不帶回", async () => {
+    putGrant(["event.scan", "admin.exp.entry"], { "event.scan": Date.now() - 1000, "admin.exp.entry": Date.now() + DAY });
+    await saveGrant({ setEnabled: true, renew: ["event.scan", "admin.exp.entry"], days: 7 });
+    const { codes, expiry } = viewGrant();
+    expect(codes).toEqual(["event.scan"]);
+    expect(Object.keys(expiry)).toEqual(["event.scan"]);
+    expect(expiry["event.scan"]).toBeGreaterThan(Date.now() + 6 * DAY);
+  });
+
+  test("舊名稱沒有期限：長期保留", async () => {
+    putGrant(["event.scan_qr", "event.scan"], { "event.scan": Date.now() - 1000 });
+    await saveGrant({ setEnabled: true });
+    expect(viewGrant()).toEqual({ codes: ["event.scan_qr"], enabled: true, expiry: {} });
+  });
+
+  test("同一次重新開啟已到期的項目算新開，套用這次的期限", async () => {
+    putGrant(["event.scan", "event.create"], { "event.scan": Date.now() - 1000 });
+    const start = Date.now();
+    await saveGrant({ setEnabled: true, enable: ["event.scan"], days: 7 });
+    const { codes, expiry } = viewGrant();
+    expect(codes).toEqual(["event.create", "event.scan"]);
+    expect(expiry["event.scan"]).toBeGreaterThanOrEqual(start + 7 * DAY);
+    expect(entries()[0]).toMatchObject({ enabledCodes: ["event.scan"], disabledCodes: [] });
+  });
+
+  test("不帶回的高風險項目不要求確認", async () => {
+    putGrant(["event.edit_all", "admin.exp.entry", "event.scan"], { "event.edit_all": Date.now() - 1000 });
+    await saveGrant({ setEnabled: true });
+    expect(viewGrant()).toEqual({ codes: ["event.scan"], enabled: true, expiry: {} });
+  });
+
+  test("暫停再恢復：未到期的項目與期限原樣回來", async () => {
+    await saveGrant({ enable: ["event.scan"], days: 7 });
+    await saveGrant({ enable: ["event.create"] });
+    const before = viewGrant();
+    await saveGrant({ setEnabled: false });
+    await saveGrant({ setEnabled: true });
+    expect(viewGrant()).toEqual(before);
+  });
+
+  test("從紀錄還原造成的恢復同樣處理", async () => {
+    await saveGrant({ enable: ["event.scan", "event.create"], days: 7 });
+    await saveGrant({ setEnabled: false });
+    const from = entries().find((item) => item.enabled === false).id;
+    const { expiry } = viewGrant();
+    putGrant(["event.scan", "event.create"], { ...expiry, "event.scan": Date.now() - 1000 });
+    await saveGrant({ setEnabled: true, restoredFrom: from });
+    expect(viewGrant()).toEqual({ codes: ["event.create"], enabled: true, expiry: { "event.create": expiry["event.create"] } });
+  });
+
+  test("沒有恢復動作時不移除任何項目（原本啟用、或維持暫停）", async () => {
+    const codes = ["event.scan", "event.publish", "event.create"];
+    for (const [enabled, patch] of [[true, { setEnabled: true }], [true, {}], [false, {}], [false, { setEnabled: false }]]) {
+      seed();
+      putGrant(codes, { "event.scan": Date.now() - 1000 }, enabled);
+      await saveGrant({ disable: ["event.create"], ...patch });
+      expect(viewGrant().codes).toEqual(["event.scan", "event.publish"]);
+      expect(entries()[0].disabledCodes).toEqual(["event.create"]);
+    }
+  });
+});
+
+describe("帳號刪除流程中的授權", () => {
+  const flag = (patch) => fake.put(`users/${MEMBER}`, { uid: MEMBER, role: "coach", ...patch });
+
+  test("申請刪除中：可以關閉、暫停、還原成較少的內容、全部關閉", async () => {
+    await saveGrant({ enable: ["event.scan", "event.create", "event.manual_checkin"] });
+    await saveGrant({ enable: ["team.create"] });
+    const from = entries().find((item) => item.enabledCodes.includes("team.create")).id;
+    flag({ accountDeletionPending: true });
+    await saveGrant({ disable: ["team.create"], restoredFrom: from });
+    await saveGrant({ disable: ["event.scan"] });
+    await saveGrant({ setEnabled: false });
+    expect(viewGrant()).toMatchObject({ codes: ["event.create", "event.manual_checkin"], enabled: false });
+    await saveGrant({ disable: ["event.create", "event.manual_checkin"] });
+    expect(viewGrant().codes).toEqual([]);
+  });
+
+  test("申請刪除中：開啟、續期、恢復都擋下，且沒有任何寫入", async () => {
+    putGrant(["event.scan"], { "event.scan": Date.now() + DAY });
+    flag({ accountDeletionPending: true });
+    const cases = [
+      { enable: ["event.create"] }, { renew: ["event.scan"], days: 7 }, { setEnabled: true },
+      { setEnabled: true, disable: ["event.scan"] },
+    ];
+    for (const patch of cases) await fails(saveGrant(patch), "failed-precondition", "TARGET_CLOSE_ONLY");
+    expect(fake.state.writes).toEqual([]);
+  });
+
+  test("刪除執行中：全部擋下", async () => {
+    putGrant(["event.scan"], {}, true);
+    for (const patch of [{ accountDeletionExecuting: true }, { accountDeletionPending: true, accountDeletionExecuting: true }]) {
+      flag(patch);
+      await fails(saveGrant({ disable: ["event.scan"] }), "failed-precondition", "TARGET_DELETING");
+      await fails(saveGrant({ setEnabled: false }), "failed-precondition", "TARGET_DELETING");
+    }
+    expect(fake.state.writes).toEqual([]);
+  });
+
+  test.each([
+    [{}, false, false],
+    [{ accountDeletionPending: true }, true, true],
+    [{ accountDeletionExecuting: true }, true, false],
+    [{ accountDeletionPending: true, accountDeletionExecuting: true }, true, false],
+  ])("名單：%j → deleting=%s、canClose=%s", async (patch, deleting, canClose) => {
+    flag(patch);
+    const { items: [item] } = await call({ action: "listGrants", uid: MEMBER });
+    expect(item).toMatchObject({ deleting, canClose });
   });
 });
 

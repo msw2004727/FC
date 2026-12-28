@@ -398,7 +398,11 @@ function createSavePermissionConfigHandler({
       const restoreSnap = input.restoredFrom ? await tx.get(entries.doc(input.restoredFrom)) : null;
       if (!userSnap.exists) throw new HttpsError("not-found", "TARGET_NOT_FOUND");
       const user = userSnap.data() || {};
-      if (user.accountDeletionPending === true || user.accountDeletionExecuting === true) throw failed("TARGET_DELETING");
+      if (user.accountDeletionExecuting === true) throw failed("TARGET_DELETING");
+      // 申請刪除帳號中只能收回。
+      if (user.accountDeletionPending === true && (input.enable.length || input.renew.length || input.setEnabled === true)) {
+        throw failed("TARGET_CLOSE_ONLY");
+      }
       const role = normalizeRole(user.role);
       if (role === "super_admin" || role === "reviewer") throw new HttpsError("permission-denied", "TARGET_RESERVED");
 
@@ -413,18 +417,27 @@ function createSavePermissionConfigHandler({
 
       const nowMs = now();
       const current = view.codes || [];
+      const nextEnabled = input.setEnabled ?? view.enabled;
+      // 恢復整份授權時，已到期（沒有同次續期）與目前不能開的項目不帶回；清單外的碼照舊保留。
+      const reviving = !view.enabled && nextEnabled;
+      const dropped = reviving ? current.filter((raw) => {
+        const item = BY_CODE.get(normalizePermissionCode(raw) || raw);
+        return (raw in view.expiry && view.expiry[raw] <= nowMs && !input.renew.includes(raw))
+          || (item && item.status !== "live");
+      }) : [];
+      const base = current.filter((raw) => !dropped.includes(raw));
       // 期限只套用在這次新開的項目；原本就有的長期授權不會被改成限時。
-      const enabled = input.enable.filter((code) => !hasCode(current, code));
+      const enabled = input.enable.filter((code) => !hasCode(base, code));
       const disabled = input.disable.filter((code) => removeCodes(current, [code]).length !== current.length);
       if (input.renew.some((code) => !current.includes(code) || !(code in view.expiry))) throw failed("RENEW_NOT_LIMITED");
-      const nextCodes = [...removeCodes(current, disabled), ...enabled];
-      const nextEnabled = input.setEnabled ?? view.enabled;
+      const nextCodes = [...removeCodes(base, disabled), ...enabled];
+      const renewed = input.renew.filter((code) => !dropped.includes(code));
       const restored = input.restoredFrom
         ? resolveRestoreExpiry(restoreSnap.exists ? restoreSnap.data() : null, enabled, nowMs) : null;
 
       const items = { ...view.expiry };
-      disabled.forEach((code) => { delete items[code]; });
-      for (const code of [...enabled, ...input.renew]) {
+      [...disabled, ...dropped].forEach((code) => { delete items[code]; });
+      for (const code of [...enabled, ...renewed]) {
         const until = restored ? restored[code] : (input.days === null ? null : nowMs + input.days * DAY_MS);
         if (until === null) delete items[code];
         else items[code] = until;
@@ -432,7 +445,7 @@ function createSavePermissionConfigHandler({
 
       // 高風險：這次才真正生效的（新開，或把停用的授權重新啟用），以及延長限時的。
       const nowEffective = nextEnabled ? nextCodes.filter((code) => !view.enabled || !current.includes(code)) : enabled;
-      const missing = [...new Set([...nowEffective, ...input.renew])]
+      const missing = [...new Set([...nowEffective, ...renewed])]
         .filter((code) => BY_CODE.get(normalizePermissionCode(code) || code)?.risk && !input.confirmed.has(code));
       if (missing.length) throw failed("HIGH_RISK_UNCONFIRMED", { missing });
 
@@ -462,7 +475,7 @@ function createSavePermissionConfigHandler({
         permissions: nextCodes,
         previousPermissions: current,
         enabledCodes: enabled,
-        disabledCodes: disabled,
+        disabledCodes: uniqueStrings([...disabled, ...dropped]).filter((code) => !enabled.includes(code)),
         expiry: items,
         previousExpiry: view.expiry,
         reason: input.reason,
@@ -499,6 +512,7 @@ function createSavePermissionConfigHandler({
         name: String(user.displayName || user.name || "").trim().slice(0, 80),
         role: found ? normalizeRole(user.role) : null,
         deleting: user.accountDeletionPending === true || user.accountDeletionExecuting === true,
+        canClose: user.accountDeletionPending === true && user.accountDeletionExecuting !== true,
         codes: Array.isArray(grant?.permissions) ? uniqueStrings(grant.permissions) : null,
         enabled: grant?.enabled !== false,
         expiry: expiryOf.get(uid) || {},

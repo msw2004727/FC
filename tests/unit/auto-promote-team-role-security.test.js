@@ -624,19 +624,41 @@ describe('T-090b Q7 createdVia definition', () => {
     expectNoQ7Reads(ctx);
   });
 
-  test.each([false, true])('context recalculation preserves self-demotion or no_change despite another captain assignment (coach=%s)', async remainsCoach => {
+  test.each([false, true])('context recalculation keeps the current role despite another captain assignment (coach=%s)', async remainsCoach => {
     const ctx = q7Setup({ callerRole: 'coach', teamExtra: {
       createdVia: 'user_capability', captainUid: 'U-other', coachUids: remainsCoach ? ['U-captain'] : [],
     }, extraDocs: { 'teams/tm-other': { captainUid: 'U-captain' } } });
-    if (remainsCoach) {
-      await expect(ctx.call({ targetUid: 'U-captain' })).resolves.toMatchObject({ skipped: true, reason: 'no_change' });
-      expect(ctx.fake.state.writes).toHaveLength(0);
-    } else {
-      await expect(ctx.call({ targetUid: 'U-captain' })).resolves.toMatchObject({ oldRole: 'coach', newRole: 'user' });
-      expect(ctx.fake.state.writes).toHaveLength(1);
-    }
-    expect(ctx.setRoleClaimMerged).toHaveBeenCalledWith('U-captain', remainsCoach ? 'coach' : 'user');
+    // 全隊掃描結果（captain）高於目前層級：本隊沒有職務也維持目前層級。
+    await expect(ctx.call({ targetUid: 'U-captain' })).resolves.toMatchObject({ skipped: true, reason: 'no_change' });
+    expect(ctx.fake.state.writes).toHaveLength(0);
+    expect(ctx.setRoleClaimMerged).toHaveBeenCalledWith('U-captain', 'coach');
     expectNoQ7Reads(ctx, true);
+  });
+
+  describe('在別隊有較高職務時的重算', () => {
+    const staff = (role, teams) => q7Setup({ callerPermissions: ['team.manage_all'], teamExtra: { coachUids: [] },
+      extraDocs: { 'users/U-staff': { uid: 'U-staff', role, manualRole: 'user' }, ...teams } });
+
+    test.each(['tm-real', ''])('由沒有職務的俱樂部（teamId=%j）觸發：維持目前層級', async teamId => {
+      const ctx = staff('coach', { 'teams/tm-other': { captainUid: 'U-staff' } });
+      await expect(ctx.call({ teamId })).resolves.toMatchObject({
+        skipped: true, reason: 'no_change', currentRole: 'coach', claimReconciled: true,
+      });
+      expect(ctx.fake.state.writes).toHaveLength(0);
+      expect(ctx.fake.get('users/U-staff').role).toBe('coach');
+      expect(ctx.setRoleClaimMerged.mock.calls).toEqual([['U-staff', 'coach']]);
+    });
+
+    test('本隊職務支持時照常升級', async () => {
+      const ctx = staff('coach', { 'teams/tm-other': { captainUid: 'U-staff' } });
+      await expect(ctx.call({ teamId: 'tm-other' })).resolves.toMatchObject({ oldRole: 'coach', newRole: 'captain' });
+    });
+
+    test('全隊掃描結果較低時照常降級', async () => {
+      const ctx = staff('captain', { 'teams/tm-other': { coachUids: ['U-staff'] } });
+      await expect(ctx.call()).resolves.toMatchObject({ oldRole: 'captain', newRole: 'coach' });
+      expect(ctx.fake.get('users/U-staff').role).toBe('coach');
+    });
   });
 
   test('production callable wiring no longer injects creator readers', () => {

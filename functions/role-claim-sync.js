@@ -51,7 +51,7 @@ function createRoleClaimSync({ db, findUserDoc, normalizeRole, ensureAuthUser, s
     let done = 0;
     for (const doc of snap.docs) if (await syncRoleClaim(doc.id)) done += 1;
     const summary = { found: snap.docs.length, done, pending: snap.docs.length - done };
-    if (summary.pending) logger.warn("[roleClaimSync] still pending", summary);
+    logger[summary.pending ? "warn" : "info"]("[roleClaimSync] run", summary);
     return summary;
   }
 

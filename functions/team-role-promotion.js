@@ -252,7 +252,11 @@ function createAutoPromoteTeamRoleHandler({
           roleLevels,
           normalizeRole,
         });
-        // 只阻擋 contextRole 的實際升級；不把職位強制降成 user，也不攔既有自降／no_change。
+        // 走到這裡代表全隊掃描結果高於目前層級，所以本隊重算最低就是目前層級。
+        if (!decision.skipped && roleLevels[decision.newRole] < roleLevels[decision.currentRole]) {
+          decision = { skipped: true, reason: "no_change", currentRole: decision.currentRole };
+        }
+        // 只阻擋 contextRole 的實際升級；不攔 no_change。
         if (!decision.skipped
           && roleLevels[decision.newRole] > roleLevels[decision.currentRole]
           && isUserCreatedTeam(teamData) && !canManageTeamRoles(access)) {
