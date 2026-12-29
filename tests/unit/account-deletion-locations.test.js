@@ -509,9 +509,9 @@ describe("文字過濾的位置列", () => {
     });
   });
 
-  test("main.moderation-words 為 action none、對應詞庫 match", () => {
+  test("main.moderation-words 為 action none、Rules 外", () => {
     expect(row("main.moderation-words")).toMatchObject({
-      action: "none", rules: [{ file: "main", match: "moderationWords/{docId}" }], query: { kind: "none" },
+      action: "none", rules: [], query: { kind: "none" },
     });
   });
 

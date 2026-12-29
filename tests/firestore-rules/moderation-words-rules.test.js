@@ -1,10 +1,11 @@
 /**
- * 文字過濾詞庫：一級、二級都只有管理員可單筆讀；不可列表、不可寫。
+ * 文字過濾詞庫：任何身分（含 admin、super_admin）都不可讀、不可列表、不可寫（沒有明列規則，由 catch-all 拒絕）。
+ * 詞庫只走 Functions（Admin SDK）；本檔防止日後不小心開放。
  * 只用本機模擬器，詞庫內容用假詞。
  */
 const fs = require('fs');
 const path = require('path');
-const { initializeTestEnvironment, assertFails, assertSucceeds } = require('@firebase/rules-unit-testing');
+const { initializeTestEnvironment, assertFails } = require('@firebase/rules-unit-testing');
 const { doc, getDoc, getDocs, collection, setDoc, updateDoc, deleteDoc } = require('firebase/firestore');
 
 const PROJECT_ID = 'demo-rules-test';
@@ -40,23 +41,22 @@ afterAll(async () => {
 
 const as = (role) => () => testEnv.authenticatedContext(`uid_${role}`, { role }).firestore();
 
-// [身分, 取得連線, 可讀]
+// [身分, 取得連線]
 const IDENTITIES = [
-  ['訪客', () => testEnv.unauthenticatedContext().firestore(), false],
-  ['一般會員', as('user'), false],
-  ['教練', as('coach'), false],
-  ['隊長', as('captain'), false],
-  ['場主', as('venue_owner'), false],
-  ['admin', as('admin'), true],
-  ['super_admin', as('super_admin'), true],
+  ['訪客', () => testEnv.unauthenticatedContext().firestore()],
+  ['一般會員', as('user')],
+  ['教練', as('coach')],
+  ['隊長', as('captain')],
+  ['場主', as('venue_owner')],
+  ['admin', as('admin')],
+  ['super_admin', as('super_admin')],
 ];
 
-describe.each(IDENTITIES)('%s', (_label, getDb, canRead) => {
+describe.each(IDENTITIES)('%s', (_label, getDb) => {
   test('單筆讀取', async () => {
-    const check = (allowed) => (allowed ? assertSucceeds : assertFails);
-    await check(canRead)(getDoc(doc(getDb(), 'moderationWords', 'level1')));
-    await check(canRead)(getDoc(doc(getDb(), 'moderationWords', 'level2')));
-    await assertFails(getDoc(doc(getDb(), 'moderationWords', 'other')));
+    for (const id of ['level1', 'level2', 'other']) {
+      await assertFails(getDoc(doc(getDb(), 'moderationWords', id)));
+    }
   });
 
   test('不能列表', async () => {

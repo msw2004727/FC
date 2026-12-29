@@ -4246,12 +4246,7 @@
       "action": "none",
       "basis": "design_section5",
       "decisionRef": null,
-      "rules": [
-        {
-          "file": "main",
-          "match": "moderationWords/{docId}"
-        }
-      ],
+      "rules": [],
       "query": {
         "kind": "none"
       },
