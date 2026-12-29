@@ -1,6 +1,8 @@
 "use strict";
 
+const { addEntries } = require("./entry-results");
 const {
+  USAGE_ADS_START_DATE,
   USAGE_START_DATE,
   USAGE_COLLECTIONS,
   USAGE_HEALTH_DOC_ID,
@@ -46,6 +48,7 @@ async function runUsageRollup({
   nowMs = Date.now(),
   startDate = USAGE_START_DATE,
   pushStartDate = USAGE_PUSH_START_DATE,
+  adsStartDate = USAGE_ADS_START_DATE,
   collections = USAGE_COLLECTIONS,
   logger = console,
 } = {}) {
@@ -89,8 +92,13 @@ async function runUsageRollup({
     }
     const snaps = await db.getAll(...refs);
     const totals = emptyTotals();
+    // 廣告進站次數另外加總、另存一欄，不進 totals
+    const ads = {};
     for (const snap of snaps) {
-      if (snap && snap.exists) addTotals(totals, snap.data());
+      if (!snap || !snap.exists) continue;
+      const data = snap.data();
+      addTotals(totals, data);
+      if (key >= adsStartDate) addEntries(ads, data.ads);
     }
     const dailyRef = db.collection(collections.daily).doc(key);
     const doc = {
@@ -98,6 +106,7 @@ async function runUsageRollup({
       s: totals.s,
       t: totals.t,
       staff: totals.staff,
+      ...(Object.keys(ads).length > 0 ? { ads } : {}),
       expiresAt: dailyExpiresAt(key),
       computedAt: FieldValue.serverTimestamp(),
     };

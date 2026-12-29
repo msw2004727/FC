@@ -33,12 +33,12 @@ async function wipe() {
   for (const name of Object.values(COLLECTIONS)) await db.recursiveDelete(db.collection(name));
 }
 
-function sender(clock) {
+function sender(clock, extra = {}) {
   const handler = createUsageBatchHandler({
     db, FieldValue, Timestamp, catalog,
     collection: COLLECTIONS.shards, retentionDays: 35,
     allowedOrigin: "https://toosterx.com",
-    now: () => clock.ms, logger: quiet,
+    now: () => clock.ms, logger: quiet, ...extra,
   });
   return async (body) => {
     clock.ms += 1000;
@@ -90,6 +90,53 @@ describe("使用次數統計端到端（模擬器）", () => {
     await rollup(nowMs + 60000);
     const after = await Promise.all(WINDOW_IDS.map(readWindow));
     expect(after.map(strip)).toEqual(before.map(strip));
+  });
+
+  test("廣告次數：同一份分片混收、彙總、查詢；使用分析的數字不變，資料庫沒有網址與原始參數", async () => {
+    const { createDashboardRangeHandler } = require("../../functions/dashboard-range");
+    class HttpsError extends Error { constructor(code, message, details) { super(message); Object.assign(this, { code, details }); } }
+    const clock = { ms: startMs + 3600000 };
+    // 固定寫同一份分片，確認只有廣告次數的包不會清掉已有的次數
+    const send = sender(clock, { random: () => 0 });
+    await send({ v: 1, p: "web", w: "guest", n: { dev_day: 2, ac_register_for_event_ok: 1 }, a: { m01a_1: 1 } });
+    for (let i = 0; i < 5; i += 1) await send({ v: 1, p: "web", w: "guest", n: {}, a: { m01a_1: 1, m01a_2: 1 } });
+    await send({ v: 1, p: "web", w: "member", n: { dev_day: 1 }, a: { m01a_3: 1, "https://toosterx.com/?fbclid=raw_click_value": 1 }, u: "?utm_source=raw_utm_value" });
+    await send({ v: 1, p: "web", w: "staff", n: { dev_day: 1 }, a: { m01a_1: 1 } });
+    const shard = (await db.doc(`${COLLECTIONS.shards}/${START}_0`).get()).data();
+    expect(shard.ads).toEqual({ m01a_1: 6, m01a_2: 5, m01a_3: 1 });
+    expect(shard.t).toEqual({ _batches: 3, ac_register_for_event_ok: 1 });
+    expect(shard.s).toEqual({ web: { guest: { dev_day: 2 }, member: { dev_day: 1 } } });
+
+    await rollup(startMs + DAY + 3 * 3600000);
+    expect((await db.doc(`${COLLECTIONS.daily}/${START}`).get()).data().ads).toEqual(shard.ads);
+    const w7 = await readWindow("7d");
+    expect(w7.cur.t).toEqual(shard.t);
+    expect(JSON.stringify(w7)).not.toMatch(/ads|m01a/);
+
+    for (const name of Object.values(COLLECTIONS)) {
+      const docs = (await db.collection(name).get()).docs.map((d) => d.data());
+      expect(JSON.stringify(docs)).not.toMatch(/https?:|fbclid|utm_|raw_/);
+    }
+
+    // 查詢讀正式的集合名稱：把這天的文件放過去（模擬器專用專案）
+    await db.doc(`usageDaily/${START}`).set((await db.doc(`${COLLECTIONS.daily}/${START}`).get()).data());
+    await db.doc("usageHealth/latest").set({ lastDate: START });
+    try {
+      const query = createDashboardRangeHandler({
+        db, FieldPath: admin.firestore.FieldPath, HttpsError, logger: quiet, now: () => startMs + DAY + 4 * 3600000,
+        getCallerAccessContext: async () => ({ hasPermission: (code) => code === "admin.ads.entry" }),
+      });
+      const ask = (page) => query({ auth: { uid: "caller_example" }, data: { page, start: START, end: START } });
+      expect((await ask("ads")).window).toEqual({
+        start: START, end: START, total: [6, 5, -1, 0],
+        creative: [{ wave: "01", code: "a", counts: [6, 5, -1, 0] }],
+        wave: [{ code: "01", counts: [6, 5, -1, 0] }], source: [{ code: "m", counts: [6, 5, -1, 0] }],
+      });
+      await expect(ask("usage")).rejects.toMatchObject({ code: "permission-denied" });
+    } finally {
+      await db.recursiveDelete(db.collection("usageDaily"));
+      await db.recursiveDelete(db.collection("usageHealth"));
+    }
   });
 
   test("推播送達與裝置數：佇列依完成時間查、每日文件逐邊合併", async () => {

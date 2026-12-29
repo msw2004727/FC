@@ -6,6 +6,11 @@
    "c": "page",
    "s": true
   },
+  "pv_admin_ads": {
+   "n": "後台廣告成效：瀏覽",
+   "c": "page",
+   "s": true
+  },
   "pv_admin_announcements": {
    "n": "後台公告：瀏覽",
    "c": "page",
@@ -248,6 +253,21 @@
   },
   "st_account_delete_c": {
    "n": "刪除帳號：停留 60 秒以上",
+   "c": "stay",
+   "s": false
+  },
+  "st_admin_ads_a": {
+   "n": "後台廣告成效：停留未滿 10 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_admin_ads_b": {
+   "n": "後台廣告成效：停留 10 秒以上、未滿 60 秒",
+   "c": "stay",
+   "s": false
+  },
+  "st_admin_ads_c": {
+   "n": "後台廣告成效：停留 60 秒以上",
    "c": "stay",
    "s": false
   },

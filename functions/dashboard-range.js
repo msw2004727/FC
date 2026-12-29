@@ -1,6 +1,6 @@
 "use strict";
 
-// 後台營運與使用分析的自訂期間查詢。只讀彙總文件，不寫任何資料。
+// 後台營運、使用分析與廣告成效的期間查詢。只讀彙總文件，不寫任何資料。
 // 順序固定：登入 → 頻率 → 輸入形狀 → 權限（每次都查）→ 日期 → 版本 → 暫存 → 計算。
 
 const { addDaysKey } = require("./ops-ltv-report");
@@ -14,8 +14,10 @@ const {
 } = require("./ops-rollup-core");
 const { OPS_ALL_START } = require("./ops-insights-core");
 const { accumulateWindow, buildWindow } = require("./usage-rollup-core");
+const { addEntries, buildEntryWindow } = require("./entry-results");
 const { safeCode } = require("./usage-push-stats");
 const {
+  USAGE_ADS_START_DATE,
   USAGE_COLLECTIONS,
   USAGE_HEALTH_DOC_ID,
   USAGE_RETENTION_DAYS,
@@ -31,7 +33,10 @@ const DASHBOARD_RANGE_OPTIONS = Object.freeze({
   concurrency: 10,
 });
 
-const PAGES = Object.freeze({ ops: "admin.dashboard.entry", usage: "admin.usage.entry" });
+const PAGES = Object.freeze({
+  ops: "admin.dashboard.entry", usage: "admin.usage.entry", ads: "admin.ads.entry",
+});
+const FIRST_DAY = Object.freeze({ ops: OPS_ALL_START, usage: USAGE_START_DATE, ads: USAGE_ADS_START_DATE });
 const NOSHOW = "activity.view_noshow";
 const LIMIT_PER_MINUTE = 10;
 const MAX_DAYS = 365;
@@ -92,8 +97,9 @@ function createDashboardRangeHandler({
     return { version, lastDay };
   }
 
-  async function readRange(collection, fromId, toId, counter) {
-    const snap = await db.collection(collection)
+  async function readRange(collection, fromId, toId, counter, field = "") {
+    const source = db.collection(collection);
+    const snap = await (field ? source.select(field) : source)
       .where(FieldPath.documentId(), ">=", fromId)
       .where(FieldPath.documentId(), "<=", toId)
       .get();
@@ -161,6 +167,16 @@ function createDashboardRangeHandler({
     return { main: { window }, noshow: null };
   }
 
+  // 只讀每日文件的 ads 欄，使用分析的次數不載入；只回整段合計，不回逐日
+  async function computeAds(from, end, counter) {
+    const docs = await readRange(USAGE_COLLECTIONS.daily, from, end, counter, "ads");
+    const entries = {};
+    docs.forEach((doc) => addEntries(entries, (doc.data() || {}).ads));
+    return { main: { window: buildEntryWindow({ start: from, end, entries }) }, noshow: null };
+  }
+
+  const COMPUTE = { ops: computeOps, usage: computeUsage, ads: computeAds };
+
   async function answer(request, page, start, end, startedAt) {
     // 每次都查，不快取；丟錯走下面的 internal，不可當成有權限
     const access = await getCallerAccessContext(request);
@@ -178,11 +194,11 @@ function createDashboardRangeHandler({
     // 凌晨還沒彙總時，昨天還沒有資料
     if (end > lastDay) fail("out-of-range", "future", { lastDay });
 
-    const first = page === "ops" ? OPS_ALL_START : USAGE_START_DATE;
+    const first = FIRST_DAY[page];
     if (end < first) fail("out-of-range", "before_data", { firstDay: first });
     const from = start < first ? first : start;
     // 少留 1 天，避開 TTL 正在刪的那天
-    if (page === "usage" && from < addDaysKey(yesterday, -(USAGE_RETENTION_DAYS.daily - 2))) {
+    if (page !== "ops" && from < addDaysKey(yesterday, -(USAGE_RETENTION_DAYS.daily - 2))) {
       fail("out-of-range", "expired");
     }
 
@@ -191,9 +207,7 @@ function createDashboardRangeHandler({
     let entry = cacheGet(key);
     const hit = entry !== undefined;
     if (!hit) {
-      const computed = page === "ops"
-        ? await computeOps(from, end, counter)
-        : await computeUsage(from, end, counter);
+      const computed = await COMPUTE[page](from, end, counter);
       entry = {
         at: now(),
         main: JSON.stringify({

@@ -10,7 +10,9 @@ const { loadFunctionsIndex, createFakeFirestore, HttpsError } = require("./regis
 
 const DAY = 86400000;
 const CALLER = "caller_example_1";
-const ALL_CODES = ["admin.dashboard.entry", "admin.usage.entry", "activity.view_noshow"];
+const PAGE_CODES = { ops: "admin.dashboard.entry", usage: "admin.usage.entry", ads: "admin.ads.entry" };
+const PAGES = Object.keys(PAGE_CODES);
+const ALL_CODES = [...Object.values(PAGE_CODES), "activity.view_noshow"];
 const FIELD_PATH = { documentId: () => "__name__" };
 // 台北時間指定日期的凌晨 3 點
 const morningOf = (dateKey) => Date.parse(`${dateKey}T03:00:00+08:00`);
@@ -24,16 +26,19 @@ function createDb(seed = {}) {
     store: ensure,
     failOn: "",
     collection(name) {
-      const query = (filters) => ({
-        where: (field, op, value) => query([...filters, { field, op, value }]),
+      const project = (data, fields) => (fields && data
+        ? Object.fromEntries(fields.filter((f) => f in data).map((f) => [f, data[f]])) : data);
+      const query = (filters, fields = null) => ({
+        select: (...names) => query(filters, names),
+        where: (field, op, value) => query([...filters, { field, op, value }], fields),
         count: () => ({ get: async () => ({ data: () => ({ count: 0 }) }) }),
         get: async () => {
           if (db.failOn === name) throw Object.assign(new Error("範例讀取失敗 caller_example_1"), { code: 14 });
           const ids = [...ensure(name).keys()].sort().filter((id) => filters.every((f) => (
             f.field !== "__name__" || (f.op === ">=" ? id >= f.value : id <= f.value)
           )));
-          reads.push({ name, docs: ids.length });
-          return { size: ids.length, docs: ids.map((id) => ({ id, data: () => structuredCloneJson(ensure(name).get(id)) })) };
+          reads.push({ name, docs: ids.length, ...(fields ? { fields } : {}) });
+          return { size: ids.length, docs: ids.map((id) => ({ id, data: () => structuredCloneJson(project(ensure(name).get(id), fields)) })) };
         },
       });
       return {
@@ -134,7 +139,8 @@ function setup({ seed = opsSeed().seed, codes = ALL_CODES, today = "2027-06-01",
   const call = (data, uid = CALLER) => handler({ auth: uid ? { uid } : null, data });
   const ops = (start, end, uid) => call({ page: "ops", start, end }, uid);
   const usage = (start, end, uid) => call({ page: "usage", start, end }, uid);
-  return { db, state, logs, call, ops, usage };
+  const ads = (start, end, uid) => call({ page: "ads", start, end }, uid);
+  return { db, state, logs, call, ops, usage, ads };
 }
 
 const reasonOf = async (promise) => {
@@ -156,9 +162,9 @@ describe("權限", () => {
     expect(t.state.accessCalls).toBe(0);
   });
 
-  test.each([
-    ["ops", "admin.usage.entry"], ["usage", "admin.dashboard.entry"], ["ops", ""], ["usage", ""],
-  ])("%s 只有 %s 的人：拒絕且不讀資料", async (page, code) => {
+  test.each(PAGES.flatMap((page) => [
+    ...PAGES.filter((other) => other !== page).map((other) => [page, PAGE_CODES[other]]), [page, ""],
+  ]))("%s 只有 %s 的人：拒絕且不讀資料", async (page, code) => {
     const t = setup({ codes: [code] });
     expect(await reasonOf(t.call({ page, start: "2027-05-01", end: "2027-05-02" })))
       .toEqual({ code: "permission-denied", reason: "no_permission" });
@@ -235,14 +241,28 @@ describe("經 index.js 接線", () => {
     });
   });
 
-  test.each(["ops", "usage"])("%s：最高管理員、角色權限碼、個人授權可通過；停用的授權與一般會員拒絕", async (page) => {
-    const code = page === "ops" ? "admin.dashboard.entry" : "admin.usage.entry";
+  test.each(PAGES)("%s：最高管理員、角色權限碼、個人授權可通過；停用的授權與一般會員拒絕", async (page) => {
+    const code = PAGE_CODES[page];
     expect((await run(user("super_admin"), {}, page)).reason).toBe(PASSED);
     expect((await run({ ...user("coach"), "rolePermissions/coach": { permissions: [code] } }, {}, page)).reason).toBe(PASSED);
     expect((await run({ ...user("user"), [`userPermissionGrants/${CALLER}`]: { permissions: [code] } }, {}, page)).reason).toBe(PASSED);
     expect((await run({ ...user("user"), [`userPermissionGrants/${CALLER}`]: { enabled: false, permissions: [code] } }, {}, page)).reason)
       .toBe("no_permission");
     expect((await run(user("user"), {}, page)).reason).toBe("no_permission");
+  });
+
+  test.each(PAGES)("只有 %s 權限的人（角色或個人授權）：另外兩頁都拒絕，且不讀彙總", async (page) => {
+    const code = PAGE_CODES[page];
+    for (const seed of [
+      { ...user("admin"), "rolePermissions/admin": { permissions: [code] } },
+      { ...user("user"), [`userPermissionGrants/${CALLER}`]: { permissions: [code] } },
+    ]) {
+      expect((await run(seed, {}, page)).reason).toBe(PASSED);
+      for (const other of PAGES.filter((p) => p !== page)) {
+        expect(await run(seed, {}, other)).toEqual({ code: "permission-denied", reason: "no_permission" });
+        expect(JSON.stringify(loaded.harness.current.state.readLog)).not.toMatch(/usageHealth|usageDaily|opsSummary|opsDaily/);
+      }
+    }
   });
 
   test("審查帳號：未過期沒權限、已過期都拒絕", async () => {
@@ -304,7 +324,7 @@ describe("輸入", () => {
 
   test("還沒有彙總：not_ready", async () => {
     const t = setup({ seed: {} });
-    for (const page of ["ops", "usage"]) {
+    for (const page of PAGES) {
       expect(await reasonOf(t.call({ page, start: "2027-05-01", end: "2027-05-02" })))
         .toEqual({ code: "failed-precondition", reason: "not_ready" });
     }
@@ -518,6 +538,96 @@ describe("數字", () => {
     expect(Object.keys(t.logs[1][2])).toEqual(["page", "days", "hit", "reads", "ms"]);
     expect(t.logs[1][2]).toMatchObject({ page: "ops", days: 10, hit: false, ms: 0 });
     expect(JSON.stringify(t.logs)).not.toMatch(/caller_|host_|範例|2027-/);
+  });
+});
+
+describe("廣告成效", () => {
+  const FIRST = "2027-01-15";
+  const adsSeed = (lastDay, { from = "2027-01-10", days = 40 } = {}) => {
+    const docs = {};
+    for (let i = 0; i < days; i += 1) {
+      const date = addDaysKey(from, i);
+      if (date > lastDay) break;
+      docs[date] = {
+        date, s: { web: { guest: { visit: 987654 } } }, t: { _batches: 876543 }, staff: { visit: 765432 },
+        ads: { m01a_1: 10, m01a_2: 1, m01a_4: i === 6 ? 1 : 0, other_1: 1, junk_text: 5 },
+      };
+    }
+    return { usageDaily: docs, usageHealth: { latest: { lastDate: lastDay } } };
+  };
+  const at = (today, seed) => setup({ today, seed, limiter: open });
+
+  test("整段合計後遮罩；回應欄位固定，沒有使用分析的數字、逐日或代號以外的內容", async () => {
+    const t = at("2027-01-25", adsSeed("2027-01-24"));
+    const out = await t.ads("2027-01-15", "2027-01-18");
+    expect(out).toEqual({
+      v: 1, page: "ads", asOf: "2027-01-24", requested: { start: "2027-01-15", end: "2027-01-18" }, clamped: false,
+      window: {
+        start: "2027-01-15", end: "2027-01-18", total: [44, -1, 0, -1],
+        creative: [
+          { wave: "01", code: "a", counts: [40, -1, 0, -1] }, { wave: "other", code: "other", counts: [-1, 0, 0, 0] },
+        ],
+        wave: [{ code: "01", counts: [40, -1, 0, -1] }, { code: "other", counts: [-1, 0, 0, 0] }],
+        source: [{ code: "m", counts: [40, -1, 0, -1] }, { code: "other", counts: [-1, 0, 0, 0] }],
+      },
+    });
+    expect(t.db.reads).toEqual([
+      { name: "usageHealth", docs: 1 }, { name: "usageDaily", docs: 4, fields: ["ads"] },
+    ]);
+  });
+
+  test("沒有人進站：全 0、沒有列", async () => {
+    const seed = adsSeed("2027-01-24");
+    Object.values(seed.usageDaily).forEach((doc) => { delete doc.ads; });
+    const out = await at("2027-01-25", seed).ads("2027-01-15", "2027-01-20");
+    expect(out.window).toMatchObject({ total: [0, 0, 0, 0], creative: [], wave: [], source: [] });
+  });
+
+  test("使用分析的回應不受每日文件的 ads 影響", async () => {
+    const withAds = adsSeed("2027-02-10");
+    const without = adsSeed("2027-02-10");
+    Object.values(without.usageDaily).forEach((doc) => { delete doc.ads; });
+    const range = ["2027-01-20", "2027-02-08"];
+    const out = await at("2027-02-11", withAds).usage(...range);
+    expect(out).toEqual(await at("2027-02-11", without).usage(...range));
+    expect(JSON.stringify(out)).not.toMatch(/ads|m01a|other_1/);
+  });
+
+  test("起始日前整段拒絕、跨起始日裁切", async () => {
+    const before = at("2027-01-15", adsSeed("2027-01-14"));
+    expect(await reasonOf(before.ads("2027-01-01", "2027-01-14")))
+      .toEqual({ code: "out-of-range", reason: "before_data", firstDay: FIRST });
+    const t = at("2027-01-25", adsSeed("2027-01-24"));
+    const out = await t.ads("2027-01-10", "2027-01-16");
+    expect(out).toMatchObject({ clamped: true, window: { start: FIRST, end: "2027-01-16", total: [22, -1, 0, -1] } });
+  });
+
+  test("還沒彙總、365 與 366 天、超過保存期限", async () => {
+    const t = at("2027-01-25", adsSeed("2027-01-23"));
+    expect(await reasonOf(t.ads("2027-01-20", "2027-01-24")))
+      .toEqual({ code: "out-of-range", reason: "future", lastDay: "2027-01-23" });
+    const yesterday = "2028-05-31";
+    const later = at("2028-06-01", adsSeed(yesterday));
+    expect((await later.ads(addDaysKey(yesterday, -364), yesterday)).window.end).toBe(yesterday);
+    expect((await reasonOf(later.ads(addDaysKey(yesterday, -365), yesterday))).reason).toBe("too_long");
+    const oldest = addDaysKey(yesterday, -398);
+    expect((await later.ads(oldest, addDaysKey(oldest, 6))).window.start).toBe(oldest);
+    expect((await reasonOf(later.ads(addDaysKey(oldest, -1), oldest))).reason).toBe("expired");
+  });
+
+  test("同一段期間先後查兩頁：暫存不互通；命中暫存後權限被收回也拒絕", async () => {
+    const t = at("2027-01-25", adsSeed("2027-01-24"));
+    const range = ["2027-01-15", "2027-01-24"];
+    const ads = await t.ads(...range);
+    const usage = await t.usage(...range);
+    expect(ads.window).toHaveProperty("creative");
+    expect(usage.window).not.toHaveProperty("creative");
+    expect(await t.ads(...range)).toEqual(ads);
+    expect(t.logs[t.logs.length - 1][2]).toMatchObject({ page: "ads", hit: true, reads: 1 });
+    t.state.codes = [PAGE_CODES.usage];
+    expect((await reasonOf(t.ads(...range))).reason).toBe("no_permission");
+    t.state.codes = [PAGE_CODES.ads];
+    expect((await reasonOf(t.usage(...range))).reason).toBe("no_permission");
   });
 });
 

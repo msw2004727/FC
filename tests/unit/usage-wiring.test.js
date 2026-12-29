@@ -11,9 +11,18 @@ const config = require("../../functions/usage-config");
 const { createOpsRollupExports } = require("../../functions/ops-daily-rollup");
 
 // 與 FC-B 的目錄正本同一份；改目錄時兩個 repo 一起換這個值
-const CATALOG_SHA256 = "464d7ea89ad8e1935e70efb9a6dad720721ad63b5ff1dcd52637b1de203922ef";
+const CATALOG_SHA256 = "fe41b629beeb748241a0130b7ec8709ca33e59d8465b40adaf49500bf7d4e5d3";
+
+// 與 FC-B 的同名檔同一份；改格式時兩個 repo 一起換這個值
+const ENTRY_FORMAT_SHA256 = "61f3f1f82d683e6cd848db5c556a970f5943a65c0fdfe031169e567ba2bc111c";
 
 describe("使用次數統計接線", () => {
+  test("廣告代號格式檔：雜湊；計次鍵不在使用分析的目錄裡", () => {
+    expect(crypto.createHash("sha256").update(read("functions/entry-key-format.json")).digest("hex")).toBe(ENTRY_FORMAT_SHA256);
+    const { ENTRY_KEYS } = require("../../functions/entry-results");
+    expect(ENTRY_KEYS.filter((key) => key in catalog.events)).toEqual([]);
+  });
+
   test("目錄：雜湊、鍵名格式、名稱齊全、分平台身分的鍵只有頁面／流程／裝置", () => {
     const canonical = JSON.stringify(Object.entries(catalog.events).sort(([a], [b]) => (a < b ? -1 : 1)));
     expect(crypto.createHash("sha256").update(canonical).digest("hex")).toBe(CATALOG_SHA256);

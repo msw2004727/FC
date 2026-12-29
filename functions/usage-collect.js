@@ -1,6 +1,9 @@
 "use strict";
 
+const { pickEntries } = require("./entry-results");
 const {
+  USAGE_ADS_ACCEPT,
+  USAGE_ADS_START_DATE,
   USAGE_COLLECTIONS,
   USAGE_ORIGINS,
   USAGE_RETENTION_DAYS,
@@ -39,6 +42,8 @@ function createUsageBatchHandler(options) {
     allowedOrigin,
     catalog,
     limits = USAGE_LIMITS,
+    adsStartDate = USAGE_ADS_START_DATE,
+    adsAccept = USAGE_ADS_ACCEPT,
     now = Date.now,
     random = Math.random,
     logger = console,
@@ -147,10 +152,15 @@ function createUsageBatchHandler(options) {
     const n = body.n;
     if (!n || typeof n !== "object" || Array.isArray(n)) return;
     const nKeys = Object.keys(n);
-    if (nKeys.length < 1 || nKeys.length > limits.maxKeys) return;
+    if (nKeys.length > limits.maxKeys) return;
+    // 廣告進站次數：總閘開著、伺服器的台北日已到、不是管理員才收；不合格的略過，不影響 n
+    const adsOpen = adsAccept === true && day >= adsStartDate && w !== USAGE_STAFF;
+    const adsEntries = adsOpen ? pickEntries(body.a) : [];
+    if (nKeys.length < 1 && adsEntries.length < 1) return;
 
     // 4. 分類；未知鍵先判斷，避免用未驗證的鍵寫入而污染原型
-    const t = { _batches: FieldValue.increment(1) };
+    // 只有廣告次數的包不算進 _batches，使用分析的包數不受影響
+    const t = nKeys.length > 0 ? { _batches: FieldValue.increment(1) } : {};
     const staffEntries = {};
     const sEntries = {};
     let unknown = 0;
@@ -175,8 +185,10 @@ function createUsageBatchHandler(options) {
     const data = {
       date: day,
       expiresAt: expiresAtFor(day),
-      t,
     };
+    if (adsEntries.length > 0) {
+      data.ads = Object.fromEntries(adsEntries.map(([key, count]) => [key, FieldValue.increment(count)]));
+    }
     if (Object.keys(staffEntries).length > 0) data.staff = staffEntries;
     if (Object.keys(sEntries).length > 0) data.s = { [p]: { [w]: sEntries } };
 
@@ -190,7 +202,11 @@ function createUsageBatchHandler(options) {
 
     try {
       if (pending && pending.date === day) {
-        data.t._dropped = FieldValue.increment(pending.count);
+        t._dropped = FieldValue.increment(pending.count);
+      }
+      // t 是空的就不寫這欄：merge 寫入空 map 會把同一份分片已有的次數清掉
+      if (Object.keys(t).length > 0) data.t = t;
+      if (pending && pending.date === day) {
         await shardRef(day).set(data, { merge: true });
       } else if (pending) {
         const batch = db.batch();

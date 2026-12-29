@@ -345,6 +345,30 @@ const putGrant = (permissions, expiry = {}, enabled = false) => {
   fake.put(`userPermissionGrantExpiry/${MEMBER}`, { uid: MEMBER, items, nextExpiryAt: at, codesAfter: permissions });
 };
 
+describe("廣告成效權限碼", () => {
+  const CODE = "admin.ads.entry";
+
+  test("層級：可以單獨開與關，不動其他權限", async () => {
+    const before = [...fake.get("rolePermissions/admin").permissions];
+    await saveRoles([{ role: "admin", enable: [CODE] }]);
+    expect(fake.get("rolePermissions/admin").permissions).toEqual([...before, CODE]);
+    await saveRoles([{ role: "admin", disable: [CODE] }]);
+    expect(fake.get("rolePermissions/admin").permissions).toEqual(before);
+  });
+
+  test("個別授權：可以開、設期限、到期收回、關閉", async () => {
+    await saveGrant({ enable: [CODE], days: 7 });
+    expect(viewGrant()).toMatchObject({ codes: [CODE], enabled: true });
+    expect(Object.keys(viewGrant().expiry)).toEqual([CODE]);
+    putGrant([CODE, "event.scan"], { [CODE]: Date.now() - 1000 }, true);
+    await fns.expirePermissionGrants();
+    expect(viewGrant()).toEqual({ codes: ["event.scan"], enabled: true, expiry: {} });
+    await saveGrant({ enable: [CODE] });
+    await saveGrant({ disable: [CODE] });
+    expect(viewGrant().codes).toEqual(["event.scan"]);
+  });
+});
+
 describe("恢復授權", () => {
   test("已到期與新站不能開的項目不帶回；未到期帶回原期限；清單外的碼保留；紀錄列出移除項", async () => {
     const until = Date.now() + DAY;

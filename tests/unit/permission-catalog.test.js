@@ -29,6 +29,8 @@ const diff = (actual, expected) => ({
   extra: actual.filter((code) => !expected.includes(code)),
 });
 const NONE = { missing: [], extra: [] };
+// 只由 savePermissionConfig（Admin SDK）儲存、資料只走 getDashboardRange，firestore.rules 用不到。
+const BACKEND_ONLY_GRANTS = ["admin.ads.entry"];
 
 const roleCodes = catalog.codes.filter((item) => item.scope === "role");
 const userCodes = catalog.codes.filter((item) => item.scope === "user");
@@ -81,8 +83,14 @@ describe("三邊比對", () => {
     expect(diff(actual, grantable)).toEqual(NONE);
   });
 
-  test("個別授權：firestore.rules 白名單與清單一致", () => {
-    expect(diff(codesIn(between(RULES, "function allowedUserPermissionGrantCodes()", "];")), grantable)).toEqual(NONE);
+  test("個別授權：firestore.rules 白名單與清單一致（只走後端的碼除外，而且 Rules 全文沒有它）", () => {
+    const expected = grantable.filter((code) => !BACKEND_ONLY_GRANTS.includes(code));
+    expect(expected).toHaveLength(grantable.length - BACKEND_ONLY_GRANTS.length);
+    expect(diff(codesIn(between(RULES, "function allowedUserPermissionGrantCodes()", "];")), expected)).toEqual(NONE);
+    for (const code of BACKEND_ONLY_GRANTS) {
+      expect(RULES).not.toContain(code);
+      expect(catalog.codes.find((item) => item.code === code).checkedIn).toEqual(["frontend", "functions"]);
+    }
   });
 
   test("一般用戶活動權限：Functions 與清單一致", () => {
@@ -97,6 +105,11 @@ describe("三邊比對", () => {
       .concat([...RULES.matchAll(/has(?:Perm|RolePermission|UserPermissionGrant|RoleActivityCapability)\w*\([^)']*'([^']+)'/g)].map((match) => match[1]));
     expect(used.length).toBeGreaterThan(30);
     expect([...new Set(used)].filter((code) => !known.has(code))).toEqual([]);
+  });
+
+  test("廣告成效：預設只有總管，其他層級的內建預設都沒有", () => {
+    expect(INDEX).toContain('{ code: "admin.ads.entry", minRole: "super_admin" }');
+    expect(catalog.codes.find((item) => item.code === "admin.ads.entry")).toMatchObject({ grantable: true, alwaysOnFor: [], status: "live" });
   });
 
   test("固定附加權限（R-IAM-008）：前端 config 與 Functions 一致，且碼都在清單裡", () => {

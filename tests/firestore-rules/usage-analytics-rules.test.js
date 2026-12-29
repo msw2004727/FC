@@ -47,6 +47,9 @@ beforeEach(async () => {
     // 自訂情境：venue_owner 角色層級帶有權限碼
     await setDoc(doc(db, "rolePermissions/venue_owner"), { permissions: [CODE] });
     await setDoc(doc(db, "userPermissionGrants/granted"), { uid: "granted", permissions: [CODE], enabled: true });
+    // 廣告成效只走後端查詢：有這個碼的人也不能直接讀統計文件
+    await setDoc(doc(db, "userPermissionGrants/adsOnly"), { uid: "adsOnly", permissions: ["admin.ads.entry"], enabled: true });
+    await setDoc(doc(db, "rolePermissions/captain"), { permissions: ["admin.ads.entry"] });
     await setDoc(doc(db, "userPermissionGrants/revoked"), { uid: "revoked", permissions: [CODE], enabled: false });
     // 審查登入開著：確認審查帳號仍因沒有權限碼而被拒
     await setDoc(doc(db, "reviewerLogin/config"), { enabled: true });
@@ -65,6 +68,8 @@ const denied = {
   教練: () => as("coach1", { role: "coach" }),
   領隊: () => as("captain1", { role: "captain" }),
   "管理員沒有權限碼": () => as("admin1", { role: "admin" }),
+  "只有廣告成效的個人授權": () => as("adsOnly", { role: "user" }),
+  "只有廣告成效的角色": () => as("captain2", { role: "captain" }),
   "個人授權已停用": () => as("revoked", { role: "user" }),
   審查帳號: () => as("U00000000000000000000000000000090", { role: "reviewer", reviewer: true, reviewerExpiresAt: Date.now() + 3600000 }),
   "審查資格已過期（角色為總管）": () => as("U00000000000000000000000000000091", { role: "super_admin", reviewer: true, reviewerExpiresAt: Date.now() - 1000 }),

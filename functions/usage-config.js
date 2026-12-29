@@ -7,6 +7,11 @@
  */
 const USAGE_START_DATE = "2026-12-24";
 
+// 廣告進站次數從這個台北日開始收（隱私權政策新版生效日）。用伺服器時間判斷，早於這天的一律不收、不彙總、不給查。
+const USAGE_ADS_START_DATE = "2027-01-15";
+// 廣告進站次數的總閘。改成 false 並部署 usageBatch、usageBatchStg 就停收；已收的仍可查。
+const USAGE_ADS_ACCEPT = true;
+
 const USAGE_COLLECTIONS = Object.freeze({
   shards: "usageShards",
   shardsStg: "usageShardsStg",
@@ -46,6 +51,8 @@ const USAGE_PUSH_START_DATE = "2026-12-27";
 const USAGE_MASK_BELOW = 5;
 
 module.exports = {
+  USAGE_ADS_ACCEPT,
+  USAGE_ADS_START_DATE,
   USAGE_AUDIENCES,
   USAGE_BACKFILL_DAYS,
   USAGE_COLLECTIONS,
