@@ -231,8 +231,8 @@ describe("經 index.js 接線", () => {
     return reasonOf(fn(request(token, page)));
   };
   const user = (role) => ({ [`users/${CALLER}`]: { uid: CALLER, role } });
-  // 通過權限後，空資料庫停在「還沒有彙總」
-  const PASSED = "not_ready";
+  // 通過權限後停在哪裡：這段日期早於廣告成效的起始日；另外兩頁停在「還沒有彙總」
+  const passed = (page) => (page === "ads" ? "before_data" : "not_ready");
 
   test("部署設定", () => {
     expect(fn.__options).toEqual({ ...DASHBOARD_RANGE_OPTIONS });
@@ -243,9 +243,9 @@ describe("經 index.js 接線", () => {
 
   test.each(PAGES)("%s：最高管理員、角色權限碼、個人授權可通過；停用的授權與一般會員拒絕", async (page) => {
     const code = PAGE_CODES[page];
-    expect((await run(user("super_admin"), {}, page)).reason).toBe(PASSED);
-    expect((await run({ ...user("coach"), "rolePermissions/coach": { permissions: [code] } }, {}, page)).reason).toBe(PASSED);
-    expect((await run({ ...user("user"), [`userPermissionGrants/${CALLER}`]: { permissions: [code] } }, {}, page)).reason).toBe(PASSED);
+    expect((await run(user("super_admin"), {}, page)).reason).toBe(passed(page));
+    expect((await run({ ...user("coach"), "rolePermissions/coach": { permissions: [code] } }, {}, page)).reason).toBe(passed(page));
+    expect((await run({ ...user("user"), [`userPermissionGrants/${CALLER}`]: { permissions: [code] } }, {}, page)).reason).toBe(passed(page));
     expect((await run({ ...user("user"), [`userPermissionGrants/${CALLER}`]: { enabled: false, permissions: [code] } }, {}, page)).reason)
       .toBe("no_permission");
     expect((await run(user("user"), {}, page)).reason).toBe("no_permission");
@@ -257,7 +257,7 @@ describe("經 index.js 接線", () => {
       { ...user("admin"), "rolePermissions/admin": { permissions: [code] } },
       { ...user("user"), [`userPermissionGrants/${CALLER}`]: { permissions: [code] } },
     ]) {
-      expect((await run(seed, {}, page)).reason).toBe(PASSED);
+      expect((await run(seed, {}, page)).reason).toBe(passed(page));
       for (const other of PAGES.filter((p) => p !== page)) {
         expect(await run(seed, {}, other)).toEqual({ code: "permission-denied", reason: "no_permission" });
         expect(JSON.stringify(loaded.harness.current.state.readLog)).not.toMatch(/usageHealth|usageDaily|opsSummary|opsDaily/);
@@ -274,7 +274,7 @@ describe("經 index.js 接線", () => {
       { ...live, reviewerExpiresAt: Date.now() - DAY },
     );
     expect(expired.code).toBe("permission-denied");
-    expect(expired.reason).not.toBe(PASSED);
+    expect(expired.reason).not.toBe(passed("ops"));
     expect(loaded.harness.current.state.readLog.some((r) => JSON.stringify(r).includes("opsSummary"))).toBe(false);
   });
 });
@@ -563,7 +563,7 @@ describe("廣告成效", () => {
     expect(out).toEqual({
       v: 1, page: "ads", asOf: "2027-01-24", requested: { start: "2027-01-15", end: "2027-01-18" }, clamped: false,
       window: {
-        start: "2027-01-15", end: "2027-01-18", total: [44, -1, 0, -1],
+        start: "2027-01-15", end: "2027-01-18", days: 4, curDays: 4, total: [44, -1, 0, -1],
         creative: [
           { wave: "01", code: "a", counts: [40, -1, 0, -1] }, { wave: "other", code: "other", counts: [-1, 0, 0, 0] },
         ],
@@ -572,7 +572,7 @@ describe("廣告成效", () => {
       },
     });
     expect(t.db.reads).toEqual([
-      { name: "usageHealth", docs: 1 }, { name: "usageDaily", docs: 4, fields: ["ads"] },
+      { name: "usageHealth", docs: 1 }, { name: "usageDaily", docs: 4, fields: ["ads", "missing"] },
     ]);
   });
 
@@ -580,7 +580,23 @@ describe("廣告成效", () => {
     const seed = adsSeed("2027-01-24");
     Object.values(seed.usageDaily).forEach((doc) => { delete doc.ads; });
     const out = await at("2027-01-25", seed).ads("2027-01-15", "2027-01-20");
-    expect(out.window).toMatchObject({ total: [0, 0, 0, 0], creative: [], wave: [], source: [] });
+    expect(out.window).toMatchObject({ days: 6, curDays: 6, total: [0, 0, 0, 0], creative: [], wave: [], source: [] });
+  });
+
+  test("缺資料的日子不算進有資料的天數：標記 missing、文件不存在；沒有 ads 欄才是 0 次", async () => {
+    const seed = adsSeed("2027-01-24");
+    // 標記 missing 的那天就算有數字也不加總
+    seed.usageDaily["2027-01-16"] = { date: "2027-01-16", missing: true, ads: { m01a_1: 500 } };
+    delete seed.usageDaily["2027-01-17"];
+    delete seed.usageDaily["2027-01-18"].ads;
+    const t = at("2027-01-25", seed);
+    expect((await t.ads("2027-01-15", "2027-01-19")).window).toMatchObject({ days: 5, curDays: 3, total: [22, -1, 0, 0] });
+    // 天數從起始日算，不含被裁掉的日子
+    expect(await t.ads("2027-01-10", "2027-01-17")).toMatchObject({ clamped: true, window: { days: 3, curDays: 1 } });
+    // 和使用分析同一段的天數一致
+    const usage = (await t.usage("2027-01-15", "2027-01-19")).window;
+    expect(usage).toMatchObject({ days: 5, curDays: 3 });
+    expect(JSON.stringify(await t.ads("2027-01-16", "2027-01-17"))).not.toContain("500");
   });
 
   test("使用分析的回應不受每日文件的 ads 影響", async () => {
@@ -600,6 +616,34 @@ describe("廣告成效", () => {
     const t = at("2027-01-25", adsSeed("2027-01-24"));
     const out = await t.ads("2027-01-10", "2027-01-16");
     expect(out).toMatchObject({ clamped: true, window: { start: FIRST, end: "2027-01-16", total: [22, -1, 0, -1] } });
+  });
+
+  test("起始日前的期間不讀彙總進度；前面的檢查順序不變", async () => {
+    const answer = { code: "out-of-range", reason: "before_data", firstDay: FIRST };
+    const cases = [
+      ["2027-01-14", adsSeed("2027-01-12"), "2027-01-13"], // 凌晨還沒彙總
+      ["2027-01-14", { usageDaily: {} }, "2027-01-13"], // 沒有進度文件
+      ["2027-01-10", adsSeed("2027-01-09"), "2027-01-14"],
+    ];
+    for (const [today, seed, end] of cases) {
+      const t = at(today, seed);
+      t.state.now = Date.parse(`${today}T01:00:00+08:00`);
+      expect(await reasonOf(t.ads("2027-01-01", end))).toEqual(answer);
+      expect(t.db.reads).toEqual([]);
+      expect((await reasonOf(t.ads("2027-01-1", end))).reason).toBe("bad_date");
+      expect((await reasonOf(t.ads(end, "2027-01-01"))).reason).toBe("order");
+      expect((await reasonOf(t.ads("2027-01-01", end, null))).reason).toBe("sign_in");
+      t.state.codes = [PAGE_CODES.usage];
+      expect((await reasonOf(t.ads("2027-01-01", end))).reason).toBe("no_permission");
+    }
+    // 起始日當天起仍照原本：還沒彙總、沒有進度文件
+    const first = at("2027-01-16", adsSeed("2027-01-14"));
+    expect(await reasonOf(first.ads(FIRST, FIRST))).toMatchObject({ reason: "future", lastDay: "2027-01-14" });
+    expect((await reasonOf(at("2027-01-16", { usageDaily: {} }).ads(FIRST, FIRST))).reason).toBe("not_ready");
+    // 另外兩頁不變：仍先讀進度
+    const other = at("2027-01-14", { usageDaily: {} });
+    expect((await reasonOf(other.usage("2026-12-01", "2026-12-02"))).reason).toBe("not_ready");
+    expect((await reasonOf(other.ops("2025-01-01", "2025-01-02"))).reason).toBe("not_ready");
   });
 
   test("還沒彙總、365 與 366 天、超過保存期限", async () => {

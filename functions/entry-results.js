@@ -53,10 +53,10 @@ function addEntries(target, raw) {
 }
 
 /**
- * 查詢輸出：總數、各素材、各波次、各平台。
+ * 查詢輸出：天數、總數、各素材、各波次、各平台。
  * 每一格各自用真實次數加總後才遮罩（1～4 → -1）；依代號排序，不透露被遮罩的大小。
  */
-function buildEntryWindow({ start, end, entries }) {
+function buildEntryWindow({ start, end, days, curDays, entries }) {
   const zero = () => new Array(format.steps).fill(0);
   const total = zero();
   const groups = { creative: new Map(), wave: new Map(), source: new Map() };
@@ -79,6 +79,8 @@ function buildEntryWindow({ start, end, entries }) {
   return {
     start,
     end,
+    days,
+    curDays,
     total: total.map(maskCount),
     creative: rows(groups.creative),
     wave: rows(groups.wave),

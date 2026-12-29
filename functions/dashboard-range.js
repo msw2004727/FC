@@ -97,9 +97,9 @@ function createDashboardRangeHandler({
     return { version, lastDay };
   }
 
-  async function readRange(collection, fromId, toId, counter, field = "") {
+  async function readRange(collection, fromId, toId, counter, fields = []) {
     const source = db.collection(collection);
-    const snap = await (field ? source.select(field) : source)
+    const snap = await (fields.length ? source.select(...fields) : source)
       .where(FieldPath.documentId(), ">=", fromId)
       .where(FieldPath.documentId(), "<=", toId)
       .get();
@@ -167,12 +167,17 @@ function createDashboardRangeHandler({
     return { main: { window }, noshow: null };
   }
 
-  // 只讀每日文件的 ads 欄，使用分析的次數不載入；只回整段合計，不回逐日
+  // 只讀每日文件的 ads 與 missing 欄，使用分析的次數不載入；只回整段合計，不回逐日。
+  // 天數寫法和使用分析相同：days＝整段天數，curDays＝有資料的天數；標記 missing 或文件不存在都不算有資料。
   async function computeAds(from, end, counter) {
-    const docs = await readRange(USAGE_COLLECTIONS.daily, from, end, counter, "ads");
+    const docs = await readRange(USAGE_COLLECTIONS.daily, from, end, counter, ["ads", "missing"]);
+    const present = docs.map((doc) => doc.data() || {}).filter((data) => data.missing !== true);
     const entries = {};
-    docs.forEach((doc) => addEntries(entries, (doc.data() || {}).ads));
-    return { main: { window: buildEntryWindow({ start: from, end, entries }) }, noshow: null };
+    present.forEach((data) => addEntries(entries, data.ads));
+    const window = buildEntryWindow({
+      start: from, end, days: inclusiveDays(from, end), curDays: present.length, entries,
+    });
+    return { main: { window }, noshow: null };
   }
 
   const COMPUTE = { ops: computeOps, usage: computeUsage, ads: computeAds };
@@ -185,6 +190,9 @@ function createDashboardRangeHandler({
 
     if (!isRealDate(start) || !isRealDate(end)) fail("invalid-argument", "bad_date");
     if (start > end) fail("out-of-range", "order");
+    const first = FIRST_DAY[page];
+    // 廣告成效還沒開始計次的日子，不必看彙總到哪一天
+    if (page === "ads" && end < first) fail("out-of-range", "before_data", { firstDay: first });
     const yesterday = resolveAsOf(now());
     if (end > yesterday) fail("out-of-range", "future", { lastDay: yesterday });
     if (inclusiveDays(start, end) > MAX_DAYS) fail("out-of-range", "too_long");
@@ -194,7 +202,6 @@ function createDashboardRangeHandler({
     // 凌晨還沒彙總時，昨天還沒有資料
     if (end > lastDay) fail("out-of-range", "future", { lastDay });
 
-    const first = FIRST_DAY[page];
     if (end < first) fail("out-of-range", "before_data", { firstDay: first });
     const from = start < first ? first : start;
     // 少留 1 天，避開 TTL 正在刪的那天

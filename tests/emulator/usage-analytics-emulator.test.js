@@ -120,15 +120,18 @@ describe("使用次數統計端到端（模擬器）", () => {
 
     // 查詢讀正式的集合名稱：把這天的文件放過去（模擬器專用專案）
     await db.doc(`usageDaily/${START}`).set((await db.doc(`${COLLECTIONS.daily}/${START}`).get()).data());
-    await db.doc("usageHealth/latest").set({ lastDate: START });
+    // 隔天標成缺資料：有資料的天數只算 1 天，當天的數字不加總
+    const nextDay = "2027-02-02";
+    await db.doc(`usageDaily/${nextDay}`).set({ date: nextDay, missing: true, ads: { m01a_1: 500 } });
+    await db.doc("usageHealth/latest").set({ lastDate: nextDay });
     try {
       const query = createDashboardRangeHandler({
-        db, FieldPath: admin.firestore.FieldPath, HttpsError, logger: quiet, now: () => startMs + DAY + 4 * 3600000,
+        db, FieldPath: admin.firestore.FieldPath, HttpsError, logger: quiet, now: () => startMs + 2 * DAY + 4 * 3600000,
         getCallerAccessContext: async () => ({ hasPermission: (code) => code === "admin.ads.entry" }),
       });
-      const ask = (page) => query({ auth: { uid: "caller_example" }, data: { page, start: START, end: START } });
+      const ask = (page) => query({ auth: { uid: "caller_example" }, data: { page, start: START, end: nextDay } });
       expect((await ask("ads")).window).toEqual({
-        start: START, end: START, total: [6, 5, -1, 0],
+        start: START, end: nextDay, days: 2, curDays: 1, total: [6, 5, -1, 0],
         creative: [{ wave: "01", code: "a", counts: [6, 5, -1, 0] }],
         wave: [{ code: "01", counts: [6, 5, -1, 0] }], source: [{ code: "m", counts: [6, 5, -1, 0] }],
       });
