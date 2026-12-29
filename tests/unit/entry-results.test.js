@@ -55,8 +55,8 @@ describe("鍵名格式", () => {
 describe("收件：起始日與總閘", () => {
   const body = { n: { click: 1 }, a: { m01a_1: 1 } };
 
-  test("起始日是隱私權新版生效日，總閘開著", () => {
-    expect(START).toBe("2027-01-15");
+  test("起始日是隱私權政策更新日，總閘開著", () => {
+    expect(START).toBe("2026-12-29");
     expect(config.USAGE_ADS_ACCEPT).toBe(true);
   });
 

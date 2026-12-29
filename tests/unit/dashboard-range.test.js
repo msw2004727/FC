@@ -3,6 +3,11 @@
 // 後台自訂期間查詢：權限順序、輸入、暫存、遮罩與固定期間一致性。時間一律用假時鐘。
 const { addDaysKey } = require("../../functions/ops-ltv-report");
 const { buildOpsSummaries, dateKeyToDocId } = require("../../functions/ops-rollup-core");
+// 案例的日期以 2027-01-15 為起始日寫成；正式起始日由 entry-results.test.js 固定。
+jest.mock("../../functions/usage-config", () => ({
+  ...jest.requireActual("../../functions/usage-config"),
+  USAGE_ADS_START_DATE: "2027-01-15",
+}));
 const { runUsageRollup } = require("../../functions/usage-rollup");
 const { createDashboardRangeHandler, DASHBOARD_RANGE_OPTIONS } = require("../../functions/dashboard-range");
 const { buildSeed } = require("./fixtures/usage-windows-seed");
