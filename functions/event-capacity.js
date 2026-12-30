@@ -2,11 +2,34 @@
 
 // 舊站表單與 Rules 都沒有人數上限；此處 10000 只是伺服器邊界的防呆（R-EXEC-011），可由工廠參數覆寫。
 const DEFAULT_MAX_EVENT_CAPACITY = 10000;
+// 已有人數（events.presetCount）只供顯示；讀取端共用同一值域，超出或非整數一律當 0。
+const MAX_PRESET_COUNT = 999;
+// 只看 status、不看時間，與 cancelRegistration 的不遞補條件一致。
+const CLOSED_EVENT_STATUSES = ["ended", "cancelled"];
 
 function normalizeNonNegativeInt(value, fallback = 0) {
   const num = Number(value);
   if (!Number.isFinite(num)) return fallback;
   return Math.max(0, Math.floor(num));
+}
+
+/**
+ * 解析新請求形狀 capacity: { max, presetCount }（兩個都是目標絕對值，重送結果相同）。
+ * 回傳 { max, presetCount }；不合格時回傳 { error }。
+ * max 0 只給「目前已是不限人數」的活動用，是否符合由 transaction 內的最新資料判斷。
+ */
+function parseCapacityTarget(capacity, maxCapacityLimit) {
+  if (!capacity || typeof capacity !== "object" || Array.isArray(capacity)) {
+    return { error: "capacity must be an object with max and presetCount" };
+  }
+  const { max, presetCount } = capacity;
+  if (!Number.isInteger(presetCount) || presetCount < 0 || presetCount > MAX_PRESET_COUNT) {
+    return { error: `capacity.presetCount must be an integer between 0 and ${MAX_PRESET_COUNT}` };
+  }
+  if (!Number.isInteger(max) || max < 0 || max > maxCapacityLimit || (max === 0 && presetCount !== 0)) {
+    return { error: `capacity.max must be a positive integer between 1 and ${maxCapacityLimit}` };
+  }
+  return { max, presetCount };
 }
 
 function normalizeRegisteredAtValue(raw) {
@@ -72,6 +95,7 @@ function createPlanCapacityChange({
     registrations = [],
     activityRecords = [],
     newMax,
+    allowPromotion = true,
   } = {}) {
     const oldMax = normalizeNonNegativeInt(eventData?.max, 0);
     const targetMax = normalizeNonNegativeInt(newMax, 0);
@@ -97,7 +121,7 @@ function createPlanCapacityChange({
     const demoted = [];
     const activityRecordUpdates = [];
 
-    if (capacityIncreased) {
+    if (capacityIncreased && allowPromotion) {
       const occupancyBefore = rebuildOccupancy(eventForRebuild, simRegs);
       if (isUnlimited || !occupancyBefore || occupancyBefore.current < targetMax) {
         const promotedSim = promoteWaitlistForAvailableSeats(eventForRebuild, simRegs);
@@ -278,6 +302,9 @@ function createAdjustEventCapacityHandler({
   FieldValue,
   getCallerAccessContext,
   canManageSingleEventRosterForAccess,
+  // 新請求形狀專用：與 firestore.rules 直寫 events.max 同口徑的權限資料與判斷；未注入時一律拒絕。
+  getEventCapacityEditAccess = async () => null,
+  canEditEventCapacityForAccess = () => false,
   getEventDocByPublicIdInTransaction,
   isCourseLinkedEventData = defaultIsCourseLinkedEventData,
   promoteWaitlistForAvailableSeats,
@@ -307,18 +334,28 @@ function createAdjustEventCapacityHandler({
       throw new HttpsError("unauthenticated", "Authentication required");
     }
     const callerUid = request.auth.uid;
-    const { eventId, newMax } = request.data || {};
+    const { eventId, newMax: requestedMax, capacity } = request.data || {};
 
     if (typeof eventId !== "string" || !eventId.trim()) {
       throw new HttpsError("invalid-argument", "eventId is required");
     }
     const safeEventId = eventId.trim();
 
-    if (
-      typeof newMax !== "number"
-      || !Number.isInteger(newMax)
-      || newMax <= 0
-      || newMax > maxCapacityLimit
+    // target 非 null＝新形狀（名額與已有人數同一 transaction 寫入）；null＝舊形狀，行為不變。
+    let target = null;
+    if (capacity !== undefined) {
+      if (requestedMax !== undefined) {
+        throw new HttpsError("invalid-argument", "newMax and capacity cannot be used together");
+      }
+      target = parseCapacityTarget(capacity, maxCapacityLimit);
+      if (target.error) {
+        throw new HttpsError("invalid-argument", target.error);
+      }
+    } else if (
+      typeof requestedMax !== "number"
+      || !Number.isInteger(requestedMax)
+      || requestedMax <= 0
+      || requestedMax > maxCapacityLimit
     ) {
       throw new HttpsError(
         "invalid-argument",
@@ -326,7 +363,10 @@ function createAdjustEventCapacityHandler({
       );
     }
 
+    const newMax = target ? target.max : requestedMax;
+
     const callerAccess = await getCallerAccessContext(request);
+    const editAccess = target ? await getEventCapacityEditAccess(request) : null;
 
     try {
       const txResult = await db.runTransaction(async (transaction) => {
@@ -347,6 +387,19 @@ function createAdjustEventCapacityHandler({
           throw new HttpsError("failed-precondition", "COURSE_LINKED_EVENT_CAPACITY_LOCKED");
         }
 
+        const oldMax = normalizeNonNegativeInt(ed.max, 0);
+        if (target) {
+          if (!canEditEventCapacityForAccess(editAccess, ed, callerUid)) {
+            throw new HttpsError("permission-denied", "PERMISSION_DENIED");
+          }
+          if (newMax === 0 && oldMax > 0) {
+            throw new HttpsError(
+              "invalid-argument",
+              `capacity.max must be a positive integer between 1 and ${maxCapacityLimit}`
+            );
+          }
+        }
+
         // T2: 讀取子集合 registrations & activityRecords（R-REG-014：不讀 root，且所有讀取在寫入前完成）
         const regsSnap = await transaction.get(eventRef.collection("registrations"));
         const allEventRegs = (regsSnap?.docs || []).map((d) => {
@@ -363,7 +416,9 @@ function createAdjustEventCapacityHandler({
         );
 
         // 權限檢查：照 cancelRegistration 的 capacity_change 規則使用 canManageSingleEventRosterForAccess
-        const hasAccess = canManageSingleEventRosterForAccess(
+        // 新形狀已過編輯權限；只有名額會變而且有人在名單上時，才再要求名單管理權限。
+        const needsRosterAccess = !target || (newMax !== oldMax && activeRegs.length > 0);
+        const hasAccess = !needsRosterAccess || canManageSingleEventRosterForAccess(
           callerAccess,
           ed,
           callerUid,
@@ -372,6 +427,16 @@ function createAdjustEventCapacityHandler({
         if (!hasAccess) {
           throw new HttpsError("permission-denied", "PERMISSION_DENIED");
         }
+
+        // 新形狀不降候補：名額變少且低於占用（正取＋團隊預留未用席）時整筆不寫。
+        if (target && newMax > 0 && (oldMax === 0 || newMax < oldMax)) {
+          const occupied = rebuildOccupancy(ed, activeRegs).current;
+          if (occupied > newMax) {
+            throw new HttpsError("failed-precondition", "CAPACITY_BELOW_OCCUPIED", { occupied, max: newMax });
+          }
+        }
+        // 已結束／已取消：新形狀只更正兩個數字，不遞補、不改名單投影與狀態。
+        const correctNumbersOnly = Boolean(target) && CLOSED_EVENT_STATUSES.includes(ed.status);
 
         const arSnap = await transaction.get(eventRef.collection("activityRecords"));
         const allArs = (arSnap?.docs || []).map((d) => ({
@@ -385,6 +450,7 @@ function createAdjustEventCapacityHandler({
           registrations: activeRegs,
           activityRecords: allArs,
           newMax,
+          allowPromotion: !correctNumbersOnly,
         });
 
         // T4: 一次寫入 registrations、activityRecords、event（max + occupancy 欄位）
@@ -407,7 +473,11 @@ function createAdjustEventCapacityHandler({
           });
         }
 
-        const eventUpdatePayload = { ...plan.eventUpdate };
+        const eventUpdatePayload = correctNumbersOnly ? { max: newMax } : { ...plan.eventUpdate };
+        if (target) {
+          // 0 就刪欄，與建立活動「大於 0 才寫」一致。
+          eventUpdatePayload.presetCount = target.presetCount > 0 ? target.presetCount : FieldValue.delete();
+        }
         Object.keys(eventUpdatePayload).forEach((key) => {
           if (eventUpdatePayload[key] === undefined) {
             delete eventUpdatePayload[key];
@@ -429,6 +499,7 @@ function createAdjustEventCapacityHandler({
         demoted: txResult.demoted,
         current: txResult.current,
         waitlist: txResult.waitlist,
+        ...(target ? { max: target.max, presetCount: target.presetCount } : {}),
       };
     } catch (err) {
       if (err instanceof HttpsError) {
@@ -455,6 +526,7 @@ function createAdjustEventCapacityCallable({ onCall, ...dependencies }) {
 
 module.exports = {
    DEFAULT_MAX_EVENT_CAPACITY,
+  MAX_PRESET_COUNT,
   createPlanCapacityChange,
   planCapacityChange,
   createAdjustEventCapacityHandler,

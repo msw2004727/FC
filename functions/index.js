@@ -46,6 +46,7 @@ const { createAutoPromoteTeamRoleCallable } = require("./team-role-promotion");
 const { createRoleGraphLoader } = require("./role-hierarchy");
 const { decideAdminManageUser } = require("./admin-user-authz");
 const { createAdjustEventCapacityCallable } = require("./event-capacity");
+const { hasEffectivePermission } = require("./team-permission");
 const { createReleaseTeamReservationsHandler } = require("./team-reservation-release");
 const { createOnEventCommentCreatedHandler } = require("./event-comment-notify");
 const { createContentFilterSource } = require("./content-filter-words");
@@ -2104,6 +2105,65 @@ function canEditEventBasicForAccess(access, eventData, uid) {
   if (hasActivityManageEntryAccess(access) || access.hasPermission("event.edit_self")) return true;
   return access.role === "user"
     && access.hasActivityCapability("user.activity.own_edit_basic");
+}
+
+// adjustEventCapacity 新形狀專用：與 firestore.rules 的 authRole／hasPerm／hasUserPermissionGrant／hasActivityCap 讀同樣四份文件、
+// 用同樣的角色來源與缺值規則，讓「經 callable 改名額」和「直寫 max」的允許範圍一致。
+async function getEventCapacityEditAccess(request) {
+  const uid = request.auth.uid;
+  const readData = async (path) => {
+    const snap = await db.doc(path).get();
+    return snap.exists ? (snap.data() || {}) : null;
+  };
+  const [userData, grantData] = await Promise.all([
+    readData(`users/${uid}`),
+    readData(`userPermissionGrants/${uid}`),
+  ]);
+  const tokenRole = request.auth.token?.role;
+  const tokenRoleOrUser = typeof tokenRole === "string" ? tokenRole : "user";
+  // 使用者文件存在但沒有 role 欄位時，Rules 的 authRole() 判不出角色（不退回登入憑證）；以 null 表示，這裡一律不可改。
+  const roleUnresolved = !!userData && !("role" in userData);
+  const role = roleUnresolved
+    ? null
+    : (typeof userData?.role === "string" && userData.role !== "" ? userData.role : tokenRoleOrUser);
+  const isUserRole = role === "user";
+  const hasRolePermissionDoc = !!role && !isUserRole && !role.includes("/");
+  const [roleData, capabilityData] = await Promise.all([
+    hasRolePermissionDoc ? readData(`rolePermissions/${role}`) : null,
+    isUserRole ? readData("roleActivityCapabilities/user") : null,
+  ]);
+  const capabilities = capabilityData ? capabilityData.capabilities : DEFAULT_USER_ACTIVITY_CAPABILITIES;
+  return {
+    role,
+    isSuperAdmin: role === "super_admin",
+    hasPermission: (code) => hasEffectivePermission({ role, roleDoc: roleData, grantDoc: grantData }, code),
+    hasActivityCapability: (code) => isUserRole && Array.isArray(capabilities) && capabilities.includes(code),
+  };
+}
+
+// 能不能改名額：逐條對齊 firestore.rules events update 直寫 max 的四條路徑
+// （canBroadManageEventUpdate、isScopedRoleBasicUpdate、owner＋event.edit_self、isUserOwnerBasicUpdate）。
+// 兩邊以同一組案例比對（tests/emulator/event-capacity-permission-parity-emulator.test.js）；改任一邊要同步。
+// 標準是「不得比 Rules 寫明的授權寬」。少數格子 Rules 直寫會被拒而這裡允許（清單見上述測試）：Rules 的條件文字允許，
+// 只換計算順序就會允許，推定是運算量上限，不是授權規則不同。不可當成慣例擴大。
+// access 必須來自 getEventCapacityEditAccess。
+function canEditEventCapacityForAccess(access, eventData, uid) {
+  if (!access || access.role === null || !eventData || !uid) return false;
+  if (eventData.courseLinked === true) return false;
+  const isOwner = [eventData.creatorUid, eventData.ownerUid, eventData.captainUid].includes(uid);
+  const isScoped = isOwner
+    || (Array.isArray(eventData.delegateUids) && eventData.delegateUids.includes(uid));
+  const roleLevel = Object.hasOwn(ROLE_LEVELS, access.role) ? ROLE_LEVELS[access.role] : 0;
+  if (eventData.privateEvent === true && !isScoped && roleLevel < ROLE_LEVELS.admin) return false;
+
+  const hasCourseLinkId = "courseLinkId" in eventData;
+  if (!hasCourseLinkId && (access.isSuperAdmin || access.hasPermission("event.edit_all"))) return true;
+  if (!isScoped) return false;
+  if (isOwner && !hasCourseLinkId && access.hasPermission("event.edit_self")) return true;
+  if (access.role === "user") return access.hasActivityCapability("user.activity.own_edit_basic");
+  return roleLevel >= ROLE_LEVELS.coach
+    || access.hasPermission("activity.manage.entry")
+    || access.hasPermission("event.edit_all");
 }
 
 function canUseEventAddonsForAccess(access, eventData, uid) {
@@ -4439,6 +4499,8 @@ exports.adjustEventCapacity = createAdjustEventCapacityCallable({
   FieldValue,
   getCallerAccessContext,
   canManageSingleEventRosterForAccess,
+  getEventCapacityEditAccess,
+  canEditEventCapacityForAccess,
   getEventDocByPublicIdInTransaction,
   isCourseLinkedEventData,
   promoteWaitlistForAvailableSeats,
@@ -11404,7 +11466,14 @@ exports.eventShareOg = onRequest(
     const descParts = [];
     if (event?.date) descParts.push(event.date);
     if (event?.location) descParts.push(event.location);
-    if (event?.max) descParts.push(`${event.current || 0}/${event.max} 人`);
+    // 已有人數（presetCount）只供顯示：0～999 的整數才算，分子分母都加；其他值當 0，輸出與沒有此欄時相同。
+    const rawPreset = event?.presetCount;
+    const presetCount = Number.isInteger(rawPreset) && rawPreset > 0 && rawPreset <= 999 ? rawPreset : 0;
+    if (event?.max && presetCount > 0) {
+      descParts.push(`${(Number(event.current) || 0) + presetCount}/${(Number(event.max) || 0) + presetCount} 人`);
+    } else if (event?.max) {
+      descParts.push(`${event.current || 0}/${event.max} 人`);
+    }
     const ogDescription = descParts.length > 0
       ? descParts.join(" · ")
       : "在 ToosterX Hub 上瀏覽並報名運動活動";
