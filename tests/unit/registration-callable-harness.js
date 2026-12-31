@@ -261,6 +261,8 @@ function createFakeFirestore(seed = {}) {
 
   const db = {
     collection: (name) => collectionRef(name),
+    // 非交易 getAll：依傳入順序回傳，逐筆計入 direct 讀取。
+    getAll: async (...refs) => Promise.all(refs.map((ref) => ref.get())),
     batch: () => {
       const ops = [];
       return { ...writer(ops, () => {}), commit: async () => applyOps(ops, "batch") };

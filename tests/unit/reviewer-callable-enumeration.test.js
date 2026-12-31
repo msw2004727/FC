@@ -339,7 +339,7 @@ describe('無效審查帳號或開關未開：預設版 Callable 一律拒絕、
     harness.current = createFakeFirestore({});
     for (const token of [{}, { reviewer: false }, { role: 'user' }]) {
       const result = await callables.listUserDirectory.handler({ auth: { uid: 'U-normal', token }, data: {} });
-      expect(result).toEqual({ users: [] });
+      expect(result).toEqual({ users: [], scope: 'all' }); // 測試同步更新：回應帶範圍
     }
   });
 });
@@ -347,13 +347,13 @@ describe('無效審查帳號或開關未開：預設版 Callable 一律拒絕、
 describe('未過期審查帳號＋開關開著：比照一般會員（§3.2002）', () => {
   test('預設版 Callable 照常執行（以 listUserDirectory 為對照）', async () => {
     harness.current = createFakeFirestore(switchSeed(true));
-    await expect(callables.listUserDirectory.handler(reviewerRequest())).resolves.toEqual({ users: [] });
+    await expect(callables.listUserDirectory.handler(reviewerRequest())).resolves.toEqual({ users: [], scope: 'all' }); // 測試同步更新：回應帶範圍
   });
 
   test('同一 token 在開關關掉後的下一次呼叫立即被拒（不快取）', async () => {
     const fake = createFakeFirestore(switchSeed(true));
     harness.current = fake;
-    await expect(callables.listUserDirectory.handler(reviewerRequest())).resolves.toEqual({ users: [] });
+    await expect(callables.listUserDirectory.handler(reviewerRequest())).resolves.toEqual({ users: [], scope: 'all' }); // 測試同步更新：回應帶範圍
     fake.put('reviewerLogin/config', { enabled: false });
     await expect(callables.listUserDirectory.handler(reviewerRequest()))
       .rejects.toMatchObject({ code: 'permission-denied', message: REVIEWER_DENIED_MESSAGE });

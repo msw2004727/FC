@@ -37,6 +37,10 @@ const REQUEST_ID_RE = /^[A-Za-z0-9_-]{16,64}$/;
 
 const BY_CODE = new Map(catalog.codes.map((item) => [item.code, Object.freeze(item)]));
 const EDITABLE_ROLES = Object.freeze([...catalog.roles]);
+// 同一範圍內「預設開、只記關」的全部權限碼。
+const disabledStorageCodes = (scope) => catalog.codes
+  .filter((item) => item.scope === scope && item.storage === "disabledCodes")
+  .map((item) => item.code);
 
 const uniqueStrings = (value) => [...new Set((Array.isArray(value) ? value : [])
   .filter((item) => typeof item === "string"))];
@@ -226,7 +230,8 @@ function createSavePermissionConfigHandler({
     const hostOffNow = disabled.filter((code) => !isListCode(code));
     let nextDisabled = view.disabledCodes;
     if (hostOnNow.length || hostOffNow.length) {
-      const base = view.disabledCodes === "invalid" ? [] : view.disabledCodes;
+      // 壞值等同全部關閉：從全部關閉起算，只有這次明確開啟的項目會變成開。
+      const base = view.disabledCodes === "invalid" ? disabledStorageCodes(target.scope) : view.disabledCodes;
       nextDisabled = [...base.filter((code) => !hostOnNow.includes(code)), ...hostOffNow];
     }
 
@@ -243,9 +248,7 @@ function createSavePermissionConfigHandler({
         ...uniqueStrings(nextCodes.filter(live).map(normalizePermissionCode)),
         ...(view.baseline || []).filter((code) => !live(code)),
       ];
-      nextBaselineDisabled = catalog.codes
-        .filter((item) => item.scope === target.scope && item.storage === "disabledCodes")
-        .map((item) => item.code)
+      nextBaselineDisabled = disabledStorageCodes(target.scope)
         .filter((code) => nextDisabled === "invalid" || nextDisabled.includes(code));
     } else if (change.restoreBaseline) {
       nextBaseline = Array.isArray(restoreSource.before?.baseline) ? uniqueStrings(restoreSource.before.baseline) : null;

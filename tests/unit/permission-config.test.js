@@ -160,11 +160,47 @@ describe("層級權限", () => {
   });
 
   test("主辦賽事只寫 disabledCodes；壞值視為關閉，開啟後修正", async () => {
+    // 測試同步更新：壞值開啟一項後，同範圍另一項仍是關閉。
     await saveRoles([{ role: "coach", disable: ["competition.host"] }]);
     expect(fake.get("rolePermissions/coach")).toMatchObject({ permissions: COACH, disabledCodes: ["competition.host"] });
     fake.put("rolePermissions/coach", { permissions: COACH, disabledCodes: "bad" });
     await saveRoles([{ role: "coach", enable: ["competition.host"] }]);
-    expect(fake.get("rolePermissions/coach")).toMatchObject({ permissions: COACH, disabledCodes: [] });
+    expect(fake.get("rolePermissions/coach")).toMatchObject({ permissions: COACH });
+    expect(fake.get("rolePermissions/coach").disabledCodes).toEqual(["member.search_all"]);
+  });
+
+  test.each([
+    ["coach", "member.search_all", "competition.host", "rolePermissions/coach"],
+    ["user", "user.member.search_all", "user.competition.host", "roleActivityCapabilities/user"],
+  ])("搜尋所有會員（%s）：可開關，歷史需確認的項目不含它", async (role, searchCode, hostCode, path) => {
+    await saveRoles([{ role, disable: [searchCode] }]);
+    expect(fake.get(path).disabledCodes).toEqual([searchCode]);
+    await saveRoles([{ role, enable: [searchCode] }]);
+    expect(fake.get(path).disabledCodes).toEqual([]);
+    const history = fake.list("permissionConfigHistory").map((id) => fake.get(`permissionConfigHistory/${id}`));
+    expect(history.map((item) => [item.enabled, item.disabled]).sort()).toEqual([[[], [searchCode]], [[searchCode], []]]);
+    expect(history.find((item) => item.enabled.length).before.disabledCodes).toEqual([searchCode]);
+    expect(history.find((item) => item.enabled.length).after.disabledCodes).toEqual([]);
+    expect(auditCount()).toBe(2);
+
+    // 不認得的碼在改其他項目時原樣保留
+    fake.put(path, { ...fake.get(path), disabledCodes: ["future.code"] });
+    await saveRoles([{ role, disable: [hostCode] }]);
+    expect(fake.get(path).disabledCodes).toEqual(["future.code", hostCode]);
+    await saveRoles([{ role, disable: [searchCode] }]);
+    await saveRoles([{ role, enable: [hostCode] }]);
+    expect(fake.get(path).disabledCodes).toEqual(["future.code", searchCode]);
+  });
+
+  test.each([
+    ["coach", "competition.host", "member.search_all", "rolePermissions/coach"],
+    ["coach", "member.search_all", "competition.host", "rolePermissions/coach"],
+    ["user", "user.competition.host", "user.member.search_all", "roleActivityCapabilities/user"],
+    ["user", "user.member.search_all", "user.competition.host", "roleActivityCapabilities/user"],
+  ])("壞值時 %s 開啟 %s，%s 仍關閉", async (role, enabled, stillOff, path) => {
+    fake.put(path, { ...fake.get(path), disabledCodes: "bad" });
+    await saveRoles([{ role, enable: [enabled] }]);
+    expect(fake.get(path).disabledCodes).toEqual([stillOff]);
   });
 
   test("同一個 requestId 重送不重做；別人的 requestId 擋下", async () => {
@@ -275,6 +311,7 @@ describe("個別授權", () => {
       [{ uid: ADMIN, enable: ["event.scan"] }, "TARGET_RESERVED"],
       [{ uid: "nobody", enable: ["event.scan"] }, "TARGET_NOT_FOUND"],
       [{ enable: ["competition.host"] }, "CODE_NOT_GRANTABLE"],
+      [{ enable: ["member.search_all"] }, "CODE_NOT_GRANTABLE"],
       [{ enable: ["event.scan"], days: 3 }, "DAYS_INVALID"],
       [{ enable: ["event.edit_all"] }, "HIGH_RISK_UNCONFIRMED"],
       [{}, "NO_CHANGES"],

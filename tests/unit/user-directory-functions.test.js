@@ -11,6 +11,9 @@ class FakeHttpsError extends Error {
   }
 }
 
+// 測試同步更新：名錄需要範圍判定；本檔測的是範圍開啟時的行為。
+const openScope = async () => ({ scope: 'all', unavailable: false });
+
 function fakeDoc(id, data) {
   return {
     id,
@@ -111,7 +114,7 @@ describe('user directory callable', () => {
       fakeDoc('allowed', { displayName: 'Allowed', role: 'user' }),
       fakeDoc('blocked', { displayName: 'Blocked', role: 'coach', isRestricted: true }),
     ]);
-    const handler = createListUserDirectoryHandler({ db, HttpsError: FakeHttpsError });
+    const handler = createListUserDirectoryHandler({ db, HttpsError: FakeHttpsError, resolveSearchScope: openScope });
 
     await expect(handler({ auth: { uid: 'caller' } })).resolves.toEqual({
       users: [{
@@ -121,6 +124,7 @@ describe('user directory callable', () => {
         pictureUrl: '',
         role: 'user',
       }],
+      scope: 'all',
     });
   });
 
@@ -141,9 +145,9 @@ describe('user directory callable', () => {
       }),
     ];
     const { db, where } = createFakeDb(docs, { [uid]: canonical });
-    const handler = createListUserDirectoryHandler({ db, HttpsError: FakeHttpsError });
+    const handler = createListUserDirectoryHandler({ db, HttpsError: FakeHttpsError, resolveSearchScope: openScope });
 
-    await expect(handler({ auth: { uid: 'caller' } })).resolves.toEqual({ users: [] });
+    await expect(handler({ auth: { uid: 'caller' } })).resolves.toEqual({ users: [], scope: 'all' });
     await expect(handler({
       auth: { uid: 'caller' },
       data: { verifyUids: [uid] },
@@ -167,7 +171,7 @@ describe('user directory callable', () => {
       }),
     ];
     const { db } = createFakeDb(docs);
-    const handler = createListUserDirectoryHandler({ db, HttpsError: FakeHttpsError });
+    const handler = createListUserDirectoryHandler({ db, HttpsError: FakeHttpsError, resolveSearchScope: openScope });
 
     const result = await handler({ auth: { uid: 'caller' } });
     expect(result.users.map(user => user.uid)).toEqual([claimedUid]);
@@ -186,7 +190,7 @@ describe('user directory callable', () => {
       }),
     ];
     const { db } = createFakeDb(docs, { [uid]: canonical });
-    const handler = createListUserDirectoryHandler({ db, HttpsError: FakeHttpsError });
+    const handler = createListUserDirectoryHandler({ db, HttpsError: FakeHttpsError, resolveSearchScope: openScope });
     const expected = {
       uid,
       name: 'Canonical Name',
@@ -196,7 +200,7 @@ describe('user directory callable', () => {
     };
 
     await expect(handler({ auth: { uid: 'caller' } })).resolves.toEqual({
-      users: [expected],
+      users: [expected], scope: 'all',
     });
     await expect(handler({
       auth: { uid: 'caller' },
@@ -216,7 +220,7 @@ describe('user directory callable', () => {
       { [uid]: null },
       { queryDocs: [legacyDoc] },
     );
-    const handler = createListUserDirectoryHandler({ db, HttpsError: FakeHttpsError });
+    const handler = createListUserDirectoryHandler({ db, HttpsError: FakeHttpsError, resolveSearchScope: openScope });
 
     await expect(handler({
       auth: { uid: 'caller' },
@@ -262,9 +266,9 @@ describe('user directory callable', () => {
       [ambiguousUid]: null,
       [restrictedUid]: canonical,
     });
-    const handler = createListUserDirectoryHandler({ db, HttpsError: FakeHttpsError });
+    const handler = createListUserDirectoryHandler({ db, HttpsError: FakeHttpsError, resolveSearchScope: openScope });
 
-    await expect(handler({ auth: { uid: 'caller' } })).resolves.toEqual({ users: [] });
+    await expect(handler({ auth: { uid: 'caller' } })).resolves.toEqual({ users: [], scope: 'all' });
     await expect(handler({
       auth: { uid: 'caller' },
       data: { verifyUids: [ambiguousUid, restrictedUid] },
@@ -288,9 +292,9 @@ describe('user directory callable', () => {
       }),
     ];
     const { db } = createFakeDb(docs, { [primaryUid]: null });
-    const handler = createListUserDirectoryHandler({ db, HttpsError: FakeHttpsError });
+    const handler = createListUserDirectoryHandler({ db, HttpsError: FakeHttpsError, resolveSearchScope: openScope });
 
-    await expect(handler({ auth: { uid: 'caller' } })).resolves.toEqual({ users: [] });
+    await expect(handler({ auth: { uid: 'caller' } })).resolves.toEqual({ users: [], scope: 'all' });
     await expect(handler({
       auth: { uid: 'caller' },
       data: { verifyUids: [primaryUid] },
@@ -303,6 +307,7 @@ describe('user directory callable', () => {
       queryError: new Error('simulated database failure'),
     });
     const handler = createListUserDirectoryHandler({
+      resolveSearchScope: openScope,
       db,
       HttpsError: FakeHttpsError,
       logger,
@@ -328,7 +333,7 @@ describe('user directory callable', () => {
       { uid, displayName: 'Same Alias', role: 'user' },
     ));
     const { db, limits } = createFakeDb(aliases, { [uid]: null });
-    const handler = createListUserDirectoryHandler({ db, HttpsError: FakeHttpsError });
+    const handler = createListUserDirectoryHandler({ db, HttpsError: FakeHttpsError, resolveSearchScope: openScope });
 
     await expect(handler({
       auth: { uid: 'caller' },
@@ -353,9 +358,11 @@ describe('user directory callable', () => {
     }, {
       getImpl: () => fullLoadResult,
     });
-    const handler = createListUserDirectoryHandler({ db, HttpsError: FakeHttpsError });
+    const handler = createListUserDirectoryHandler({ db, HttpsError: FakeHttpsError, resolveSearchScope: openScope });
 
     const loadingDirectory = handler({ auth: { uid: 'caller' } });
+    // 測試同步更新：範圍判定是非同步的，等它完成後完整載入才開始。
+    await new Promise(resolve => setImmediate(resolve));
     expect(get).toHaveBeenCalledTimes(1);
     await expect(handler({
       auth: { uid: 'caller' },
@@ -363,14 +370,14 @@ describe('user directory callable', () => {
     })).resolves.toEqual({ users: [] });
     resolveFullLoad({ docs: staleDocs });
 
-    await expect(loadingDirectory).resolves.toEqual({ users: [] });
-    await expect(handler({ auth: { uid: 'caller' } })).resolves.toEqual({ users: [] });
+    await expect(loadingDirectory).resolves.toEqual({ users: [], scope: 'all' });
+    await expect(handler({ auth: { uid: 'caller' } })).resolves.toEqual({ users: [], scope: 'all' });
   });
   test('rejects unauthenticated requests before reading Firestore or using cache', async () => {
     const { db, collection } = createFakeDb([
       fakeDoc('cached', { displayName: 'Cached User', role: 'user' }),
     ]);
-    const handler = createListUserDirectoryHandler({ db, HttpsError: FakeHttpsError });
+    const handler = createListUserDirectoryHandler({ db, HttpsError: FakeHttpsError, resolveSearchScope: openScope });
 
     await handler({ auth: { uid: 'caller' } });
     await expect(handler({
@@ -396,7 +403,7 @@ describe('user directory callable', () => {
     const { db, doc, exactGet, get } = createFakeDb([
       fakeDoc('cached', { uid: 'cached', displayName: 'Cached User', role: 'user' }),
     ], exactDocs);
-    const handler = createListUserDirectoryHandler({ db, HttpsError: FakeHttpsError });
+    const handler = createListUserDirectoryHandler({ db, HttpsError: FakeHttpsError, resolveSearchScope: openScope });
 
     await handler({ auth: { uid: 'caller' } });
     await expect(handler({
@@ -446,6 +453,7 @@ describe('user directory callable', () => {
         pictureUrl: '',
         role: 'coach',
       }],
+      scope: 'all',
     });
     expect(get).toHaveBeenCalledTimes(1);
   });
@@ -470,7 +478,7 @@ describe('user directory callable', () => {
       }),
       fakeDoc('missing', { uid: 'missing', displayName: 'Cached Missing', role: 'coach' }),
     ], exactDocs);
-    const handler = createListUserDirectoryHandler({ db, HttpsError: FakeHttpsError });
+    const handler = createListUserDirectoryHandler({ db, HttpsError: FakeHttpsError, resolveSearchScope: openScope });
 
     await handler({ auth: { uid: 'caller' } });
     await expect(handler({
@@ -495,13 +503,14 @@ describe('user directory callable', () => {
         pictureUrl: '',
         role: 'captain',
       }],
+      scope: 'all',
     });
     expect(get).toHaveBeenCalledTimes(1);
   });
 
   test('verifyUids rejects invalid input and more than 50 entries', async () => {
     const { db, collection } = createFakeDb([]);
-    const handler = createListUserDirectoryHandler({ db, HttpsError: FakeHttpsError });
+    const handler = createListUserDirectoryHandler({ db, HttpsError: FakeHttpsError, resolveSearchScope: openScope });
     const invalidValues = [
       'not-an-array',
       [],
@@ -526,6 +535,7 @@ describe('user directory callable', () => {
       fakeDoc('cached', { displayName: 'Cached User', role: 'captain' }),
     ]);
     const handler = createListUserDirectoryHandler({
+      resolveSearchScope: openScope,
       db,
       HttpsError: FakeHttpsError,
       cacheTtlMs: 100,
@@ -556,7 +566,7 @@ describe('user directory callable', () => {
       [reserved]: { uid: reserved, displayName: 'Demo Reviewer', role: 'reviewer' },
       [neighbour]: { uid: neighbour, displayName: 'Neighbour', role: 'user' },
     });
-    const handler = createListUserDirectoryHandler({ db, HttpsError: FakeHttpsError });
+    const handler = createListUserDirectoryHandler({ db, HttpsError: FakeHttpsError, resolveSearchScope: openScope });
 
     const full = await handler({ auth: { uid: 'caller' } });
     expect(full.users.map(user => user.uid)).toEqual([neighbour]);
@@ -574,6 +584,7 @@ describe('user directory callable', () => {
 
     const callable = createListUserDirectoryCallable({
       onCall,
+      resolveSearchScope: openScope,
       db,
       HttpsError: FakeHttpsError,
     });

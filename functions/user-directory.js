@@ -1,6 +1,7 @@
 "use strict";
 
 const { REVIEWER_RESERVED_UID_RE } = require("./qa-test-mode-core");
+const { selectConnectionUids } = require("./member-search-scope");
 
 const DEFAULT_CACHE_TTL_MS = 30 * 1000;
 const MAX_VERIFY_UIDS = 50;
@@ -155,10 +156,12 @@ function cloneDirectory(entries) {
 }
 
 function createListUserDirectoryHandler({
-  db, HttpsError, cacheTtlMs = DEFAULT_CACHE_TTL_MS, now = Date.now, logger = console,
+  db, HttpsError, resolveSearchScope,
+  cacheTtlMs = DEFAULT_CACHE_TTL_MS, now = Date.now, logger = console,
 }) {
   if (!db || typeof db.collection !== "function") throw new TypeError("db.collection is required");
   if (typeof HttpsError !== "function") throw new TypeError("HttpsError is required");
+  if (typeof resolveSearchScope !== "function") throw new TypeError("resolveSearchScope is required");
   const ttlMs = Number.isFinite(cacheTtlMs) && cacheTtlMs >= 0
     ? cacheTtlMs : DEFAULT_CACHE_TTL_MS;
   let cachedEntries = null;
@@ -261,6 +264,45 @@ function createListUserDirectoryHandler({
     }
   }
 
+  async function loadFullDirectory() {
+    if (cachedEntries && Number(now()) < cacheExpiresAt) {
+      return cloneDirectory(cachedEntries);
+    }
+    if (!pendingLoad) {
+      pendingLoad = loadDirectory().finally(() => {
+        pendingLoad = null;
+      });
+    }
+    return cloneDirectory(await pendingLoad);
+  }
+
+  // 只含好友與關注。結果因人而異：不寫入共用快取，也不加入進行中的完整載入。
+  async function loadConnectionDirectory(callerUid) {
+    let operation = "connections-graph";
+    try {
+      const graph = await db.collection("socialGraph").doc(callerUid).get();
+      const { uids, truncated } = selectConnectionUids(graph.exists ? graph.data() : null, callerUid);
+      if (truncated) {
+        logger?.warn?.("[listUserDirectory] connections truncated", { count: uids.length });
+      }
+      if (cachedEntries && Number(now()) < cacheExpiresAt) {
+        const allowed = new Set(uids);
+        return { users: cloneDirectory(cachedEntries.filter(entry => allowed.has(entry.uid))), truncated };
+      }
+      if (uids.length === 0) return { users: [], truncated };
+      operation = "connections-users";
+      const userCollection = db.collection("users");
+      const docs = await db.getAll(...uids.map(uid => userCollection.doc(uid)));
+      const users = docs.flatMap((doc, index) => (
+        doc.exists ? resolveDirectoryDocuments([doc], uids[index]) : []
+      ));
+      return { users: users.sort(compareDirectoryEntries), truncated };
+    } catch (error) {
+      // 只記錯誤代碼：訊息可能帶有會員代號。
+      throw createUnavailableError(new Error(String(error?.code || "unknown")), operation);
+    }
+  }
+
   return async function listUserDirectoryHandler(request) {
     if (!request?.auth?.uid) {
       throw new HttpsError("unauthenticated", "Authentication required");
@@ -272,15 +314,18 @@ function createListUserDirectoryHandler({
       const verifyUids = sanitizeVerifyUids(request.data.verifyUids, HttpsError);
       return { users: cloneDirectory(await loadVerifiedDirectory(verifyUids)) };
     }
-    if (cachedEntries && Number(now()) < cacheExpiresAt) {
-      return { users: cloneDirectory(cachedEntries) };
+    // 範圍一定在使用快取之前決定；不是明確的 "all" 一律受限。
+    const search = await resolveSearchScope(request);
+    if (search?.scope === "all") {
+      return { users: await loadFullDirectory(), scope: "all" };
     }
-    if (!pendingLoad) {
-      pendingLoad = loadDirectory().finally(() => {
-        pendingLoad = null;
-      });
-    }
-    return { users: cloneDirectory(await pendingLoad) };
+    const { users, truncated } = await loadConnectionDirectory(request.auth.uid);
+    return {
+      users,
+      scope: "connections",
+      ...(truncated ? { truncated: true } : {}),
+      ...(search?.unavailable ? { scopeUnavailable: true } : {}),
+    };
   };
 }
 

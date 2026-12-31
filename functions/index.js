@@ -167,6 +167,10 @@ exports.listUserDirectory = createListUserDirectoryCallable({
   onCall,
   HttpsError,
   db,
+  logger,
+  resolveSearchScope: require("./member-search-scope").createMemberSearchScopeResolver({
+    db, getCallerRole: getCallerRoleWithFallback, logger,
+  }),
 });
 
 exports.incrementEventViewCount = createIncrementEventViewCountCallable({
