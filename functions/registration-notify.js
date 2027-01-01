@@ -107,17 +107,25 @@ const isAlreadyExists = (error) => error?.code === 6 || error?.code === "already
 // 依 code point 截斷（不切壞 emoji）
 const truncate = (value, max) => Array.from(String(value)).slice(0, max).join("");
 
+// 同一批通知只產生一次 opKey，站內信與佇列共用計算結果。
+function pushMarkersOf(notices, { eventId, requestId }) {
+  const opKey = opKeyOf(requestId);
+  return notices.map(({ kind, recipientUid }) => ({
+    queueId: queueIdOf({ kind, eventId, recipientUid, opKey }),
+    kind,
+  }));
+}
+
 /**
  * 網頁推播入列：push 為 false 時第一行就 return（不建立任何 Firestore 參照）。
  * 為 true 時每則 notice create 一筆 webPushQueue/{queueId}；同鍵 ALREADY_EXISTS 只計 deduped，其他錯誤計 failed，不往外丟。
  * 佇列欄位白名單：schema、source、kind、recipientUid、title、body、appBody、url、status、createdAt、expireAt（不存 eventId、callerUid、requestId）。
  */
-async function enqueueWebPushNotices(notices, { eventId, requestId }, { createQueueDoc, serverTimestamp, now }) {
+async function enqueueWebPushNotices(notices, context, { createQueueDoc, serverTimestamp, now }, markers) {
   if (REGISTRATION_NOTIFY_CHANNELS.push !== true) return null;
-  const opKey = opKeyOf(requestId);
-  const outcomes = await Promise.allSettled(notices.map(async (notice) => {
-    const queueId = queueIdOf({ kind: notice.kind, eventId, recipientUid: notice.recipientUid, opKey });
-    return createQueueDoc(queueId, {
+  const pushes = markers || pushMarkersOf(notices, context);
+  const outcomes = await Promise.allSettled(notices.map(async (notice, i) => {
+    return createQueueDoc(pushes[i].queueId, {
       schema: 1,
       source: "registration",
       kind: notice.kind,
@@ -148,15 +156,27 @@ async function enqueueWebPushNotices(notices, { eventId, requestId }, { createQu
 // 網頁推播入列與站內信並行；入列結果不影響站內信（push 為 false 時 log 不出現 push* 欄位）
 async function dispatchRegistrationNotices(fn, notices, { cancelledRegs, promotedRegs }, deps, pushContext = {}) {
   const { writeInboxNotification, logger } = deps;
-  const pushPending = (async () => enqueueWebPushNotices(notices, pushContext, deps))()
-    .catch(() => ({ queued: 0, deduped: 0, failed: notices.length }));
+  let markers = [];
+  let pushPending;
+  const failed = () => ({ queued: 0, deduped: 0, failed: notices.length });
+
+  try {
+    if (REGISTRATION_NOTIFY_CHANNELS.push === true) {
+      markers = pushMarkersOf(notices, pushContext);
+    }
+    pushPending = enqueueWebPushNotices(notices, pushContext, deps, markers).catch(failed);
+  } catch {
+    pushPending = failed();
+  }
+
   const [outcomes, push] = await Promise.all([
-    Promise.allSettled(notices.map(async (notice) => writeInboxNotification({
+    Promise.allSettled(notices.map(async (notice, i) => writeInboxNotification({
       recipientUid: notice.recipientUid,
       title: notice.title,
       body: notice.body,
       category: "activity",
       categoryLabel: "活動",
+      ...(markers[i] ? { push: markers[i] } : {}),
     }))),
     pushPending,
   ]);

@@ -176,13 +176,14 @@ describe("buildRegistrationNotices：cancelRegistration", () => {
 describe("dispatchRegistrationNotices：寫站內信與計數 log", () => {
   test("逐則呼叫注入的 writeInboxNotification，category 固定活動", async () => {
     const { deps, writes } = makeDeps();
+    const marker = (kind) => ({ queueId: expect.stringMatching(/^[0-9a-f]{32}$/), kind });
     const notices = buildRegistrationNotices({
       fn: "cancelRegistration", result: cancelResult({ promoted: [{ userId: OTHER }] }), callerUid: CALLER, cancelReason: "user_cancel",
     });
     await dispatchRegistrationNotices("cancelRegistration", notices, { cancelledRegs: 1, promotedRegs: 1 }, deps);
     expect(writes).toEqual([
-      { recipientUid: CALLER, title: "取消報名通知", body: TAIL, category: "activity", categoryLabel: "活動" },
-      { recipientUid: OTHER, title: "候補遞補通知", body: PROMOTED_BODY, category: "activity", categoryLabel: "活動" },
+      { recipientUid: CALLER, title: "取消報名通知", body: TAIL, category: "activity", categoryLabel: "活動", push: marker("cancelled") },
+      { recipientUid: OTHER, title: "候補遞補通知", body: PROMOTED_BODY, category: "activity", categoryLabel: "活動", push: marker("promoted") },
     ]);
   });
 

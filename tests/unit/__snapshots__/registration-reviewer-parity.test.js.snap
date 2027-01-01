@@ -113,6 +113,10 @@ D1 行為快照活動
 
 活動名稱：D1 行為快照活動
 活動時間：2099/06/15 ...",
+        "push": {
+          "kind": "signup",
+          "queueId": "<hex32>",
+        },
         "read": false,
         "readAt": null,
         "senderName": "系統",
@@ -484,6 +488,10 @@ D1 行為快照活動
 
 活動名稱：D1 行為快照活動
 活動時間：2099/06/15 ...",
+        "push": {
+          "kind": "signup",
+          "queueId": "<hex32>",
+        },
         "read": false,
         "readAt": null,
         "senderName": "系統",
@@ -838,6 +846,10 @@ exports[`一般使用者行為快照 取消候補 1`] = `
         "id": "<msgId>",
         "preview": "活動名稱：D1 行為快照活動
 活動時間：2099/06/15 10:00~12:...",
+        "push": {
+          "kind": "cancelled",
+          "queueId": "<hex32>",
+        },
         "read": false,
         "readAt": null,
         "senderName": "系統",
@@ -1219,6 +1231,10 @@ D1 行為快照活動
 
 活動名稱：D1 行為快照活動
 活動時間：2099/...",
+        "push": {
+          "kind": "promoted",
+          "queueId": "<hex32>",
+        },
         "read": false,
         "readAt": null,
         "senderName": "系統",
@@ -1253,6 +1269,10 @@ D1 行為快照活動
         "id": "<msgId>",
         "preview": "活動名稱：D1 行為快照活動
 活動時間：2099/06/15 10:00~12:...",
+        "push": {
+          "kind": "cancelled",
+          "queueId": "<hex32>",
+        },
         "read": false,
         "readAt": null,
         "senderName": "系統",
@@ -1706,6 +1726,10 @@ exports[`一般使用者行為快照 取消臨時取消記點 1`] = `
         "id": "<msgId>",
         "preview": "活動名稱：D1 行為快照活動
 活動時間：<eventStart>~23:...",
+        "push": {
+          "kind": "cancelled",
+          "queueId": "<hex32>",
+        },
         "read": false,
         "readAt": null,
         "senderName": "系統",
@@ -2089,6 +2113,10 @@ D1 行為快照活動
 
 活動名稱：D1 行為快照活動
 活動時間：2099/06/15 ...",
+        "push": {
+          "kind": "signup",
+          "queueId": "<hex32>",
+        },
         "read": false,
         "readAt": null,
         "senderName": "系統",
@@ -2587,6 +2615,10 @@ D1 行為快照活動
 
 活動名稱：D1 行為快照活動
 活動...",
+        "push": {
+          "kind": "signup",
+          "queueId": "<hex32>",
+        },
         "read": false,
         "readAt": null,
         "senderName": "系統",
@@ -3000,6 +3032,10 @@ D1 行為快照活動
 
 活動名稱：D1 行為快照活動
 活動時間：2099/06/15 ...",
+        "push": {
+          "kind": "signup",
+          "queueId": "<hex32>",
+        },
         "read": false,
         "readAt": null,
         "senderName": "系統",
@@ -3460,6 +3496,10 @@ D1 行為快照活動
 
 活動名稱：D1 行為快照活動
 活動時間：2099/06/15 ...",
+        "push": {
+          "kind": "signup",
+          "queueId": "<hex32>",
+        },
         "read": false,
         "readAt": null,
         "senderName": "系統",
@@ -3500,6 +3540,10 @@ D1 行為快照活動
 
 活動名稱：D1 行為快照活動
 活動時間：2099/...",
+        "push": {
+          "kind": "promoted",
+          "queueId": "<hex32>",
+        },
         "read": false,
         "readAt": null,
         "senderName": "系統",

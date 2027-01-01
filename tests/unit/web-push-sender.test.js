@@ -95,14 +95,14 @@ function fakeWebPush() {
   };
 }
 
-function setup({ seed = {}, control = { sendEnabled: true }, settings = SETTINGS, statusFor, privateKey = FAKE_PRIVATE, getPrivateKey, now, bodyText, queue = queueDoc() } = {}) {
+function setup({ factory = createSendWebPushFromQueueHandler, seed = {}, control = { sendEnabled: true }, settings = SETTINGS, statusFor, privateKey = FAKE_PRIVATE, getPrivateKey, now, bodyText, queue = queueDoc() } = {}) {
   const fullSeed = { [`webPushQueue/${QUEUE_ID}`]: queue, ...seed };
   if (control) fullSeed["webPushControl/sender"] = control;
   const fake = createFakeFirestore(fullSeed);
   const logs = [];
   const transport = fakeTransport(statusFor, { bodyText });
   const webPush = fakeWebPush();
-  const handler = createSendWebPushFromQueueHandler({
+  const handler = factory({
     db: fake.db,
     FieldValue,
     logger: {
@@ -121,6 +121,204 @@ function setup({ seed = {}, control = { sendEnabled: true }, settings = SETTINGS
 }
 
 const processed = (logs) => logs.filter((l) => l[1] === "[webPush] processed").map((l) => l[2]);
+
+describe("站內信與分類開關", () => {
+  const control = { sendEnabled: true, inboxPush: true };
+  const sub = { [subPath(endpointOf(1))]: subDoc(1) };
+  const inbox = (kind) => queueDoc({ source: "inbox", kind });
+
+  test("分類表精確比對", () => {
+    expect(config.APP_NOTIFY_KEY_BY_KIND).toStrictEqual({
+      signup: "signup",
+      promoted: "signup",
+      cancelled: "signup",
+      removed: "signup",
+      inbox_signup: "signup",
+      inbox_activity: "activity",
+      event_cancelled: "activity",
+      event_changed: "activity",
+      inbox_system: "system",
+    });
+
+    expect(config.WEB_PUSH_SOURCE_KINDS.inbox).toEqual([
+      "inbox_signup", "inbox_activity", "inbox_system", "inbox_digest",
+    ]);
+  });
+
+  test.each([
+    ["每日新活動關閉", { newEventNotify: false }, 0],
+    ["沒有設定", {}, 1],
+    ["只關其他三類", { appNotify: { signup: false, activity: false, system: false } }, 1],
+  ])("整理信只看每日新活動開關：%s", async (_name, user, sent) => {
+    const env = setup({
+      control, queue: inbox("inbox_digest"), seed: { ...sub, [`users/${RECIPIENT}`]: user },
+    });
+
+    await env.run();
+
+    expect(env.transport.calls).toHaveLength(sent);
+    expect(processed(env.logs)[0].reason).toBe(sent ? "" : "user_off");
+  });
+
+  test.each([
+    ["signup", "signup"],
+    ["promoted", "signup"],
+    ["cancelled", "signup"],
+    ["removed", "signup"],
+    ["inbox_signup", "signup"],
+    ["inbox_activity", "activity"],
+    ["inbox_system", "system"],
+  ])("%s 僅受 %s 控制", async (kind, key) => {
+    for (const off of ["signup", "activity", "system"]) {
+      const env = setup({
+        control,
+        queue: kind.startsWith("inbox_") ? inbox(kind) : queueDoc({ kind }),
+        seed: {
+          ...sub,
+          [`users/${RECIPIENT}`]: { appNotify: { [off]: false } },
+        },
+      });
+
+      await env.run();
+
+      expect(env.transport.calls).toHaveLength(off === key ? 0 : 1);
+      expect(processed(env.logs)[0].reason).toBe(off === key ? "user_off" : "");
+
+      if (off === key) {
+        expect(env.fake.state.writes).toHaveLength(0);
+      }
+    }
+  });
+
+  test.each([undefined, false, "true"])("inboxPush 為 %s 停發", async (inboxPush) => {
+    const env = setup({
+      control: inboxPush === undefined ? { sendEnabled: true } : { ...control, inboxPush },
+      queue: inbox("inbox_activity"),
+      seed: sub,
+    });
+
+    await env.run();
+
+    expect(processed(env.logs)[0].reason).toBe("disabled");
+    expect(env.transport.calls).toHaveLength(0);
+    expect(env.fake.state.writes).toHaveLength(0);
+  });
+
+  test.each([
+    "inbox_signup", "inbox_activity", "inbox_system", "inbox_digest",
+  ])("%s 共用獨立上限", async (kind) => {
+    const ms = Date.now();
+    const suffix = `${taipeiDayKey(ms)}_${validate.uidHashOf(RECIPIENT)}`;
+    const path = `webPushDaily/in_${suffix}`;
+
+    for (const count of [29, 30]) {
+      const env = setup({
+        control,
+        queue: inbox(kind),
+        now: () => ms,
+        seed: {
+          ...sub,
+          [path]: { count },
+          [`webPushDaily/${suffix}`]: { count: 20 },
+          [`webPushDaily/ne_${suffix}`]: { count: 5 },
+        },
+      });
+
+      await env.run();
+
+      expect(processed(env.logs)[0].reason).toBe(count === 29 ? "" : "daily_limit");
+      expect(env.transport.calls).toHaveLength(count === 29 ? 1 : 0);
+      expect(env.fake.get(path).count).toBe(30);
+      expect(env.fake.get(`webPushDaily/${suffix}`).count).toBe(20);
+      expect(env.fake.get(`webPushDaily/ne_${suffix}`).count).toBe(5);
+    }
+  });
+
+  test("偏好讀取失敗仍送", async () => {
+    const env = setup({ control, seed: sub, queue: inbox("inbox_activity") });
+    const original = env.fake.db.collection.bind(env.fake.db);
+
+    const get = jest.fn().mockRejectedValue(
+      Object.assign(new Error(RECIPIENT), { code: 14 })
+    );
+
+    env.fake.db.collection = (name) => name === "users"
+      ? { doc: () => ({ get }) }
+      : original(name);
+
+    await env.run();
+
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(env.transport.calls).toHaveLength(1);
+    expect(JSON.stringify(env.logs)).not.toContain(RECIPIENT);
+  });
+
+  test.each([
+    ["new_event", { source: "newEvent", kind: "new_event", url: "/events/abc" }],
+    ["iosFallback", { iosFallback: true }],
+  ])("%s 不查會員", async (_name, patch) => {
+    for (const [extra, expected] of [[{}, 1], [patch, 0]]) {
+      const env = setup({ seed: sub, queue: queueDoc(extra) });
+      const collection = jest.spyOn(env.fake.db, "collection");
+
+      try {
+        await env.run();
+
+        expect(collection.mock.calls.filter(([name]) => name === "users"))
+          .toHaveLength(expected);
+        expect(env.transport.calls).toHaveLength(1);
+      } finally {
+        collection.mockRestore();
+      }
+    }
+  });
+
+  test("轉交前檢查報名偏好，三種一般站內信都不轉交", async () => {
+    let factory;
+    let handoff;
+
+    jest.isolateModules(() => {
+      handoff = jest.spyOn(
+        require("../../functions/ios-push-route"),
+        "handOffToIosPush"
+      ).mockResolvedValue("ios_handoff");
+
+      factory = require("../../functions/web-push-sender")
+        .createSendWebPushFromQueueHandler;
+    });
+
+    try {
+      const run = async (queue, signup) => {
+        const env = setup({
+          factory,
+          control: { ...control, iosMode: "on" },
+          queue,
+          seed: {
+            ...sub,
+            [`users/${RECIPIENT}`]: { appNotify: { signup } },
+          },
+        });
+
+        await env.run();
+
+        return processed(env.logs)[0];
+      };
+
+      expect((await run(queueDoc(), false)).reason).toBe("user_off");
+
+      for (const kind of ["inbox_signup", "inbox_activity", "inbox_system", "inbox_digest"]) {
+        expect((await run(inbox(kind), "false")).outcome).toBe("sent");
+      }
+
+      expect(handoff).not.toHaveBeenCalled();
+
+      expect((await run(queueDoc(), true)).reason).toBe("ios_handoff");
+      expect(handoff).toHaveBeenCalledTimes(1);
+    } finally {
+      handoff.mockRestore();
+    }
+  });
+});
 
 describe("停發與跳過（S1、S2、S3、S7、S8）", () => {
   test.each([

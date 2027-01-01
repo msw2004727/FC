@@ -48,6 +48,119 @@ async function expectCode(promise, code, message) {
   if (message) expect(error.message).toBe(message);
 }
 
+const DEFAULT_APP_NOTIFY = {
+  signup: true,
+  activity: true,
+  system: true,
+};
+
+describe("sport-prefs：推播偏好", () => {
+  const auth = { uid: U_A, token: {} };
+
+  test.each([
+    ["空物件", {}],
+    ["陣列", []],
+    ["空值", null],
+    ["非物件", true],
+    ["非純物件", Object.assign(Object.create({ inherited: true }), { signup: true })],
+    ["不允許的鍵", { signup: false, other: true }],
+    ["字串", { activity: "false" }],
+    ["數字", { system: 0 }],
+    ["未定義", { signup: undefined }],
+  ])("拒絕%s，其他欄位也不寫", async (_label, appNotify) => {
+    const { fake, handler } = setup({ seed: baseSeed() });
+
+    await expectCode(
+      handler({ auth, data: { promptSeen: true, appNotify } }),
+      "invalid-argument",
+      "SPORT_PREFS_INVALID"
+    );
+
+    expect(fake.state.writes).toHaveLength(0);
+
+    await expect(handler({
+      auth,
+      data: { appNotify: { signup: false } },
+    })).resolves.toMatchObject({
+      appNotify: { signup: false, activity: true, system: true },
+    });
+  });
+
+  test("只寫有變更的欄位，未傳的關閉設定保留，紀錄欄位不變", async () => {
+    const seed = baseSeed();
+    seed[userPath(U_A)].appNotify = {
+      signup: false,
+      activity: true,
+      system: false,
+    };
+
+    const { fake, handler, logs } = setup({ seed });
+    const run = fake.db.runTransaction.bind(fake.db);
+    const updates = [];
+
+    fake.db.runTransaction = (fn) => run((tx) => {
+      const update = tx.update.bind(tx);
+
+      tx.update = (ref, patch) => {
+        updates.push(patch);
+        return update(ref, patch);
+      };
+
+      return fn(tx);
+    });
+
+    const data = {
+      newEventNotify: false,
+      appNotify: { activity: false, system: false },
+    };
+
+    await expect(handler({ auth, data })).resolves.toEqual({
+      ok: true,
+      favSports: [],
+      newEventNotify: false,
+      appNotify: { signup: false, activity: false, system: false },
+    });
+
+    expect(updates).toStrictEqual([{
+      newEventNotify: false,
+      "appNotify.activity": false,
+    }]);
+
+    expect(logs).toEqual([["info", "[sportPrefs] save", {
+      result: "saved",
+      added: 0,
+      removed: 0,
+      favCount: 0,
+      notify: false,
+      promptSeen: false,
+    }]]);
+  });
+
+  test("相同設定不更新會員，仍計一次呼叫", async () => {
+    const seed = baseSeed();
+    seed[userPath(U_A)].appNotify = { activity: false, signup: true };
+
+    const { fake, handler, logs } = setup({ seed });
+
+    const result = await handler({
+      auth,
+      data: { appNotify: { signup: true, activity: false } },
+    });
+
+    expect(result.appNotify).toStrictEqual({
+      signup: true,
+      activity: false,
+      system: true,
+    });
+
+    expect(fake.state.writes.filter((w) => w.path === userPath(U_A)))
+      .toHaveLength(0);
+
+    expect(fake.get(counterPath(U_A)).count).toBe(1);
+    expect(logs[0][2].result).toBe("noop");
+  });
+});
+
 describe("sport-prefs：輸入驗證", () => {
   test("T-PREF-01 未登入 → unauthenticated，0 寫入", async () => {
     const { fake, handler } = setup({ seed: baseSeed() });
@@ -95,7 +208,7 @@ describe("sport-prefs：儲存與回傳", () => {
     seed[userPath(U_A)] = { ...seed[userPath(U_A)], favSports: ["tennis"] };
     const { fake, handler } = setup({ seed });
     const request = { auth: { uid: U_A, token: {} }, data: { addSports: ["football", "tennis", "football", "badminton"] } };
-    await expect(handler(request)).resolves.toEqual({ ok: true, favSports: ["tennis", "football", "badminton"], newEventNotify: true });
+    await expect(handler(request)).resolves.toEqual({ ok: true, favSports: ["tennis", "football", "badminton"], newEventNotify: true, appNotify: DEFAULT_APP_NOTIFY });
     expect(fake.get(userPath(U_A)).favSports).toEqual(["tennis", "football", "badminton"]);
   });
 
@@ -121,7 +234,7 @@ describe("sport-prefs：儲存與回傳", () => {
   test("T-PREF-06 promptSeen 只寫時間", async () => {
     const { fake, handler } = setup({ seed: baseSeed() });
     const request = { auth: { uid: U_A, token: {} }, data: { promptSeen: true } };
-    await expect(handler(request)).resolves.toEqual({ ok: true, favSports: [], newEventNotify: true });
+    await expect(handler(request)).resolves.toEqual({ ok: true, favSports: [], newEventNotify: true, appNotify: DEFAULT_APP_NOTIFY });
     const user = fake.get(userPath(U_A));
     expect(user.favSportsPromptAt).toBeInstanceOf(FakeTimestamp);
     expect(user.favSports).toBeUndefined();
@@ -140,7 +253,7 @@ describe("sport-prefs：儲存與回傳", () => {
     seed[userPath(U_A)] = { ...seed[userPath(U_A)], favSports: ["tennis"] };
     const { fake, logs, handler } = setup({ seed });
     await expect(handler({ auth: { uid: U_A, token: {} }, data: { removeSport: "football" } })).resolves.toEqual({
-      ok: true, favSports: ["tennis"], newEventNotify: true,
+      ok: true, favSports: ["tennis"], newEventNotify: true, appNotify: DEFAULT_APP_NOTIFY,
     });
     const line = logs.find((l) => l[1] === "[sportPrefs] save");
     expect(line[2].result).toBe("noop");
@@ -179,7 +292,7 @@ describe("sport-prefs：再次開啟取消已選（removeSports）", () => {
     const { fake, logs, handler } = setup({ seed });
     const data = { addSports: ["basketball", "running"], removeSports: ["football", "football"], promptSeen: true };
     await expect(handler({ auth: { uid: U_A, token: {} }, data })).resolves.toEqual({
-      ok: true, favSports: ["tennis", "badminton", "basketball", "running"], newEventNotify: true,
+      ok: true, favSports: ["tennis", "badminton", "basketball", "running"], newEventNotify: true, appNotify: DEFAULT_APP_NOTIFY,
     });
     expect(fake.get(userPath(U_A)).favSports).toEqual(["tennis", "badminton", "basketball", "running"]);
     const line = logs.find((l) => l[1] === "[sportPrefs] save");
@@ -200,7 +313,7 @@ describe("sport-prefs：再次開啟取消已選（removeSports）", () => {
     seed[userPath(U_A)] = { ...seed[userPath(U_A)], favSports: ["tennis", "football"] };
     const { fake, handler } = setup({ seed });
     await expect(handler({ auth: { uid: U_A, token: {} }, data: { removeSports: ["tennis", "football"], promptSeen: true } })).resolves.toEqual({
-      ok: true, favSports: [], newEventNotify: true,
+      ok: true, favSports: [], newEventNotify: true, appNotify: DEFAULT_APP_NOTIFY,
     });
     const user = fake.get(userPath(U_A));
     expect(user.favSports).toEqual([]);

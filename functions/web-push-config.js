@@ -77,12 +77,37 @@ const WEB_PUSH_ENDPOINT_HOST_SOURCES = Object.freeze({
 });
 
 const WEB_PUSH_PLATFORMS = Object.freeze(["android", "desktop", "ios_pwa", "other"]);
-const WEB_PUSH_KINDS = Object.freeze(["signup", "promoted", "cancelled", "removed", "new_event"]);
+// 每晚新活動整理信：跟「每日新活動」開關（users.newEventNotify）
+const WEB_PUSH_INBOX_DIGEST_KIND = "inbox_digest";
+const WEB_PUSH_INBOX_KINDS = Object.freeze([
+  "inbox_signup", "inbox_activity", "inbox_system", WEB_PUSH_INBOX_DIGEST_KIND,
+]);
+
+const WEB_PUSH_KINDS = Object.freeze([
+  "signup", "promoted", "cancelled", "removed", "new_event",
+  ...WEB_PUSH_INBOX_KINDS,
+]);
+
+const WEB_PUSH_INBOX_DAILY_LIMIT_PER_UID = 30;
+const WEB_PUSH_INBOX_DAILY_PREFIX = "in_";
+
+const APP_NOTIFY_KEY_BY_KIND = Object.freeze({
+  signup: "signup",
+  promoted: "signup",
+  cancelled: "signup",
+  removed: "signup",
+  inbox_signup: "signup",
+  inbox_activity: "activity",
+  event_cancelled: "activity",
+  event_changed: "activity",
+  inbox_system: "system",
+});
 
 // 佇列 source 白名單與各 source 允許的 kind（計畫書 §6.3）；source 與 kind 不成對一律 bad_doc
 const WEB_PUSH_SOURCE_KINDS = Object.freeze({
   registration: Object.freeze(["signup", "promoted", "cancelled", "removed"]),
   newEvent: Object.freeze(["new_event"]),
+  inbox: WEB_PUSH_INBOX_KINDS,
 });
 const WEB_PUSH_NEW_EVENT_KIND = "new_event";
 const WEB_PUSH_NEW_EVENT_SOURCE = "newEvent";
@@ -128,6 +153,11 @@ module.exports = {
   WEB_PUSH_PLATFORMS,
   WEB_PUSH_KINDS,
   WEB_PUSH_SOURCE_KINDS,
+  WEB_PUSH_INBOX_KINDS,
+  WEB_PUSH_INBOX_DIGEST_KIND,
+  WEB_PUSH_INBOX_DAILY_LIMIT_PER_UID,
+  WEB_PUSH_INBOX_DAILY_PREFIX,
+  APP_NOTIFY_KEY_BY_KIND,
   WEB_PUSH_NEW_EVENT_KIND,
   WEB_PUSH_NEW_EVENT_SOURCE,
   WEB_PUSH_NEW_EVENT_DAILY_LIMIT_PER_UID,

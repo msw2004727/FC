@@ -118,6 +118,7 @@ function createIosPushEventNotice({
 
     const found = await findRecipient(recipientUid);
     if (!found) return "no_recipient";
+    if (found.data?.appNotify?.activity === false) return "user_off";
     const uid = authUidOf(found, recipientUid);
     if (!config.isRegistrationOpenFor(pushSwitch, uid)) return null;
 

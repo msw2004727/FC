@@ -175,17 +175,42 @@ function createSendWebPushFromQueueHandler({
     }
     // 3. 兩把鑰匙：程式常數（E3）＋控制文件（E1，缺文件或讀失敗＝停發）
     const control = settings.WEB_PUSH_SENDER_ENABLED === true ? await readEnabledControl() : null;
-    if (!control) {
+    const isInbox = settings.WEB_PUSH_INBOX_KINDS.includes(kind);
+
+    if (!control || (isInbox && control.inboxPush !== true)) {
       skip("disabled");
       return;
     }
-    // 3b. 轉交 iPhone App（不需要 VAPID 金鑰）
+
     const isFallback = data.iosFallback === true;
-    const dailyPrefix = isNewEvent ? settings.WEB_PUSH_NEW_EVENT_DAILY_PREFIX : "";
-    const dailyLimit = isNewEvent ? settings.WEB_PUSH_NEW_EVENT_DAILY_LIMIT_PER_UID : settings.WEB_PUSH_DAILY_LIMIT_PER_UID;
+    const key = settings.APP_NOTIFY_KEY_BY_KIND[kind];
+
+    // 轉交前檢查會員偏好；補送不重查，新活動維持原有流程。
+    const isDigest = kind === settings.WEB_PUSH_INBOX_DIGEST_KIND;
+    if (!isFallback && (key || isDigest)) {
+      let off = false;
+      try {
+        const user = await db.collection("users").doc(data.recipientUid).get();
+        const prefs = (user.exists && user.data()) || {};
+        off = isDigest ? prefs.newEventNotify === false : prefs.appNotify?.[key] === false;
+      } catch (error) {
+        logError("app_notify_read", error);
+      }
+
+      if (off) {
+        skip("user_off");
+        return;
+      }
+    }
+
+    const dailyPrefix = isInbox ? settings.WEB_PUSH_INBOX_DAILY_PREFIX
+      : isNewEvent ? settings.WEB_PUSH_NEW_EVENT_DAILY_PREFIX : "";
+
+    const dailyLimit = isInbox ? settings.WEB_PUSH_INBOX_DAILY_LIMIT_PER_UID
+      : isNewEvent ? settings.WEB_PUSH_NEW_EVENT_DAILY_LIMIT_PER_UID : settings.WEB_PUSH_DAILY_LIMIT_PER_UID;
     const dailyRefOf = (nowMs) => db.collection(collections.daily)
       .doc(`${dailyPrefix}${taipeiDayKey(nowMs)}_${validate.uidHashOf(data.recipientUid)}`);
-    if (!isFallback && isRegistrationOpenFor(parseIosPushSwitch(control), data.recipientUid)) {
+    if (!isInbox && !isFallback && isRegistrationOpenFor(parseIosPushSwitch(control), data.recipientUid)) {
       const nowMs = now();
       const handoff = await handOffToIosPush({
         db, FieldValue, queueRef: snap.ref, data, dailyRef: dailyRefOf(nowMs), dailyLimit, nowMs,

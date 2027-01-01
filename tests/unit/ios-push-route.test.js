@@ -87,7 +87,7 @@ const writes = (fake) => fake.state.writes.map((w) => `${w.op} ${w.path}`);
 
 describe("分流關閉：讀寫和沒有分流時相同", () => {
   // 沒有分流時的讀取順序（run 本身先讀一次佇列文件）與寫入
-  const READS = [`webPushQueue/${QUEUE_ID}`, "webPushControl/sender", "webPushSubscriptions",
+  const READS = [`webPushQueue/${QUEUE_ID}`, "webPushControl/sender", `users/${uid}`, "webPushSubscriptions",
     `webPushQueue/${QUEUE_ID}`, dayPath()];
   // 最後一筆是送出後的結果補寫（測試同步更新）
   const WRITES = [`update webPushQueue/${QUEUE_ID}`, `set ${dayPath()}`, `update webPushQueue/${QUEUE_ID}`];

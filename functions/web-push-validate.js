@@ -29,6 +29,10 @@ function queueIdOf({ kind, eventId, recipientUid, opKey }) {
   return sha256Prefix(`wp1|${kind}|${eventId}|${recipientUid}|${opKey}`, 32);
 }
 
+function inboxQueueIdOf({ userDocId, messageId }) {
+  return sha256Prefix(`wp1|inbox|${userDocId}|${messageId}`, 32);
+}
+
 const PRINTABLE_ASCII = /^[\x21-\x7e]+$/;
 const IPV4_LITERAL = /^\d{1,3}(\.\d{1,3}){3}$/;
 
@@ -119,6 +123,7 @@ module.exports = {
   computeVapidKeyId,
   normalizePlatform,
   queueIdOf,
+  inboxQueueIdOf,
   safeRelativeUrl,
   subscriptionIdOf,
   truncateText,

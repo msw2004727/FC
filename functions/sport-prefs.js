@@ -8,7 +8,10 @@ const LOG_SAVE = "[sportPrefs] save";
 const LOG_ERROR = "[sportPrefs] error";
 const SPORT_PREFS_CALLS_PER_UID_PER_DAY = 30;
 const SPORT_PREFS_COUNTER_PREFIX = "pref_";
-const SPORT_PREFS_ALLOWED_KEYS = Object.freeze(["addSports", "removeSport", "removeSports", "newEventNotify", "promptSeen"]);
+const SPORT_PREFS_ALLOWED_KEYS = Object.freeze([
+  "addSports", "removeSport", "removeSports", "newEventNotify", "promptSeen", "appNotify",
+]);
+const APP_NOTIFY_KEYS = Object.freeze(["signup", "activity", "system"]);
 
 function safeErrorCode(error) {
   const raw = error?.code;
@@ -80,6 +83,22 @@ function parseSportPrefsInput(data) {
     if (typeof data.newEventNotify !== "boolean") return null;
     out.newEventNotify = data.newEventNotify;
   }
+  if (Object.prototype.hasOwnProperty.call(data, "appNotify")) {
+    const value = data.appNotify;
+    if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) return null;
+
+    const names = Reflect.ownKeys(value);
+    if (!names.length) return null;
+
+    out.appNotify = {};
+    for (const name of names) {
+      if (!APP_NOTIFY_KEYS.includes(name) || typeof value[name] !== "boolean") return null;
+      out.appNotify[name] = value[name];
+    }
+  }
   if (Object.prototype.hasOwnProperty.call(data, "promptSeen")) {
     if (data.promptSeen !== true) return null;
     out.promptSeen = true;
@@ -137,6 +156,18 @@ function createSaveSportPrefsHandler({
         const added = next.length - (current.length - removed);
         if (next.length > catalog.FAV_SPORTS_MAX) return { result: "too_many" };
         const patch = {};
+        const appNotify = {};
+
+        for (const key of APP_NOTIFY_KEYS) {
+          const previous = user.appNotify?.[key];
+          const value = input.appNotify?.[key];
+
+          if (value !== undefined && value !== previous) {
+            patch[`appNotify.${key}`] = value;
+          }
+
+          appNotify[key] = value ?? (previous !== false);
+        }
         if ((input.addSports || input.removeSport || input.removeSports) && !sameArray(next, user.favSports)) patch.favSports = next;
         if (input.newEventNotify !== undefined && user.newEventNotify !== input.newEventNotify) {
           patch.newEventNotify = input.newEventNotify;
@@ -155,6 +186,7 @@ function createSaveSportPrefsHandler({
           result: Object.keys(patch).length > 0 ? "saved" : "noop",
           favSports: next,
           newEventNotify: notify,
+          appNotify,
           added,
           removed,
         };
@@ -182,7 +214,12 @@ function createSaveSportPrefsHandler({
     if (outcome.result === "too_many") {
       throw new HttpsError("invalid-argument", "SPORT_PREFS_INVALID");
     }
-    return { ok: true, favSports: outcome.favSports, newEventNotify: outcome.newEventNotify };
+    return {
+      ok: true,
+      favSports: outcome.favSports,
+      newEventNotify: outcome.newEventNotify,
+      appNotify: outcome.appNotify,
+    };
   }
 
   return saveSportPrefs;

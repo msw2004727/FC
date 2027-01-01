@@ -61,6 +61,34 @@ const changed = (eventChanges, extra = {}) => ({ source: "template:event_changed
 const openEvent = () => event({ status: "open" });
 const readsOf = (fake) => fake.state.readLog.map((r) => r.path || r.query);
 
+test.each([
+  ["event_cancelled", event(), {}],
+  ["event_changed", openEvent(), changed(["time"])],
+])("%s 關閉活動通知就停止查詢，LINE 照送", async (kind, ev, data) => {
+  const env = setup({
+    ev,
+    extra: {
+      [`users/${MEMBER}`]: {
+        ...bound(MEMBER),
+        appNotify: { activity: false },
+      },
+    },
+  });
+
+  await expect(env.call(data)).resolves.toMatchObject({ queued: true });
+
+  expect(env.logs.filter((l) => l[1] === "[iosPushEventNotice]")).toEqual([
+    ["info", "[iosPushEventNotice]", { kind, outcome: "user_off" }],
+  ]);
+
+  expect(readsOf(env.fake).filter((p) =>
+    p.startsWith("iosPushDevices") || p.startsWith("iosAppConsents")
+  )).toEqual([]);
+
+  expect(await env.pushes()).toHaveLength(0);
+  expect(await env.docs("linePushQueue")).toHaveLength(1);
+});
+
 describe("送出的內容", () => {
   test("取消：App 寫一筆推播，LINE 照送；文字由後端產生、不含地點", async () => {
     const env = setup();

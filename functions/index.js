@@ -12937,7 +12937,7 @@ async function writeAuditEntryInternal({ action, targetType, targetId, targetLab
 }
 
 // ── 寫入 inbox 通知的內部 helper（雙寫同一 batch：messages/ + users/{uid}/inbox/，同成同敗）──
-async function writeInboxNotification({ recipientUid, title, body, category, categoryLabel }) {
+async function writeInboxNotification({ recipientUid, title, body, category, categoryLabel, push }) {
   const safeTitle = String(title || "").slice(0, 200);
   const safeBody = String(body || "").slice(0, 2000);
   const msgId = `msg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -12968,6 +12968,7 @@ async function writeInboxNotification({ recipientUid, title, body, category, cat
         read: false,
         readAt: null,
         createdAt: FieldValue.serverTimestamp(),
+        ...(push ? { push: { queueId: push.queueId, kind: push.kind } } : {}),
       });
     }
     await batch.commit();
@@ -20542,6 +20543,16 @@ exports.dispatchNewEventNotices = onSchedule({ ...NEW_EVENT_DISPATCH_OPTIONS }, 
 // 每日新活動的站內信合併通知（站長 2026-12-14）：每晚 23:05 把當天的新活動推播佇列依收件人合併成一封站內信，推播故障也收得到
 const { NEW_EVENT_INBOX_DIGEST_OPTIONS, createNewEventInboxDigestHandler } = require("./new-event-inbox-digest");
 exports.dispatchNewEventInboxDigest = onSchedule({ ...NEW_EVENT_INBOX_DIGEST_OPTIONS }, createNewEventInboxDigestHandler({ db, FieldValue, logger }));
+
+{
+  const { INBOX_PUSH_TRIGGER_OPTIONS, createPushInboxMessageHandler } = require("./inbox-push");
+  const { isUsableIosPushDevice } = require("./ios-push-device");
+
+  exports.pushInboxMessage = onDocumentCreated(
+    { ...INBOX_PUSH_TRIGGER_OPTIONS },
+    createPushInboxMessageHandler({ db, FieldValue, logger, isUsableIosPushDevice })
+  );
+}
 
 // 網頁推播 W2-B：佇列 onCreate 發送函式（顧問 §3.641 Q1）；唯一持有 VAPID 私鑰，web-push 在處理器內 lazy require
 const { createSendWebPushFromQueueHandler } = require("./web-push-sender");

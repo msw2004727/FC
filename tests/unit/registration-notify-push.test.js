@@ -131,6 +131,29 @@ describe("P0 push:true（正式常數）", () => {
     const docs = queuePaths(fake).map((p) => fake.get(p));
     expect(docs.map((d) => [d.kind, d.recipientUid]).sort()).toEqual([...expected].sort());
     for (const doc of docs) expect(Object.keys(doc).sort()).toEqual(QUEUE_KEYS);
+
+    for (const [kind, uid] of expected) {
+      const queueId = queueIdOf({
+        kind,
+        eventId: EVENT_ID,
+        recipientUid: uid,
+        opKey: requestId,
+      });
+
+      const paths = fake.paths().filter((p) => p.startsWith(`users/${uid}/inbox/`));
+
+      expect(paths).toHaveLength(1);
+      expect(fake.get(paths[0]).push).toStrictEqual({ queueId, kind });
+      expect(fake.get(`webPushQueue/${queueId}`).kind).toBe(kind);
+    }
+
+    const legacy = fake.paths().filter((p) => p.startsWith("messages/"));
+    expect(legacy).toHaveLength(expected.length);
+
+    for (const p of legacy) {
+      expect(fake.get(p)).not.toHaveProperty("push");
+    }
+
     const logs = dispatchLogs(harness);
     expect(logs).toHaveLength(1);
     expect(logs[0][0]).toBe("info");
@@ -191,6 +214,13 @@ describe("P1 push:false（測試內改常數）", () => {
     await call(fn);
     expect(queuePaths(fake)).toEqual([]);
     expect(fake.state.writes.filter((w) => w.path.startsWith("webPush"))).toEqual([]);
+
+    const paths = fake.paths().filter((p) => p.startsWith("messages/") || p.includes("/inbox/"));
+    expect(paths.length).toBeGreaterThan(0);
+
+    for (const p of paths) {
+      expect(fake.get(p)).not.toHaveProperty("push");
+    }
     const logs = dispatchLogs(harness);
     expect(logs).toHaveLength(1);
     expect(Object.keys(logs[0][2]).sort()).toEqual(S4_LOG_KEYS);
