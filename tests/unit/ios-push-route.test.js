@@ -211,8 +211,9 @@ describe("站內信分流與版本相容", () => {
   });
 
   test.each([
-    ["站內信查裝置", true, DEVICES_QUERY, "sent"],
+    ["站內信查裝置", true, DEVICES_QUERY, "ios_error"],
     ["站內信查同意", true, "iosAppConsents", "ios_error"],
+    ["原有種類查裝置", false, DEVICES_QUERY, "sent"],
     ["原有種類查同意", false, "iosAppConsents", "sent"],
   ])("%s 失敗", async (_label, isInbox, target, reason) => {
     const { fake, run, sent, reasons, logs } = isInbox ? inbox() : setup();

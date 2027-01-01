@@ -33,13 +33,13 @@ function iosBodyOf(data) {
 async function handOffToIosPush({
   db, FieldValue, queueRef, data, dailyRef, dailyLimit, nowMs, onError,
 }) {
-  let inboxWithDevice = false;
+  // 站內信種類一旦查不到裝置或同意，就不改走網頁推播
+  const isInbox = webPush.WEB_PUSH_INBOX_KINDS.includes(data.kind);
   try {
     const uid = data.recipientUid;
     const devices = await db.collection(config.IOS_PUSH_COLLECTIONS.devices).where("uid", "==", uid).get();
     if (!devices.docs.some((doc) => isUsableIosPushDevice(doc.data(), nowMs))) return null;
-    inboxWithDevice = webPush.WEB_PUSH_INBOX_KINDS.includes(data.kind);
-    if (inboxWithDevice) {
+    if (isInbox) {
       if (data.noIos === true) return "ios_blocked";
       if (!(await hasIosPushConsent(db, uid, { latest: true }))) return "ios_notice_pending";
     } else if (!(await hasIosPushConsent(db, uid))) {
@@ -75,7 +75,7 @@ async function handOffToIosPush({
     });
   } catch (error) {
     onError(error);
-    return inboxWithDevice ? "ios_error" : null;
+    return isInbox ? "ios_error" : null;
   }
 }
 

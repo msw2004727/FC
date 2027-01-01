@@ -20,6 +20,7 @@ const validate = require("./web-push-validate");
 const { taipeiDayKey } = require("./notification-fields");
 const { parseIosPushSwitch, isRegistrationOpenFor } = require("./ios-push-config");
 const { handOffToIosPush } = require("./ios-push-route");
+const { hasIosPushConsent } = require("./ios-push-device");
 const { recheckPmQueue } = require("./pm-push");
 
 const LOG_PROCESSED = "[webPush] processed";
@@ -187,9 +188,9 @@ function createSendWebPushFromQueueHandler({
     const isFallback = data.iosFallback === true;
     const key = settings.APP_NOTIFY_KEY_BY_KIND[kind];
 
-    // 轉交前檢查會員偏好；補送不重查，新活動維持原有流程。
+    // 轉交前檢查會員偏好；補送不重查，新活動維持原有流程。私訊由 recheckPmQueue 每次都查。
     const isDigest = kind === settings.WEB_PUSH_INBOX_DIGEST_KIND;
-    if (!isFallback && (key || isDigest)) {
+    if (!isFallback && !isPm && (key || isDigest)) {
       let off = false;
       try {
         const user = await db.collection("users").doc(data.recipientUid).get();
@@ -209,6 +210,20 @@ function createSendWebPushFromQueueHandler({
       const pmCheck = await recheckPmQueue({ db, data, control });
       if (!pmCheck.ok) {
         skip(pmCheck.reason);
+        return;
+      }
+    }
+
+    // 補送前再確認一次：排隊期間撤回 iPhone 補充說明的人也不送
+    if (isFallback && isInbox) {
+      let consented = false;
+      try {
+        consented = await hasIosPushConsent(db, data.recipientUid, { latest: true });
+      } catch (error) {
+        logError("consent_read", error);
+      }
+      if (!consented) {
+        skip("no_consent");
         return;
       }
     }

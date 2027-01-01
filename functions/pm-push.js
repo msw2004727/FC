@@ -120,6 +120,7 @@ async function recheckPmQueue({ db, data, control }) {
       if (user.accountDeletionPending === true || user.accountDeletionExecuting === true) {
         return { ok: false, reason: "account_unavailable" };
       }
+      if (user.appNotify?.pm === false) return { ok: false, reason: "user_off" };
 
       const threadSnap = await privateThreadRef(db, ref.recipientUid, ref.conversationId).get();
       if (!threadSnap.exists) return { ok: false, reason: "no_conversation" };
@@ -145,6 +146,7 @@ async function recheckPmQueue({ db, data, control }) {
     if (user.accountDeletionPending === true || user.accountDeletionExecuting === true) {
       return { ok: false, reason: "account_unavailable" };
     }
+    if (user.appNotify?.pm === false) return { ok: false, reason: "user_off" };
 
     const groupSnap = await groupRef(db, ref.conversationId).get();
     if (!groupSnap.exists) return { ok: false, reason: "group_unavailable" };

@@ -210,6 +210,9 @@ function privateWebSeed({
       read: false,
       fromUid: F,
       toUid: R1,
+      body: SECRET_BODY,
+      preview: SECRET_BODY,
+      senderName: SECRET_NAME,
       createdAt: new FakeTimestamp(NOW),
       ...messageExtra,
     },
@@ -236,6 +239,9 @@ function groupWebSeed({
       type: "text",
       seq: 5,
       fromUid: F,
+      body: SECRET_BODY,
+      preview: SECRET_BODY,
+      senderName: SECRET_NAME,
       createdAt: new FakeTimestamp(NOW),
       ...messageExtra,
     },
@@ -305,13 +311,14 @@ function webSenderEnv({ seed = {}, settings = WEB_SETTINGS } = {}) {
 
 function iosPrivateSeed({
   threadKey,
+  userExtra = {},
   messageExtra = {},
   extra = {},
   consent = { schema: 1, versions: { "ios-2": { acceptedAt: 2, via: "in_app" } } },
 } = {}) {
   return {
     "webPushControl/sender": { ...CONTROL, iosMode: "on" },
-    [`users/${R1}`]: userDoc(R1),
+    [`users/${R1}`]: userDoc(R1, userExtra),
     [`users/${R1}/pmThreads/${THREAD}`]: {},
     [`users/${R1}/pmThreads/${THREAD}/messages/${MID}`]: {
       status: "active",
@@ -319,6 +326,9 @@ function iosPrivateSeed({
       read: false,
       fromUid: F,
       toUid: R1,
+      body: SECRET_BODY,
+      preview: SECRET_BODY,
+      senderName: SECRET_NAME,
       createdAt: new FakeTimestamp(NOW),
       ...messageExtra,
     },
@@ -328,18 +338,23 @@ function iosPrivateSeed({
       threadKey,
       pmRef: privatePmRef(),
     }),
+    // 原始網頁佇列要在，「不補送」才驗得出來
+    [`webPushQueue/${PRIVATE_QID}`]: pmQueueDoc({
+      threadKey, pmRef: privatePmRef(), extra: { status: "claimed" },
+    }),
+    "webPushSubscriptions/s1": webSubDoc(R1),
     ...extra,
   };
 }
 
-function iosSenderEnv({ seed = {} } = {}) {
+function iosSenderEnv({ seed = {}, result = "accepted" } = {}) {
   const fake = createFakeFirestore(seed);
   const logs = { info: jest.fn(), warn: jest.fn(), error: jest.fn() };
   const calls = [];
   const client = {
     send: async (token, options) => {
       calls.push({ token, options });
-      return { result: "accepted", status: 200, reason: "", timestamp: null };
+      return { result, status: result === "accepted" ? 200 : 400, reason: "", timestamp: null };
     },
     close() {},
   };
@@ -1061,3 +1076,77 @@ test("轉交 iPhone、全部沒收下再補網頁，都帶著同一份 pmRef 與
   expect(env.fake.get(`webPushQueue/${GROUP_QID}_web`)).toMatchObject({ ...same, iosFallback: true });
   expect(await enqueueWebFallback({ db: env.fake.db, queueId: GROUP_QID })).toBe(false);
 });
+
+test.each([["rejected", true], ["accepted", false], ["unknown", false]])(
+  "iPhone 回 %s：補網頁推播＝%s", async (result, expected) => {
+    const env = iosSenderEnv({ seed: iosPrivateSeed({ threadKey: PRIVATE_THREAD_KEY }), result });
+
+    await env.run();
+
+    expect(env.calls).toHaveLength(1);
+    expect(env.fake.has(`webPushQueue/${PRIVATE_QID}_web`)).toBe(expected);
+  }
+);
+
+test("轉交 iPhone 之後才關掉私訊通知：不送也不補網頁", async () => {
+  const env = iosSenderEnv({
+    seed: iosPrivateSeed({ threadKey: PRIVATE_THREAD_KEY, userExtra: { appNotify: { pm: false } } }),
+  });
+
+  await env.run();
+
+  expect(env.calls).toEqual([]);
+  expect(env.processed()[0].reason).toBe("user_off");
+  expect(env.fake.has(`webPushQueue/${PRIVATE_QID}_web`)).toBe(false);
+});
+
+const LATEST_CONSENT = { schema: 1, versions: { "ios-2": { acceptedAt: 1, via: "in_app" } } };
+
+const fallbackSeed = ({ consent = LATEST_CONSENT, userExtra } = {}) => privateWebSeed({
+  userExtra,
+  extra: {
+    ...(consent ? { [`iosAppConsents/${R1}`]: consent } : {}),
+    [`webPushQueue/${PRIVATE_QID}_web`]: pmQueueDoc({
+      threadKey: PRIVATE_THREAD_KEY, pmRef: privatePmRef(), extra: { iosFallback: true },
+    }),
+  },
+});
+
+test.each([
+  ["同意還在", {}, 1, ""],
+  ["已撤回同意", { consent: null }, 0, "no_consent"],
+  ["只剩舊版同意", { consent: { schema: 1, versions: { "ios-1": { acceptedAt: 1, via: "in_app" } } } }, 0, "no_consent"],
+  ["關掉私訊通知", { userExtra: { appNotify: { pm: false } } }, 0, "user_off"],
+])("補送網頁前再查：%s", async (_label, options, sent, reason) => {
+  const env = webSenderEnv({ seed: fallbackSeed(options) });
+
+  await env.run(`${PRIVATE_QID}_web`);
+
+  expect(env.requests).toHaveLength(sent);
+  expect(env.processed()[0].reason).toBe(reason);
+  for (const payload of env.payloads) {
+    expect(payload).not.toContain(SECRET_BODY);
+    expect(payload).not.toContain(SECRET_NAME);
+  }
+});
+
+test.each([["iosPushDevices", "ios_error"], ["iosAppConsents", "ios_error"]])(
+  "轉交時 %s 讀取失敗：不改走網頁推播", async (collection, reason) => {
+    const env = webSenderEnv({
+      seed: privateWebSeed({
+        control: { ...CONTROL, iosMode: "on" },
+        extra: { "iosPushDevices/d1": iosDeviceDoc(R1), [`iosAppConsents/${R1}`]: LATEST_CONSENT },
+      }),
+    });
+    const original = env.fake.db.collection.bind(env.fake.db);
+    const fail = async () => { throw Object.assign(new Error("x"), { code: 14 }); };
+    env.fake.db.collection = (name) => (name === collection
+      ? { where: () => ({ get: fail }), doc: () => ({ get: fail }) }
+      : original(name));
+
+    await env.run(PRIVATE_QID);
+
+    expect(env.requests).toEqual([]);
+    expect(env.processed()[0].reason).toBe(reason);
+  }
+);
