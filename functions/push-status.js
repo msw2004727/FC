@@ -29,7 +29,8 @@ function createGetPushStatusHandler({ db, HttpsError, getCallerAccessContext, lo
       throw new HttpsError("unavailable", "TRY_LATER");
     }
     const app = WEB_PUSH_SENDER_ENABLED === true && data.sendEnabled === true;
-    return { app, inbox: app && data.inboxPush === true, ios: app ? parseIosPushSwitch(data).mode : "off" };
+    const inbox = app && data.inboxPush === true;
+    return { app, inbox, pm: inbox && data.pmPush === true, ios: app ? parseIosPushSwitch(data).mode : "off" };
   };
 }
 
