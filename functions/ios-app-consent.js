@@ -28,7 +28,8 @@ const TEXT_PENDING = "PENDING_FINAL_TEXT";
 const TEXT_SHA256 = Object.freeze({
   // FC-B public/ios-app-notice-1.html 整檔（LF）
   "ios-1": "758b35c9bfb91c9224d533e04ab5db97d7869c607e6bac7f1461f2a39ed44fa5",
-  "ios-2": TEXT_PENDING,
+  // FC-B public/ios-app-notice-2.html 整檔（LF）
+  "ios-2": "7884bda3044853a0b862e209b28f00cebaa75b2fee7f5330b283c7cf142aa82d",
 });
 
 const COLLECTION = "iosAppConsents";

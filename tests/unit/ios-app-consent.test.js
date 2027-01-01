@@ -283,8 +283,8 @@ describe("兩版同意與稍後再說", () => {
   test("只同意第二版也可登入，舊畫面仍收到第一版版號", async () => {
     expect(consent.LATEST).toBe(V2);
     expect(consent.ACCEPTED).toEqual([VERSION, V2]);
-    expect(consent.TEXT_SHA256[V2]).toBe(consent.TEXT_PENDING);
-    expect(consent.findUnfinalizedVersions()).toEqual([V2]);
+    expect(consent.TEXT_SHA256[V2]).toBe("7884bda3044853a0b862e209b28f00cebaa75b2fee7f5330b283c7cf142aa82d");
+    expect(consent.findUnfinalizedVersions()).toEqual([]);
     const { fake, call, api } = setup();
     await expect(call(UID_A, accept2)).resolves.toEqual(response(true, true));
     const doc = fake.get(path);
