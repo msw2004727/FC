@@ -11,7 +11,7 @@ const config = require("../../functions/usage-config");
 const { createOpsRollupExports } = require("../../functions/ops-daily-rollup");
 
 // 與 FC-B 的目錄正本同一份；改目錄時兩個 repo 一起換這個值
-const CATALOG_SHA256 = "fe41b629beeb748241a0130b7ec8709ca33e59d8465b40adaf49500bf7d4e5d3";
+const CATALOG_SHA256 = "3a50aa4af390444761aa87f8dfa0d2b67377643fcff728d2b3939ff18c0c562f";
 
 // 與 FC-B 的同名檔同一份；改格式時兩個 repo 一起換這個值
 const ENTRY_FORMAT_SHA256 = "61f3f1f82d683e6cd848db5c556a970f5943a65c0fdfe031169e567ba2bc111c";
