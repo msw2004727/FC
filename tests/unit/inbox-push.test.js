@@ -5,7 +5,7 @@ const config = require("../../functions/web-push-config");
 const { inboxQueueIdOf } = require("../../functions/web-push-validate");
 const { dispatchRegistrationNotices } = require("../../functions/registration-notify");
 const {
-  INBOX_PUSH_TRIGGER_OPTIONS, classifyInboxMessage, createPushInboxMessageHandler,
+  INBOX_PUSH_TRIGGER_OPTIONS, classifyInboxMessage, createPushInboxMessageHandler, isIosPushBlocked,
 } = require("../../functions/inbox-push");
 
 const NOW = Date.UTC(2026, 11, 20, 4);
@@ -61,6 +61,95 @@ test.each([
 ])("分類 %s %s %s", (id, type, title, expected) => {
   const data = type === undefined ? { title } : { type, title };
   expect(classifyInboxMessage(id, data)).toStrictEqual(expected);
+});
+
+describe("伺服器決定站內信是否推到 iPhone", () => {
+  const changed = "template:event_changed";
+
+  test.each([
+    ["template:event_cancelled", {}, false, true],
+    [changed, { eventChanges: ["time"] }, false, true],
+    [changed, { eventChanges: ["location"] }, false, true],
+    [changed, { eventChanges: ["location", "time"] }, false, true],
+    [changed, { eventChanges: ["time", "price"] }, false, false],
+    [changed, { eventChanges: [] }, false, false],
+    [changed, { eventChanges: "time" }, false, false],
+    // 專用通知也不收重複值，兩邊要一致
+    [changed, { eventChanges: ["time", "time", "time"] }, false, false],
+    [changed, {}, false, false],
+    ["other", { eventChanges: ["time"] }, false, false],
+    ["other", { noticeKind: "notice" }, true, false],
+    ["other", { noticeKind: "other" }, true, true],
+    ["other", {}, "team", true],
+    ["other", { noticeKind: "promo" }, false, true],
+    ["other", { noticeKind: "promo" }, true, true],
+    ["other", {}, false, false],
+  ])("%s %j 群發 %p", (source, data, isBroadcast, blocked) => {
+    expect(isIosPushBlocked({ source, data, isBroadcast })).toBe(blocked);
+  });
+
+  test.each([
+    ["create", "other", {}, false],
+    ["create", changed, { eventChanges: ["time"] }, true],
+    ["set", "other", {}, true],
+    ["set", "other", { noticeKind: "notice" }, false],
+    ["join", "other", { noticeKind: "promo" }, true],
+    ["join", "other", {}, false],
+  ])("deliverToInbox %s %s %j 只接受伺服器判斷", async (route, source, data, blocked) => {
+    const index = require("fs").readFileSync(require("path").join(__dirname, "../../functions/index.js"), "utf8");
+    const code = index.match(/exports\.deliverToInbox = onCall\([\s\S]*?^\);/m)[0];
+    const batch = { create: jest.fn(), set: jest.fn(), commit: jest.fn() };
+    const deliver = jest.fn(async () => ({ delivered: 1 }));
+    const users = {
+      doc: () => ({
+        get: async () => ({ exists: true, data: () => ({ role: "admin" }) }),
+        collection: () => ({ doc: () => ({}) }),
+      }),
+      get: async () => [{ id: UID }],
+    };
+    const decide = jest.fn(isIosPushBlocked);
+    const fns = {};
+    require("vm").runInNewContext(code, {
+      exports: fns, onCall: (_options, handler) => handler,
+      require: (name) => {
+        expect(name).toBe("./inbox-push");
+        return { isIosPushBlocked: decide };
+      },
+      db: { collection: () => users, batch: () => batch },
+      FieldValue: { serverTimestamp: () => "ts" },
+      notificationGuards: {
+        enforceCallerLimit: jest.fn(), logSafeSource: () => source,
+        now: () => NOW, resolveInboxDisplayFields: () => null,
+      },
+      notificationRelation: { check: async () => ({ outcome: "allow" }) },
+      sanitizeDeliverToInboxMessage: async () => ({
+        actionType: route === "join" ? "team_join_request" : null,
+        meta: { teamId: "team", groupId: "group", applicantUid: DOC },
+      }),
+      normalizeMembership: () => ({ ids: [] }),
+      teamJoinRequestDelivery: { deliver },
+      HttpsError: Error,
+    });
+    const message = {
+      id: MID, title: TITLE, body: MAIL.body, source: "raw",
+      iosPush: blocked, push: { kind: "signup", queueId: "a".repeat(32) }, noPush: true,
+    };
+    const target = route === "set" ? { targetType: "all" } : { targetUid: UID };
+    await expect(fns.deliverToInbox({ auth: { uid: DOC }, data: { message, ...target, ...data } }))
+      .resolves.toEqual({ success: true, delivered: 1 });
+    expect(decide).toHaveBeenCalledWith({
+      source, data: { message, ...target, ...data }, isBroadcast: route === "set",
+    });
+    expect(deliver).toHaveBeenCalledTimes(route === "join" ? 1 : 0);
+    expect(batch.create).toHaveBeenCalledTimes(route === "create" ? 1 : 0);
+    expect(batch.set).toHaveBeenCalledTimes(route === "set" ? 1 : 0);
+    const doc = route === "join" ? deliver.mock.calls[0][0].inboxMessage : batch[route].mock.calls[0][1];
+    expect(doc).toMatchObject({ id: MID, fromUid: DOC, body: MAIL.body });
+    if (blocked) expect(doc.iosPush).toBe(false);
+    else expect(doc).not.toHaveProperty("iosPush");
+    expect(doc).not.toHaveProperty("push");
+    expect(doc).not.toHaveProperty("noPush");
+  });
 });
 
 function setup({
@@ -183,7 +272,6 @@ test.each([
   ["disabled", { control: { ...OPEN, inboxPush: false } }, 1],
   ["no_user", { user: null }, 2],
   ["account_unavailable", { user: { accountDeletionExecuting: true } }, 2],
-  ["ios_app", { devices: [{}, { usable: true }] }, 3],
   ["no_sub", { subs: [] }, 4],
 ])("略過 %s，立即停止 %#", async (reason, options, count) => {
   const env = setup(options);
@@ -196,15 +284,35 @@ test.each([
     ["[inboxPush]", { category: "system", outcome: "skipped", reason }],
   ]);
 
-  if (reason === "ios_app") {
-    expect(env.usable).toHaveBeenLastCalledWith({ usable: true }, NOW);
-  }
-
   if (options.fail) {
     expect(env.logger.error.mock.calls).toEqual([
       ["[inboxPush] error", { stage: "control_read", code: "14" }],
     ]);
   }
+});
+
+test.each([undefined, true, false, 0])("有可用裝置直接入列，iosPush=%p", async (iosPush) => {
+  const env = setup({ devices: [{}, { usable: true }], subs: [], fail: "webPushSubscriptions" });
+  await env.run(iosPush === undefined ? MAIL : { ...MAIL, iosPush });
+  expect(env.reads).toEqual([
+    ["webPushControl", "sender"], ["users", DOC], ["iosPushDevices", "uid", "==", UID, undefined],
+  ]);
+  expect(env.usable).toHaveBeenLastCalledWith({ usable: true }, NOW);
+  expect(env.create).toHaveBeenCalledTimes(1);
+  const doc = env.queue.get(hash(MID));
+  expect(doc).toMatchObject({ source: "inbox", kind: "inbox_system", title: GENERIC, body: BODY });
+  if (iosPush === false) expect(doc.noIos).toBe(true);
+  else expect(doc).not.toHaveProperty("noIos");
+  expect(env.logger.info.mock.calls).toEqual([
+    ["[inboxPush]", { category: "system", outcome: "queued", reason: "" }],
+  ]);
+  expect(env.logger.error).not.toHaveBeenCalled();
+});
+
+test("只有網頁訂閱也保留 noIos", async () => {
+  const env = setup();
+  await env.run({ ...MAIL, iosPush: false });
+  expect(env.queue.get(hash(MID)).noIos).toBe(true);
 });
 
 test.each([

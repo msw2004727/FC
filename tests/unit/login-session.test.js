@@ -55,7 +55,7 @@ describe.each([
     { message: "INVALID_REQUEST" },
   ));
 
-  test.each([undefined, "", 1, {}, ["ios-1"], "ios-2"])("同意版本 %p → 零讀寫、零連外", version => expectStopped(
+  test.each([undefined, "", 1, {}, ["ios-1"], "ios-3"])("同意版本 %p → 零讀寫、零連外", version => expectStopped(
     request => { request.data.consentVersion = version; },
     { code: "failed-precondition", message: "APP_CONSENT_REQUIRED" },
   ));

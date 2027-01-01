@@ -17262,7 +17262,10 @@ exports.deliverToInbox = onCall(
       }
 
       // 副本內容與收件人無關，入隊申請的交易路徑與批次寫入共用同一份。
+      const { isIosPushBlocked } = require("./inbox-push");
       const inboxMessage = {
+        ...(isIosPushBlocked({ source: relationSource, data: request.data, isBroadcast })
+          ? { iosPush: false } : {}),
         id: safeMessage.id,
         title: String(safeMessage.title || "").slice(0, 200),
         body: String(safeMessage.body || "").slice(0, 2000),

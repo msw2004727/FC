@@ -23,6 +23,7 @@ function safeIosPushPath(path) {
 
 // 鎖定畫面的內文：優先用入列端給的短內文；新活動的內文本來就只有時間。其他一律固定句，不拿長內文（含地點）。
 function iosBodyOf(data) {
+  if (webPush.WEB_PUSH_INBOX_KINDS.includes(data.kind)) return FALLBACK_BODY;
   if (typeof data.appBody === "string" && data.appBody) return data.appBody;
   if (data.kind === webPush.WEB_PUSH_NEW_EVENT_KIND) return data.body;
   return FALLBACK_BODY;
@@ -31,12 +32,18 @@ function iosBodyOf(data) {
 async function handOffToIosPush({
   db, FieldValue, queueRef, data, dailyRef, dailyLimit, nowMs, onError,
 }) {
+  let inboxWithDevice = false;
   try {
     const uid = data.recipientUid;
     const devices = await db.collection(config.IOS_PUSH_COLLECTIONS.devices).where("uid", "==", uid).get();
     if (!devices.docs.some((doc) => isUsableIosPushDevice(doc.data(), nowMs))) return null;
-    // 沒同意目前版本的補充說明：不轉交，照原本流程送網頁推播
-    if (!(await hasIosPushConsent(db, uid))) return null;
+    inboxWithDevice = webPush.WEB_PUSH_INBOX_KINDS.includes(data.kind);
+    if (inboxWithDevice) {
+      if (data.noIos === true) return "ios_blocked";
+      if (!(await hasIosPushConsent(db, uid, { latest: true }))) return "ios_notice_pending";
+    } else if (!(await hasIosPushConsent(db, uid))) {
+      return null;
+    }
 
     const iosRef = db.collection(config.IOS_PUSH_COLLECTIONS.queue).doc(queueRef.id);
     const isNewEvent = data.kind === webPush.WEB_PUSH_NEW_EVENT_KIND;
@@ -65,7 +72,7 @@ async function handOffToIosPush({
     });
   } catch (error) {
     onError(error);
-    return null;
+    return inboxWithDevice ? "ios_error" : null;
   }
 }
 

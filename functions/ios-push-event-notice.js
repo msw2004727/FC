@@ -164,4 +164,4 @@ function createIosPushEventNotice({
   return { notify };
 }
 
-module.exports = { createIosPushEventNotice };
+module.exports = { createIosPushEventNotice, hasTimeOrPlaceChange };

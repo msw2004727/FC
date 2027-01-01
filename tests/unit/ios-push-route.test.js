@@ -112,6 +112,126 @@ describe("分流關閉：讀寫和沒有分流時相同", () => {
   });
 });
 
+describe("站內信分流與版本相容", () => {
+  const consentPath = `iosAppConsents/${uid}`;
+  const iosPath = `iosPushQueue/${QUEUE_ID}`;
+  const latest = {
+    [consentPath]: { schema: 1, versions: { "ios-2": { acceptedAt: 2, via: "in_app" } } },
+  };
+  const inbox = (patch = {}, options = {}) => setup({
+    control: { sendEnabled: true, inboxPush: true, iosMode: "on" },
+    queue: queueDoc({ source: "inbox", kind: "inbox_system", title: "佇列標題", url: "/events/x", ...patch }),
+    ...options,
+  });
+
+  test.each(config.WEB_PUSH_INBOX_KINDS)("%s 只同意第一版，有裝置也不送兩端", async (kind) => {
+    const { fake, run, reasons, sent } = inbox({ kind });
+    await run();
+    expect(reasons()).toEqual(["ios_notice_pending"]);
+    expect(sent).toEqual([]);
+    expect(writes(fake)).toEqual([]);
+    expect(targets(fake)).toContain(consentPath);
+    expect(targets(fake)).not.toContain("webPushSubscriptions");
+  });
+
+  test("noIos 優先，連同意都不讀", async () => {
+    const { fake, run, reasons, sent } = inbox({ noIos: true }, { extra: latest });
+    await run();
+    expect(reasons()).toEqual(["ios_blocked"]);
+    expect(sent).toEqual([]);
+    expect(writes(fake)).toEqual([]);
+    expect(targets(fake)).not.toContain(consentPath);
+    expect(targets(fake)).not.toContain("webPushSubscriptions");
+  });
+
+  test("第二版第 30 則轉交，只用佇列標題、固定內文及站內信路徑", async () => {
+    const { fake, run, reasons, sent, logs } = inbox({}, {
+      extra: { ...latest, [dayPath("in_")]: { count: 29 } },
+    });
+    await run();
+    expect(reasons()).toEqual(["ios_handoff"]);
+    expect(sent).toEqual([]);
+    expect(writes(fake)).toEqual([
+      `update webPushQueue/${QUEUE_ID}`, `set ${dayPath("in_")}`, `create ${iosPath}`,
+    ]);
+    expect(new Set(fake.state.writes.map((w) => w.commit)).size).toBe(1);
+    expect(fake.get(dayPath("in_")).count).toBe(30);
+    expect(fake.get(iosPath)).toMatchObject({
+      source: "inbox", kind: "inbox_system", title: "佇列標題", body: "打開 ToosterX 查看詳情", path: "/inbox",
+    });
+    for (const value of [uid, "佇列標題", "不可出現", "報名結果", "打開 ToosterX 查看詳情"]) {
+      expect(JSON.stringify(logs)).not.toContain(value);
+    }
+  });
+
+  test("站內信已達 30 則，認領後不再轉交", async () => {
+    const { fake, run, reasons, sent } = inbox({}, {
+      extra: { ...latest, [dayPath("in_")]: { count: 30 } },
+    });
+    await run();
+    expect(reasons()).toEqual(["daily_limit"]);
+    expect(sent).toEqual([]);
+    expect(writes(fake)).toEqual([`update webPushQueue/${QUEUE_ID}`]);
+  });
+
+  test("無可用裝置先於 noIos，走網頁計數", async () => {
+    const { fake, run, sent } = inbox({ noIos: true }, {
+      devices: [device({ mode: "farewell" })],
+    });
+    await run();
+    expect(targets(fake)).toContain(DEVICES_QUERY);
+    expect(targets(fake)).not.toContain(consentPath);
+    expect(sent).toHaveLength(1);
+    expect(fake.get(dayPath("in_")).count).toBe(1);
+    expect(fake.has(iosPath)).toBe(false);
+  });
+
+  test("原有種類只同意第二版也轉交，忽略 noIos", async () => {
+    const { fake, run, reasons, sent } = setup({
+      extra: latest, queue: queueDoc({ noIos: true }),
+    });
+    await run();
+    expect(reasons()).toEqual(["ios_handoff"]);
+    expect(sent).toEqual([]);
+    expect(fake.get(iosPath).kind).toBe("signup");
+    expect(fake.get(dayPath()).count).toBe(1);
+  });
+
+  test.each([
+    ["站內信查裝置", true, DEVICES_QUERY, "sent"],
+    ["站內信查同意", true, "iosAppConsents", "ios_error"],
+    ["原有種類查同意", false, "iosAppConsents", "sent"],
+  ])("%s 失敗", async (_label, isInbox, target, reason) => {
+    const { fake, run, sent, reasons, logs } = isInbox ? inbox() : setup();
+    const collection = fake.db.collection.bind(fake.db);
+    const get = async () => { throw Object.assign(new Error(uid), { code: 14 }); };
+    fake.db.collection = (name) => name === target
+      ? { where: () => ({ get }), doc: () => ({ get }) }
+      : collection(name);
+    await run();
+    expect(reasons()).toEqual([reason]);
+    expect(logs).toContainEqual(["[webPush] error", {
+      stage: "ios_handoff", code: "14", name: "Error",
+    }]);
+    expect(JSON.stringify(logs)).not.toContain(uid);
+    expect(sent).toHaveLength(reason === "sent" ? 1 : 0);
+    expect(fake.has(iosPath)).toBe(false);
+    if (reason === "ios_error") expect(writes(fake)).toEqual([]);
+  });
+
+  test("確認裝置後交易失敗，不改送網頁", async () => {
+    const { run, reasons, sent, logs } = inbox({}, {
+      extra: { ...latest, [iosPath]: { status: "done" } },
+    });
+    await run();
+    expect(reasons()).toEqual(["ios_error"]);
+    expect(sent).toEqual([]);
+    expect(logs).toContainEqual([
+      "[webPush] error", expect.objectContaining({ stage: "ios_handoff" }),
+    ]);
+  });
+});
+
 describe("轉交", () => {
   test("有可用裝置：認領、計數、寫 iOS 佇列，不送網頁推播", async () => {
     const { fake, run, sent, reasons, logs } = setup();

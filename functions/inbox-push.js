@@ -2,6 +2,7 @@
 
 const config = require("./web-push-config");
 const { inboxQueueIdOf, truncateText } = require("./web-push-validate");
+const { hasTimeOrPlaceChange } = require("./ios-push-event-notice");
 
 const INBOX_PUSH_TRIGGER_OPTIONS = Object.freeze({
   document: "users/{userDocId}/inbox/{messageId}",
@@ -15,6 +16,14 @@ const INBOX_PUSH_TRIGGER_OPTIONS = Object.freeze({
 
 const BODY = "打開 ToosterX 查看詳情";
 const MAX_AGE_MS = 10 * 60 * 1000;
+
+// 站內信要不要略過 iPhone：這兩種已有專用通知（活動名稱與日期），判斷式和專用通知共用，避免兩邊都送或都不送。
+function isIosPushBlocked({ source, data, isBroadcast }) {
+  if (source === "template:event_cancelled") return true;
+  if (source === "template:event_changed" && hasTimeOrPlaceChange(data?.eventChanges)) return true;
+  if (isBroadcast && data?.noticeKind !== "notice") return true;
+  return data?.noticeKind === "promo";
+}
 
 function classifyInboxMessage(messageId, data) {
   const id = typeof messageId === "string" ? messageId : "";
@@ -145,18 +154,15 @@ function createPushInboxMessageHandler({
         const devices = await db.collection("iosPushDevices")
           .where("uid", "==", recipientUid).get();
 
-        if (devices.docs.some((doc) => isUsableIosPushDevice(doc.data(), nowMs))) {
-          reason = "ios_app";
-          return;
-        }
+        if (!devices.docs.some((doc) => isUsableIosPushDevice(doc.data(), nowMs))) {
+          stage = "subscriptions_read";
+          const subs = await db.collection(collections.subscriptions)
+            .where("uid", "==", recipientUid).limit(1).get();
 
-        stage = "subscriptions_read";
-        const subs = await db.collection(collections.subscriptions)
-          .where("uid", "==", recipientUid).limit(1).get();
-
-        if (!subs.docs.length) {
-          reason = "no_sub";
-          return;
+          if (!subs.docs.length) {
+            reason = "no_sub";
+            return;
+          }
         }
       }
 
@@ -176,6 +182,7 @@ function createPushInboxMessageHandler({
         ),
         body: BODY,
         ...(registration ? { appBody: BODY } : {}),
+        ...(data.iosPush === false ? { noIos: true } : {}),
         url: settings.WEB_PUSH_CLICK_URL,
         status: "pending",
         createdAt: FieldValue.serverTimestamp(),
@@ -214,6 +221,7 @@ function createPushInboxMessageHandler({
 
 module.exports = {
   INBOX_PUSH_TRIGGER_OPTIONS,
+  isIosPushBlocked,
   classifyInboxMessage,
   createPushInboxMessageHandler,
 };

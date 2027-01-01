@@ -4,9 +4,9 @@
  * iPhone App 推播發送函式 sendIosPushFromQueue 的處理器（iosPushQueue/{queueId} onCreate）。
  * - 全專案只有它綁 APNS_AUTH_KEY；沒有金鑰或格式不對就不送。
  * - 交易內 pending → claimed 才送（同一份文件第二次觸發不再送）。超過 30 分鐘不送。
- * - 送前再查總開關、本人可用裝置、是否申請刪除帳號、是否同意目前版本的補充說明。
+ * - 送前再查總開關、本人可用裝置、是否申請刪除帳號、補充說明同意狀態。
  * - 活動取消、時間地點改變（source eventNotice）只有 App 推播，不補網頁推播。
- * - 現有五種通知且所有裝置「確定沒收下」，改補一筆網頁推播。
+ * - 站內信須先確認最新版同意才可發送或補送，其他網頁種類沿用原補送規則。
  * - 紀錄與佇列結果只有：成敗、固定原因、狀態碼、台數。
  */
 
@@ -93,7 +93,7 @@ function createSendIosPushFromQueueHandler({
     });
   }
 
-  async function deliver(data, queueId, report) {
+  async function deliver(data, queueId, report, isInbox) {
     const createdAtMs = toMillis(data.createdAt);
     if (now() - createdAtMs > webPush.WEB_PUSH_STALE_MS) return { reason: "stale" };
 
@@ -101,6 +101,14 @@ function createSendIosPushFromQueueHandler({
       .doc(webPush.WEB_PUSH_CONTROL_DOC_ID).get();
     const control = controlSnap.exists ? controlSnap.data() || {} : {};
     if (control.sendEnabled !== true) return { reason: "disabled" };
+
+    // 撤回會一併刪除裝置，必須先判斷同意，才可走補送分支。
+    if (isInbox) {
+      if (!(await hasIosPushConsent(db, data.recipientUid, { latest: true }))) {
+        return { reason: "no_consent", fallback: false };
+      }
+      report.inboxConsent = true;
+    }
     if (!config.isRegistrationOpenFor(config.parseIosPushSwitch(control), data.recipientUid)) {
       return { reason: "ios_off", fallback: true };
     }
@@ -126,7 +134,9 @@ function createSendIosPushFromQueueHandler({
     if (!user || user.accountDeletionPending === true || user.accountDeletionExecuting === true) {
       return { reason: "account_unavailable" };
     }
-    if (!(await hasIosPushConsent(db, data.recipientUid))) return { reason: "no_consent", fallback: true };
+    if (!isInbox && !(await hasIosPushConsent(db, data.recipientUid))) {
+      return { reason: "no_consent", fallback: true };
+    }
 
     report.devices = devices.length;
     const deadlineMs = now() + SEND_BUDGET_MS;
@@ -203,13 +213,14 @@ function createSendIosPushFromQueueHandler({
       return;
     }
 
+    const isInbox = webPush.WEB_PUSH_INBOX_KINDS.includes(data.kind);
     let result;
     try {
-      result = await deliver(data, snap.id, report);
+      result = await deliver(data, snap.id, report, isInbox);
     } catch (error) {
       logError("deliver", error);
-      // 還沒交給 Apple 就出錯＝確定沒收下
-      result = { reason: "error", fallback: !report.sendStarted };
+      const fallback = !report.sendStarted && (!isInbox || report.inboxConsent === true);
+      result = { reason: "error", fallback };
     }
 
     let fellBack = false;

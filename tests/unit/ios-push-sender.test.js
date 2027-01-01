@@ -91,6 +91,66 @@ async function setup({
 
 const fallbackOf = (fake) => fake.get(WEB_FALLBACK);
 
+describe("站內信送出前再查同意", () => {
+  const kind = { source: "inbox", kind: "inbox_system" };
+  const latest = { schema: 1, versions: { "ios-2": { acceptedAt: 2, via: "in_app" } } };
+  const inbox = (consent, options = {}) => setup({
+    doc: iosDoc(kind),
+    extra: { [WEB_ORIGINAL]: { ...webDoc(), ...kind }, [`iosAppConsents/${uid}`]: consent },
+    ...options,
+  });
+
+  test.each([
+    ["只有第一版", { versions: { "ios-1": {} } }, {}],
+    ["撤回後裝置還在", { ...latest, withdrawnAt: 3 }, {}],
+    ["撤回時已刪裝置", { ...latest, withdrawnAt: 3 }, { devices: [] }],
+    ["撤回且開關關閉", { ...latest, withdrawnAt: 3 }, { control: { sendEnabled: true, iosMode: "off" } }],
+    ["撤回且沒有金鑰", { ...latest, withdrawnAt: 3 }, { key: "" }],
+  ])("%s 不送也不補", async (_label, consent, options) => {
+    const { fake, run, processed } = await inbox(consent, options);
+    await run();
+    expect(server.requests).toHaveLength(0);
+    expect(processed()[0]).toMatchObject({
+      reason: "no_consent", outcome: "skipped", fallback: false,
+    });
+    expect(fallbackOf(fake)).toBeUndefined();
+  });
+
+  test("讀同意失敗不補送", async () => {
+    const { fake, run, processed, lines } = await inbox(latest);
+    const collection = fake.db.collection.bind(fake.db);
+    fake.db.collection = (name) => name === "iosAppConsents"
+      ? { doc: () => ({ get: async () => { throw new Error(uid); } }) }
+      : collection(name);
+    await run();
+    expect(processed()[0]).toMatchObject({ reason: "error", fallback: false });
+    expect(server.requests).toHaveLength(0);
+    expect(fallbackOf(fake)).toBeUndefined();
+    expect(JSON.stringify(lines)).not.toContain(uid);
+  });
+
+  test("只有第二版即可送出", async () => {
+    const { fake, run, processed } = await inbox(latest);
+    await run();
+    expect(server.requests).toHaveLength(1);
+    expect(processed()[0]).toMatchObject({ outcome: "sent", fallback: false });
+    expect(fallbackOf(fake)).toBeUndefined();
+  });
+
+  test.each([
+    ["ios_off", { control: { sendEnabled: true, iosMode: "off" } }, 0],
+    ["no_key", { key: "" }, 0],
+    ["no_device", { devices: [] }, 0],
+    ["", { respond: () => ({ status: 503, reason: "ServiceUnavailable" }) }, 1],
+  ])("第二版可補送 %s，案例 %#", async (reason, options, rejected) => {
+    const { fake, run, processed } = await inbox(latest, options);
+    await run();
+    expect(processed()[0]).toMatchObject({ reason, rejected, fallback: true });
+    expect(fallbackOf(fake)).toMatchObject({ ...kind, iosFallback: true, status: "pending" });
+    expect(fake.state.readLog.filter((r) => r.path === `iosAppConsents/${uid}`)).toHaveLength(1);
+  });
+});
+
 describe("補充說明同意", () => {
   test.each([
     ["撤回同意", { schema: 1, versions: { "ios-1": {} }, withdrawnAt: 2 }],
@@ -100,7 +160,7 @@ describe("補充說明同意", () => {
     await run();
     expect(server.requests).toHaveLength(0);
     expect(fallbackOf(fake)).toBeDefined();
-    expect(processed()[0]).toMatchObject({ outcome: "skipped", reason: "no_consent" });
+    expect(processed()[0]).toMatchObject({ outcome: "skipped", reason: "no_consent", fallback: true });
   });
 });
 

@@ -6,7 +6,7 @@
  * Callable iosPushDevice：
  *   status    要登入、只收 action。回 { open }＝總開關現在是否開放這個人登記；不寫資料，讀不到開關回 false。
  *   register  要登入；uid 只取登入身分。依序檢查：輸入 → 總開關 → 交易內（users 存在、沒有在申請或執行
- *             刪除帳號、已同意目前版本的補充說明、24 小時內相同不寫、每日寫入上限、每人上限台數）。
+ *             刪除帳號、已同意任一有效版本的補充說明、24 小時內相同不寫、每日寫入上限、每人上限台數）。
  *   release   不需登入：憑文件 id＋解除碼刪除。不看總開關、同意與帳號狀態（收回一律可以做）。
  *   test      只送呼叫者自己，不收任何參數。呼叫者要同時是 iosTestUid 與最高管理員，總開關不是 off；
  *             帳號資格與同意同 register，本人要有可用裝置，每天最多 10 則。只寫一筆 iosPushQueue。
@@ -20,7 +20,7 @@
 const crypto = require("crypto");
 const config = require("./ios-push-config");
 const validate = require("./ios-push-validate");
-const { isDeletionRunning, isConsentValid, CURRENT, COLLECTION: CONSENT_COLLECTION } = require("./ios-app-consent");
+const { isDeletionRunning, isConsentValid, hasAnyConsent, LATEST, COLLECTION: CONSENT_COLLECTION } = require("./ios-app-consent");
 const { publicStatusOf } = require("./account-deletion-self");
 const { uidHashOf } = require("./web-push-validate");
 const webPushConfig = require("./web-push-config");
@@ -67,10 +67,11 @@ function isUsableIosPushDevice(data, nowMs) {
     && toMillis(data.expireAt) > nowMs;
 }
 
-// 送出端用（交易外）：本人是否已同意目前版本的補充說明且沒有撤回。讀取失敗往外丟。
-async function hasIosPushConsent(db, uid) {
+// 站內信須同意最新版，其餘接受任一有效版本。讀取失敗往外丟。
+async function hasIosPushConsent(db, uid, { latest = false } = {}) {
   const snap = await db.collection(CONSENT_COLLECTION).doc(uid).get();
-  return snap.exists ? isConsentValid(snap.data(), CURRENT) : false;
+  const data = snap.exists ? snap.data() : null;
+  return latest ? isConsentValid(data, LATEST) : hasAnyConsent(data);
 }
 
 // 撤回補充說明時用：回傳要在同一筆交易刪除的本人裝置參照

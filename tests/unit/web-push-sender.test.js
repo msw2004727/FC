@@ -273,7 +273,7 @@ describe("站內信與分類開關", () => {
     }
   });
 
-  test("轉交前檢查報名偏好，三種一般站內信都不轉交", async () => {
+  test("轉交前檢查報名偏好，四種站內信也都轉交", async () => {
     let factory;
     let handoff;
 
@@ -305,15 +305,16 @@ describe("站內信與分類開關", () => {
       };
 
       expect((await run(queueDoc(), false)).reason).toBe("user_off");
-
-      for (const kind of ["inbox_signup", "inbox_activity", "inbox_system", "inbox_digest"]) {
-        expect((await run(inbox(kind), "false")).outcome).toBe("sent");
-      }
-
       expect(handoff).not.toHaveBeenCalled();
 
+      for (const kind of ["inbox_signup", "inbox_activity", "inbox_system", "inbox_digest"]) {
+        expect((await run(inbox(kind), "false")).reason).toBe("ios_handoff");
+      }
+
+      expect(handoff).toHaveBeenCalledTimes(4);
+
       expect((await run(queueDoc(), true)).reason).toBe("ios_handoff");
-      expect(handoff).toHaveBeenCalledTimes(1);
+      expect(handoff).toHaveBeenCalledTimes(5);
     } finally {
       handoff.mockRestore();
     }

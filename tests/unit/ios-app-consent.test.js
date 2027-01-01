@@ -15,6 +15,10 @@ const UID_A = `U${"a".repeat(32)}`;
 const UID_B = `U${"b".repeat(32)}`;
 const REVIEWER_UID = `U${"0".repeat(28)}0091`;
 const VERSION = "ios-1";
+const V2 = "ios-2";
+const response = (accepted, latestAccepted = false, latestDeferred = false) => ({
+  accepted, currentVersion: VERSION, latestVersion: V2, latestAccepted, latestDeferred,
+});
 const NOW = Date.UTC(2026, 11, 24, 4, 0, 0); // 台北 2026-12-24 12:00
 const DAY = 24 * 60 * 60 * 1000;
 const pathOf = (uid) => `iosAppConsents/${uid}`;
@@ -72,7 +76,7 @@ describe("版本常數", () => {
   });
 
   test.each([
-    undefined, null, "", 1, {}, ["ios-1"], "ios-2", "IOS-1", "Ios-1", "ios-01", "ios-1 ", "ios-1000",
+    undefined, null, "", 1, {}, ["ios-1"], "ios-3", "IOS-1", "Ios-1", "ios-01", "ios-1 ", "ios-1000",
   ])("isAcceptedVersion 拒絕 %p", (value) => {
     expect(consent.isAcceptedVersion(value)).toBe(false);
   });
@@ -91,6 +95,7 @@ describe("純函式：判斷有效與計算下一份文件", () => {
   test("沒有文件 → 新文件；已有效 → null（不寫）", () => {
     expect(consent.buildAcceptedDoc({ existing: null, version: VERSION, via: "in_app", stamp: "T" })).toEqual({
       schema: 1, versions: { [VERSION]: { acceptedAt: "T", via: "in_app" } }, updatedAt: "T",
+      firstAcceptedAt: { [VERSION]: "T" },
     });
     expect(consent.buildAcceptedDoc({ existing: acceptedDoc(), version: VERSION, via: "in_app", stamp: "T" })).toBeNull();
   });
@@ -101,7 +106,7 @@ describe("純函式：判斷有效與計算下一份文件", () => {
     expect(next.versions["ios-2"]).toEqual({ acceptedAt: "T2", via: "in_app" });
   });
 
-  test("撤回後再同意：清掉 withdrawnAt，該版本時間改新的，其他版本與寫入計數保留", () => {
+  test("撤回後只恢復本次版本，保留歷史時間與寫入計數", () => {
     const existing = acceptedDoc({
       withdrawnAt: "W",
       writeQuota: { day: "20261224", count: 2 },
@@ -110,7 +115,8 @@ describe("純函式：判斷有效與計算下一份文件", () => {
     const next = consent.buildAcceptedDoc({ existing, version: VERSION, via: "apple_login", stamp: "T3" });
     expect(next).not.toHaveProperty("withdrawnAt");
     expect(next.versions[VERSION]).toEqual({ acceptedAt: "T3", via: "apple_login" });
-    expect(next.versions["ios-9"]).toEqual({ acceptedAt: "old", via: "apple_login" });
+    expect(Object.keys(next.versions)).toEqual([VERSION]);
+    expect(next.firstAcceptedAt).toEqual({ [VERSION]: "first-time", "ios-9": "old" });
     expect(next.writeQuota).toEqual({ day: "20261224", count: 2 });
   });
 
@@ -132,7 +138,7 @@ describe("Callable：輸入與身分", () => {
     ["空字串", { action: "accept", version: "" }],
     ["數字", { action: "accept", version: 1 }],
     ["物件", { action: "accept", version: { v: "ios-1" } }],
-    ["未知版本", { action: "accept", version: "ios-2" }],
+    ["未知版本", { action: "accept", version: "ios-3" }],
     ["只差大小寫", { action: "accept", version: "IOS-1" }],
   ])("accept 版本%s → APP_CONSENT_REQUIRED，零讀寫", async (_label, data) => {
     const { fake, call } = setup();
@@ -161,7 +167,7 @@ describe("Callable：status／accept／withdraw", () => {
   test("status：沒有紀錄 false、有紀錄 true、已撤回 false；各讀 1、不寫", async () => {
     for (const [doc, accepted] of [[null, false], [acceptedDoc(), true], [acceptedDoc({ withdrawnAt: "W" }), false]]) {
       const { fake, call } = setup(doc ? { [pathOf(UID_A)]: doc } : {});
-      await expect(call(UID_A, { action: "status" })).resolves.toEqual({ accepted, currentVersion: VERSION });
+      await expect(call(UID_A, { action: "status" })).resolves.toEqual(response(accepted));
       expect(reads(fake)).toBe(1);
       expect(fake.state.writes).toEqual([]);
     }
@@ -176,11 +182,12 @@ describe("Callable：status／accept／withdraw", () => {
   test("accept 第一次：讀 3 寫 1，時間是伺服器時間、via＝in_app，不存其他資料", async () => {
     const { fake, call } = setup();
     await expect(call(UID_A, { action: "accept", version: VERSION }))
-      .resolves.toEqual({ accepted: true, currentVersion: VERSION });
+      .resolves.toEqual(response(true));
     expect(reads(fake)).toBe(3);
     expect(fake.state.writes.map((w) => w.path)).toEqual([pathOf(UID_A)]);
     const doc = fake.get(pathOf(UID_A));
-    expect(Object.keys(doc).sort()).toEqual(["schema", "updatedAt", "versions", "writeQuota"]);
+    expect(Object.keys(doc).sort()).toEqual(["firstAcceptedAt", "schema", "updatedAt", "versions", "writeQuota"]);
+    expect(doc.firstAcceptedAt).toEqual({ [VERSION]: FieldValue.serverTimestamp() });
     expect(doc.versions[VERSION].via).toBe("in_app");
     expect(doc.versions[VERSION].acceptedAt).toEqual(FieldValue.serverTimestamp());
     expect(doc.writeQuota).toEqual({ day: "20261224", count: 1 });
@@ -189,7 +196,7 @@ describe("Callable：status／accept／withdraw", () => {
   test("accept 已有版本：不寫、不覆蓋時間", async () => {
     const { fake, call } = setup({ ...userSeed(UID_A), [pathOf(UID_A)]: acceptedDoc() });
     await expect(call(UID_A, { action: "accept", version: VERSION }))
-      .resolves.toEqual({ accepted: true, currentVersion: VERSION });
+      .resolves.toEqual(response(true));
     expect(fake.state.writes).toEqual([]);
     expect(fake.get(pathOf(UID_A))).toEqual(acceptedDoc());
   });
@@ -197,7 +204,7 @@ describe("Callable：status／accept／withdraw", () => {
   test("withdraw：讀 1 寫 1，寫 withdrawnAt；版本紀錄留著；再撤一次不寫", async () => {
     const { fake, call } = setup({ ...userSeed(UID_A), [pathOf(UID_A)]: acceptedDoc() });
     await expect(call(UID_A, { action: "withdraw" }))
-      .resolves.toEqual({ accepted: false, currentVersion: VERSION });
+      .resolves.toEqual(response(false));
     expect(reads(fake)).toBe(1);
     const doc = fake.get(pathOf(UID_A));
     expect(doc.withdrawnAt).toBeDefined();
@@ -247,7 +254,7 @@ describe("Callable：status／accept／withdraw", () => {
     const { fake, call } = setup();
     await call(UID_A, { action: "accept", version: VERSION });
     const before = fake.get(pathOf(UID_A));
-    await expect(call(UID_B, { action: "status" })).resolves.toEqual({ accepted: false, currentVersion: VERSION });
+    await expect(call(UID_B, { action: "status" })).resolves.toEqual(response(false));
     await call(UID_B, { action: "accept", version: VERSION });
     expect(fake.has(pathOf(UID_B))).toBe(true);
     expect(fake.get(pathOf(UID_A))).toEqual(before);
@@ -256,7 +263,136 @@ describe("Callable：status／accept／withdraw", () => {
   test("審查帳號：和一般人相同", async () => {
     const { call } = setup(userSeed(REVIEWER_UID));
     await expect(call(REVIEWER_UID, { action: "accept", version: VERSION }))
-      .resolves.toEqual({ accepted: true, currentVersion: VERSION });
+      .resolves.toEqual(response(true));
+  });
+});
+
+describe("兩版同意與稍後再說", () => {
+  const path = pathOf(UID_A);
+  const seed = (doc) => ({ ...userSeed(UID_A), [path]: doc });
+  const later = { action: "later", version: V2 };
+  const accept2 = { action: "accept", version: V2 };
+  const stamp = FieldValue.serverTimestamp();
+
+  test("只同意第二版也可登入，舊畫面仍收到第一版版號", async () => {
+    expect(consent.LATEST).toBe(V2);
+    expect(consent.ACCEPTED).toEqual([VERSION, V2]);
+    expect(consent.TEXT_SHA256[V2]).toBe(consent.TEXT_PENDING);
+    expect(consent.findUnfinalizedVersions()).toEqual([V2]);
+    const { fake, call, api } = setup();
+    await expect(call(UID_A, accept2)).resolves.toEqual(response(true, true));
+    const doc = fake.get(path);
+    expect(Object.keys(doc.versions)).toEqual([V2]);
+    expect(consent.hasAnyConsent(doc)).toBe(true);
+    expect(consent.isConsentValid(doc, VERSION)).toBe(false);
+    await expect(call(UID_A, { action: "status" })).resolves.toEqual(response(true, true));
+    await expect(fake.db.runTransaction((tx) => api.assertIosAppConsent(tx, UID_A)))
+      .resolves.toBeUndefined();
+  });
+
+  test("未撤回兩版並存，撤回後舊畫面只恢復第一版，保留各版第一次時間", async () => {
+    const { fake, call } = setup(seed(acceptedDoc()));
+    await call(UID_A, accept2);
+    expect(fake.get(path).versions).toEqual({
+      ...acceptedDoc().versions, [V2]: { acceptedAt: stamp, via: "in_app" },
+    });
+    expect(fake.get(path).firstAcceptedAt).toEqual({ [VERSION]: "first-time", [V2]: stamp });
+    await expect(call(UID_A, { action: "withdraw" })).resolves.toEqual(response(false));
+    await expect(call(UID_A, { action: "accept", version: VERSION })).resolves.toEqual(response(true));
+    expect(fake.get(path).versions).toEqual({ [VERSION]: { acceptedAt: stamp, via: "in_app" } });
+    expect(fake.get(path).firstAcceptedAt).toEqual({ [VERSION]: "first-time", [V2]: stamp });
+    await expect(call(UID_A, { action: "status" })).resolves.toEqual(response(true));
+  });
+
+  test("重簽不覆蓋已有的首次時間，保留其他版的延後紀錄", () => {
+    const existing = acceptedDoc({
+      withdrawnAt: "W", firstAcceptedAt: { [VERSION]: "A", [V2]: "B" },
+      deferred: { [V2]: "D", "ios-9": "E" },
+    });
+    const one = consent.buildAcceptedDoc({ existing, version: VERSION, via: "in_app", stamp: "X" });
+    expect(one.firstAcceptedAt).toEqual({ [VERSION]: "A", [V2]: "B" });
+    expect(one.deferred).toEqual({ [V2]: "D", "ios-9": "E" });
+    const two = consent.buildAcceptedDoc({ existing: one, version: V2, via: "in_app", stamp: "Y" });
+    expect(two.firstAcceptedAt).toEqual({ [VERSION]: "A", [V2]: "B" });
+    expect(two.deferred).toEqual({ "ios-9": "E" });
+    expect(one.deferred[V2]).toBe("D");
+  });
+
+  test.each([{}, { version: VERSION }, { version: "ios-3" }, { version: [V2] }])(
+    "later 只收最新版 %j", async (input) => {
+      const { call, fake } = setup(seed(acceptedDoc()));
+      await expect(call(UID_A, { action: "later", ...input })).rejects.toEqual(REQUIRED);
+      expect(reads(fake)).toBe(0);
+      expect(fake.state.writes).toEqual([]);
+    }
+  );
+
+  test("later 拒絕夾帶欄位與陣列動作", async () => {
+    const { call, fake } = setup(seed(acceptedDoc()));
+    for (const data of [{ ...later, uid: UID_B }, { ...later, action: ["later"] }]) {
+      await expect(call(UID_A, data)).rejects.toEqual(reject("invalid-argument", "INVALID_REQUEST"));
+    }
+    expect(reads(fake)).toBe(0);
+    expect(fake.state.writes).toEqual([]);
+  });
+
+  test.each([null, acceptedDoc({ withdrawnAt: "W" })])("later 無有效同意 %j", async (doc) => {
+    const { call, fake } = setup(doc ? seed(doc) : userSeed(UID_A));
+    await expect(call(UID_A, later)).rejects.toEqual(REQUIRED);
+    expect(fake.state.writes).toEqual([]);
+  });
+
+  test("later 同樣檢查帳號與刪除狀態", async () => {
+    for (const input of [
+      { [path]: acceptedDoc() },
+      { ...seed(acceptedDoc()), [`accountDeletionRequests/${UID_A}`]: { state: "executing" } },
+    ]) {
+      const { call, fake } = setup(input);
+      await expect(call(UID_A, later)).rejects.toEqual(NOT_ELIGIBLE);
+      expect(fake.state.writes).toEqual([]);
+    }
+  });
+
+  test("later 只寫一次，同意後清除，再按不寫", async () => {
+    const { call, fake } = setup(seed(acceptedDoc()));
+    await expect(call(UID_A, later)).resolves.toEqual(response(true, false, true));
+    expect(reads(fake)).toBe(3);
+    expect(fake.get(path)).toEqual({
+      ...acceptedDoc(), updatedAt: expect.anything(), firstAcceptedAt: { [VERSION]: "first-time" },
+      deferred: { [V2]: stamp }, writeQuota: { day: "20261224", count: 1 },
+    });
+    expect(fake.get(path).updatedAt).not.toBe(acceptedDoc().updatedAt);
+    await expect(call(UID_A, { action: "status" })).resolves.toEqual(response(true, false, true));
+    await expect(call(UID_A, later)).resolves.toEqual(response(true, false, true));
+    expect(fake.state.writes).toHaveLength(1);
+    await expect(call(UID_A, accept2)).resolves.toEqual(response(true, true));
+    expect(fake.get(path).deferred?.[V2]).toBeUndefined();
+    await expect(call(UID_A, later)).resolves.toEqual(response(true, true));
+    expect(fake.state.writes).toHaveLength(2);
+  });
+
+  test("延後再撤回，回覆與查詢三個旗標都關閉", async () => {
+    const { call, fake } = setup(seed(acceptedDoc({ deferred: { [V2]: "D" } })));
+    await expect(call(UID_A, { action: "withdraw" })).resolves.toEqual(response(false));
+    expect(fake.get(path).firstAcceptedAt).toEqual({ [VERSION]: "first-time" });
+    await expect(call(UID_A, { action: "status" })).resolves.toEqual(response(false));
+    await expect(call(UID_A, later)).rejects.toEqual(REQUIRED);
+    expect(fake.state.writes).toHaveLength(1);
+  });
+
+  test("later 保留撤回額度，重複不扣額度，台北換日可寫", async () => {
+    const quota = (count) => seed(acceptedDoc({ writeQuota: { day: "20261224", count } }));
+    const ok = setup(quota(18));
+    await ok.call(UID_A, later);
+    await ok.call(UID_A, later);
+    expect(ok.fake.get(path).writeQuota.count).toBe(19);
+    expect(ok.fake.state.writes).toHaveLength(1);
+    const full = setup(quota(19));
+    await expect(full.call(UID_A, later)).rejects.toEqual(reject("resource-exhausted", "RATE_LIMITED"));
+    expect(full.fake.state.writes).toEqual([]);
+    full.setNow(NOW + DAY);
+    await full.call(UID_A, later);
+    expect(full.fake.get(path).writeQuota).toEqual({ day: "20261225", count: 1 });
   });
 });
 
@@ -286,7 +422,7 @@ describe("accept 的帳號與刪除狀態", () => {
   ])("申請狀態 %s（from %s）且 users 存在 → 可同意", async (state, manualFrom) => {
     const { call } = setup({ [`users/${UID_A}`]: { accountDeletionPending: true }, ...request(state, manualFrom) });
     await expect(call(UID_A, { action: "accept", version: VERSION }))
-      .resolves.toEqual({ accepted: true, currentVersion: VERSION });
+      .resolves.toEqual(response(true));
   });
 
   test("冷靜期可以撤回", async () => {
@@ -295,7 +431,7 @@ describe("accept 的帳號與刪除狀態", () => {
       ...request("cooling_off"),
       [pathOf(UID_A)]: acceptedDoc(),
     });
-    await expect(call(UID_A, { action: "withdraw" })).resolves.toEqual({ accepted: false, currentVersion: VERSION });
+    await expect(call(UID_A, { action: "withdraw" })).resolves.toEqual(response(false));
   });
 });
 
@@ -344,7 +480,7 @@ describe("每日寫入上限", () => {
       [pathOf(UID_A)]: acceptedDoc({ writeQuota: { day: "20261224", count: 20 } }),
     });
     await expect(call(UID_A, { action: "accept", version: VERSION }))
-      .resolves.toEqual({ accepted: true, currentVersion: VERSION });
+      .resolves.toEqual(response(true));
   });
 });
 
@@ -362,7 +498,7 @@ describe("共用函式：登入時寫入（recordConsent）", () => {
 
   test("版本不在清單或來源不合 → 丟錯，零讀寫", async () => {
     const { fake, api } = setup({});
-    await expect(fake.db.runTransaction((tx) => api.recordConsent(tx, { uid: UID_A, version: "ios-2", via: "line_login" })))
+    await expect(fake.db.runTransaction((tx) => api.recordConsent(tx, { uid: UID_A, version: "ios-3", via: "line_login" })))
       .rejects.toEqual(REQUIRED);
     await expect(fake.db.runTransaction((tx) => api.recordConsent(tx, { uid: UID_A, version: VERSION, via: "web" })))
       .rejects.toThrow();
@@ -445,7 +581,7 @@ describe("index.js 接線", () => {
     });
     expect(fns.iosAppConsent.handler[GUARD_MODE]).toEqual({ mode: MODES.DENY, name: null });
     await expect(fns.iosAppConsent.handler({ auth: { uid: UID_A, token: {} }, data: { action: "accept", version: VERSION } }))
-      .resolves.toEqual({ accepted: true, currentVersion: VERSION });
+      .resolves.toEqual(response(true));
     expect(harness.current.has(pathOf(UID_A))).toBe(true);
   });
 });

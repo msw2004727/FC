@@ -5,8 +5,10 @@
  *
  * 文件欄位：
  *   schema      1
- *   versions    { "ios-1": { acceptedAt, via } }；已有的版本不覆蓋，保留第一次的時間
- *   withdrawnAt 選填；撤回時寫入，再次同意時移除並把該版本改成新的時間
+ *   versions        各版的 { acceptedAt, via }，撤回後再同意只留本次版本
+ *   firstAcceptedAt 各版第一次同意的時間，舊文件從 versions 補齊
+ *   deferred        選填，各版選擇稍後再說的時間，同意該版時移除
+ *   withdrawnAt     選填，存在時所有版本失效，再同意時移除
  *   updatedAt   伺服器時間
  *   writeQuota  { day, count }；Callable 每人每日寫入計數（台北日）。放在同一份文件：不多讀、不多寫，
  *               刪除帳號時跟著這份文件一起刪。
@@ -17,7 +19,8 @@
 const { taipeiDayKey } = require("./notification-fields");
 
 const CURRENT = "ios-1";
-const ACCEPTED = Object.freeze(["ios-1"]);
+const LATEST = "ios-2";
+const ACCEPTED = Object.freeze(["ios-1", "ios-2"]);
 const VERSION_PATTERN = /^ios-[1-9][0-9]{0,2}$/;
 
 // 各版全文的 SHA-256。文字尚未定稿時放佔位值；上線前以 scripts/check-ios-app-consent-text.js 檢查。
@@ -25,6 +28,7 @@ const TEXT_PENDING = "PENDING_FINAL_TEXT";
 const TEXT_SHA256 = Object.freeze({
   // FC-B public/ios-app-notice-1.html 整檔（LF）
   "ios-1": "758b35c9bfb91c9224d533e04ab5db97d7869c607e6bac7f1461f2a39ed44fa5",
+  "ios-2": TEXT_PENDING,
 });
 
 const COLLECTION = "iosAppConsents";
@@ -32,6 +36,7 @@ const VIA = Object.freeze(["line_login", "apple_login", "in_app"]);
 const ACTION_KEYS = Object.freeze({
   status: Object.freeze(["action"]),
   accept: Object.freeze(["action", "version"]),
+  later: Object.freeze(["action", "version"]),
   withdraw: Object.freeze(["action"]),
 });
 const DAILY_WRITE_LIMIT = 20;
@@ -60,14 +65,35 @@ function isConsentValid(data, version) {
   return isPlainObject(data.versions) && isPlainObject(data.versions[version]);
 }
 
-// 回傳要整份寫入的下一份文件；目前已有效（不需要寫）回 null。
+function hasAnyConsent(data) {
+  return ACCEPTED.some((version) => isConsentValid(data, version));
+}
+
+function firstTimesOf(data) {
+  const times = { ...data?.firstAcceptedAt };
+  for (const [version, entry] of Object.entries(data?.versions || {})) {
+    if (!Object.hasOwn(times, version) && entry?.acceptedAt !== undefined) {
+      times[version] = entry.acceptedAt;
+    }
+  }
+  return times;
+}
+
 function buildAcceptedDoc({ existing, version, via, stamp }) {
   if (!VIA.includes(via)) throw new Error("ios consent via invalid");
-  if (isConsentValid(existing, version)) return null;
-  const versions = { ...(isPlainObject(existing?.versions) ? existing.versions : {}) };
-  // 走到這裡代表沒有這一版，或已撤回後再次同意：只寫這一版，其他版本的時間不動。
-  versions[version] = { acceptedAt: stamp, via };
-  const next = { schema: 1, versions, updatedAt: stamp };
+  const valid = isConsentValid(existing, version);
+  if (valid && existing.deferred?.[version] === undefined) return null;
+
+  const firstAcceptedAt = firstTimesOf(existing);
+  if (!Object.hasOwn(firstAcceptedAt, version)) firstAcceptedAt[version] = stamp;
+  const versions = existing?.withdrawnAt === undefined && isPlainObject(existing?.versions)
+    ? { ...existing.versions } : {};
+  if (!valid) versions[version] = { acceptedAt: stamp, via };
+
+  const next = { schema: 1, versions, firstAcceptedAt, updatedAt: stamp };
+  const deferred = { ...existing?.deferred };
+  delete deferred[version];
+  if (Object.keys(deferred).length) next.deferred = deferred;
   if (existing?.writeQuota !== undefined) next.writeQuota = existing.writeQuota;
   return next;
 }
@@ -100,7 +126,12 @@ function createIosAppConsent({
   const consentRef = (uid) => db.collection(COLLECTION).doc(uid);
   const required = () => new HttpsError("failed-precondition", "APP_CONSENT_REQUIRED");
   const dataOf = (snap) => (snap.exists ? snap.data() || {} : null);
-  const reply = (accepted) => ({ accepted, currentVersion: CURRENT });
+  function reply(data) {
+    const accepted = hasAnyConsent(data);
+    const latestAccepted = isConsentValid(data, LATEST);
+    const latestDeferred = accepted && !latestAccepted && data.deferred?.[LATEST] !== undefined;
+    return { accepted, currentVersion: CURRENT, latestVersion: LATEST, latestAccepted, latestDeferred };
+  }
 
   function logFailure(stage, error) {
     logger.error("[iosAppConsent] storage error", {
@@ -120,7 +151,7 @@ function createIosAppConsent({
     return { written: next !== null };
   }
 
-  // 沒有文件、沒有要求的版本、已撤回、讀取失敗一律拒絕。交易衝突原樣丟回，讓 SDK 重跑整筆。
+  // 沒有有效同意或讀取失敗就拒絕，交易衝突交給 SDK 重跑。
   async function assertIosAppConsent(tx, uid) {
     let data;
     try {
@@ -130,14 +161,14 @@ function createIosAppConsent({
       logFailure("assert", error);
       throw required();
     }
-    if (!isConsentValid(data, CURRENT)) throw required();
+    if (!hasAnyConsent(data)) throw required();
   }
 
   async function status(uid) {
-    return reply(isConsentValid(dataOf(await consentRef(uid).get()), CURRENT));
+    return reply(dataOf(await consentRef(uid).get()));
   }
 
-  async function accept(uid, version) {
+  async function acceptOrDefer(uid, action, version) {
     const ref = consentRef(uid);
     const userRef = db.collection("users").doc(uid);
     const requestRef = db.collection("accountDeletionRequests").doc(uid);
@@ -148,18 +179,33 @@ function createIosAppConsent({
         return { reject: "not_eligible" };
       }
       const existing = dataOf(consentSnap);
-      const next = buildAcceptedDoc({ existing, version, via: "in_app", stamp: FieldValue.serverTimestamp() });
-      if (!next) return { accepted: isConsentValid(existing, CURRENT) };
+      const stamp = FieldValue.serverTimestamp();
+      let next;
+      if (action === "later") {
+        if (!hasAnyConsent(existing)) throw required();
+        if (isConsentValid(existing, version) || existing.deferred?.[version] !== undefined) {
+          return reply(existing);
+        }
+        next = {
+          ...existing,
+          firstAcceptedAt: firstTimesOf(existing),
+          deferred: { ...existing.deferred, [version]: stamp },
+          updatedAt: stamp,
+        };
+      } else {
+        next = buildAcceptedDoc({ existing, version, via: "in_app", stamp });
+        if (!next) return reply(existing);
+      }
       // 保留一格給之後的撤回：撤回不受上限阻擋，當天總寫入仍不超過上限。
       const count = writesToday(existing, day);
       if (count >= DAILY_WRITE_LIMIT - 1) return { reject: "rate_limited" };
       next.writeQuota = { day, count: count + 1 };
       tx.set(ref, next);
-      return { accepted: isConsentValid(next, CURRENT) };
+      return reply(next);
     });
     if (outcome.reject === "not_eligible") throw new HttpsError("failed-precondition", "ACCOUNT_NOT_ELIGIBLE");
     if (outcome.reject === "rate_limited") throw new HttpsError("resource-exhausted", "RATE_LIMITED");
-    return reply(outcome.accepted);
+    return outcome;
   }
 
   async function withdraw(uid) {
@@ -171,12 +217,13 @@ function createIosAppConsent({
       for (const deviceRef of deviceRefs) tx.delete(deviceRef);
       if (!existing || existing.withdrawnAt !== undefined) return;
       tx.update(ref, {
+        firstAcceptedAt: firstTimesOf(existing),
         withdrawnAt: FieldValue.serverTimestamp(),
         updatedAt: FieldValue.serverTimestamp(),
         writeQuota: { day, count: writesToday(existing, day) + 1 },
       });
     });
-    return reply(false);
+    return reply(null);
   }
 
   async function handler(request) {
@@ -185,18 +232,19 @@ function createIosAppConsent({
 
     const data = request.data;
     const action = isPlainObject(data) ? data.action : undefined;
-    if (!Object.prototype.hasOwnProperty.call(ACTION_KEYS, String(action))
+    if (typeof action !== "string" || !Object.hasOwn(ACTION_KEYS, action)
       || !Object.keys(data).every((key) => ACTION_KEYS[action].includes(key))) {
       throw new HttpsError("invalid-argument", "INVALID_REQUEST");
     }
     if (action === "accept" && !isAcceptedVersion(data.version)) throw required();
+    if (action === "later" && data.version !== LATEST) throw required();
 
     let outcome = "error";
     try {
       let result;
       if (action === "status") result = await status(uid);
-      else if (action === "accept") result = await accept(uid, data.version);
-      else result = await withdraw(uid);
+      else if (action === "withdraw") result = await withdraw(uid);
+      else result = await acceptOrDefer(uid, action, data.version);
       outcome = "ok";
       return result;
     } catch (error) {
@@ -216,6 +264,7 @@ function createIosAppConsent({
 
 module.exports = {
   CURRENT,
+  LATEST,
   ACCEPTED,
   VERSION_PATTERN,
   TEXT_PENDING,
@@ -227,7 +276,7 @@ module.exports = {
   isAcceptedVersion,
   findUnfinalizedVersions,
   isConsentValid,
-  isDeletionRunning,
+  hasAnyConsent,
   buildAcceptedDoc,
   isDeletionRunning,
   createIosAppConsent,

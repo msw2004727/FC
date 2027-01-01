@@ -210,13 +210,13 @@ function createSendWebPushFromQueueHandler({
       : isNewEvent ? settings.WEB_PUSH_NEW_EVENT_DAILY_LIMIT_PER_UID : settings.WEB_PUSH_DAILY_LIMIT_PER_UID;
     const dailyRefOf = (nowMs) => db.collection(collections.daily)
       .doc(`${dailyPrefix}${taipeiDayKey(nowMs)}_${validate.uidHashOf(data.recipientUid)}`);
-    if (!isInbox && !isFallback && isRegistrationOpenFor(parseIosPushSwitch(control), data.recipientUid)) {
+    if (!isFallback && isRegistrationOpenFor(parseIosPushSwitch(control), data.recipientUid)) {
       const nowMs = now();
       const handoff = await handOffToIosPush({
         db, FieldValue, queueRef: snap.ref, data, dailyRef: dailyRefOf(nowMs), dailyLimit, nowMs,
         onError: (error) => logError("ios_handoff", error),
       });
-      if (handoff) {
+      if (handoff !== null) {
         skip(handoff);
         return;
       }
