@@ -41,7 +41,7 @@ const EXPECTED_DENY = [
   'deleteTeam', 'deleteTournament', 'deliverToInbox', 'editPrivateMessage',
   'eduCheckin', 'enqueuePrivilegedLineNotification', 'ensureNotificationTemplates', 'fetchSportsApiProMatchDetail',
   'fetchUsageMetricsManual', 'forceDemoteToWaitlist', 'forcePromoteWaitlist', 'getEduStudentAttendanceOverview',
-  'getDashboardRange',
+  'getDashboardRange', 'getPushStatus',
   'getOpsLtvReport', 'getPmAuditConversation', 'getPmAuditLogs', 'getPrivateMessageSettings',
   'incrementEventViewCount', 'iosAppConsent', 'iosPushDevice', 'joinFriendlyTournamentRoster', 'leaveFriendlyTournamentRoster',
   'listEduCourseEnrollmentSummaries', 'listEduCourseEnrollments', 'listEduCoursePublicRoster', 'listPmAuditThreads', 'listReports',

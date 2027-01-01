@@ -20554,6 +20554,12 @@ exports.dispatchNewEventInboxDigest = onSchedule({ ...NEW_EVENT_INBOX_DIGEST_OPT
   );
 }
 
+// 後台「推播通知設定」：推播總開關的唯讀狀態
+{
+  const { PUSH_STATUS_OPTIONS, createGetPushStatusHandler } = require("./push-status");
+  exports.getPushStatus = onCall({ ...PUSH_STATUS_OPTIONS }, createGetPushStatusHandler({ db, HttpsError, getCallerAccessContext, logger }));
+}
+
 // 網頁推播 W2-B：佇列 onCreate 發送函式（顧問 §3.641 Q1）；唯一持有 VAPID 私鑰，web-push 在處理器內 lazy require
 const { createSendWebPushFromQueueHandler } = require("./web-push-sender");
 exports.sendWebPushFromQueue = onDocumentCreated(
