@@ -78,8 +78,10 @@ function isRegistrationOpenFor(pushSwitch, uid) {
 }
 
 // iosPushQueue 一筆；路由、測試推播共用。欄位固定，不放裝置代號。
-function buildIosPushQueueDoc({ source, kind, recipientUid, title, body, path, createdAt, nowMs }) {
-  return {
+function buildIosPushQueueDoc({
+  source, kind, recipientUid, title, body, path, createdAt, nowMs, threadKey, pmRef,
+}) {
+  const doc = {
     schema: 1,
     source,
     kind,
@@ -91,6 +93,9 @@ function buildIosPushQueueDoc({ source, kind, recipientUid, title, body, path, c
     createdAt,
     expireAt: new Date(nowMs + IOS_PUSH_QUEUE_RETENTION_MS),
   };
+  if (typeof threadKey === "string" && threadKey) doc.threadKey = threadKey;
+  if (pmRef && typeof pmRef === "object" && !Array.isArray(pmRef)) doc.pmRef = pmRef;
+  return doc;
 }
 
 module.exports = {

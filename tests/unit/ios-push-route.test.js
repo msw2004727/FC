@@ -124,7 +124,7 @@ describe("站內信分流與版本相容", () => {
     ...options,
   });
 
-  test.each(config.WEB_PUSH_INBOX_KINDS)("%s 只同意第一版，有裝置也不送兩端", async (kind) => {
+  test.each(config.WEB_PUSH_INBOX_KINDS.filter((kind) => kind !== "inbox_pm"))("%s 只同意第一版，有裝置也不送兩端", async (kind) => {
     const { fake, run, reasons, sent } = inbox({ kind });
     await run();
     expect(reasons()).toEqual(["ios_notice_pending"]);

@@ -181,11 +181,22 @@ describe("id 與平台", () => {
 });
 
 describe("buildPushPayload：欄位白名單（設計 §6.3）", () => {
-  test("Object.keys 精確等於 v,title,body,url", () => {
+  test("Object.keys 精確等於 v,title,body,url；白名單另含 tag", () => {
     const payload = JSON.parse(v.buildPushPayload({ title: "報名成功通知", body: "內文", url: "/inbox" }));
     expect(Object.keys(payload)).toEqual(["v", "title", "body", "url"]);
-    expect(v.PUSH_PAYLOAD_KEYS).toEqual(["v", "title", "body", "url"]);
+    expect(v.PUSH_PAYLOAD_KEYS).toEqual(["v", "title", "body", "url", "tag"]);
     expect(payload).toEqual({ v: 1, title: "報名成功通知", body: "內文", url: "/inbox" });
+  });
+
+  test("合法 threadKey 進 tag，格式不對維持原樣", () => {
+    const key = "a".repeat(24);
+    const withTag = JSON.parse(v.buildPushPayload({ title: "t", body: "b", url: "/inbox", tag: key }));
+    expect(withTag).toEqual({ v: 1, title: "t", body: "b", url: "/inbox", tag: key });
+
+    for (const tag of ["", "a".repeat(23), "A".repeat(24), "g".repeat(24), null]) {
+      expect(Object.keys(JSON.parse(v.buildPushPayload({ title: "t", body: "b", url: "/inbox", tag }))))
+        .toEqual(["v", "title", "body", "url"]);
+    }
   });
 
   test("多餘欄位不會進 payload", () => {
@@ -218,11 +229,11 @@ describe("buildPushPayload：欄位白名單（設計 §6.3）", () => {
 describe("新活動通知設定（F2）", () => {
   test("T-CFG-01 種類與 source 白名單", () => {
     expect(config.WEB_PUSH_KINDS).toEqual(["signup", "promoted", "cancelled", "removed", "new_event",
-      "inbox_signup", "inbox_activity", "inbox_system", "inbox_digest"]);
+      "inbox_signup", "inbox_activity", "inbox_system", "inbox_digest", "inbox_pm"]);
     expect(config.WEB_PUSH_SOURCE_KINDS).toEqual({
       registration: ["signup", "promoted", "cancelled", "removed"],
       newEvent: ["new_event"],
-      inbox: ["inbox_signup", "inbox_activity", "inbox_system", "inbox_digest"],
+      inbox: ["inbox_signup", "inbox_activity", "inbox_system", "inbox_digest", "inbox_pm"],
     });
     expect(Object.isFrozen(config.WEB_PUSH_KINDS)).toBe(true);
     expect(Object.isFrozen(config.WEB_PUSH_SOURCE_KINDS)).toBe(true);
@@ -231,9 +242,11 @@ describe("新活動通知設定（F2）", () => {
     expect(Object.isFrozen(config.WEB_PUSH_SOURCE_KINDS.inbox)).toBe(true);
   });
 
-  test("T-CFG-02 新活動常數", () => {
+  test("T-CFG-02 新活動與私訊常數", () => {
     expect(config.WEB_PUSH_NEW_EVENT_DAILY_LIMIT_PER_UID).toBe(5);
     expect(config.WEB_PUSH_NEW_EVENT_DAILY_PREFIX).toBe("ne_");
     expect(config.WEB_PUSH_NEW_EVENT_URL_RE.source).toBe("^\\/events\\/[A-Za-z0-9_-]{1,64}$");
+    expect(config.WEB_PUSH_PM_DAILY_LIMIT_PER_UID).toBe(100);
+    expect(config.WEB_PUSH_PM_DAILY_PREFIX).toBe("pm_");
   });
 });

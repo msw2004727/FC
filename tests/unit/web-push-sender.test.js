@@ -138,10 +138,11 @@ describe("站內信與分類開關", () => {
       event_cancelled: "activity",
       event_changed: "activity",
       inbox_system: "system",
+      inbox_pm: "pm",
     });
 
     expect(config.WEB_PUSH_SOURCE_KINDS.inbox).toEqual([
-      "inbox_signup", "inbox_activity", "inbox_system", "inbox_digest",
+      "inbox_signup", "inbox_activity", "inbox_system", "inbox_digest", "inbox_pm",
     ]);
   });
 

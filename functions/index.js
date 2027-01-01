@@ -20549,11 +20549,23 @@ exports.dispatchNewEventInboxDigest = onSchedule({ ...NEW_EVENT_INBOX_DIGEST_OPT
 
 {
   const { INBOX_PUSH_TRIGGER_OPTIONS, createPushInboxMessageHandler } = require("./inbox-push");
+  const {
+    PM_PRIVATE_TRIGGER_OPTIONS, PM_GROUP_TRIGGER_OPTIONS,
+    createPushPrivateMessageHandler, createPushGroupMessageHandler,
+  } = require("./pm-push");
   const { isUsableIosPushDevice } = require("./ios-push-device");
 
   exports.pushInboxMessage = onDocumentCreated(
     { ...INBOX_PUSH_TRIGGER_OPTIONS },
     createPushInboxMessageHandler({ db, FieldValue, logger, isUsableIosPushDevice })
+  );
+  exports.pushPrivateMessage = onDocumentCreated(
+    { ...PM_PRIVATE_TRIGGER_OPTIONS },
+    createPushPrivateMessageHandler({ db, FieldValue, logger, isUsableIosPushDevice })
+  );
+  exports.pushGroupMessage = onDocumentCreated(
+    { ...PM_GROUP_TRIGGER_OPTIONS },
+    createPushGroupMessageHandler({ db, FieldValue, logger, isUsableIosPushDevice })
   );
 }
 

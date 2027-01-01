@@ -15,6 +15,8 @@ const webPush = require("./web-push-config");
 const apns = require("./ios-push-apns-client");
 const { isUsableIosPushDevice, hasIosPushConsent } = require("./ios-push-device");
 const { safeIosPushPath, enqueueWebFallback } = require("./ios-push-route");
+const { isValidThreadKey } = require("./web-push-validate");
+const { recheckPmQueue } = require("./pm-push");
 
 const LOG_PROCESSED = "[iosPush] processed";
 const LOG_ERROR = "[iosPush] error";
@@ -109,6 +111,11 @@ function createSendIosPushFromQueueHandler({
       }
       report.inboxConsent = true;
     }
+    const isPm = data.kind === "inbox_pm";
+    if (isPm) {
+      const pmCheck = await recheckPmQueue({ db, data, control });
+      if (!pmCheck.ok) return { reason: pmCheck.reason, fallback: false };
+    }
     if (!config.isRegistrationOpenFor(config.parseIosPushSwitch(control), data.recipientUid)) {
       return { reason: "ios_off", fallback: true };
     }
@@ -129,16 +136,19 @@ function createSendIosPushFromQueueHandler({
       .filter(({ device }) => isUsableIosPushDevice(device, now()));
     if (devices.length === 0) return { reason: "no_device", fallback: true };
 
-    const userSnap = await db.collection("users").doc(data.recipientUid).get();
-    const user = userSnap.exists ? userSnap.data() || {} : null;
-    if (!user || user.accountDeletionPending === true || user.accountDeletionExecuting === true) {
-      return { reason: "account_unavailable" };
+    if (!isPm) {
+      const userSnap = await db.collection("users").doc(data.recipientUid).get();
+      const user = userSnap.exists ? userSnap.data() || {} : null;
+      if (!user || user.accountDeletionPending === true || user.accountDeletionExecuting === true) {
+        return { reason: "account_unavailable" };
+      }
     }
     if (!isInbox && !(await hasIosPushConsent(db, data.recipientUid))) {
       return { reason: "no_consent", fallback: true };
     }
 
     report.devices = devices.length;
+    const collapseId = isValidThreadKey(data.threadKey) ? data.threadKey : queueId;
     const deadlineMs = now() + SEND_BUDGET_MS;
     report.sendStarted = true;
     await Promise.all(devices.map(async ({ ref, device }) => {
@@ -146,7 +156,7 @@ function createSendIosPushFromQueueHandler({
       try {
         response = await client.send(device.token, {
           payload: buildIosPushPayload({ ...data, releaseHash: device.releaseHash }),
-          collapseId: queueId,
+          collapseId,
           deadlineMs,
         });
       } catch (error) {

@@ -52,6 +52,7 @@ const DEFAULT_APP_NOTIFY = {
   signup: true,
   activity: true,
   system: true,
+  pm: true,
 };
 
 describe("sport-prefs：推播偏好", () => {
@@ -82,7 +83,7 @@ describe("sport-prefs：推播偏好", () => {
       auth,
       data: { appNotify: { signup: false } },
     })).resolves.toMatchObject({
-      appNotify: { signup: false, activity: true, system: true },
+      appNotify: { signup: false, activity: true, system: true, pm: true },
     });
   });
 
@@ -111,19 +112,20 @@ describe("sport-prefs：推播偏好", () => {
 
     const data = {
       newEventNotify: false,
-      appNotify: { activity: false, system: false },
+      appNotify: { activity: false, system: false, pm: false },
     };
 
     await expect(handler({ auth, data })).resolves.toEqual({
       ok: true,
       favSports: [],
       newEventNotify: false,
-      appNotify: { signup: false, activity: false, system: false },
+      appNotify: { signup: false, activity: false, system: false, pm: false },
     });
 
     expect(updates).toStrictEqual([{
       newEventNotify: false,
       "appNotify.activity": false,
+      "appNotify.pm": false,
     }]);
 
     expect(logs).toEqual([["info", "[sportPrefs] save", {
@@ -151,6 +153,7 @@ describe("sport-prefs：推播偏好", () => {
       signup: true,
       activity: false,
       system: true,
+      pm: true,
     });
 
     expect(fake.state.writes.filter((w) => w.path === userPath(U_A)))

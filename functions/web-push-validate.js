@@ -9,6 +9,11 @@ const crypto = require("crypto");
 const config = require("./web-push-config");
 
 const sha256Prefix = (value, length) => crypto.createHash("sha256").update(String(value)).digest("hex").slice(0, length);
+const THREAD_KEY_RE = /^[0-9a-f]{24}$/;
+
+function isValidThreadKey(value) {
+  return typeof value === "string" && THREAD_KEY_RE.test(value);
+}
 
 // 公鑰指紋：sha256(公鑰字串) 前 16 碼
 function computeVapidKeyId(publicKey) {
@@ -31,6 +36,14 @@ function queueIdOf({ kind, eventId, recipientUid, opKey }) {
 
 function inboxQueueIdOf({ userDocId, messageId }) {
   return sha256Prefix(`wp1|inbox|${userDocId}|${messageId}`, 32);
+}
+
+function pmQueueIdOf({ recipientUid, conversationId, messageId }) {
+  return sha256Prefix(`wp1|inbox_pm|${recipientUid}|${conversationId}|${messageId}`, 32);
+}
+
+function pmThreadKeyOf({ recipientUid, conversationId }) {
+  return sha256Prefix(`pmthread|${recipientUid}|${conversationId}`, 24);
 }
 
 const PRINTABLE_ASCII = /^[\x21-\x7e]+$/;
@@ -104,16 +117,18 @@ function safeRelativeUrl(url) {
   return url;
 }
 
-const PUSH_PAYLOAD_KEYS = Object.freeze(["v", "title", "body", "url"]);
+const PUSH_PAYLOAD_KEYS = Object.freeze(["v", "title", "body", "url", "tag"]);
 
-// 推播加密內容：只能有 v、title、body、url（設計 §6.3）
-function buildPushPayload({ title, body, url }) {
-  return JSON.stringify({
+// 推播加密內容：只能有 v、title、body、url；有合法 threadKey 時多 tag（設計 §6.3）
+function buildPushPayload({ title, body, url, tag }) {
+  const payload = {
     v: 1,
     title: truncateText(title, config.WEB_PUSH_TITLE_MAX),
     body: truncateText(body, config.WEB_PUSH_BODY_MAX),
     url: safeRelativeUrl(url),
-  });
+  };
+  if (isValidThreadKey(tag)) payload.tag = tag;
+  return JSON.stringify(payload);
 }
 
 module.exports = {
@@ -124,6 +139,9 @@ module.exports = {
   normalizePlatform,
   queueIdOf,
   inboxQueueIdOf,
+  pmQueueIdOf,
+  pmThreadKeyOf,
+  isValidThreadKey,
   safeRelativeUrl,
   subscriptionIdOf,
   truncateText,

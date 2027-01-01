@@ -9,6 +9,7 @@
 
 const config = require("./ios-push-config");
 const webPush = require("./web-push-config");
+const { isValidThreadKey } = require("./web-push-validate");
 const { isUsableIosPushDevice, hasIosPushConsent } = require("./ios-push-device");
 
 const ANY_EVENT_PATH = /^\/events\/[A-Za-z0-9_-]{1,64}$/;
@@ -67,6 +68,8 @@ async function handOffToIosPush({
         path: safeIosPushPath(isNewEvent ? data.url : webPush.WEB_PUSH_CLICK_URL),
         createdAt: FieldValue.serverTimestamp(),
         nowMs,
+        threadKey: data.kind === "inbox_pm" && isValidThreadKey(data.threadKey) ? data.threadKey : undefined,
+        pmRef: data.kind === "inbox_pm" ? data.pmRef : undefined,
       }));
       return "ios_handoff";
     });
@@ -94,6 +97,9 @@ async function enqueueWebFallback({ db, queueId }) {
       status: "pending",
       createdAt: data.createdAt,
       expireAt: data.expireAt,
+      ...(data.kind === "inbox_pm" && isValidThreadKey(data.threadKey) ? { threadKey: data.threadKey } : {}),
+      ...(data.kind === "inbox_pm" && data.pmRef && typeof data.pmRef === "object" && !Array.isArray(data.pmRef)
+        ? { pmRef: data.pmRef } : {}),
       iosFallback: true,
     });
   } catch (error) {

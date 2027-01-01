@@ -20,6 +20,7 @@ const validate = require("./web-push-validate");
 const { taipeiDayKey } = require("./notification-fields");
 const { parseIosPushSwitch, isRegistrationOpenFor } = require("./ios-push-config");
 const { handOffToIosPush } = require("./ios-push-route");
+const { recheckPmQueue } = require("./pm-push");
 
 const LOG_PROCESSED = "[webPush] processed";
 const LOG_ERROR = "[webPush] error";
@@ -176,8 +177,9 @@ function createSendWebPushFromQueueHandler({
     // 3. 兩把鑰匙：程式常數（E3）＋控制文件（E1，缺文件或讀失敗＝停發）
     const control = settings.WEB_PUSH_SENDER_ENABLED === true ? await readEnabledControl() : null;
     const isInbox = settings.WEB_PUSH_INBOX_KINDS.includes(kind);
+    const isPm = kind === "inbox_pm";
 
-    if (!control || (isInbox && control.inboxPush !== true)) {
+    if (!control || (isInbox && control.inboxPush !== true) || (isPm && control.pmPush !== true)) {
       skip("disabled");
       return;
     }
@@ -203,10 +205,20 @@ function createSendWebPushFromQueueHandler({
       }
     }
 
-    const dailyPrefix = isInbox ? settings.WEB_PUSH_INBOX_DAILY_PREFIX
+    if (isPm) {
+      const pmCheck = await recheckPmQueue({ db, data, control });
+      if (!pmCheck.ok) {
+        skip(pmCheck.reason);
+        return;
+      }
+    }
+
+    const dailyPrefix = isPm ? settings.WEB_PUSH_PM_DAILY_PREFIX
+      : isInbox ? settings.WEB_PUSH_INBOX_DAILY_PREFIX
       : isNewEvent ? settings.WEB_PUSH_NEW_EVENT_DAILY_PREFIX : "";
 
-    const dailyLimit = isInbox ? settings.WEB_PUSH_INBOX_DAILY_LIMIT_PER_UID
+    const dailyLimit = isPm ? settings.WEB_PUSH_PM_DAILY_LIMIT_PER_UID
+      : isInbox ? settings.WEB_PUSH_INBOX_DAILY_LIMIT_PER_UID
       : isNewEvent ? settings.WEB_PUSH_NEW_EVENT_DAILY_LIMIT_PER_UID : settings.WEB_PUSH_DAILY_LIMIT_PER_UID;
     const dailyRefOf = (nowMs) => db.collection(collections.daily)
       .doc(`${dailyPrefix}${taipeiDayKey(nowMs)}_${validate.uidHashOf(data.recipientUid)}`);
@@ -278,7 +290,9 @@ function createSendWebPushFromQueueHandler({
     // 6. 送出（lazy require web-push，只用它組 VAPID 與加密，HTTPS 自己發）
     const webPush = loadWebPush();
     const transport = requestImpl || require("https").request;
-    const payload = validate.buildPushPayload({ title: data.title, body: data.body, url: isNewEvent ? data.url : settings.WEB_PUSH_CLICK_URL });
+    const payload = validate.buildPushPayload({
+      title: data.title, body: data.body, url: isNewEvent ? data.url : settings.WEB_PUSH_CLICK_URL, tag: data.threadKey,
+    });
     const outcomes = await Promise.allSettled(sendable.map(async ({ ref, sub }) => {
       const check = validate.classifyEndpoint(sub.endpoint);
       if (!check.ok) return { ref, statusCode: 0, service: "invalid" };

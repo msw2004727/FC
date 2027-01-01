@@ -11,7 +11,7 @@ const SPORT_PREFS_COUNTER_PREFIX = "pref_";
 const SPORT_PREFS_ALLOWED_KEYS = Object.freeze([
   "addSports", "removeSport", "removeSports", "newEventNotify", "promptSeen", "appNotify",
 ]);
-const APP_NOTIFY_KEYS = Object.freeze(["signup", "activity", "system"]);
+const APP_NOTIFY_KEYS = Object.freeze(["signup", "activity", "system", "pm"]);
 
 function safeErrorCode(error) {
   const raw = error?.code;
