@@ -5170,6 +5170,10 @@ describe('deliverToInbox actionType/meta guard (T-022)', () => {
       Timestamp: DeliverTimestamp,
       ...createRelationSandbox({ db, guards: notificationGuards }),
     };
+    sandbox.require = (name) => {
+      if (name !== './inbox-push') throw new Error(`unexpected require ${name}`);
+      return require('../../functions/inbox-push');
+    };
     vm.runInNewContext(sourceParts.join('\n'), sandbox, { filename: 'deliver-to-inbox-t022.vm.js' });
     return sandbox.exports.deliverToInbox;
   }

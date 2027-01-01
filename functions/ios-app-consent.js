@@ -165,7 +165,21 @@ function createIosAppConsent({
   }
 
   async function status(uid) {
-    return reply(dataOf(await consentRef(uid).get()));
+    const result = reply(dataOf(await consentRef(uid).get()));
+    if (!result.accepted || result.latestAccepted) return result;
+    return { ...result, latestAsk: await latestAskOf() };
+  }
+
+  // 要不要主動問新版說明：站內信推播沒開就不問，私訊推播沒開就不提私訊；讀不到當沒開，不影響登入狀態。
+  async function latestAskOf() {
+    try {
+      const control = dataOf(await db.collection("webPushControl").doc("sender").get());
+      if (control?.sendEnabled !== true || control.inboxPush !== true) return "off";
+      return control.pmPush === true ? "pm" : "inbox";
+    } catch (error) {
+      logFailure("latest_ask", error);
+      return "off";
+    }
   }
 
   async function acceptOrDefer(uid, action, version) {

@@ -16,6 +16,11 @@ const UID_B = `U${"b".repeat(32)}`;
 const REVIEWER_UID = `U${"0".repeat(28)}0091`;
 const VERSION = "ios-1";
 const V2 = "ios-2";
+// status 對還沒同意最新版的人多回 latestAsk；控制文件沒設定＝off。
+const statusOf = (...args) => {
+  const base = response(...args);
+  return base.accepted && !base.latestAccepted ? { ...base, latestAsk: "off" } : base;
+};
 const response = (accepted, latestAccepted = false, latestDeferred = false) => ({
   accepted, currentVersion: VERSION, latestVersion: V2, latestAccepted, latestDeferred,
 });
@@ -164,11 +169,12 @@ describe("Callable：輸入與身分", () => {
 });
 
 describe("Callable：status／accept／withdraw", () => {
-  test("status：沒有紀錄 false、有紀錄 true、已撤回 false；各讀 1、不寫", async () => {
+  test("status：沒有紀錄 false、有紀錄 true、已撤回 false；不寫", async () => {
     for (const [doc, accepted] of [[null, false], [acceptedDoc(), true], [acceptedDoc({ withdrawnAt: "W" }), false]]) {
       const { fake, call } = setup(doc ? { [pathOf(UID_A)]: doc } : {});
-      await expect(call(UID_A, { action: "status" })).resolves.toEqual(response(accepted));
-      expect(reads(fake)).toBe(1);
+      await expect(call(UID_A, { action: "status" })).resolves.toEqual(statusOf(accepted));
+      // 只同意舊版的人多讀一次推播開關
+      expect(reads(fake)).toBe(accepted ? 2 : 1);
       expect(fake.state.writes).toEqual([]);
     }
   });
@@ -254,7 +260,7 @@ describe("Callable：status／accept／withdraw", () => {
     const { fake, call } = setup();
     await call(UID_A, { action: "accept", version: VERSION });
     const before = fake.get(pathOf(UID_A));
-    await expect(call(UID_B, { action: "status" })).resolves.toEqual(response(false));
+    await expect(call(UID_B, { action: "status" })).resolves.toEqual(statusOf(false));
     await call(UID_B, { action: "accept", version: VERSION });
     expect(fake.has(pathOf(UID_B))).toBe(true);
     expect(fake.get(pathOf(UID_A))).toEqual(before);
@@ -285,7 +291,7 @@ describe("兩版同意與稍後再說", () => {
     expect(Object.keys(doc.versions)).toEqual([V2]);
     expect(consent.hasAnyConsent(doc)).toBe(true);
     expect(consent.isConsentValid(doc, VERSION)).toBe(false);
-    await expect(call(UID_A, { action: "status" })).resolves.toEqual(response(true, true));
+    await expect(call(UID_A, { action: "status" })).resolves.toEqual(statusOf(true, true));
     await expect(fake.db.runTransaction((tx) => api.assertIosAppConsent(tx, UID_A)))
       .resolves.toBeUndefined();
   });
@@ -301,7 +307,7 @@ describe("兩版同意與稍後再說", () => {
     await expect(call(UID_A, { action: "accept", version: VERSION })).resolves.toEqual(response(true));
     expect(fake.get(path).versions).toEqual({ [VERSION]: { acceptedAt: stamp, via: "in_app" } });
     expect(fake.get(path).firstAcceptedAt).toEqual({ [VERSION]: "first-time", [V2]: stamp });
-    await expect(call(UID_A, { action: "status" })).resolves.toEqual(response(true));
+    await expect(call(UID_A, { action: "status" })).resolves.toEqual(statusOf(true));
   });
 
   test("重簽不覆蓋已有的首次時間，保留其他版的延後紀錄", () => {
@@ -353,6 +359,37 @@ describe("兩版同意與稍後再說", () => {
     }
   });
 
+  test.each([
+    [undefined, "off"],
+    [{ sendEnabled: true }, "off"],
+    [{ sendEnabled: true, inboxPush: "true", pmPush: true }, "off"],
+    [{ sendEnabled: false, inboxPush: true, pmPush: true }, "off"],
+    [{ sendEnabled: true, inboxPush: true }, "inbox"],
+    [{ sendEnabled: true, inboxPush: true, pmPush: "true" }, "inbox"],
+    [{ sendEnabled: true, inboxPush: true, pmPush: true }, "pm"],
+  ])("status 依推播開關決定要不要問 %j → %s", async (control, latestAsk) => {
+    const { call, fake } = setup({ ...seed(acceptedDoc()), ...(control ? { "webPushControl/sender": control } : {}) });
+    await expect(call(UID_A, { action: "status" })).resolves.toEqual({ ...response(true), latestAsk });
+    expect(fake.state.writes).toEqual([]);
+  });
+
+  test("已同意最新版或沒同意的人不讀推播開關", async () => {
+    for (const doc of [acceptedDoc({ versions: { [V2]: { acceptedAt: "T", via: "in_app" } } }), acceptedDoc({ withdrawnAt: "W" })]) {
+      const { call, fake } = setup({ ...seed(doc), "webPushControl/sender": { sendEnabled: true, inboxPush: true } });
+      await expect(call(UID_A, { action: "status" })).resolves.not.toHaveProperty("latestAsk");
+      expect(reads(fake)).toBe(1);
+    }
+  });
+
+  test("推播開關讀不到：不問，同意狀態照回", async () => {
+    const { call, fake, logger } = setup(seed(acceptedDoc()));
+    const collection = fake.db.collection.bind(fake.db);
+    fake.db.collection = (name) => name === "webPushControl"
+      ? { doc: () => ({ get: async () => { throw new Error(UID_A); } }) } : collection(name);
+    await expect(call(UID_A, { action: "status" })).resolves.toEqual({ ...response(true), latestAsk: "off" });
+    expect(JSON.stringify([logger.error?.mock?.calls, logger.warn?.mock?.calls])).not.toContain(UID_A);
+  });
+
   test("later 只寫一次，同意後清除，再按不寫", async () => {
     const { call, fake } = setup(seed(acceptedDoc()));
     await expect(call(UID_A, later)).resolves.toEqual(response(true, false, true));
@@ -362,7 +399,7 @@ describe("兩版同意與稍後再說", () => {
       deferred: { [V2]: stamp }, writeQuota: { day: "20261224", count: 1 },
     });
     expect(fake.get(path).updatedAt).not.toBe(acceptedDoc().updatedAt);
-    await expect(call(UID_A, { action: "status" })).resolves.toEqual(response(true, false, true));
+    await expect(call(UID_A, { action: "status" })).resolves.toEqual(statusOf(true, false, true));
     await expect(call(UID_A, later)).resolves.toEqual(response(true, false, true));
     expect(fake.state.writes).toHaveLength(1);
     await expect(call(UID_A, accept2)).resolves.toEqual(response(true, true));
@@ -375,7 +412,7 @@ describe("兩版同意與稍後再說", () => {
     const { call, fake } = setup(seed(acceptedDoc({ deferred: { [V2]: "D" } })));
     await expect(call(UID_A, { action: "withdraw" })).resolves.toEqual(response(false));
     expect(fake.get(path).firstAcceptedAt).toEqual({ [VERSION]: "first-time" });
-    await expect(call(UID_A, { action: "status" })).resolves.toEqual(response(false));
+    await expect(call(UID_A, { action: "status" })).resolves.toEqual(statusOf(false));
     await expect(call(UID_A, later)).rejects.toEqual(REQUIRED);
     expect(fake.state.writes).toHaveLength(1);
   });

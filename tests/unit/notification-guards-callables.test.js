@@ -874,6 +874,10 @@ describe('deliverToInbox 防護（顯示欄位由伺服器決定與節流）', (
       Timestamp,
       ...createRelationSandbox({ db: env.db, guards: env.guards }),
     };
+    sandbox.require = (name) => {
+      if (name !== './inbox-push') throw new Error(`unexpected require ${name}`);
+      return require('../../functions/inbox-push');
+    };
     vm.runInNewContext(sourceParts.join('\n'), sandbox, { filename: 'deliver-guards.vm.js' });
     const callable = sandbox.exports.deliverToInbox;
     return {
