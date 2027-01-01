@@ -14,6 +14,7 @@ const {
   createPushGroupMessageHandler,
 } = require("../../functions/pm-push");
 const { createSendWebPushFromQueueHandler } = require("../../functions/web-push-sender");
+const { handOffToIosPush, enqueueWebFallback } = require("../../functions/ios-push-route");
 const { createSendIosPushFromQueueHandler } = require("../../functions/ios-push-sender");
 const { taipeiDayKey } = require("../../functions/notification-fields");
 const {
@@ -586,7 +587,7 @@ test("群組 inactive 不送", async () => {
 test("群組一則訊息只讀一次控制文件，扣掉寄件人、去重、最多 20 人", async () => {
   const members = Array.from({ length: 21 }, (_, index) => recipientUid(0x100 + index));
   const seed = {
-    [`pmGroups/${GID}`]: { status: "active", memberUids: [F, ...members], name: SECRET_GROUP },
+    [`pmGroups/${GID}`]: { status: "active", memberUids: [F, members[0], ...members], name: SECRET_GROUP },
   };
   for (const uid of members) {
     seed[`users/${uid}`] = userDoc(uid);
@@ -596,6 +597,7 @@ test("群組一則訊息只讀一次控制文件，扣掉寄件人、去重、�
 
   await env.runGroup();
 
+  expect(pmLogs(env)).toEqual([{ kind: "pm_group", outcome: "queued", reason: "", count: 20 }]);
   const queueIds = env.fake.list("webPushQueue");
   expect(queueIds).toHaveLength(20);
   expect(pathReads(env, "webPushControl/sender")).toBe(1);
@@ -1016,4 +1018,46 @@ test("iPhone 未同意最新版：iOS 發送端不送也不補網頁", async () 
   expect(env.calls).toEqual([]);
   expect(env.processed()[0].reason).toBe("no_consent");
   expect(env.fake.has(`webPushQueue/${PRIVATE_QID}_web`)).toBe(false);
+});
+
+test("群組名單已沒有這個人（成員文件還沒清掉）也不送", async () => {
+  const env = webSenderEnv({
+    seed: groupWebSeed({ extra: { [`pmGroups/${GID}`]: { status: "active", memberUids: [F] } } }),
+  });
+
+  await env.run(GROUP_QID);
+
+  expect(env.requests).toEqual([]);
+  expect(env.processed().map((row) => row.reason)).toEqual(["not_member"]);
+});
+
+test("轉交 iPhone、全部沒收下再補網頁，都帶著同一份 pmRef 與 threadKey", async () => {
+  const env = webSenderEnv({
+    seed: groupWebSeed({
+      extra: {
+        [`iosPushDevices/d1`]: iosDeviceDoc(R1),
+        [`iosAppConsents/${R1}`]: { schema: 1, versions: { "ios-2": { acceptedAt: 1, via: "in_app" } } },
+      },
+    }),
+  });
+  const queueRef = env.fake.db.collection("webPushQueue").doc(GROUP_QID);
+  const errors = [];
+  const outcome = await handOffToIosPush({
+    db: env.fake.db,
+    FieldValue,
+    queueRef,
+    data: env.fake.get(`webPushQueue/${GROUP_QID}`),
+    dailyRef: env.fake.db.collection("webPushDaily").doc("pm_x"),
+    dailyLimit: 100,
+    nowMs: NOW,
+    onError: (error) => errors.push(error),
+  });
+  expect(errors).toEqual([]);
+  expect(outcome).toBe("ios_handoff");
+  const same = { kind: "inbox_pm", pmRef: groupPmRef(), threadKey: GROUP_THREAD_KEY };
+  expect(env.fake.get(`iosPushQueue/${GROUP_QID}`)).toMatchObject(same);
+
+  expect(await enqueueWebFallback({ db: env.fake.db, queueId: GROUP_QID })).toBe(true);
+  expect(env.fake.get(`webPushQueue/${GROUP_QID}_web`)).toMatchObject({ ...same, iosFallback: true });
+  expect(await enqueueWebFallback({ db: env.fake.db, queueId: GROUP_QID })).toBe(false);
 });
