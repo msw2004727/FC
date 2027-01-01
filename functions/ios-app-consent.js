@@ -170,15 +170,14 @@ function createIosAppConsent({
     return { ...result, latestAsk: await latestAskOf() };
   }
 
-  // 要不要主動問新版說明：站內信推播沒開就不問，私訊推播沒開就不提私訊；讀不到當沒開，不影響登入狀態。
+  // 要不要主動問新版說明：站內信和私訊推播都開了才問；讀不到當沒開，不影響登入狀態。
   async function latestAskOf() {
     try {
       const control = dataOf(await db.collection("webPushControl").doc("sender").get());
-      if (control?.sendEnabled !== true || control.inboxPush !== true) return "off";
-      return control.pmPush === true ? "pm" : "inbox";
+      return control?.sendEnabled === true && control.inboxPush === true && control.pmPush === true;
     } catch (error) {
       logFailure("latest_ask", error);
-      return "off";
+      return false;
     }
   }
 

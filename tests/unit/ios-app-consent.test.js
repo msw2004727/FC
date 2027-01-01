@@ -16,10 +16,10 @@ const UID_B = `U${"b".repeat(32)}`;
 const REVIEWER_UID = `U${"0".repeat(28)}0091`;
 const VERSION = "ios-1";
 const V2 = "ios-2";
-// status 對還沒同意最新版的人多回 latestAsk；控制文件沒設定＝off。
+// status 對還沒同意最新版的人多回 latestAsk；控制文件沒設定＝false。
 const statusOf = (...args) => {
   const base = response(...args);
-  return base.accepted && !base.latestAccepted ? { ...base, latestAsk: "off" } : base;
+  return base.accepted && !base.latestAccepted ? { ...base, latestAsk: false } : base;
 };
 const response = (accepted, latestAccepted = false, latestDeferred = false) => ({
   accepted, currentVersion: VERSION, latestVersion: V2, latestAccepted, latestDeferred,
@@ -360,13 +360,13 @@ describe("兩版同意與稍後再說", () => {
   });
 
   test.each([
-    [undefined, "off"],
-    [{ sendEnabled: true }, "off"],
-    [{ sendEnabled: true, inboxPush: "true", pmPush: true }, "off"],
-    [{ sendEnabled: false, inboxPush: true, pmPush: true }, "off"],
-    [{ sendEnabled: true, inboxPush: true }, "inbox"],
-    [{ sendEnabled: true, inboxPush: true, pmPush: "true" }, "inbox"],
-    [{ sendEnabled: true, inboxPush: true, pmPush: true }, "pm"],
+    [undefined, false],
+    [{ sendEnabled: true }, false],
+    [{ sendEnabled: true, inboxPush: "true", pmPush: true }, false],
+    [{ sendEnabled: false, inboxPush: true, pmPush: true }, false],
+    [{ sendEnabled: true, inboxPush: true }, false],
+    [{ sendEnabled: true, inboxPush: true, pmPush: "true" }, false],
+    [{ sendEnabled: true, inboxPush: true, pmPush: true }, true],
   ])("status 依推播開關決定要不要問 %j → %s", async (control, latestAsk) => {
     const { call, fake } = setup({ ...seed(acceptedDoc()), ...(control ? { "webPushControl/sender": control } : {}) });
     await expect(call(UID_A, { action: "status" })).resolves.toEqual({ ...response(true), latestAsk });
@@ -386,7 +386,7 @@ describe("兩版同意與稍後再說", () => {
     const collection = fake.db.collection.bind(fake.db);
     fake.db.collection = (name) => name === "webPushControl"
       ? { doc: () => ({ get: async () => { throw new Error(UID_A); } }) } : collection(name);
-    await expect(call(UID_A, { action: "status" })).resolves.toEqual({ ...response(true), latestAsk: "off" });
+    await expect(call(UID_A, { action: "status" })).resolves.toEqual({ ...response(true), latestAsk: false });
     expect(JSON.stringify([logger.error?.mock?.calls, logger.warn?.mock?.calls])).not.toContain(UID_A);
   });
 
