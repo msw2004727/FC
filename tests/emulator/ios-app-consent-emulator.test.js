@@ -18,6 +18,7 @@ const EMULATOR_HOST = process.env.FIRESTORE_EMULATOR_HOST || "";
 const PROJECT_ID = process.env.GCLOUD_PROJECT || process.env.GOOGLE_CLOUD_PROJECT || "";
 const UID = `U${"e1".repeat(16)}`;
 const VERSION = "ios-1";
+const LATEST = "ios-2";
 const RUNS = Array.from({ length: 10 }, (_, index) => index + 1);
 const tally = {};
 
@@ -110,12 +111,25 @@ test.each(RUNS)("撤回與裝置登記同時：撤回後不留代號 第 %i 次"
 test.each(RUNS)("兩支手機同時同意 第 %i 次", async (run) => {
   const results = await race(run, accept, accept);
   expect(results.map((r) => r.status)).toEqual(["fulfilled", "fulfilled"]);
-  for (const result of results) expect(result.value).toEqual({ accepted: true, currentVersion: VERSION });
+  for (const result of results) {
+    expect(result.value).toEqual({
+      accepted: true, currentVersion: VERSION, latestVersion: LATEST, latestAccepted: false, latestDeferred: false,
+    });
+  }
   const doc = await consentData();
   expect(Object.keys(doc.versions)).toEqual([VERSION]);
   expect(doc.writeQuota.count).toBe(1);
   expect(doc.versions[VERSION].acceptedAt.toMillis()).toBe(doc.updatedAt.toMillis());
   count("兩支手機:只寫一次");
+});
+
+test.each(RUNS)("一支同意第一版、一支同意第二版：第二版有效，登入照樣有效 第 %i 次", async (run) => {
+  const results = await race(run, accept, () => ops.call(UID, { action: "accept", version: LATEST }));
+  expect(results.map((r) => [r.status, r.value?.accepted])).toEqual([["fulfilled", true], ["fulfilled", true]]);
+  expect(results[1].value.latestAccepted).toBe(true);
+  expect(Object.keys((await consentData()).versions)).toContain(LATEST);
+  await expect(ops.call(UID, { action: "status" })).resolves.toMatchObject({ accepted: true, latestAccepted: true });
+  count("兩版同時:第二版有效");
 });
 
 test.each(RUNS)("同意與執行刪除同時：最後沒有紀錄 第 %i 次", async (run) => {

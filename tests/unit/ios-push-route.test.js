@@ -134,6 +134,19 @@ describe("站內信分流與版本相容", () => {
     expect(targets(fake)).not.toContain("webPushSubscriptions");
   });
 
+  // 站內信推播打開後，只同意第一版的會員原有通知不可變少：含由站內信觸發器先建立的那一份
+  test.each([...config.WEB_PUSH_SOURCE_KINDS.registration, "new_event"])("%s 只同意第一版：站內信推播開著也照樣轉交", async (kind) => {
+    const isNewEvent = kind === "new_event";
+    const fields = isNewEvent ? { source: "newEvent", url: "/events/x" } : {};
+    const { fake, run, reasons, sent } = setup({
+      control: { sendEnabled: true, inboxPush: true, pmPush: true, iosMode: "on" }, queue: queueDoc({ kind, ...fields }),
+    });
+    await run();
+    expect(reasons()).toEqual(["ios_handoff"]);
+    expect(sent).toEqual([]);
+    expect(fake.get(iosPath).kind).toBe(kind);
+  });
+
   test("noIos 優先，連同意都不讀", async () => {
     const { fake, run, reasons, sent } = inbox({ noIos: true }, { extra: latest });
     await run();
